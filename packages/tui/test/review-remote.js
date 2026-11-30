@@ -1432,6 +1432,11 @@ test('app: choosing what Review shows closes the launch rule; so does a key, pas
     }
   }
 
+  // ↓ Enter F7 picks the session's one edit and focuses the Diff, which reads that edit over ssh after the keys. e and W
+  // there open the edit the Diff shows, so they wait until it shows one. On a macOS runner e opened nothing (2026-11-19);
+  // with each ssh slowed by half a second, e reaches the Diff before its edit and the app answers "select an edit first".
+  const DIFF = [K.down, K.enter, K.f7, (screen) => /✦ #1 /.test(screen)];
+
   describe('workspace window on a saved machine, in a real PTY', { skip }, () => {
     // The fixture's session is done, so it is listed in build-box's done fold: ↓ picks the fold, → opens it and ↓ picks
     // the session in it (df1 brief: a done session folds even with an edit pending).
@@ -1530,7 +1535,7 @@ exec "${process.execPath}" "${CLI}" "$@"
     it('W on Review opens the edit at its line there through Remote-SSH, and e runs the terminal editor there', async () => {
       const r = await drive('nvim', ['e'], async ({ press, status }) => {
         for (const until = Date.now() + 10000; Date.now() < until && !/^back from nvim/.test(status());) await new Promise((resolve) => setTimeout(resolve, 50));
-        await press(K.down, K.enter, K.f7, 'W');
+        await press(...DIFF, 'W');
       }, (fx) => {
         fs.writeFileSync(path.join(fx.home, '.claude/claude-observatory/prefs.json'), JSON.stringify({ editor: 'nvim', guiEditor: 'cursor' }));
         fx.env.DISPLAY = ':synthetic';
@@ -1540,7 +1545,7 @@ exec "${process.execPath}" "${CLI}" "$@"
       assert.match(r.status, /^GUI editor cursor, from the GUI editor setting — ran \S*\/cursor --remote ssh-remote\+builder@build-box\.example --goto /);
     });
     it('W on Review opens a JetBrains GUI editor\'s project there through Gateway', async () => {
-      const r = await drive('idea', [K.down, K.enter, K.f7, ...W], null, fx => {
+      const r = await drive('idea', [...DIFF, ...W], null, fx => {
         const ide = path.join(fx.remote, '.cache/JetBrains/RemoteDev/dist/synthetic');
         fs.mkdirSync(path.join(ide, 'bin'), { recursive: true });
         fs.writeFileSync(path.join(ide, 'product-info.json'), JSON.stringify({ productCode: 'IC' }));
@@ -1926,7 +1931,7 @@ case "$last" in *"'search'"*) echo "$$ $PPID" > '${pids}'; exec sleep 30 ;; esac
       assert.match(r.status, /^opened it's my file\.txt on build-box in code — ran code --remote ssh-remote\+builder@build-box\.example --goto /);
     });
     it('cursor opens it the same way, from the Diff pane', async () => {
-      const r = await drive('cursor', [K.down, K.enter, K.f7, 'e']);
+      const r = await drive('cursor', [...DIFF, 'e']);
       assert.deepEqual(r.editor, [['cursor', '--remote', `ssh-remote+${TARGET}`, '--goto', r.fx.file]]);
       assert.match(r.status, /^opened it's my file\.txt on build-box in cursor/);
     });
@@ -1937,7 +1942,7 @@ case "$last" in *"'search'"*) echo "$$ $PPID" > '${pids}'; exec sleep 30 ;; esac
       assert.match(r.status, /^zed cannot open a file on build-box — a terminal editor such as nvim, vim or hx runs there over ssh, and code or cursor open it through Remote-SSH/);
     });
     it('the answer shows on a zoomed Diff, whose edit bar stood on the status row, and the bar returns after', async () => {
-      await drive('zed', [K.down, K.enter, K.f7, K.f7], async ({ press, status }) => {
+      await drive('zed', [...DIFF, K.f7], async ({ press, status }) => {
         assert.match(status(), /^Diff full screen — esc back/, 'zooming says so; the edit bar stands on the row once that is read');
         await press('e');
         assert.match(status(), /^zed cannot open a file on build-box/, 'the answer is on screen, not under the bar');
