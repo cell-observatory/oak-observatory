@@ -25757,7 +25757,9 @@ test('statusline: a saved machine adds to the estimates only for the same accoun
   const alone = next(null);
   assert.ok(monthPct(alone) > 100, 'control: with no saved machine, the laptop calibrates on its own turns, as before');
   const summed = next(bb);
-  assert.ok(monthPct(summed) < 19, 'control: the build machine\'s own figures are added');
+  // The month's budget is the week's times the bill cycle's days over seven, and the rig bills twenty days ago, so the
+  // calendar makes the cycle 28 to 31 days long: the month reads 19.8% at 28 days and 17.9% at 31.
+  assert.ok(monthPct(summed) < 21, `control: the build machine's own figures are added — ${monthPct(summed)}%`);
   // Each machine counts its own turns alone, so a transcript synced from the build machine is counted once: the laptop
   // holding a copy of its 5h turn adds the build machine's own figures, not the copy as well. Where this machine holds
   // more than the sum (turns synced in from a machine OAK does not read), its own count stands.
