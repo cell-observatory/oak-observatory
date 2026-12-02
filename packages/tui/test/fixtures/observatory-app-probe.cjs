@@ -123,7 +123,7 @@ native.nativeAvailable = () => true;
 native.spawnNative = (...args) => {
   // `update` repaints as herdr drawing would; `clipboard` copies as herdr does through OSC 52.
   const client = { ended: false, label: 'herdr', pid: 123, resize() {}, grid: () => ['fake native herdr'],
-    write: b => bytes.push(b.toString('hex')), close() { this.ended = true; }, onUpdate(fn) { this.update = fn; },
+    write: b => bytes.push(b.toString('hex')), paste(text) { (this.pasted ??= []).push(text); }, close() { this.ended = true; }, onUpdate(fn) { this.update = fn; },
     onClipboard(fn) { this.clipboard = fn; }, onExit(fn) { this.exit = fn; } };
   spawns.push({ args, client }); return client;
 };
@@ -1590,6 +1590,59 @@ const masterCols = Math.floor(140 * 0.3); // the Observatory master's width at 1
       clipTools[pasteTool] = pasting('café');
       await key('\x16');
       assert.equal(state.status, 'pasted 4 chars');
+    } else if (check === 'copy-paste-key' || check === 'copy-remote-paste-key') {
+      // VS Code's and Cursor's terminal with sendKeybindingsToShell send their paste key as a kitty key while herdr has the
+      // protocol on, and paste nothing: cmd+V on macOS, ctrl+shift+V elsewhere, the bytes Cursor sent (2026-12-02).
+      const pasteKey = macClipboard ? '\x1b[118;9u' : '\x1b[118:86;6u', released = macClipboard ? '\x1b[118;9:3u' : '\x1b[118:86;6:3u';
+      const otherKey = macClipboard ? '\x1b[118:86;6u' : '\x1b[118;9u';
+      const sent = () => Buffer.from(bytes.join(''), 'hex').toString();
+      const reading = (text, code = 0) => () => {
+        const { EventEmitter } = require('events'), child = new EventEmitter();
+        child.stdout = new EventEmitter(); runs.push({ name: 'paste' });
+        queueMicrotask(() => { if (text) child.stdout.emit('data', Buffer.from(text)); child.emit('exit', code); });
+        return child;
+      };
+      delete process.env.TMUX;
+      await key('\x1b1');
+      const client = spawns[0].client;
+      if (check === 'copy-remote-paste-key') {
+        // Over ssh this machine's tools would read the remote clipboard: nothing runs, and the key is said to have come.
+        runs.length = 0; bytes.length = 0;
+        await key(pasteKey); await key(released);
+        assert.deepEqual(runs, [], 'no tool reads the remote machine\'s clipboard');
+        assert.equal(client.pasted, undefined);
+        assert.equal(sent(), '', 'the key does not reach herdr either');
+        assert.match(state.status, /came as a key, not a paste, and the clipboard is on the other machine — paste from the terminal's menu/);
+      } else {
+        Object.assign(clipTools, { xclip: reading('', 1), pbpaste: reading('', 1) }, { [pasteTool]: reading('from the clipboard\nline two') });
+        bytes.length = 0;
+        await key(pasteKey);
+        assert.deepEqual(client.pasted, ['from the clipboard\nline two'], 'the clipboard is pasted into herdr');
+        await key(released);
+        assert.equal(client.pasted.length, 1, 'its release pastes nothing');
+        assert.equal(sent(), '', 'neither the key nor its release reaches herdr');
+        // The other platform's key is a key like any other, and so is ctrl+v: herdr gets them.
+        await key(otherKey); await key('\x1b[118;5u');
+        assert.equal(sent(), otherKey + '\x1b[118;5u');
+        assert.equal(client.pasted.length, 1);
+        // A terminal's own paste goes on to herdr byte for byte, as ever.
+        bytes.length = 0;
+        await key('\x1b[200~typed\x1b[201~');
+        assert.equal(sent(), '\x1b[200~typed\x1b[201~');
+        // Nothing read: said, and herdr gets nothing.
+        Object.assign(clipTools, { [pasteTool]: reading('', 1) });
+        bytes.length = 0;
+        await key(pasteKey);
+        assert.equal(client.pasted.length, 1);
+        assert.equal(sent(), '');
+        assert.equal(state.status, `${macClipboard ? 'cmd+V' : 'ctrl+shift+V'} came as a key, not a paste, and ${macClipboard ? 'pbpaste' : 'wl-paste, xclip, pbpaste'} read nothing — paste from the terminal's menu`);
+        // On OAK's own tab the key pastes where ^V does: the filter.
+        clipTools[pasteTool] = reading('needle');
+        await key('\x02'); await key('m'); await key('/');
+        assert.equal(active(), 'observatory');
+        await key(pasteKey); await key(released);
+        assert.equal(state.filter, 'needle', 'the filter takes the paste once');
+      }
     } else if (check === 'copy-remote') {
       // Over ssh the system's tools would copy to the remote machine's clipboard: herdr's copy too large for OSC 52 is
       // said to be so, and nobody is told to select less, which they did not select.

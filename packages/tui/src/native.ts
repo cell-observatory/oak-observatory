@@ -194,6 +194,9 @@ export interface NativeSession {
   /** Forward raw reader bytes to the child. A per-session decoder buffers partial multibyte across
    *  chunks, so a paste split mid-character is not corrupted into U+FFFD. */
   write(data: Buffer): void;
+  /** Paste text as a terminal does: line breaks as CR, inside the bracketed-paste markers when the program turned that
+   *  mode on. For a paste OAK reads from the clipboard itself, when the terminal sent its paste key instead of pasting. */
+  paste?(text: string): void;
   /** Resize the PTY and the emulator together when the tab body changes size. */
   resize(cols: number, rows: number): void;
   /** The current screen as ANSI-styled lines, exactly `rows` tall — the tab body paints these. */
@@ -399,6 +402,16 @@ export function spawnNative(command: string, args: string[], cols: number, rows:
         } catch {
           /* the child went away between the focus check and the write */
         }
+      }
+    },
+    paste(text: string) {
+      if (ended) return;
+      // A marker inside the text would end the paste early and run the rest as keys: dropped, as terminals drop it.
+      const body = text.replace(/\x1b\[20[01]~/g, '').replace(/\r?\n/g, '\r');
+      try {
+        proc.write(term.modes.bracketedPasteMode ? `\x1b[200~${body}\x1b[201~` : body);
+      } catch {
+        /* the child went away */
       }
     },
     resize(nc: number, nr: number) {

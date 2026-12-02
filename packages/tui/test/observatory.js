@@ -2412,8 +2412,8 @@ for (const check of ['drag-master', 'drag-detail', 'drag-button', 'click-release
 // Who holds a press on the herdr tab (herdr's rows as far as OAK shows them, a tab left with a button down, herdr's
 // prefix pressed during its drag), and what a copy says and runs: a toast for every outcome, one process at a time on
 // each path and stopped after ten seconds, and messages that name herdr's copy and the tool that failed (2026-10-13).
-for (const check of ['herdr-hold', 'copy-outcomes', 'copy-lanes', 'copy-stuck', 'copy-messages', 'copy-remote', 'copy-remote-narrow', 'copy-remote-ready', 'copy-remote-toast-ends']) test(`terminal app pointer and copies: ${check}`, () => {
-  for (const platform of ['copy-lanes', 'copy-stuck', 'copy-messages'].includes(check) ? ['linux', 'darwin'] : [null]) {
+for (const check of ['herdr-hold', 'copy-outcomes', 'copy-lanes', 'copy-stuck', 'copy-messages', 'copy-remote', 'copy-remote-narrow', 'copy-remote-ready', 'copy-remote-toast-ends', 'copy-paste-key', 'copy-remote-paste-key']) test(`terminal app pointer and copies: ${check}`, () => {
+  for (const platform of ['copy-lanes', 'copy-stuck', 'copy-messages', 'copy-paste-key', 'copy-remote-paste-key'].includes(check) ? ['linux', 'darwin'] : [null]) {
     const probe = path.join(__dirname, 'fixtures/observatory-app-probe.cjs');
     const args = platform ? ['-e', `Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)} }); process.argv[1] = ${JSON.stringify(probe)}; require(process.argv[1]);`] : [probe];
     const result = require('child_process').spawnSync(process.execPath, args, {

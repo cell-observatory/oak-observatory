@@ -86,6 +86,7 @@ import {
   selectionIds,
   clipboardPlan,
   pastePlan,
+  isPasteKey,
   seenTransitions,
   sessionActive,
   sessionRowCountersX,
@@ -4032,6 +4033,11 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     }
   };
   const onEvent = (ev: InputEvent | NativeKeyEvent): void => {
+    // The terminal's paste key sent as a key (isPasteKey) pastes on OAK's own screens as ^V does (an overlay over the herdr tab).
+    if (ev.t === 'key' && 'event' in ev && isPasteKey(ev, process.platform)) {
+      if (ev.event !== 'release') pasteFromClipboard(undefined, true);
+      return;
+    }
     if (ev.t === 'key' && 'event' in ev && (ev.event === 'release' || ev.super || ev.hyper || ev.meta)) return;
     // Acting in the Review tab settles what it reviews: the launch no longer moves it (adoptNewestAnywhere).
     // Leaving it is not acting in it: quit, the tab-switch keys (Tab, shift+Tab, ctrl+n/ctrl+p,
@@ -4164,6 +4170,12 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       && (herdrTabKeyPart(part) || (quitHeld && herdrQuitPart(part, sess, heldByProgram)) || herdrPrefixPart(part, sess, heldByProgram)
         || (ownKey && herdrQuitPart(part, sess, heldByProgram)))) return;
     if (sess && !sess.ended && !state.overlay && !ownKey) {
+      // The terminal sent its paste key instead of pasting (isPasteKey): OAK reads the clipboard and pastes it, as the
+      // terminal would have. Its release is no one's.
+      if (key && 'event' in key && isPasteKey(key, process.platform)) {
+        if (key.event !== 'release') pasteFromClipboard(sess);
+        return;
+      }
       // Only actual mouse events need coordinates. In particular a pasted escape sequence is text.
       if (!mouse) { sess.write(part.bytes); return; }
       // A selection on OAK's bottom rows holds the pointer until its release, wherever it goes: its motion over the
@@ -4775,11 +4787,14 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   /** The OS-paste chord (^V), read through the SAME ladder the copy writes: the tmux buffer inside
    *  tmux, the platform's own tools on a local terminal — and an honest pointer at the terminal's
    *  own paste where neither can reach the right clipboard (remote, no tmux: the machine's tools
-   *  would read the REMOTE clipboard, which is not the one the reader means). */
-  const pasteFromClipboard = (): void => {
+   *  would read the REMOTE clipboard, which is not the one the reader means).
+   *  `pasteKey`: the terminal sent its paste key instead of pasting (isPasteKey), so its own paste is not the way out.
+   *  `into`: the program on a native tab, which gets the text as a terminal's paste; it says what it pasted itself. */
+  const pasteFromClipboard = (into?: NativeSession, pasteKey = !!into): void => {
+    const sentAsKey = `${process.platform === 'darwin' ? 'cmd+V' : 'ctrl+shift+V'} came as a key, not a paste`;
     // Only what takes text takes a paste. Elsewhere the paste went nowhere while the status
     // row said "pasted N chars".
-    if (!takesPaste()) {
+    if (!into && !takesPaste()) {
       state.status = `nothing here takes a paste — ^V pastes into the filter (${keyForAction('filter')}), a search box or a reply box`;
       return schedulePaint();
     }
@@ -4790,13 +4805,18 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       }
       const cut = text.length > PASTE_MAX;
       // Cut where a character ends: cut at a UTF-16 index, the paste could end in half of an emoji's surrogate pair.
-      routePaste(cut ? core.graphemeHead(text, PASTE_MAX) : text);
+      const head = cut ? core.graphemeHead(text, PASTE_MAX) : text;
+      if (into) {
+        into.paste?.(head);
+        if (!cut) return;
+      } else routePaste(head);
       state.status = cut ? `pasted the first ${Math.round(PASTE_MAX / 1024)}KB — the clipboard held more` : `pasted ${charCount(text)}`;
       schedulePaint();
     };
     const run = (plan: ReturnType<typeof pastePlan>): void => {
       if (plan.via === 'hint') {
-        state.status = "clipboard is on the other machine — paste with cmd+V / ctrl+shift+V";
+        state.status = pasteKey ? `${sentAsKey}, and the clipboard is on the other machine — paste from the terminal's menu`
+          : "clipboard is on the other machine — paste with cmd+V / ctrl+shift+V";
         return schedulePaint();
       }
       const ladder = plan.via === 'tmux' ? ([['tmux', ['save-buffer', '-']]] as const) : plan.tools;
@@ -4805,7 +4825,8 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
           // The tmux rung exhausted (an empty buffer errors) falls to the non-tmux plan; the tools
           // rung exhausted is the end of the road.
           if (plan.via === 'tmux') return run(pastePlan({ tmux: false, remote: REMOTE_CLIPBOARD, platform: process.platform }));
-          state.status = "nothing to paste — use cmd+V / ctrl+shift+V";
+          state.status = pasteKey ? `${sentAsKey}, and ${ladder.map(([cmd]) => cmd).join(', ')} read nothing — paste from the terminal's menu`
+            : "nothing to paste — use cmd+V / ctrl+shift+V";
           return schedulePaint();
         }
         const [cmd, args] = ladder[i];
