@@ -1606,12 +1606,33 @@ const masterCols = Math.floor(140 * 0.3); // the Observatory master's width at 1
       await key('\x1b1');
       const client = spawns[0].client;
       if (check === 'copy-remote-paste-key') {
-        // Over ssh this machine's tools would read the remote clipboard: nothing runs, and the key is said to have come.
-        runs.length = 0; bytes.length = 0;
-        await key(pasteKey); await key(released);
-        assert.deepEqual(runs, [], 'no tool reads the remote machine\'s clipboard');
-        assert.equal(client.pasted, undefined);
-        assert.equal(sent(), '', 'the key does not reach herdr either');
+        // Over ssh this machine's tools would read the remote clipboard: none runs. The terminal holds the clipboard meant,
+        // so it is asked for it (OSC 52), and what it answers is pasted (Cursor over ssh, 2026-12-02). cmd+V comes from the
+        // terminal's Mac whatever this machine is.
+        const ask = '\x1b]52;c;?\x07', asked = () => written.join('').split(ask).length - 1;
+        const answer = (text) => `\x1b]52;c;${Buffer.from(text).toString('base64')}\x07`;
+        for (const [press, release] of [[pasteKey, released], ['\x1b[118;9u', '\x1b[118;9:3u']]) {
+          runs.length = 0; bytes.length = 0;
+          const before = asked(), pastes = client.pasted?.length ?? 0;
+          await key(press); await key(release);
+          assert.deepEqual(runs, [], 'no tool reads the remote machine\'s clipboard');
+          assert.equal(asked(), before + 1, 'the terminal is asked for its clipboard, once for the press');
+          await key(answer('from the Mac\nline two'));
+          assert.deepEqual(client.pasted.slice(pastes), ['from the Mac\nline two'], 'the terminal\'s answer is pasted into herdr');
+          assert.equal(sent(), '', 'neither the key nor the answer reaches herdr as bytes');
+        }
+        // An answer no one asked for goes on to herdr, as every other reply.
+        bytes.length = 0;
+        await key(answer('stray'));
+        assert.equal(sent(), answer('stray'));
+        // A terminal that does not answer: after two seconds the key is said to have come, and herdr gets nothing.
+        const pastes = client.pasted.length;
+        bytes.length = 0;
+        await key(pasteKey);
+        await new Promise((resolve) => setTimeout(resolve, 2200));
+        await key(answer('too late'));
+        assert.equal(client.pasted.length, pastes, 'a late answer is not pasted');
+        assert.equal(sent(), answer('too late'), 'it goes on to herdr as a reply no one asked for');
         assert.match(state.status, /came as a key, not a paste, and the clipboard is on the other machine — paste from the terminal's menu/);
       } else {
         Object.assign(clipTools, { xclip: reading('', 1), pbpaste: reading('', 1) }, { [pasteTool]: reading('from the clipboard\nline two') });
@@ -1621,10 +1642,20 @@ const masterCols = Math.floor(140 * 0.3); // the Observatory master's width at 1
         await key(released);
         assert.equal(client.pasted.length, 1, 'its release pastes nothing');
         assert.equal(sent(), '', 'neither the key nor its release reaches herdr');
-        // The other platform's key is a key like any other, and so is ctrl+v: herdr gets them.
-        await key(otherKey); await key('\x1b[118;5u');
-        assert.equal(sent(), otherKey + '\x1b[118;5u');
-        assert.equal(client.pasted.length, 1);
+        // ctrl+shift+V is a key like any other on macOS, and so is ctrl+v everywhere: herdr gets them. cmd+V pastes off
+        // macOS too: over ssh it comes from the terminal's Mac.
+        if (macClipboard) {
+          await key(otherKey); await key('\x1b[118;5u');
+          assert.equal(sent(), otherKey + '\x1b[118;5u');
+          assert.equal(client.pasted.length, 1);
+        } else {
+          await key(otherKey);
+          assert.equal(client.pasted.length, 2, 'cmd+V pastes on Linux');
+          client.pasted.pop();
+          await key('\x1b[118;5u');
+          assert.equal(sent(), '\x1b[118;5u');
+          assert.equal(client.pasted.length, 1);
+        }
         // A terminal's own paste goes on to herdr byte for byte, as ever.
         bytes.length = 0;
         await key('\x1b[200~typed\x1b[201~');
@@ -1635,7 +1666,7 @@ const masterCols = Math.floor(140 * 0.3); // the Observatory master's width at 1
         await key(pasteKey);
         assert.equal(client.pasted.length, 1);
         assert.equal(sent(), '');
-        assert.equal(state.status, `${macClipboard ? 'cmd+V' : 'ctrl+shift+V'} came as a key, not a paste, and ${macClipboard ? 'pbpaste' : 'wl-paste, xclip, pbpaste'} read nothing — paste from the terminal's menu`);
+        assert.equal(state.status, `the paste key came as a key, not a paste, and ${macClipboard ? 'pbpaste' : 'wl-paste, xclip, pbpaste'} read nothing — paste from the terminal's menu`);
         // On OAK's own tab the key pastes where ^V does: the filter.
         clipTools[pasteTool] = reading('needle');
         await key('\x02'); await key('m'); await key('/');

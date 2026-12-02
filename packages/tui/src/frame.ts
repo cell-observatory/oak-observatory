@@ -2059,6 +2059,7 @@ export function pastePlan(opts: { tmux: boolean; remote: boolean; platform: Node
  * pasted. A terminal with the kitty keyboard protocol on, which herdr turns on, reports the key when nothing pastes it
  * first: VS Code's and Cursor's terminal with `terminal.integrated.sendKeybindingsToShell` (2026-12-02). Ghostty, iTerm2
  * and the rest paste it themselves. Only a kitty key (`super` is there) can be it: the legacy form of ctrl+shift+V is ^V.
+ * cmd+V is the paste key on any machine this app runs on: over ssh it comes from the Mac the terminal runs on.
  */
 export function isPasteKey(
   ev: { key: string; ctrl: boolean; alt: boolean; shift: boolean; super?: boolean; hyper?: boolean; meta?: boolean },
@@ -2066,7 +2067,7 @@ export function isPasteKey(
 ): boolean {
   // Windows is left out: OAK has no tool that reads its clipboard (pastePlan), so the key goes on as before.
   if (ev.super === undefined || ev.key !== 'v' || ev.alt || ev.hyper || ev.meta || platform === 'win32') return false;
-  return platform === 'darwin' ? ev.super && !ev.ctrl && !ev.shift : !ev.super && ev.ctrl && ev.shift;
+  return (ev.super && !ev.ctrl && !ev.shift) || (platform !== 'darwin' && !ev.super && ev.ctrl && ev.shift);
 }
 
 /**

@@ -166,7 +166,7 @@ test('native input adapter preserves legacy Alt+Tab, Alt+Enter and Alt+Backspace
 
 // Cursor's terminal (sendKeybindingsToShell, kitty keyboard on) sent its paste key as a key and pasted nothing: these are
 // its bytes (2026-12-02). Only the platform's own paste key, pressed alone with it, is the paste key.
-test('native keyboard: the paste key a terminal sent as a key is cmd+V on macOS and ctrl+shift+V on Linux', () => {
+test('native keyboard: the paste key a terminal sent as a key is cmd+V anywhere and ctrl+shift+V on Linux', () => {
   const { isPasteKey } = require('../dist/frame');
   const is = (raw, platform) => isPasteKey(decodeNativeKey(raw), platform);
   assert.equal(is('\x1b[118;9u', 'darwin'), true, 'cmd+V');
@@ -179,7 +179,9 @@ test('native keyboard: the paste key a terminal sent as a key is cmd+V on macOS 
       assert.equal(is(raw, platform), false, `${JSON.stringify(raw)} on ${platform}`);
   }
   assert.equal(is('\x1b[118:86;6u', 'darwin'), false, 'ctrl+shift+V is not macOS\'s paste key');
-  assert.equal(is('\x1b[118;9u', 'linux'), false, 'super+V is not the paste key off macOS');
+  // Over ssh the key comes from the terminal's machine: cmd+V from a Mac reaches this app on Linux (2026-12-02).
+  assert.equal(is('\x1b[118;9u', 'linux'), true, 'cmd+V reaching Linux over ssh');
+  assert.equal(is('\x1b[118;9:3u', 'linux'), true, 'and its release');
   // ^V in its legacy form is the program's key (Claude Code pastes an image with it).
   const legacy = createNativeInput().push(Buffer.from('\x16'))[0].events[0];
   assert.equal(isPasteKey(legacy, 'linux'), false);

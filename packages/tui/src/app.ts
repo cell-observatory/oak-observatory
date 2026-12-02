@@ -4114,6 +4114,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       }
     }
     if (ev.t === 'reply') {
+      if (takeClipboardReply(ev.raw ?? '')) return;
       // The background-colour answer (OSC 11), asked for at startup: it derives the SELECTION
       // colour (mix the real ground 28% toward black/white by relative luminance — theme-proof on
       // any terminal, herdr adoption) and, when no theme is chosen, picks the light palette.
@@ -4142,6 +4143,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
 
   const routeInput = (part: NativeInputPart): void => {
     if (routeNativeHostReply(part.bytes)) return;
+    if (part.events.some((ev) => ev.t === 'reply' && takeClipboardReply(ev.raw ?? ''))) return;
     // The window regaining focus repaints every row, so a terminal's "clear buffer" heals. Before the routing below:
     // on a native tab the report goes on to the program too.
     if (part.events.some(ev => ev.t === 'focus' && ev.focused)) { onScreen = null; schedulePaint(); }
@@ -4790,8 +4792,29 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
    *  would read the REMOTE clipboard, which is not the one the reader means).
    *  `pasteKey`: the terminal sent its paste key instead of pasting (isPasteKey), so its own paste is not the way out.
    *  `into`: the program on a native tab, which gets the text as a terminal's paste; it says what it pasted itself. */
+  /** The clipboard asked of the terminal itself (OSC 52 `?`), for the paste key over ssh, where this machine's tools would
+   *  read the wrong clipboard: VS Code's and Cursor's terminal answer with the clipboard of the machine they run on. One
+   *  ask at a time; no answer in two seconds is none (a terminal that does not answer reads). */
+  let clipboardAsk: { done: (text: string | null) => void; timer: ReturnType<typeof setTimeout> } | null = null;
+  const askTerminalClipboard = (done: (text: string | null) => void): void => {
+    if (clipboardAsk) { clearTimeout(clipboardAsk.timer); clipboardAsk.done(null); }
+    const asking = { done, timer: setTimeout(() => { if (clipboardAsk === asking) { clipboardAsk = null; done(null); } }, 2000) };
+    clipboardAsk = asking;
+    out.write('\x1b]52;c;?\x07');
+  };
+  /** Whether `raw` is the terminal's answer to askTerminalClipboard, which it then takes: never passed on to the program. */
+  const takeClipboardReply = (raw: string): boolean => {
+    const m = /^\x1b\]52;[^;\x07\x1b]*;([A-Za-z0-9+/=]*)(?:\x07|\x1b\\)$/.exec(raw);
+    if (!m || !clipboardAsk) return false;
+    const answered = clipboardAsk;
+    clipboardAsk = null;
+    clearTimeout(answered.timer);
+    answered.done(Buffer.from(m[1], 'base64').toString('utf8'));
+    return true;
+  };
+
   const pasteFromClipboard = (into?: NativeSession, pasteKey = !!into): void => {
-    const sentAsKey = `${process.platform === 'darwin' ? 'cmd+V' : 'ctrl+shift+V'} came as a key, not a paste`;
+    const sentAsKey = 'the paste key came as a key, not a paste';
     // Only what takes text takes a paste. Elsewhere the paste went nowhere while the status
     // row said "pasted N chars".
     if (!into && !takesPaste()) {
@@ -4815,9 +4838,14 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     };
     const run = (plan: ReturnType<typeof pastePlan>): void => {
       if (plan.via === 'hint') {
-        state.status = pasteKey ? `${sentAsKey}, and the clipboard is on the other machine — paste from the terminal's menu`
-          : "clipboard is on the other machine — paste with cmd+V / ctrl+shift+V";
-        return schedulePaint();
+        const hint = (): void => {
+          state.status = pasteKey ? `${sentAsKey}, and the clipboard is on the other machine — paste from the terminal's menu`
+            : "clipboard is on the other machine — paste with cmd+V / ctrl+shift+V";
+          schedulePaint();
+        };
+        // The terminal's paste key reached this app over ssh as a key: the terminal holds the clipboard meant, so it is asked.
+        if (pasteKey) return askTerminalClipboard((text) => (text === null ? hint() : deliver(text)));
+        return hint();
       }
       const ladder = plan.via === 'tmux' ? ([['tmux', ['save-buffer', '-']]] as const) : plan.tools;
       const tryTool = (i: number): void => {
