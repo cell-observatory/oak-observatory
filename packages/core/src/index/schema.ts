@@ -802,7 +802,8 @@ export const SCHEMA_VERSION = MIGRATIONS.length;
  *  build print the same function differently, and one index file shared by all three would be re-derived whole each
  *  time another of them read it. The file records the version its facts were derived by (`meta.ingest_version`). */
 // A resumed Claude session uses its newest transcript and latest recorded cwd.
-export const INGEST_VERSION = 7;
+// 8: a Claude session's workspace is the recorded cwd its project folder names, not one a later `cd` reached.
+export const INGEST_VERSION = 8;
 
 /** Bring a writable database to SCHEMA_VERSION, inside the caller's write transaction. Throws when the file was written
  *  by a newer OAK, which this one must not write: a newer schema, or facts derived by a newer INGEST_VERSION (deriving

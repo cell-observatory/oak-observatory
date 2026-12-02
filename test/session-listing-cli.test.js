@@ -27,6 +27,32 @@ test('sessions --all and --session follow the continued copy after a workspace m
    assert.equal(cli('search','Kestrel','--json').hits[0]?.workspace,'~/z-new');
  }
 });
+test('a session that changes directory lists under the folder it was launched in, with and without the index',t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'oak-sessions-cd-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const env={...process.env,HOME:dir,USERPROFILE:dir,CLAUDE_CONFIG_DIR:path.join(dir,'config'),CODEX_HOME:path.join(dir,'codex'),HERDR_BIN:path.join(dir,'absent-herdr'),HERDR_SOCKET_PATH:path.join(dir,'no-socket')};
+ const work=path.join(dir,'work'),sub=path.join(work,'sub'),id='fixture-cd';
+ fs.mkdirSync(sub,{recursive:true});
+ const file=path.join(env.CLAUDE_CONFIG_DIR,'projects',work.replace(/[^a-zA-Z0-9]/g,'-'),id+'.jsonl');
+ const records=(cwd,prompt,sec)=>[
+   {type:'user',cwd,sessionId:id,uuid:prompt,timestamp:new Date(sec*1000).toISOString(),message:{role:'user',content:prompt}},
+   {type:'assistant',cwd,sessionId:id,timestamp:new Date((sec+1)*1000).toISOString(),message:{id:prompt,role:'assistant',content:[{type:'text',text:prompt+' response'}],usage:{input_tokens:10,output_tokens:20}}},
+ ].map(r=>JSON.stringify(r)).join('\n')+'\n';
+ fs.mkdirSync(path.dirname(file),{recursive:true});
+ fs.writeFileSync(file,records(work,'Start in work',1000)+records(sub,'Continue in sub',2000));fs.utimesSync(file,2000,2000);
+ const cli=(extra,...args)=>{const r=spawnSync(process.execPath,[process.env.OAK_LISTING_TEST_CLI || path.resolve(__dirname,'../packages/cli/dist/index.js'),...args],{cwd:work,env:{...env,...extra},encoding:'utf8',timeout:20000});assert.equal(r.status,0,r.stderr);return JSON.parse(r.stdout);};
+ // `oak query sessions` reads the index; with OAK_INDEX=off, `oak sessions` reads the transcripts and provenance files.
+ const workspaces=extra=>cli(extra,'sessions','--all','--json').sessions.map(s=>s.workspace);
+ const indexed=()=>cli({},'query','sessions').rows.map(s=>s.workspace);
+ for(const extra of [{},{OAK_INDEX:'off'}])assert.deepEqual(workspaces(extra),['~/work']);
+ const core=require('../packages/core/dist');
+ if(core.indexRuntime().ok)assert.deepEqual(indexed(),['~/work']);
+ // The provenance files the build before this fix left (version 2: no homeCwd, the latest cwd) are read again.
+ const sidecars=path.join(env.CLAUDE_CONFIG_DIR,'claude-observatory','session-meta','provenance');
+ const planted=fs.readdirSync(sidecars);assert.ok(planted.length>0);
+ for(const n of planted){const p=path.join(sidecars,n),{homeCwd,...v}=JSON.parse(fs.readFileSync(p,'utf8'));fs.writeFileSync(p,JSON.stringify({...v,version:2,cwd:sub}));}
+ assert.deepEqual(workspaces({OAK_INDEX:'off'}),['~/work']);
+});
 test('sessions CLI scopes and groups local workspaces; batched JSON shares the contract without herdr',t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'oak-sessions-cli-'));
  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));

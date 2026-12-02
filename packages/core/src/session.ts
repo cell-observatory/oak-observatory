@@ -614,8 +614,9 @@ export function hasAssistantRecord(transcriptPath: string): boolean {
 
 
 /** Last cwd-bearing record, reading backwards so a copied prefix cannot hide a resumed session's new cwd.
- * With `since`, stop after the record crossing that byte: only an appended suffix needs checking again. */
-export function latestCwdLine(file: string, since = 0): FirstCwdLine | null {
+ * With `since`, stop after the record crossing that byte: only an appended suffix needs checking again.
+ * With `accept`, the last record whose cwd it accepts. */
+export function latestCwdLine(file: string, since = 0, accept?: (cwd: string) => boolean): FirstCwdLine | null {
   let fd: number;
   try { fd = fs.openSync(file, 'r'); } catch { return null; }
   try {
@@ -630,7 +631,7 @@ export function latestCwdLine(file: string, since = 0): FirstCwdLine | null {
         if (buf[i] !== 10) continue;
         const line = Buffer.concat([buf.subarray(i + 1, right), ...tail]).toString('utf8');
         const hit = parseCwdLine(line);
-        if (hit) return hit;
+        if (hit && (!accept || accept(hit.cwd))) return hit;
         if (start + i < since) return null;
         tail = [];
         right = i;
@@ -638,30 +639,41 @@ export function latestCwdLine(file: string, since = 0): FirstCwdLine | null {
       tail.unshift(buf.subarray(0, right));
       end = start;
     }
-    return parseCwdLine(Buffer.concat(tail).toString('utf8'));
+    const hit = parseCwdLine(Buffer.concat(tail).toString('utf8'));
+    return hit && (!accept || accept(hit.cwd)) ? hit : null;
   } finally { fs.closeSync(fd); }
 }
 
-interface TranscriptProvenance { cwd?: string; launchCwd?: string; bridge: boolean; ino: number; size: number; mtime: number; version: 2 }
+interface TranscriptProvenance { cwd?: string; launchCwd?: string; homeCwd?: string; bridge: boolean; ino: number; size: number; mtime: number; version: 3 }
 const provenanceCache = new Map<string, TranscriptProvenance>();
 /** Persist launch and current identity; growth can change cwd after a move or turn a bridge into a local conversation. */
 function transcriptProvenance(file: string, refreshCwd = true): TranscriptProvenance {
-  const empty: TranscriptProvenance = { bridge: false, ino: 0, size: 0, mtime: 0, version: 2 };
+  const empty: TranscriptProvenance = { bridge: false, ino: 0, size: 0, mtime: 0, version: 3 };
   let st: fs.Stats; try { st = fs.statSync(file); } catch { return empty; }
   const store = (require('./store') as typeof import('./store')).rootDir();
   const sidecar = path.join(store, 'session-meta', 'provenance', createHash('sha256').update(path.resolve(file)).digest('hex') + '.json');
   let old = provenanceCache.get(sidecar);
   if (!old) { try { old = JSON.parse(fs.readFileSync(sidecar, 'utf8')); } catch {} }
-  const prior = old?.version === 2 && old.ino === st.ino && st.size > old.size ? old : undefined;
+  const prior = old?.version === 3 && old.ino === st.ino && st.size > old.size ? old : undefined;
   const folder = path.basename(path.dirname(file));
-  const knownLocal = prior && [prior.launchCwd, prior.cwd].some((cwd) => cwd &&
-    (namesProject(folder, cwd) || namesProject(folder, canonPath(cwd))));
-  if (old?.version === 2 && old.ino === st.ino && ((old.size === st.size && old.mtime === st.mtimeMs) ||
+  const named = new Map<string, boolean>();
+  const names = (cwd?: string): boolean => {
+    if (!cwd) return false;
+    if (!named.has(cwd)) named.set(cwd, namesProject(folder, cwd) || namesProject(folder, canonPath(cwd)));
+    return named.get(cwd)!;
+  };
+  const knownLocal = prior && [prior.launchCwd, prior.cwd, prior.homeCwd].some(names);
+  if (old?.version === 3 && old.ino === st.ino && ((old.size === st.size && old.mtime === st.mtimeMs) ||
       (!refreshCwd && knownLocal && !old.bridge))) return old;
   if (old && (old.ino !== st.ino || st.size <= old.size)) { firstCwdCache.delete(file); assistantSeen.delete(file); assistantNegKey.delete(file); }
-  const value: TranscriptProvenance = { version: 2, ino: st.ino, size: st.size, mtime: st.mtimeMs,
-    cwd: latestCwdLine(file, prior?.size ?? 0)?.cwd ?? prior?.cwd,
-    launchCwd: prior?.launchCwd ?? firstCwdLine(file)?.cwd, bridge: bridgeInfo(file) !== null && !hasAssistantRecord(file) };
+  const cwd = latestCwdLine(file, prior?.size ?? 0)?.cwd ?? prior?.cwd;
+  const launchCwd = prior?.launchCwd ?? firstCwdLine(file)?.cwd;
+  // Claude Code files a transcript under the folder of the directory the session runs in; a `cd` changes only the later
+  // records' cwd. A session resumed after its workspace moved continues in the new place's folder, which newer records name.
+  const project = path.basename(path.dirname(path.dirname(file))) === 'projects';
+  const homeCwd = !project ? undefined : [cwd, prior?.homeCwd, launchCwd].find(names) ?? latestCwdLine(file, prior?.size ?? 0, names)?.cwd;
+  const value: TranscriptProvenance = { version: 3, ino: st.ino, size: st.size, mtime: st.mtimeMs, cwd, launchCwd, homeCwd,
+    bridge: bridgeInfo(file) !== null && !hasAssistantRecord(file) };
   boundCache(provenanceCache); provenanceCache.set(sidecar, value);
   try {
     fs.mkdirSync(path.dirname(sidecar), { recursive: true, mode: 0o700 });
@@ -676,9 +688,12 @@ function transcriptProvenance(file: string, refreshCwd = true): TranscriptProven
  * worktrees can be pruned or drives unmounted. Foreign platform home roots, when absent here, are
  * additional evidence (including rollouts, which have no mangled project folder).
  * Path lookups may skip cwd refresh: a known-local file that only grew needs no content read to stay eligible.
+ * `recordedCwd` is the session's workspace: the recorded cwd its project folder names, not one a later `cd` reached
+ * (the latest cwd when no record names the folder, and for a file outside a project folder).
  */
 export function isMirroredTranscript(transcriptPath: string, refreshCwd = true): { mirrored: boolean; recordedCwd?: string } {
-  const { cwd: recordedCwd, launchCwd } = transcriptProvenance(transcriptPath, refreshCwd);
+  const { cwd: latestCwd, launchCwd, homeCwd } = transcriptProvenance(transcriptPath, refreshCwd);
+  const recordedCwd = homeCwd ?? latestCwd;
   if (!recordedCwd) return { mirrored: false };
   const parent = path.dirname(transcriptPath);
   const project = path.basename(path.dirname(parent)) === 'projects';
