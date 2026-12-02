@@ -2055,6 +2055,21 @@ export function pastePlan(opts: { tmux: boolean; remote: boolean; platform: Node
 }
 
 /**
+ * Whether a key is the terminal's own paste key, cmd+V on macOS and ctrl+shift+V on Linux, sent as a key instead of
+ * pasted. A terminal with the kitty keyboard protocol on, which herdr turns on, reports the key when nothing pastes it
+ * first: VS Code's and Cursor's terminal with `terminal.integrated.sendKeybindingsToShell` (2026-12-02). Ghostty, iTerm2
+ * and the rest paste it themselves. Only a kitty key (`super` is there) can be it: the legacy form of ctrl+shift+V is ^V.
+ */
+export function isPasteKey(
+  ev: { key: string; ctrl: boolean; alt: boolean; shift: boolean; super?: boolean; hyper?: boolean; meta?: boolean },
+  platform: NodeJS.Platform
+): boolean {
+  // Windows is left out: OAK has no tool that reads its clipboard (pastePlan), so the key goes on as before.
+  if (ev.super === undefined || ev.key !== 'v' || ev.alt || ev.hyper || ev.meta || platform === 'win32') return false;
+  return platform === 'darwin' ? ev.super && !ev.ctrl && !ev.shift : !ev.super && ev.ctrl && ev.shift;
+}
+
+/**
  * The seen-bit transition, pure: which sessions flipped active→idle while NOT under
  * review (they turn `done`), and which came back to life (`done` clears — it is a FINISHED
  * state, not a memory). Returns null when nothing changed, so the runtime can keep the Set's

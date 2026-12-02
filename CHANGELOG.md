@@ -35,6 +35,12 @@ the release notes.
 
 ### Fixed
 
+- Cmd+V pastes into the herdr tab in Cursor's and VS Code's terminal. With
+  `terminal.integrated.sendKeybindingsToShell` on, those terminals send Cmd+V as a key while herdr has the kitty
+  keyboard protocol on, and paste nothing. The terminal app now reads the clipboard and pastes it, as the terminal
+  would have; the same holds for Ctrl+Shift+V on Linux. Over ssh, where the clipboard is on the other machine, the
+  status row says to paste from the terminal's menu. Windows is unchanged: the terminal app has no way to read its
+  clipboard there.
 - `oak agent start --brief` never answers a folder-trust prompt. It used to press Enter at Claude Code's or Codex's
   prompt every half second, and when Enter chose "No, exit", it went on pressing Enter in the shell. While a prompt
   shows, OAK now sends no keys: the agent's row is blocked, its reason names the prompt and the herdr tab, and the
