@@ -1377,6 +1377,19 @@ test('CLI Windows regression: JetBrains verifies the jar set and leaves the inst
       assert.doesNotMatch(app.stdout(), /JetBrains plugin →/);
     }
   }
+  // A local artifact (`install-extensions --jetbrains-zip`, jarVersion null) installs at the CLI's own version whatever its
+  // jar's, as on every other platform; it still holds exactly one plugin jar.
+  for (const [jars, ok] of [[['9.9.9'], true], [['9.9.9', '1.2.3'], false]]) {
+    const app = windowsInstallCli({ core: { spawnToolSync(file, args, opts) {
+      const lib = path.join(opts.env.CO_DEST, name, 'lib');
+      fs.mkdirSync(lib, { recursive: true });
+      for (const v of jars) fs.writeFileSync(path.join(lib, jar(v)), 'local');
+      return { status: 0 };
+    } } });
+    assert.equal(app.applyJetbrainsZip([plugins], 'local.zip', '1.2.5', 'retry', null).length, ok ? 1 : 0, jars.join(' + '));
+    assert.equal(fs.readFileSync(sentinel, 'utf8'), '1.2.5', jars.join(' + '));
+    assert.deepEqual(fs.readdirSync(path.join(installed, 'lib')), [jar('9.9.9')], jars.join(' + '));
+  }
 });
 
 test('CLI doctor: a herdr that speaks another protocol fails the herdr row, with the fix that works', async t => {

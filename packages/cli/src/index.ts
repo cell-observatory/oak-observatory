@@ -7893,7 +7893,7 @@ function zipToolReady(): boolean {
 }
 
 /** Stage outside the IDE's plugins directory on the same volume, then publish by rename. */
-function installWindowsJetbrainsZip(dir: string, zip: string, version: string): void {
+function installWindowsJetbrainsZip(dir: string, zip: string, version: string, jarVersion: string | null = version): void {
   const fs = require('fs') as typeof import('fs');
   const path = require('path') as typeof import('path');
   const stage = fs.mkdtempSync(path.join(path.dirname(dir), '.oak-plugin-'));
@@ -7904,8 +7904,10 @@ function installWindowsJetbrainsZip(dir: string, zip: string, version: string): 
     if (!extractZip(zip, stage)) throw new Error('extract failed');
     const jars = fs.readdirSync(path.join(stagedPlugin, 'lib'), { withFileTypes: true })
       .filter((entry) => !entry.name.includes('searchableOptions') && JB_VERSION_JAR.test(entry.name));
-    if (jars.length !== 1 || !jars[0].isFile() || jars[0].name !== `${JB_PLUGIN_DIRNAME}-${version}.jar`)
-      throw new Error(`archive did not contain exactly the expected plugin jar for ${version}`);
+    // A local artifact (--jetbrains-zip) installs at the CLI's own version whatever its jar's (jarVersion null): it still
+    // holds exactly one plugin jar.
+    if (jars.length !== 1 || !jars[0].isFile() || (jarVersion !== null && jars[0].name !== `${JB_PLUGIN_DIRNAME}-${jarVersion}.jar`))
+      throw new Error(`archive did not contain exactly ${jarVersion === null ? 'one plugin jar' : `the expected plugin jar for ${jarVersion}`}`);
     fs.writeFileSync(path.join(stagedPlugin, JB_VERSION_SENTINEL), version);
     for (const name of [JB_PLUGIN_DIRNAME, JB_PLUGIN_DIRNAME_OLD]) {
       const live = path.join(dir, name);
@@ -7932,14 +7934,14 @@ function installWindowsJetbrainsZip(dir: string, zip: string, version: string): 
 
 /** Unzip `zipPath` into each IDE plugin dir, stamp the version sentinel, report per dir. Returns how
  *  many succeeded. Shared by `update` and `install-extensions`. */
-function applyJetbrainsZip(dirs: string[], zipPath: string, version: string, retry = JB_WINDOWS_RETRY): string[] {
+function applyJetbrainsZip(dirs: string[], zipPath: string, version: string, retry = JB_WINDOWS_RETRY, jarVersion: string | null = version): string[] {
   const fs = require('fs');
   const path = require('path');
   const installed: string[] = [];
   for (const d of dirs) {
     const pluginDir = path.join(d, JB_PLUGIN_DIRNAME);
     try {
-      if (process.platform === 'win32') installWindowsJetbrainsZip(d, zipPath, version);
+      if (process.platform === 'win32') installWindowsJetbrainsZip(d, zipPath, version, jarVersion);
       else {
         fs.rmSync(pluginDir, { recursive: true, force: true }); // drop files gone from the new build
         fs.rmSync(path.join(d, JB_PLUGIN_DIRNAME_OLD), { recursive: true, force: true }); // remove the pre-rename plugin so a migrated IDE has one, not two
@@ -8161,7 +8163,7 @@ async function cmdInstallExtensions(args: string[]): Promise<void> {
           if (!zip) fail(`release v${target} has no JetBrains .zip asset to install.`);
           src = await downloadAsset(zip!);
         }
-        const n = applyJetbrainsZip(targets, src, target, 'quit the IDE and retry `oak install-extensions`').length;
+        const n = applyJetbrainsZip(targets, src, target, 'quit the IDE and retry `oak install-extensions`', zipArg !== null ? null : target).length;
         did += n;
         blocked += targets.length - n;
       }
