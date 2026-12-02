@@ -74,6 +74,16 @@ the release notes.
   read the session whole: a catch-up reads again only the sessions whose files changed, so nothing took it off until
   the session was written to again. Meanwhile the Claude status line set OAK's totals aside for its own transcript
   scan. A catch-up now takes the sessions it finds up to date off the list.
+- A catch-up that stalls past its lease while another process takes the catch-up over writes nothing more when it
+  resumes. It went on writing, so a session it had failed to read could be listed as failed after the catch-up that
+  took over had read it whole, and `oak usage` reported its totals as incomplete until the next catch-up.
+- `oak usage` no longer drops a message on a machine that reads another machine's record log when that machine
+  compacts its log. A machine that counted a message from its copy of a transcript leaves the message out of its
+  compacted log once the machine that ran the session claims it, and a machine that had the message from that log lost
+  it until it read the claim. The message now stays counted, as the copy's, until then.
+- A session deleted on purpose keeps its usage in every database file OAK keeps, as it does in the current one. The
+  other files (one an earlier format left until `oak clean` removes it, or the file of the same store reached by
+  another path) deleted the session's usage, so their usage figures came out lower than the current file's.
 - The demo simulator's sessions (`oak demo`) count in no usage figure. Their turns, which no one spent, counted in
   `oak usage`, `oak stats`, the status line and the editors' usage readouts, on the machine that ran the demo and on
   any that held a copy of its transcripts. The database moves to schema 11, which removes the simulator's usage an
