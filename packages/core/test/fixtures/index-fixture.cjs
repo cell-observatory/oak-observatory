@@ -32,8 +32,12 @@ function indexFixture(t, core) {
     fs.writeFileSync(file, lines(records));
     return file;
   };
-  /** A Claude transcript in the project folder of `folder` (default: its cwd). */
-  const claude = (id, cwd, records, folder = cwd) => write(path.join(core.projectDir(folder), `${id}.jsonl`), records.map((r) => ({ cwd, sessionId: id, ...r })));
+  /** A Claude transcript in the project folder of `folder` (default: its cwd), of a session this machine ran (Claude Code's
+   *  folder of its environment beside it), or with `ran` false only a copy of it, as a sync brings one. */
+  const claude = (id, cwd, records, folder = cwd, ran = true) => {
+    if (ran) fs.mkdirSync(path.join(process.env.CLAUDE_CONFIG_DIR, 'session-env', id), { recursive: true });
+    return write(path.join(core.projectDir(folder), `${id}.jsonl`), records.map((r) => ({ cwd, sessionId: id, ...r })));
+  };
   const rollout = (id, cwd, records, extra = {}, day = '2026/10/01') =>
     write(path.join(process.env.CODEX_HOME, 'sessions', day, `rollout-2026-10-01T10-00-00-${id}.jsonl`), [
       { type: 'session_meta', timestamp: '2026-10-01T10:00:00Z', payload: { id, cwd, ...extra } },

@@ -622,7 +622,7 @@ ExperimentalWarning as `node:sqlite` loads, which would land on the terminal app
 dropped while the module loads. Where the database is unavailable (no `node:sqlite`, no FTS5, or `OAK_INDEX=off`), every
 reader lists the way it did before the database existed.
 
-**Schema** (version 11, `PRAGMA user_version`). Ordinary tables are STRICT. Session records carry the source machine
+**Schema** (version 12, `PRAGMA user_version`). Ordinary tables are STRICT. Session records carry the source machine
 (machineHostTag), so a session id can repeat across machines; usage messages are deduplicated by message id. Times are epoch milliseconds; every field a query filters or
 sorts on is a typed column with an index; text is searched through FTS5, and a row's whole record rides beside its
 columns for display only.
@@ -630,7 +630,7 @@ columns for display only.
 | Table | Holds |
 | --- | --- |
 | `machines` | This machine and every machine whose rows the database holds: `label`, the name each gives itself (`this machine` for this one), and since version 4 `saved_label`, the label this machine saved it under (herdr's list, which `--machine` takes), as oak sync's last run or the usage pull reached it by; null where it saved none |
-| `sessions` (+ `sessions_fts` on title and first prompt) | One row per session with the facts the session listing derives from its files (`SessionListingFacts`), the archive columns `archived_ms` and `archived_reason`, and the stamp of the files the facts came from |
+| `sessions` (+ `sessions_fts` on title and first prompt) | One row per session with the facts the session listing derives from its files (`SessionListingFacts`), the archive columns `archived_ms` and `archived_reason`, the stamp of the files the facts came from, and since version 12 `ran`, whether the machine it is filed under ran it (below) |
 | `session_live` | The inputs of a session's phase; the phase itself is the view `session_phase`, never stored, because it depends on the time it is asked. Since version 4 the view follows a raised hand first, this machine's or one another machine's records brought: `awaiting-permission`, `awaiting-input` (an input or a question) or `done` (a turn's end), never `working` while a hand is up. Since version 3 also its native tab's link (`tab`, from `tab.json`) and the workers found finished, each by its transcript's name with the stamp it was judged at (`workers`; null where no folder of workers is beside the session's transcript) |
 | `prompts` (+ `prompts_fts` on the ask and its answer) | Each ask and the prose that answered it, folded by the search's own fold, on every machine |
 | `delegated` | Agents started from a brief, their machine, native tab, linked session, report path and OAK-derived state (schema 5), and the agent's worktree with its git state (`worktree_json`, schema 8); these rows travel in the record log |
@@ -652,7 +652,11 @@ what the database read of another machine's store logs; a session pulled here an
 capture under its key, which neither that machine's records nor the copy of its store log replace. (An answer's
 `freshness.sources[].origin` is another thing: `replica` there marks every machine but this one.) A copy from a machine
 that names that directory differently, which the listing leaves out as the files do, is filed nowhere here: its machine's
-records describe it, and nothing of it is published as this machine's.
+records describe it, and nothing of it is published as this machine's. A Claude session filed here that this machine did
+not run, with none of the signs Usage (below) names and no oak sync origin, is a copy a file sync brought: its row has
+`ran` 0, which its record carries to every machine. The session lists leave it out (this machine's, the pickers' and
+another machine's `--synced`), as the files' listing does, and the named queries name its machine `unknown`
+(`unknown machine (copies)`), as usage does. A row from an OAK before version 12 is `ran` 1, listed as before.
 
 A change a migration can make is a step that raises `user_version`; an OAK that finds a higher version than it knows
 writes nothing to that file. So does one that finds facts derived by a newer `INGEST_VERSION` (recorded in `meta`):
@@ -783,8 +787,8 @@ row per assistant message, Claude Code's message id or a Codex turn's, at its la
 writes as several lines while it streams counts once, at the line with the most input, output and cache-creation tokens
 (the earlier of two equal ones), with its cache reads, model, list-price cost (`pricing.ts`), session, account and the
 machine it counts toward. That is the machine that ran its session (`ran` 1): a machine claims a session when Claude
-Code's `session-env` or `file-history` folder for it, or OAK's store of it, is there, which no sync of the transcripts
-copies. A claim replaces a copy's row whichever arrived first, travels in the record log and the usage pull, and
+Code's `session-env` or `file-history` folder for it, a line of its `history.jsonl` naming it (schema 12), or OAK's
+store of it, is there, which no sync of the transcripts copies (`ran-here.ts`; the status line's scan asks the same). A claim replaces a copy's row whichever arrived first, travels in the record log and the usage pull, and
 between two machines that both ran the session (one resumed on another machine) goes to the lower machine id; a
 Codex message always carries the claim. A message no machine claims (`ran` 0: a copy a file sync brought, or a
 record from an OAK before the claim) counts toward `unknown machine (copies)` in the breakdowns, and once in the

@@ -10,6 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const core = require('../dist');
 const { indexFixture, ask, reply, text } = require('./fixtures/index-fixture.cjs');
+const { gitDir } = require('../../../test/fixtures/git.cjs');
 
 const skip = !core.indexRuntime().ok && `no node:sqlite with FTS5 in ${process.version}`;
 
@@ -437,6 +438,131 @@ test('usage: a copy of a session that is then resumed here claims all its messag
   assert.deepEqual(credit(a), [['l-1', 'b', 1], ['l-2', 'b', 1]]);
 });
 
+const CLI = path.resolve(__dirname, '../../cli/dist/index.js');
+
+/** `oak <args>` as JSON, in the machine entered last. */
+function oakJson(...args) {
+  const r = cp.spawnSync(process.execPath, [CLI, ...args], { env: { ...process.env, OAK_NO_BACKGROUND: '1' }, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout);
+}
+
+/** A line of Claude Code's history.jsonl, as it writes one for each prompt typed on its machine. */
+const historyLine = (sessionId, display = 'a prompt typed here') => JSON.stringify({ display, pastedContents: {}, timestamp: Date.now() - 700_000, project: '/synthetic/project', sessionId });
+
+/** The status line's own split of the last 5 hours on `m` (the scan the installer embeds, run on m's transcripts as it
+ *  runs with no index totals): [this machine's tokens, every token it read]. Null where there is no python3. */
+function statuslineSplit(m) {
+  const sh = fs.readFileSync(path.resolve(__dirname, '../../cli/statusline/install-statusline.sh'), 'utf8');
+  const lines = sh.split('\n');
+  const from = lines.findIndex((l) => l.includes("<<'PYEOF'"));
+  const py = lines.slice(from + 1, lines.indexOf('PYEOF', from + 1)).join('\n');
+  const state = path.join(m.home, `statusline-state-${Date.now()}.json`);
+  // A home the transcripts' working directories are not under (they are in a temporary folder): the session decides.
+  const r = cp.spawnSync('python3', ['-', state, path.join(m.home, '.claude', 'projects'), '10', '0', '20', '0'], {
+    input: py, encoding: 'utf8', env: { ...process.env, HOME: '/home/tester', USERPROFILE: '/home/tester', STATUSLINE_SCAN_ALARM: '30' },
+  });
+  if (r.error && r.error.code === 'ENOENT') return null;
+  assert.equal(r.status, 0, `the embedded scan must run — python said: ${(r.stderr || '').trim()}`);
+  return [Number(r.stdout.trim().split(/\s+/)[4]), JSON.parse(fs.readFileSync(state, 'utf8')).U5];
+}
+
+test('sessions: a copy a file sync brought, with no sign this machine ran it and no oak sync origin, is listed as no machine\'s, here and wherever its records go; a session this machine ran is listed as before', { skip }, (t) => {
+  const ms = machines(t, ['a', 'b']);
+  const { a, b } = ms;
+  // A clone of one repository on each machine, which `oak siblings --repo` lists the other machines' sessions of.
+  const clone = (m) => {
+    const dir = path.join(m.home, 'repo');
+    gitDir(path.join(dir, '.git'));
+    fs.writeFileSync(path.join(dir, '.git', 'config'), '[remote "origin"]\n\turl = https://example.com/lab/repo.git\n');
+    return dir;
+  };
+  b.transcript('s-own', [userAsk('own work'), turn('own-1', 600, { input_tokens: 100, output_tokens: 10 })], clone(b));
+  b.transcript('s-copy', [userAsk('work done elsewhere'), turn('copy-1', 500, { input_tokens: 7, output_tokens: 0 })], clone(b), { copy: true });
+  assert.equal(fs.existsSync(path.join(b.home, '.claude', 'history.jsonl')), false, 'no history.jsonl here: a missing one says nothing');
+  b.catchUp();
+  // Every picker reads one of these two listings (the CLI's `oak sessions --json`, the TUI, VS Code and JetBrains).
+  const listed = (l) => l.sessions.map((r) => [r.id, r.machine]);
+  b.db((db) => assert.deepEqual(listed(core.indexedSessionMeta(db, b.work)), [['s-own', 'this machine']], 'the index lists the session b ran, and not the copy'));
+  assert.deepEqual(listed(core.sessionMeta(b.work)), [['s-own', 'this machine']], 'and so do the files');
+  assert.deepEqual(listed(oakJson('sessions', '--json', '--root', b.work)), [['s-own', 'this machine']], 'oak sessions --json');
+  // The database names the copy's machine as usage names its messages'.
+  assert.deepEqual(core.queryIndex('sessions', {}).rows.map((r) => [r.id, r.machine, r.machine_label]).sort(),
+    [['s-copy', 'unknown', 'unknown machine (copies)'], ['s-own', b.host, 'this machine']]);
+  assert.deepEqual(core.queryIndex('sessions', { machine: 'self' }).rows.map((r) => r.id), ['s-own'], '--machine self');
+  assert.deepEqual(core.queryIndex('sessions', { machine: b.host }).rows.map((r) => r.id), ['s-own'], '--machine <id>');
+  assert.deepEqual(core.queryIndex('prompts', {}).rows.map((r) => [r.session, r.machine, r.machine_label]).sort(),
+    [['s-copy', 'unknown', 'unknown machine (copies)'], ['s-own', b.host, 'this machine']], 'and its asks');
+  assert.deepEqual(core.queryIndex('prompts', { machine: 'self' }).rows.map((r) => r.session), ['s-own']);
+  assert.deepEqual(core.queryIndex('usage', { window: 'week', by: 'machine', account: 'all' }).rows.map((r) => [r.key, r.tokens]), [[b.host, 110], ['unknown', 7]], 'as usage does');
+  // a reads b's records: b's sessions there are those b ran.
+  ms.carry(b, a);
+  a.catchUp();
+  a.db((db) => assert.deepEqual(core.machineListings(db).map((m) => [m.host, m.sessions.map((r) => r.id)]), [[b.host, ['s-own']]], 'oak sessions --synced on a'));
+  assert.deepEqual(oakJson('sessions', '--json', '--synced', '--root', a.work).machines.map((m) => [m.host, m.sessions.map((r) => r.id)]), [[b.host, ['s-own']]]);
+  assert.deepEqual(core.queryIndex('sessions', { machine: b.host }).rows.map((r) => r.id), ['s-own'], 'b\'s sessions in a\'s database');
+  assert.deepEqual(core.queryIndex('sessions', {}).rows.filter((r) => r.id === 's-copy').map((r) => [r.machine, r.machine_label]), [['unknown', 'unknown machine (copies)']]);
+  const search = (q) => a.db((db) => require('../dist/index/listing').indexedMachineSearch(db, b.host, q).hits.map((h) => h.session));
+  assert.deepEqual([search('own work'), search('elsewhere')], [['s-own'], []], 'b\'s conversations searched from its records');
+  assert.deepEqual(core.repoSessionsElsewhere(clone(a)).map((m) => [m.host, m.sessions.map((r) => r.id)]), [[b.host, ['s-own']]], 'oak siblings --repo');
+});
+
+test('usage and sessions: a session whose only sign that this machine ran it is a line of Claude Code\'s history.jsonl is this machine\'s, in usage, in the status line\'s split and in the lists', { skip }, (t) => {
+  const { b } = machines(t, ['b']);
+  b.transcript('s-typed', [userAsk('typed here'), turn('typed-1', 600, { input_tokens: 30, output_tokens: 3 })], undefined, { copy: true });
+  b.transcript('s-copy', [userAsk('typed elsewhere'), turn('copy-1', 500, { input_tokens: 7, output_tokens: 0 })], undefined, { copy: true });
+  // A line with no session id, one that is not JSON and a last line cut short (Claude Code still writing it) say nothing.
+  fs.writeFileSync(path.join(b.home, '.claude', 'history.jsonl'),
+    [historyLine('s-typed'), JSON.stringify({ display: 'an old line', pastedContents: {}, timestamp: 1, project: '/synthetic/project' }), 'not json', '{"display":"cut","pastedContents":{},"sessionId":"s-copy'].join('\n'));
+  b.catchUp();
+  const split = [[b.host, 33, 'this machine'], ['unknown', 7, 'unknown machine (copies)']];
+  assert.deepEqual(core.queryIndex('usage', { window: 'week', by: 'machine', account: 'all' }).rows.map((r) => [r.key, r.tokens, r.label]), split);
+  assert.deepEqual(oakJson('usage', '--window', 'week', '--by', 'machine', '--all-accounts', '--json').rows.map((r) => [r.key, r.tokens, r.label]), split, 'oak usage --by machine');
+  // The status line, counting from the files as it does without the index's totals, splits them the same way.
+  const line = statuslineSplit(b);
+  if (line) assert.deepEqual(line, [33, 40], 'the status line: this machine 33 of 40');
+  b.db((db) => assert.deepEqual(core.indexedSessionMeta(db, b.work).sessions.map((r) => r.id), ['s-typed']));
+  assert.deepEqual(core.sessionMeta(b.work).sessions.map((r) => r.id), ['s-typed']);
+  assert.deepEqual(core.queryIndex('sessions', { machine: 'self' }).rows.map((r) => r.id), ['s-typed']);
+  // The copy is resumed here, with nothing else of it kept here: a prompt typed (its history line, the last one now
+  // whole) and the transcript going on. Read again, history.jsonl says this machine ran it, and its earlier messages too.
+  fs.appendFileSync(path.join(b.home, '.claude', 'history.jsonl'), `",\"timestamp\":3}\n${historyLine('s-copy')}\n`);
+  fs.appendFileSync(path.join(b.home, '.claude', 'projects', path.basename(core.projectDir(b.work)), 's-copy.jsonl'),
+    JSON.stringify({ cwd: b.work, sessionId: 's-copy', ...turn('copy-2', 100, { input_tokens: 2, output_tokens: 1 }) }) + '\n');
+  b.catchUp();
+  assert.deepEqual(core.queryIndex('usage', { window: 'week', by: 'machine', account: 'all' }).rows.map((r) => [r.key, r.tokens]), [[b.host, 43]]);
+  b.db((db) => assert.deepEqual(core.indexedSessionMeta(db, b.work).sessions.map((r) => r.id).sort(), ['s-copy', 's-typed']));
+  assert.deepEqual(core.sessionMeta(b.work).sessions.map((r) => r.id).sort(), ['s-copy', 's-typed']);
+});
+
+test('sessions and usage: an index an earlier OAK built, which filed a copy as this machine\'s and counted a session known here only by history.jsonl as a copy, lists and counts both as no machine\'s and this machine\'s after the upgrade', { skip }, (t) => {
+  const ms = machines(t, ['a', 'b']);
+  const { a, b } = ms;
+  b.transcript('s-own', [userAsk('own work'), turn('own-1', 600, { input_tokens: 100, output_tokens: 10 })]);
+  b.transcript('s-copy', [userAsk('work done elsewhere'), turn('copy-1', 500, { input_tokens: 7, output_tokens: 0 })], undefined, { copy: true });
+  b.transcript('s-typed', [userAsk('typed here'), turn('typed-1', 400, { input_tokens: 30, output_tokens: 3 })], undefined, { copy: true });
+  b.catchUp();
+  // As schema version 11 left the file: no `ran` on a session, so every session filed here is this machine's; and its
+  // record log published them so. The history line was there, but no OAK read it: the session's usage is a copy's.
+  b.db((db) => {
+    if (db.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'ran'").get()) db.exec('ALTER TABLE sessions DROP COLUMN ran');
+    db.exec('PRAGMA user_version = 11');
+  });
+  fs.writeFileSync(path.join(b.home, '.claude', 'history.jsonl'), historyLine('s-typed') + '\n');
+  assert.deepEqual(b.db((db) => rows(db, 'SELECT session_id, ran FROM usage_messages ORDER BY session_id').map((r) => [r.session_id, r.ran])),
+    [['s-copy', 0], ['s-own', 1], ['s-typed', 0]], 'control: s-typed counted as a copy before the upgrade');
+  b.catchUp();
+  assert.deepEqual(core.queryIndex('usage', { window: 'week', by: 'machine', account: 'all' }).rows.map((r) => [r.key, r.tokens]), [[b.host, 143], ['unknown', 7]]);
+  b.db((db) => assert.deepEqual(core.indexedSessionMeta(db, b.work).sessions.map((r) => r.id).sort(), ['s-own', 's-typed']));
+  assert.deepEqual(core.sessionMeta(b.work).sessions.map((r) => r.id).sort(), ['s-own', 's-typed']);
+  assert.deepEqual(core.queryIndex('sessions', { machine: 'self' }).rows.map((r) => r.id).sort(), ['s-own', 's-typed']);
+  // The record log says so too: a, reading it, lists b's sessions as b does.
+  ms.carry(b, a);
+  a.catchUp();
+  a.db((db) => assert.deepEqual(core.machineListings(db).map((m) => [m.host, m.sessions.map((r) => r.id).sort()]), [[b.host, ['s-own', 's-typed']]]));
+  assert.deepEqual(core.queryIndex('usage', { window: 'week', by: 'machine', account: 'all' }).rows.map((r) => [r.key, r.tokens]), [[b.host, 143], ['unknown', 7]], 'and counts its usage as b does');
+});
+
 /** A demo simulator's session (`oak demo`) in `m`'s transcripts, with the agent's transcript the simulator writes beside it;
  *  `copy` as a file sync brings one. */
 function demoSession(m, id, { copy = false } = {}) {
@@ -515,7 +641,7 @@ test('usage: the demo simulator\'s usage an earlier OAK stored, its own and a co
     add.run('stored-copy', a.host, 'demo-0f0e0d0c', ts, 5, 15, 0);
     // Control: as stored, they count.
     assert.equal(core.usageTotals(db, { fiveReset: null, weekReset: null }).five.tokens, 1100 + 160 + 120 + 20, 'control: the stored rows count');
-    db.exec('PRAGMA user_version = 10');
+    db.exec('ALTER TABLE sessions DROP COLUMN ran; PRAGMA user_version = 10'); // its sessions as version 10 kept them
   });
   a.catchUp();
   assert.equal(a.db((db) => one(db, 'PRAGMA user_version').user_version), core.SCHEMA_VERSION);

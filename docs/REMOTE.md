@@ -231,7 +231,7 @@ local database counts: every message of the account once, by its message id and 
 from this machine's transcripts and from every other machine's usage the database holds (by `oak sync`'s
 record logs, or by the read above), so a transcript synced between machines is counted once, wherever it
 ran. `oak usage --by machine` credits each message to the machine that ran its session, the one that holds Claude
-Code's `session-env` or `file-history` folder for it or OAK's store of it, so every machine shows the same split; a
+Code's `session-env` or `file-history` folder for it, a line of its `history.jsonl`, or OAK's store of it, so every machine shows the same split; a
 copy no machine claims shows as `unknown machine (copies)`. Another machine's usage counts only for the account it was billed to. The month's tokens, cache
 reads and dollars are the same sum, for machines that bill on the same day, and the budgets come from
 that calibration, so machines of the account show the same estimates, budgets and month. The editors'

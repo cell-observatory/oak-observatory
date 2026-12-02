@@ -811,9 +811,9 @@ export interface RepoSessionElsewhere {
 }
 
 /** Other machines' sessions of the git repository `cwd` is in (its identity key, a subfolder's included), as their records
- *  hold them in the local index once it is caught up (none archived, no Auto-review thread), newest first, each machine
- *  with when oak sync last brought its records: what `oak siblings --repo` lists beside this machine's own. Empty outside
- *  a repository, and where there is no index. */
+ *  hold them in the local index once it is caught up (none archived, no Auto-review thread, no copy of a session that
+ *  machine did not run), newest first, each machine with when oak sync last brought its records: what `oak siblings
+ *  --repo` lists beside this machine's own. Empty outside a repository, and where there is no index. */
 export function repoSessionsElsewhere(cwd: string): { machine: string; host: string; syncedAt: number | null; sessions: RepoSessionElsewhere[] }[] {
   if (indexMode() === 'off') return [];
   let key: string;
@@ -830,7 +830,7 @@ export function repoSessionsElsewhere(cwd: string): { machine: string; host: str
     const rows = ix.db.prepare(`SELECT s.machine_id AS host, coalesce(m.saved_label, m.label, s.machine_id) AS machine, max(s.synced_ms) OVER (PARTITION BY s.machine_id) AS landed,
         s.session_id AS id, s.title, s.agent, s.model, s.workspace, s.last_active_ms AS lastMs, s.edits, s.pending
       FROM sessions s LEFT JOIN machines m ON m.machine_id = s.machine_id
-      WHERE s.origin = 'synced' AND s.archived_ms IS NULL AND s.review = 0 AND coalesce(m.is_self, 0) = 0 AND (s.project_key = ? OR substr(s.project_key, 1, ?) = ?)
+      WHERE s.origin = 'synced' AND s.ran = 1 AND s.archived_ms IS NULL AND s.review = 0 AND coalesce(m.is_self, 0) = 0 AND (s.project_key = ? OR substr(s.project_key, 1, ?) = ?)
       ORDER BY s.last_active_ms DESC, s.session_id`).all(repo, repo.length + 2, `${repo}//`) as unknown as (Omit<RepoSessionElsewhere, 'readOnly'> & { landed: number | null })[];
     const status = (require('../sync-engine') as typeof import('../sync-engine')).readSyncStatusFile();
     const out = new Map<string, { machine: string; host: string; syncedAt: number | null; sessions: RepoSessionElsewhere[] }>();
