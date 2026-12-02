@@ -453,6 +453,9 @@ const historyLine = (sessionId, display = 'a prompt typed here') => JSON.stringi
 /** The status line's own split of the last 5 hours on `m` (the scan the installer embeds, run on m's transcripts as it
  *  runs with no index totals): [this machine's tokens, every token it read]. Null where there is no python3. */
 function statuslineSplit(m) {
+  // Where the temporary folder is itself under a home (Windows keeps it in C:\Users\<user>\AppData), the status line
+  // places each line by that home and the session never decides: there is no split of this kind to compare there.
+  if (/^(?:[A-Za-z]:[\\/]Users|\/(?:home|Users))[\\/][^\\/]+(?:[\\/]|$)/.test(m.work)) return null;
   const sh = fs.readFileSync(path.resolve(__dirname, '../../cli/statusline/install-statusline.sh'), 'utf8');
   const lines = sh.split('\n');
   const from = lines.findIndex((l) => l.includes("<<'PYEOF'"));
