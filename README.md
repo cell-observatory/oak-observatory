@@ -531,7 +531,8 @@ estimates, which it skips when neither runs), so the Usage bars need Git Bash an
 (`winget install jqlang.jq`) on PATH. OAK finds Git Bash as Claude Code does: `CLAUDE_CODE_GIT_BASH_PATH`,
 Git for Windows' install folder, then the `bin\bash.exe` beside the `git` on PATH. It never runs
 `System32\bash.exe`, the WSL launcher, which is the `bash` on PATH once WSL is on; `oak doctor` warns
-when it is, and when there is no Git Bash. The status line command it writes into Claude Code's settings
+when it is, when there is no Git Bash, and when the installed bundled status line has no usable Python 3.
+The status line command it writes into Claude Code's settings
 names Git Bash and the script by their Windows paths, in a form that Git Bash and PowerShell both run.
 Inside a WSL distro, `oak install-extensions` skips the Windows editor it reaches through
 interop: install OAK on Windows for that editor, and a window connected to WSL runs the extension from

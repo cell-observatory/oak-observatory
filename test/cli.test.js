@@ -16,7 +16,7 @@ const source = fs.readFileSync(path.join(root, 'packages/cli/src/index.ts'), 'ut
 // installation, or network is needed to check its output and dependency probes.
 // The real lookup for the rows that must agree with what core does, with Homebrew's directories set by the test.
 const realCore = require(path.join(root, 'packages/core/dist/index.js'));
-const doctorCode = ts.transpileModule(source.replace(/main\(\);\s*$/, 'module.exports = { cmdDoctor, ensureHerdrPin, cmdServer, maybeCheckForUpdate };'), {
+const doctorCode = ts.transpileModule(source.replace(/main\(\);\s*$/, 'module.exports = { cmdDoctor, ensureHerdrPin, cmdServer, maybeCheckForUpdate, cmdMachine, updateCliBinary, applyJetbrainsZip };'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
@@ -911,7 +911,7 @@ test('CLI init: a codex config.toml that begins with a byte order mark keeps it 
   assert.deepEqual(fs.readFileSync(wired.cfg), original, 'uninstall leaves config.toml as it was before init, the mark first');
 });
 
-function doctor(b, { platform = process.platform, report, spawn, binary = '/fake/herdr', identity, loginScope, version, desktopCopy = null, dirname = path.join(root, 'packages/cli/dist') } = {}) {
+function doctor(b, { platform = process.platform, report, spawn, binary = '/fake/herdr', identity, loginScope, version, desktopCopy = null, bundledStatusline = false, dirname = path.join(root, 'packages/cli/dist') } = {}) {
   let output = '';
   const native = [];
   let exitCode;
@@ -939,6 +939,8 @@ function doctor(b, { platform = process.platform, report, spawn, binary = '/fake
     diagnoseIndex: () => ({ id: 'index', label: 'Local database', level: 'ok', detail: 'fixture' }),
     diagnoseCodexQuota: () => null,
     diagnoseGitBash: () => null,
+    statuslineInstalled: () => bundledStatusline,
+    bashPath: () => 'git-bash.exe',
     diagnoseDesktopAppCopy: () => desktopCopy,
     // How many signal handlers were in place when the check began: they must be, before it starts herdr.
     diagnoseHerdrForwarding: async () => { acted.push(`forwarding, ${handlers.length} handlers in place`); return []; },
@@ -1228,6 +1230,153 @@ test("CLI doctor: Windows needs no python3, because herdr's hooks there are Powe
   assert.equal(row?.level, 'ok', 'an installed codex integration does not make python3 a requirement on Windows');
   assert.match(row.detail, /not needed on Windows.*PowerShell/);
   assert.ok(!calls.some(c => c[0] === 'where.exe' && /^python/.test(c[1])), 'and nothing looks for it');
+});
+
+test('CLI Windows regression: doctor warns when the bundled status line has no Python', async t => {
+  const b = fixture(t);
+  for (const status of [42, 0]) {
+    const { output } = await doctor(b, { platform: 'win32', bundledStatusline: true, spawn: (file, args) => {
+      if (file === 'git-bash.exe') {
+        assert.equal(args[0], '-c');
+        assert.match(args[1], /WindowsApps/);
+        assert.match(args[1], /py -3/);
+        return { status };
+      }
+      return { status: 1, stdout: '' };
+    } }).run(['--json']);
+    const row = JSON.parse(output).checks.find(c => c.id === 'python3');
+    assert.equal(row.level, status ? 'warn' : 'ok');
+    if (status) {
+      assert.match(row.detail, /bundled status line.*token estimates.*percentages still show/);
+      assert.match(row.fix, /install Python 3.*python3.*Git Bash/);
+    }
+  }
+});
+
+function windowsInstallCli({ core, disk = fs, https }) {
+  let stdout = '', stderr = '';
+  const module = { exports: {} };
+  vm.runInNewContext(doctorCode, { module, exports: module.exports, Buffer,
+    require: name => name === '@oak-observatory/core' ? core : name === 'fs' ? disk : name === 'https' ? https : require(name),
+    process: { platform: 'win32', env: {}, once() {},
+      stdout: { write: text => { stdout += text; } }, stderr: { write: text => { stderr += text; } },
+      exit: code => { throw new Error(`exit ${code}`); } } });
+  return { ...module.exports, stdout: () => stdout, stderr: () => stderr };
+}
+
+test('CLI Windows regression: machine add names old local and remote herdr before registration', async () => {
+  for (const [local, remote, location] of [['0.9.1', '0.9.5', 'here'], ['0.9.5', '0.9.1', 'there']]) {
+    let registered = false;
+    const app = windowsInstallCli({ core: {
+      findHerdrBin: () => 'herdr.exe', readHerdrLock: realCore.readHerdrLock, machineSshEnv: () => ({}),
+      sshMuxOptions: () => [], parseHerdrVersion: realCore.parseHerdrVersion, compareVersions: realCore.compareVersions,
+      spawnToolSync(file, args, opts) {
+        if (file === 'herdr.exe' && args[0] === '--version') return { status: 0, stdout: `herdr ${local}` };
+        if (file === 'ssh') {
+          const stdout = args[0] === '-G' ? '' : !opts.input ? 'oak-shell-ok' :
+            opts.input.startsWith('uname') ? 'MINGW64_NT-10.0\nx86_64' : `herdr ${remote}`;
+          return { status: 0, stdout };
+        }
+        if (args[0] === 'machine' && args[1] === 'list') return { status: 0, stdout: '[]' };
+        registered = true;
+        return { status: 1 };
+      },
+    } });
+    await assert.rejects(app.cmdMachine(['add', 'fixture', 'user@fixture.example']), /exit 1/);
+    assert.equal(registered, false, location);
+    if (location === 'here') {
+      assert.match(app.stderr(), /0\.9\.1.*0\.9\.2\+.*Windows/);
+      assert.match(app.stderr(), /`oak doctor --fix` or `oak update` here/);
+    } else assert.match(app.stderr(), /install herdr \S+ or newer on user@fixture\.example using the Windows installer/);
+  }
+});
+
+test('CLI Windows regression: npm update removes only unlocked retired OAK package directories', async t => {
+  const b = fixture(t);
+  const modules = path.join(b.home, 'node_modules');
+  const removed = '.oak-observatory-abcdefgh';
+  const locked = '.oak-observatory-12345678';
+  const untouched = ['oak-observatory', '.other-package-abcdefgh', '.oak-observatory-not-npm'];
+  for (const name of [locked, ...untouched]) fs.mkdirSync(path.join(modules, name), { recursive: true });
+  const file = path.join(modules, '.oak-observatory-87654321');
+  fs.writeFileSync(file, 'not a directory');
+  const payload = Buffer.from('synthetic tarball');
+  const { EventEmitter } = require('node:events');
+  const app = windowsInstallCli({
+    disk: { ...fs, mkdtempSync: () => fs.mkdtempSync(path.join(b.home, 'download-')),
+      rmSync(p, opts) {
+        if (p === path.join(modules, locked)) throw Object.assign(new Error('locked'), { code: 'EBUSY' });
+        return fs.rmSync(p, opts);
+      } },
+    https: { get(_url, _opts, callback) {
+      queueMicrotask(() => {
+        const res = Object.assign(new EventEmitter(), { statusCode: 200, headers: {} });
+        callback(res);
+        res.emit('data', payload);
+        res.emit('end');
+      });
+      return Object.assign(new EventEmitter(), { setTimeout() {} });
+    } },
+    core: { spawnToolSync(file, args) {
+      assert.equal(file, 'npm.cmd');
+      if (args[0] === 'ls') return { status: 1 };
+      if (args[0] === 'exec') return { status: 0, stdout: b.home };
+      assert.equal(args[0], 'i');
+      fs.mkdirSync(path.join(modules, removed));
+      return { status: 0 };
+    } },
+  });
+  await app.updateCliBinary([{ name: 'oak.tgz', browser_download_url: 'https://fixture.example/oak.tgz' }], '1.2.4', '1.2.3');
+  assert.equal(fs.existsSync(path.join(modules, removed)), false);
+  for (const name of [locked, ...untouched]) assert.ok(fs.existsSync(path.join(modules, name)), name);
+  assert.ok(fs.existsSync(file));
+  const notes = app.stdout().split('\n').filter(line => line.includes('.oak-observatory-'));
+  assert.equal(notes.length, 1);
+  assert.ok(notes[0].includes(removed));
+  assert.ok(!notes[0].includes(locked));
+});
+
+test('CLI Windows regression: JetBrains verifies the jar set and leaves the installed plugin intact on failure', t => {
+  const b = fixture(t);
+  const plugins = path.join(b.home, 'plugins');
+  const name = 'oak-observatory-jetbrains';
+  const installed = path.join(plugins, name);
+  const jar = version => `${name}-${version}.jar`;
+  const sentinel = path.join(installed, '.observatory-version');
+  fs.mkdirSync(path.join(installed, 'lib'), { recursive: true });
+  fs.writeFileSync(path.join(installed, 'lib', jar('1.2.3')), 'old');
+  fs.writeFileSync(sentinel, '1.2.3');
+  for (const mode of ['missing', 'mixed', 'locked', 'publish blocked', 'ready']) {
+    const lockError = () => Object.assign(new Error('IDE holds jar'), { code: 'EPERM' });
+    const app = windowsInstallCli({
+      disk: { ...fs, rmSync(p, opts) {
+        if (p === installed && mode === 'locked') throw lockError();
+        fs.rmSync(p, opts);
+      }, renameSync(from, to) {
+        if ((from === installed && mode === 'locked') ||
+            (to === installed && path.basename(from) === name && mode === 'publish blocked')) throw lockError();
+        fs.renameSync(from, to);
+      } },
+      core: { spawnToolSync(file, args, opts) {
+        assert.equal(file, 'powershell.exe');
+        assert.match(args.at(-1), /Expand-Archive/);
+        const lib = path.join(opts.env.CO_DEST, name, 'lib');
+        fs.mkdirSync(lib, { recursive: true });
+        if (mode !== 'missing') fs.writeFileSync(path.join(lib, jar('1.2.4')), 'new');
+        if (mode === 'mixed') fs.writeFileSync(path.join(lib, jar('1.2.3')), 'old');
+        fs.writeFileSync(path.join(lib, jar('1.2.4-searchableOptions')), 'options');
+        return { status: 0 };
+      } },
+    });
+    const result = app.applyJetbrainsZip([plugins], 'fixture.zip', '1.2.4');
+    assert.equal(result.length, mode === 'ready' ? 1 : 0, mode);
+    assert.equal(fs.readFileSync(sentinel, 'utf8'), mode === 'ready' ? '1.2.4' : '1.2.3', mode);
+    if (mode !== 'ready') {
+      assert.deepEqual(fs.readdirSync(path.join(installed, 'lib')), [jar('1.2.3')], mode);
+      assert.match(app.stdout(), /quit the IDE and run `oak update` again/i);
+      assert.doesNotMatch(app.stdout(), /JetBrains plugin →/);
+    }
+  }
 });
 
 test('CLI doctor: a herdr that speaks another protocol fails the herdr row, with the fix that works', async t => {
