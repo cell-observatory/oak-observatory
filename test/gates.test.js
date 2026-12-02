@@ -1006,6 +1006,17 @@ test('Pages publishes the pre-release site under dev/ with both versions, after 
   assert.match(src, /content="noindex"/, 'search engines index the stable site only');
   assert.match(src, /uses: actions\/upload-pages-artifact@v\d+\s*\n\s*with:\s*\n\s*path: _site/, 'both sites are one deployment');
 });
+test('Pages deploys in a job of its own, after the job that uploads the site (2026-12-02)', () => {
+  // deploy-pages run in the job that uploaded the site can look before the upload is listed (actions/deploy-pages#451).
+  const src = read('.github/workflows/pages.yml');
+  const jobs = src.slice(src.indexOf('\njobs:\n')).split(/\n  (?=[a-z][\w-]*:\n)/).slice(1);
+  const uploads = jobs.filter((j) => j.includes('uses: actions/upload-pages-artifact@'));
+  const deploys = jobs.filter((j) => j.includes('uses: actions/deploy-pages@'));
+  assert.equal(uploads.length, 1, 'one job uploads the site');
+  assert.equal(deploys.length, 1, 'one job deploys it');
+  assert.notEqual(deploys[0], uploads[0], 'not the job that uploads it');
+  assert.match(deploys[0], new RegExp(`\\n    needs: ${uploads[0].slice(0, uploads[0].indexOf(':'))}\\n`), 'after the job that uploads it');
+});
 test('every site page loads the channel menu, and the menu opens the same page on the other channel (2026-11-20)', () => {
   const nav = [...read('scripts/build-docs.mjs').matchAll(/slug: '([^']+)'/g)].map(m => m[1]);
   for (const page of ['showcase', ...nav]) assert.ok(read(`docs/${page}.html`).includes('<script src="channel.js" defer></script>'), `${page} loads channel.js`);
