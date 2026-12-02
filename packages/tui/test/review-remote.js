@@ -1865,9 +1865,14 @@ case "$last" in *"'search'"*) echo "$$ $PPID" > '${pids}'; exec sleep 30 ;; esac
     });
   });
 
+  // e runs the terminal editor over ssh -t after the app's own ssh calls, so the keys settle before it has run when ssh
+  // is slow: the tests wait until the app says the editor came back (with each ssh slowed by 1.5 s it had not yet run).
+  const BACK = (screen, status) => /^back from nvim/.test(status);
+  const ran = (fx) => (fs.existsSync(fx.edLog) ? fs.readFileSync(fx.edLog, 'utf8').trim().split('\n').filter(Boolean).length : 0);
+
   describe('e on a session reviewed on a saved machine, in a real PTY', { skip, concurrency: 3 }, () => {
     it('a terminal editor runs there over ssh -t, the path one argument, and the terminal comes back', async () => {
-      const r = await drive('nvim', ['e']); // Traces opens on the file's header
+      const r = await drive('nvim', ['e', BACK]); // Traces opens on the file's header
       assert.deepEqual(r.editor, [['remote nvim', r.fx.file]], 'the remote editor got the whole path; the local one never ran');
       assert.equal(r.ssh.length, 1);
       assert.deepEqual(r.ssh[0].slice(0, 2), ['-t', TARGET], 'the ssh target is herdr’s saved machine');
@@ -1878,12 +1883,11 @@ case "$last" in *"'search'"*) echo "$$ $PPID" > '${pids}'; exec sleep 30 ;; esac
       // herdr answers the machine list slowly while `slow` exists, so the second e lands while the first
       // is still waiting for it, as a double press or key autorepeat does.
       let slow;
-      const r = await drive('nvim', [], async ({ press }) => {
+      const r = await drive('nvim', [], async ({ press, fx }) => {
         fs.writeFileSync(slow, '');
-        await press('e', 'e');
-        await new Promise((resolve) => setTimeout(resolve, 2500));
+        await press('e', 'e', BACK);
         fs.rmSync(slow);
-        await press('e');
+        await press('e', () => ran(fx) === 2, BACK);
       }, (fx) => {
         const bin = path.join(fx.dir, 'bin'), real = path.join(fx.dir, 'real');
         slow = path.join(fx.dir, 'slow');
@@ -1914,7 +1918,7 @@ case "$last" in *"'search'"*) echo "$$ $PPID" > '${pids}'; exec sleep 30 ;; esac
     });
     it('ssh -t carries none of this machine\'s store or agent identity, and asks nothing in a dialog', async () => {
       // SSH_ASKPASS_REQUIRE=force in the environment the app was started with: every ssh it runs is told never.
-      const r = await drive('nvim', ['e'], null, (fx) => Object.assign(fx.env, { MACHINE_EXEC_ENV: path.join(fx.dir, 'ssh-env-keys'),
+      const r = await drive('nvim', ['e', BACK], null, (fx) => Object.assign(fx.env, { MACHINE_EXEC_ENV: path.join(fx.dir, 'ssh-env-keys'),
         CLAUDE_CODE_FIXTURE: 'x', CLAUDECODE: '1', CLAUDE_OBSERVATORY_SESSION: SESSION,
         SSH_ASKPASS_REQUIRE: 'force', SSH_ASKPASS_LOG: path.join(fx.dir, 'ssh-askpass.log') }));
       assert.equal(r.ssh.length, 1);
