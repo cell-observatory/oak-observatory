@@ -661,6 +661,77 @@ test('index: a catch-up takes the sessions it finds up to date off the failed li
   }
 });
 
+// A catch-up that stalled past its lease, while another process took the catch-up over, went on writing when it resumed:
+// a session it had failed stayed listed as failed after the catch-up that took over had read it whole (2026-12-02). It
+// may resume anywhere: before its next session's write, or before its last write, the failures'.
+for (const when of ['after its last session', 'as it records its failures']) {
+  test(`index: a catch-up whose lease another process took over writes nothing more, its failures included (taken ${when})`, { skip }, (t) => {
+    const f = indexFixture(t, core);
+    const ids = ['fixture-lease-first', 'fixture-lease-fail', 'fixture-lease-last'];
+    const files = {};
+    const now = Date.now() / 1000;
+    ids.forEach((id, i) => {
+      files[id] = f.claude(id, f.work, [ask(`Session ${i}`), reply(`lease-${i}`, [text('ok')])]);
+      fs.utimesSync(files[id], now - 100 * i, now - 100 * i); // newest first, the order a catch-up takes them in
+    });
+    const o = core.openIndex();
+    const reader = core.openIndex();
+    assert.ok(o.ok && reader.ok);
+    let version = null;
+    // It stalls past its lease, and another process takes the catch-up over and reads every session whole.
+    const takeOver = () => {
+      reader.db.prepare('UPDATE lease SET until_ms = ? WHERE id = 1').run(Date.now() - 1);
+      const other = cp.spawnSync(process.execPath, ['-e', `const core = require(${JSON.stringify(path.join(DIST, 'index.js'))}); const o = core.openIndex();
+const r = core.catchUp(o.db); o.close(); console.log(JSON.stringify({ ran: r.ran, caughtUp: r.caughtUp, problems: r.problems }));`], { env: process.env, encoding: 'utf8' });
+      assert.equal(other.status, 0, other.stderr);
+      assert.deepEqual(JSON.parse(other.stdout), { ran: true, caughtUp: true, problems: [] }, 'control: the other process caught up');
+      assert.deepEqual(core.failedSessions(reader.db), [], 'control: and lists no failure');
+      version = one(reader.db, 'PRAGMA data_version').data_version;
+    };
+    // The failures are read, then written, after every other write of the catch-up.
+    let armed = false;
+    const db = new Proxy(o.db, {
+      get(target, prop) {
+        if (prop === 'prepare') return (sql) => {
+          const stmt = target.prepare(sql);
+          if (sql !== 'SELECT value FROM meta WHERE key = ?') return stmt;
+          return new Proxy(stmt, {
+            get(statement, method) {
+              if (method === 'get') return (...args) => {
+                if (armed && args[0] === 'failed_sessions') {
+                  armed = false;
+                  takeOver();
+                }
+                return statement.get(...args);
+              };
+              const v = statement[method];
+              return typeof v === 'function' ? v.bind(statement) : v;
+            },
+          });
+        };
+        const v = target[prop];
+        return typeof v === 'function' ? v.bind(target) : v;
+      },
+    });
+    try {
+      const r = core.catchUp(db, { afterUnit: (id) => {
+        // The next session is written to after this catch-up looked at it: it fails it ("changed while reading").
+        if (id === ids[0]) fs.appendFileSync(files[ids[1]], JSON.stringify({ cwd: f.work, sessionId: ids[1], ...ask('More') }) + '\n');
+        else if (when === 'after its last session') takeOver();
+        else armed = true;
+      } });
+      assert.notEqual(version, null, 'control: the other process took over');
+      assert.match(r.problems.join('\n'), /fixture-lease-fail: Session transcript changed while reading its listing/, 'control: this catch-up failed the session');
+      assert.equal(r.caughtUp, false);
+      assert.deepEqual(core.failedSessions(reader.db), [], 'its failure is not listed');
+      assert.equal(one(reader.db, 'PRAGMA data_version').data_version, version, 'nor anything else written');
+    } finally {
+      reader.close();
+      o.close();
+    }
+  });
+}
+
 // A catch-up that found nothing to do still took the lease and wrote its time, so every reader's PRAGMA data_version
 // moved on every catch-up by any process, and could not say that the index had changed.
 test('index: a catch-up that finds nothing to do writes nothing, so another reader\'s data_version moves only when the index changed', { skip }, (t) => {

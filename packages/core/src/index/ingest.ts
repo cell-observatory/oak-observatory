@@ -53,7 +53,7 @@ import { fileProjectIdentity, readMountTable, type SyncShare } from '../sync-ide
 import { publishPendingPaths } from './pending-paths';
 import { readManifest, readTombstones, readSeen, manifestKey, syncDir, keptPrefs, syncLockHeld, SYNC_RUN_STALE_MS, type SyncManifestEntry } from '../sync-state';
 import { readCleanupPeriodDays, CLAUDE_DEFAULT_RETENTION_DAYS } from '../sync';
-import { write, tryLease, renewLease, releaseLease, leaseHolder, dataVersion, getMeta, setMeta, forgetInLog, forgetElsewhere, ofSessions, leaseWanted, wantLease, unwantLease, LEASE_MS } from './db';
+import { write, tryLease, renewLease, releaseLease, leaseHolder, dataVersion, getMeta, setMeta, forgetInLog, forgetElsewhere, ofSessions, leaseWanted, wantLease, unwantLease, checkLease, LeaseLostError, LEASE_MS } from './db';
 import { SESSION_TABLES, INGEST_VERSION, WORKERS_NONE } from './schema';
 import { upsertSql, fitRow } from './rows';
 import { RecordWriter, recordRow, segments, recordHosts, readRecordLog, logPlan, dropCovered, unreadBytes, logBytes, writeBase, recordColumns, wholeBase, baseHeader, completeSegments, RECORD_TABLES, RECORD_FORMAT, USAGE_RECORD_TABLES, DEMO_SESSION, DEMO_GLOB, type LogState } from './records';
@@ -372,6 +372,12 @@ function newRun(db: DatabaseSync, opts: { now: number; deadline: number; problem
 function begin(r: Run): void {
   if (r.inTx) return;
   r.db.exec('BEGIN IMMEDIATE');
+  try {
+    checkLease(r.db);
+  } catch (e) {
+    r.db.exec('ROLLBACK');
+    throw e;
+  }
   r.inTx = true;
   r.txRows = 0;
   r.txAt = Date.now();
@@ -2210,7 +2216,9 @@ function applyRecordLogs(r: Run): boolean {
         // With those of a base before it that was not read whole yet.
         const kept = new Set([...(JSON.parse(heldBefore?.state ?? '[]') as string[]), ...held()]);
         r.db.prepare(upsertSql('ingest_state', ['source'], ['source', 'kind', 'machine_id', 'cursor', 'state', 'updated_ms'])).run(heldKey, 'records-reset', host, 0, JSON.stringify([...kept]), r.now);
-        for (const table of Object.keys(RECORD_TABLES)) r.db.prepare(`DELETE FROM ${table} WHERE machine_id = ? AND synced_ms IS NOT NULL`).run(host);
+        // Its messages excepted, which no log removes (a forget keeps them, keepUsageOf): one the base leaves out went to
+        // another machine's credit there (CLAIM_TAKES), and stays here until this index reads that machine's record of it.
+        for (const table of Object.keys(RECORD_TABLES)) if (table !== 'usage_messages') r.db.prepare(`DELETE FROM ${table} WHERE machine_id = ? AND synced_ms IS NOT NULL`).run(host);
       }
       const header = base ? baseHeader(base.file) : null;
       if (header) applyRecord(r, host, own, { t: 'base', at: header.at, label: header.label, platform: header.platform }, pulled);
@@ -2249,6 +2257,7 @@ function applyRecordLogs(r: Run): boolean {
     } catch (e) {
       rollback(r);
       all = false;
+      if (e instanceof LeaseLostError) throw e;
       r.problems.push(`the record log of machine ${host}: ${String((e as Error)?.message || e)}`);
     }
     if (newer) r.problems.push(`machine ${host} writes its records in a newer format than this OAK reads: update OAK here (\`oak update\`)`);
@@ -2441,6 +2450,7 @@ function compactRecords(r: Run, complete: boolean): void {
         if (out) setLogState(r.db, host, { base: out.name, read: { [out.name]: out.bytes } });
       });
     } catch (e) {
+      if (e instanceof LeaseLostError) throw e;
       r.problems.push(`the record log could not be compacted: ${String((e as Error)?.message || e)}`);
       return;
     }
@@ -2992,6 +3002,7 @@ export function catchUp(db: DatabaseSync, opts: CatchUpOptions = {}): CatchUpRes
         opts.afterUnit?.(w.s.id);
       } catch (e) {
         rollback(r);
+        if (e instanceof LeaseLostError) throw e;
         const msg = String((e as Error)?.message || e);
         failed.set(w.s.id, msg);
         result.problems.push(`${w.s.id}: ${msg}`);
@@ -3013,6 +3024,7 @@ export function catchUp(db: DatabaseSync, opts: CatchUpOptions = {}): CatchUpRes
           commit(r);
         } catch (e) {
           rollback(r);
+          if (e instanceof LeaseLostError) throw e;
           result.problems.push(`usage of ${s.id} (deleted): ${String((e as Error)?.message || e)}`);
         }
       }
@@ -3027,6 +3039,7 @@ export function catchUp(db: DatabaseSync, opts: CatchUpOptions = {}): CatchUpRes
           commit(r);
         } catch (e) {
           rollback(r);
+          if (e instanceof LeaseLostError) throw e;
           result.problems.push(`usage readings: ${String((e as Error)?.message || e)}`);
         }
       }
@@ -3103,6 +3116,7 @@ export function catchUp(db: DatabaseSync, opts: CatchUpOptions = {}): CatchUpRes
           commit(r);
         } catch (e) {
           rollback(r);
+          if (e instanceof LeaseLostError) throw e;
           result.problems.push(`replica ${rep.origin}/${rep.session}: ${String((e as Error)?.message || e)}`);
         }
       }
@@ -3129,7 +3143,9 @@ export function catchUp(db: DatabaseSync, opts: CatchUpOptions = {}): CatchUpRes
     if (r.handsDue) result.handsDue = r.handsDue;
   } catch (e) {
     rollback(r);
-    result.problems.push(String((e as Error)?.message || e));
+    // Another process took the catch-up over (this one stalled past its lease): it writes what was left, failures too.
+    if (e instanceof LeaseLostError) result.left++;
+    else result.problems.push(String((e as Error)?.message || e));
   } finally {
     releaseLease(db);
     result.ms = Date.now() - t0;

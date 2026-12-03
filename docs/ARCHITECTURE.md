@@ -676,10 +676,11 @@ new file is built.
 - Writers use `BEGIN IMMEDIATE` with a 5-second busy timeout (a deferred `BEGIN` fails with SQLITE_BUSY rather than
   waiting) and hold each transaction to at most 5,000 rows or about 50 ms.
 - One process at a time catches up: it holds the lease, a row naming it that expires, which a process that has died or
-  stopped renewing loses. A reader that finds the lease held answers from what the database holds and says so
-  (`caughtUp: false`). OAK's cleanup, which must record the sessions it removes, asks for the lease instead: the holder
-  hands it over at its next session, and the cleanup says so when it could not record them (the lease still held after
-  30 seconds, or the database not writable).
+  stopped renewing loses. One that lost it (it stalled past it while another process took it over) writes nothing more:
+  each of its write transactions first checks that the lease is still its own. A reader that finds the lease held
+  answers from what the database holds and says so (`caughtUp: false`). OAK's cleanup, which must record the sessions
+  it removes, asks for the lease instead: the holder hands it over at its next session, and the cleanup says so when it
+  could not record them (the lease still held after 30 seconds, or the database not writable).
 - A listing's catch-up re-reads a changing session's tool calls and workers, which no listing shows, at most every
   30 seconds: each read parses the whole transcript. `oak query` reads them whenever they changed.
 - A reader gives the catch-up two seconds, checked between sessions, and never waits for a first build that would read
@@ -738,7 +739,7 @@ pages.
 
 The purge another machine's record log carries, including the purge retained in a compacted base, is applied as a delete
 here is: the session's rows of that machine go from every
-database file in the folder (the one applying it keeps their usage, without the session), and the write-ahead log is
+database file in the folder (each keeps their usage, without the session), and the write-ahead log is
 checkpointed. That is how the other machines forget what the stores `--purge-store` removes held. They let their copies
 of those stores go, as after any cleanup, once a run there reads this machine's inventory, which lists them as cleaned
 up (`sync/evicted.jsonl`, which the purge keeps while oak sync has other state here). A machine that does not read it

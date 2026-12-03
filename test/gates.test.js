@@ -1221,7 +1221,7 @@ test('the sync and database documentation says what a purge, the status line, a 
   const purgeApplied = ingest.slice(ingest.indexOf("if (t === 'purge'"), ingest.indexOf("if (typeof t !== 'string' || !Object.hasOwn(RECORD_TABLES, t))"));
   assert.ok(purgeApplied.includes('DELETE FROM') && purgeApplied.includes('noteForgotten(r, host, [rec.s])'), 'a purge applied from a record log is noted to be forgotten everywhere');
   assert.match(ingest, /forgetInLog\(db\);\s+for \(const \[host, ids\] of r\.forgotten\) if \(ids\.size\) forgetElsewhere\(\[\.\.\.ids\], undefined, host\);/);
-  assert.match(flat('docs/ARCHITECTURE.md'), /is applied as a delete here is: the session's rows of that machine go from every database file in the folder \(the one applying it keeps their usage, without the session\), and the write-ahead log is checkpointed\./);
+  assert.match(flat('docs/ARCHITECTURE.md'), /is applied as a delete here is: the session's rows of that machine go from every database file in the folder \(each keeps their usage, without the session\), and the write-ahead log is checkpointed\./);
   // The status line's `oak usage` opens the index, and so publishes, only on the renders that ask for its totals: once a
   // scan interval, and every render while a scan's file map waits for whole totals.
   assert.match(cli, /const STATUSLINE_SCAN_MS = 600_000;/);

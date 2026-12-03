@@ -378,6 +378,45 @@ test('usage: a message in a session two machines each ran (one resumed it there)
   for (const m of [a, b]) assert.deepEqual({ ...m.db((db) => one(db, "SELECT machine_id, ran FROM usage_messages WHERE message_id = 'r-1'")) }, { machine_id: lower, ran: 1 }, m.name);
 });
 
+// A message whose credit moved to another machine (its claim, or a larger copy's snapshot) leaves the base of the log
+// that published it first: that log's machine no longer files it under itself. A machine that took it from that log, and
+// has not read the claim yet, lost it when it read the base (2026-12-02).
+test('usage: a base that leaves out a message another machine claimed since keeps it on a machine that has not read the claim yet (0.12.0)', { skip }, (t) => {
+  const ms = machines(t, ['a', 'b', 'c']);
+  const { a, b, c } = ms;
+  const lines = [userAsk('on a'), turn('r-1', 600, { input_tokens: 100, output_tokens: 10 })];
+  a.transcript('s-run', lines);
+  b.transcript('s-run', lines, undefined, { copy: true });
+  b.transcript('s-own', [userAsk('b\'s own'), turn('b-1', 500, { input_tokens: 5, output_tokens: 1 })]);
+  b.catchUp();
+  ms.carry(b, c);
+  c.catchUp();
+  const credit = (m) => m.db((db) => rows(db, 'SELECT message_id, machine_id, ran, input FROM usage_messages ORDER BY message_id')
+    .map((r) => [r.message_id, r.machine_id === a.host ? 'a' : r.machine_id === b.host ? 'b' : r.machine_id, r.ran, r.input]));
+  const tokens = (m) => m.db((db) => one(db, 'SELECT total(input + output + cache_create) AS t FROM usage_daily').t);
+  assert.deepEqual(credit(c), [['b-1', 'b', 1, 5], ['r-1', 'b', 0, 100]], 'control: c holds b\'s copy of the message');
+  // a's claim reaches b, and b compacts its log (a delete there asks for it).
+  a.catchUp();
+  ms.carry(a, b);
+  b.catchUp();
+  assert.deepEqual(credit(b), [['b-1', 'b', 1, 5], ['r-1', 'a', 1, 100]], 'control: the message is a\'s on b');
+  b.use();
+  core.deleteSession('s-own');
+  b.catchUp();
+  assert.ok(core.segments(b.host).every((s) => s.base), 'control: b\'s log is one base');
+  assert.ok(!logLines(b).some((r) => r.t === 'usage_messages' && r.r.message_id === 'r-1'), 'control: the base leaves the message out');
+  // c reads b's base, and not a's log.
+  ms.carry(b, c);
+  c.catchUp();
+  assert.deepEqual(credit(c), [['b-1', 'b', 1, 5], ['r-1', 'b', 0, 100]], 'c keeps the message, as b\'s copy, until it reads the claim');
+  assert.equal(tokens(c), 116, 'and counts it');
+  // Once c reads a's log, the message is a's there too.
+  ms.carry(a, c);
+  c.catchUp();
+  assert.deepEqual(credit(c), [['b-1', 'b', 1, 5], ['r-1', 'a', 1, 100]]);
+  assert.equal(tokens(c), 116, 'counted once');
+});
+
 test('usage: a copy of a session that is then resumed here claims all its messages, those read before as a copy\'s too, and its record log says so (0.11.0)', { skip }, (t) => {
   const ms = machines(t, ['a', 'b']);
   const { a, b } = ms;
@@ -1191,6 +1230,69 @@ test('records: a session another machine deleted is forgotten in every index fil
   assert.ok(holds(old, 'wallaby'), 'and another machine\'s row of the same session id');
 });
 
+// A delete keeps the session's usage in the index file it is made in (keepUsageOf: the account was billed for its turns),
+// and deleted it in every other index file in the folder, so their usage figures parted: another machine's delete, by
+// its machine's rows, and one made here by all of them (2026-12-02).
+test('records: a delete, another machine\'s or this one\'s, leaves every index file here the same usage', { skip }, (t) => {
+  const ms = machines(t, ['a', 'b']);
+  const { a, b } = ms;
+  a.transcript('s-x', [userAsk('the gecko password is basilisk'), turn('g1', 300, { input_tokens: 10, output_tokens: 1 })]);
+  a.transcript('s-keep', [userAsk('another session'), turn('g2', 250, { input_tokens: 20, output_tokens: 2 })]);
+  b.transcript('s-own', [userAsk('the iguana password is chameleon'), turn('h1', 200, { input_tokens: 30, output_tokens: 3 })]);
+  a.catchUp();
+  ms.carry(a, b);
+  b.catchUp();
+  b.use();
+  // A spend report of each deleted session, as the status line's ledger gives them.
+  b.db((db) => {
+    const put = db.prepare('INSERT INTO usage_spend (machine_id, session_id, reported_ms, usd, delta, account, seq, synced_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+    put.run(a.host, 's-x', Date.now() - 100_000, 0.5, 0.5, null, 0, Date.now());
+    put.run(b.host, 's-own', Date.now() - 100_000, 0.25, 0.25, null, 1, null);
+  });
+  const current = core.indexFile();
+  const old = path.join(core.indexDir(), `index-v0-${core.storeKey()}.sqlite`);
+  fs.copyFileSync(current, old);
+  const usage = (file) => {
+    const d = new (require('node:sqlite').DatabaseSync)(file);
+    try {
+      return {
+        messages: d.prepare('SELECT message_id, machine_id, session_id, input FROM usage_messages ORDER BY message_id').all().map((r) => ({ ...r })),
+        daily: d.prepare('SELECT total(messages) AS n, total(input + output + cache_create) AS t FROM usage_daily').all().map((r) => ({ ...r })),
+        spend: d.prepare('SELECT machine_id, session_id, usd FROM usage_spend ORDER BY machine_id, session_id').all().map((r) => ({ ...r })),
+        asks: d.prepare("SELECT count(*) AS n FROM prompts WHERE session_id IN ('s-x', 's-own')").get().n,
+      };
+    } finally {
+      d.close();
+    }
+  };
+  assert.deepEqual(usage(old), usage(current), 'control: two copies');
+  assert.equal(usage(current).asks, 2, 'control: both sessions\' asks');
+  // a deletes s-x.
+  a.use();
+  core.deleteSession('s-x');
+  ms.carry(a, b);
+  b.catchUp();
+  const afterTheirs = usage(current);
+  assert.deepEqual(afterTheirs.messages.find((m) => m.message_id === 'g1'), { message_id: 'g1', machine_id: a.host, session_id: '', input: 10 }, 'control: the current file keeps its usage');
+  assert.equal(afterTheirs.asks, 1, 'control: its ask is gone');
+  assert.deepEqual(usage(old), afterTheirs, 'the other index file holds the same, after another machine\'s delete');
+  // b deletes its own s-own.
+  b.use();
+  core.deleteSession('s-own');
+  const afterOurs = usage(current);
+  assert.deepEqual(afterOurs.messages.find((m) => m.message_id === 'h1'), { message_id: 'h1', machine_id: b.host, session_id: '', input: 30 }, 'control: the current file keeps its usage');
+  assert.equal(afterOurs.asks, 0, 'control: its ask is gone');
+  assert.deepEqual(usage(old), afterOurs, 'and after a delete here');
+  // The simulator's usage an earlier OAK kept there goes with its session, as from the current file: none was billed.
+  const plant = new (require('node:sqlite').DatabaseSync)(old);
+  plant.prepare(`INSERT INTO usage_messages (message_id, agent, machine_id, session_id, model, ts, input, output, cost, ran)
+    VALUES ('demo-msg', 'claude', ?, 'demo-0a1b2c3d', 'claude-opus-4-8', ?, 40, 120, 0.01, 1)`).run(b.host, Date.now() - 100_000);
+  plant.close();
+  assert.equal(usage(old).messages.length, afterOurs.messages.length + 1, 'control: planted');
+  require('../dist/index/db').forgetElsewhere(['demo-0a1b2c3d']);
+  assert.deepEqual(usage(old), afterOurs, 'the simulator\'s usage goes');
+});
+
 // A search of this machine's conversations from the index reads the asks of the sessions whose files are here and none of
 // the other machines', which only their records hold: those were read whole and dropped one by one, and every search paid
 // for every machine's history (`oak search` was 27% slower than in v0.10.0 on a synthetic machine of 1,200 sessions).
@@ -1785,6 +1887,49 @@ test('records: another machine\'s base read in part and then gone forgets none o
   handBase(b, a.host, lines, name);
   b.catchUp();
   assert.deepEqual(b.db((db) => rows(db, "SELECT session_id FROM sessions WHERE machine_id = ? AND session_id NOT LIKE 'x-big-%' ORDER BY session_id", a.host).map((r) => r.session_id)), ['s-1', 's-2', 's-3'], 'read back once the base is here');
+});
+
+// Another machine's log read in part whose missing segment never comes back stays partial until that machine's next base
+// (partialLogLost releases only this machine's own, whose compaction waits on it). Nothing here waits on it: the
+// catch-ups settle meanwhile, and read what comes after it (2026-12-02).
+test('records: another machine\'s log read in part whose missing segment never comes back costs no catch-up, and its later segments are still read', { skip }, (t) => {
+  const ms = machines(t, ['a', 'b']);
+  const { a, b } = ms;
+  a.transcript('s-1', [userAsk('the first tapir'), turn('t-1', 300, { input_tokens: 1, output_tokens: 1 })]);
+  a.catchUp();
+  ms.carry(a, b);
+  b.catchUp();
+  a.transcript('s-2', [userAsk('the second tapir'), turn('t-2', 200, { input_tokens: 1, output_tokens: 1 })]);
+  a.catchUp();
+  ms.carry(a, b);
+  b.use();
+  const [, seg] = core.segments(a.host);
+  assert.ok(seg && !seg.base, 'control: a second segment');
+  // b's read stopped inside it, as a commit part way leaves it, and the segment is then gone for good.
+  b.db((db) => {
+    const st = require('../dist/index/ingest').logState(db, a.host);
+    db.prepare('UPDATE ingest_state SET state = ? WHERE source = ?').run(JSON.stringify({ ...st, read: { ...st.read, [seg.name]: 1 }, partial: true }), `records:${a.host}`);
+  });
+  fs.rmSync(seg.file);
+  const partial = () => b.db((db) => require('../dist/index/ingest').logState(db, a.host)?.partial);
+  b.db((db) => db.prepare("UPDATE meta SET value = '1' WHERE key = 'caught_up_ms'").run()); // past the quiet window
+  assert.equal(settles(b), false, 'control: a catch-up past the quiet window writes');
+  assert.equal(partial(), true, 'it stays partial');
+  assert.ok(settles(b), 'the next catch-up has nothing to do');
+  assert.ok(settles(b), 'nor the one after');
+  // A later segment of a's is read.
+  a.transcript('s-3', [userAsk('the third tapir'), turn('t-3', 100, { input_tokens: 1, output_tokens: 1 })]);
+  a.catchUp();
+  a.use();
+  require('../dist/index/records').sealRecords(a.host);
+  const later = core.segments(a.host).filter((s) => s.name > seg.name);
+  assert.equal(later.length, 1, 'control: one later segment');
+  fs.copyFileSync(later[0].file, path.join(b.records(), a.host, later[0].name));
+  b.catchUp();
+  b.use();
+  assert.deepEqual(core.queryIndex('sessions', {}).rows.filter((r) => r.machine === a.host).map((r) => r.id).sort(), ['s-1', 's-3'], 'read past the missing segment');
+  assert.equal(partial(), true, 'still partial');
+  assert.ok(settles(b), 'and the catch-ups settle');
 });
 
 test('records: a read of this machine\'s own log that stopped on its last record is whole: a delete\'s compaction runs and the catch-ups settle', { skip }, (t) => {
