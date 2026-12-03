@@ -16,7 +16,7 @@ const source = fs.readFileSync(path.join(root, 'packages/cli/src/index.ts'), 'ut
 // installation, or network is needed to check its output and dependency probes.
 // The real lookup for the rows that must agree with what core does, with Homebrew's directories set by the test.
 const realCore = require(path.join(root, 'packages/core/dist/index.js'));
-const doctorCode = ts.transpileModule(source.replace(/main\(\);\s*$/, 'module.exports = { cmdDoctor, ensureHerdrPin, cmdServer, maybeCheckForUpdate, cmdMachine, updateCliBinary, applyJetbrainsZip };'), {
+const doctorCode = ts.transpileModule(source.replace(/main\(\);\s*$/, 'module.exports = { cmdDoctor, ensureHerdrPin, cmdServer, maybeCheckForUpdate, cmdMachine, updateCliBinary, applyJetbrainsZip, applyVsix };'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
@@ -1254,12 +1254,12 @@ test('CLI Windows regression: doctor warns when the bundled status line has no P
   }
 });
 
-function windowsInstallCli({ core, disk = fs, https }) {
+function windowsInstallCli({ core, disk = fs, https, platform = 'win32' }) {
   let stdout = '', stderr = '';
   const module = { exports: {} };
   vm.runInNewContext(doctorCode, { module, exports: module.exports, Buffer,
     require: name => name === '@oak-observatory/core' ? core : name === 'fs' ? disk : name === 'https' ? https : require(name),
-    process: { platform: 'win32', env: {}, once() {},
+    process: { platform, env: {}, once() {},
       stdout: { write: text => { stdout += text; } }, stderr: { write: text => { stderr += text; } },
       exit: code => { throw new Error(`exit ${code}`); } } });
   return { ...module.exports, stdout: () => stdout, stderr: () => stderr };
@@ -1372,6 +1372,7 @@ test('CLI Windows regression: JetBrains verifies the jar set and leaves the inst
     const result = app.applyJetbrainsZip([plugins], 'fixture.zip', '1.2.4');
     assert.equal(result.length, mode === 'ready' ? 1 : 0, mode);
     assert.equal(fs.readFileSync(sentinel, 'utf8'), mode === 'ready' ? '1.2.4' : '1.2.3', mode);
+    if (mode === 'ready') assert.match(app.stdout(), /fully restart the IDE \(File → Exit, then reopen\)/, 'Windows has no ⌘Q');
     if (mode !== 'ready') {
       assert.deepEqual(fs.readdirSync(path.join(installed, 'lib')), [jar('1.2.3')], mode);
       assert.match(app.stdout(), /quit the IDE and run `oak update` again/i);
@@ -1390,6 +1391,16 @@ test('CLI Windows regression: JetBrains verifies the jar set and leaves the inst
     assert.equal(app.applyJetbrainsZip([plugins], 'local.zip', '1.2.5', 'retry', null).length, ok ? 1 : 0, jars.join(' + '));
     assert.equal(fs.readFileSync(sentinel, 'utf8'), '1.2.5', jars.join(' + '));
     assert.deepEqual(fs.readdirSync(path.join(installed, 'lib')), [jar('9.9.9')], jars.join(' + '));
+  }
+});
+
+test('CLI install-extensions: the hint to quit the editor names the platform\'s own way to quit', () => {
+  for (const [platform, quit] of [['win32', 'File → Exit'], ['linux', 'File → Exit'], ['darwin', '⌘Q']]) {
+    const app = windowsInstallCli({ platform, core: { spawnToolSync: () => ({ status: 0 }) } });
+    const installed = app.applyVsix([{ cli: 'code', label: 'VS Code', version: '1.2.3', hasOld: false }], 'oak.vsix', '1.2.4');
+    assert.equal(installed.length, 1, platform);
+    assert.ok(app.stdout().includes(`fully quit the editor (${quit}) once`), `${platform}: ${app.stdout()}`);
+    if (platform !== 'darwin') assert.doesNotMatch(app.stdout(), /⌘/, platform);
   }
 });
 

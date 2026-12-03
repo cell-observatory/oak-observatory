@@ -182,6 +182,8 @@ the release notes.
   "run `oak update` to apply."
 - OAK's herdr plugin names herdr 0.9.5, the pinned version, as the oldest it runs on. Its manifest still said 0.9.1
   after the pin moved.
+- After installing the editor extensions, `oak install-extensions` and `oak update` say to quit the editor with
+  File → Exit on Windows and Linux. They named macOS's ⌘Q on every platform.
 
 ## [0.11.0] — 2026-11-07
 
