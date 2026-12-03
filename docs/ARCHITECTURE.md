@@ -622,7 +622,7 @@ ExperimentalWarning as `node:sqlite` loads, which would land on the terminal app
 dropped while the module loads. Where the database is unavailable (no `node:sqlite`, no FTS5, or `OAK_INDEX=off`), every
 reader lists the way it did before the database existed.
 
-**Schema** (version 12, `PRAGMA user_version`). Ordinary tables are STRICT. Session records carry the source machine
+**Schema** (version 13, `PRAGMA user_version`). Ordinary tables are STRICT. Session records carry the source machine
 (machineHostTag), so a session id can repeat across machines; usage messages are deduplicated by message id. Times are epoch milliseconds; every field a query filters or
 sorts on is a typed column with an index; text is searched through FTS5, and a row's whole record rides beside its
 columns for display only.
@@ -641,7 +641,7 @@ columns for display only.
 | `tombstones`, `ingest_state`, `meta`, `lease` | Deliberate deletes, each file's cursor and stamp, the database's own records, and the catch-up lease |
 | `usage_messages`, `usage_daily` | One row per assistant message at its largest snapshot, kept for ever, and its rollup by day (version 2; see Usage, below). Schema 6 adds `cache_create_1h` and `cost_approx` to both tables, and `worker`, `provider`, `speed`, `geo` and `priced` to messages. `cache_create` holds total cache writes; its one-hour subset is priced separately from the remainder. `ran` on messages and the rollup says whether the machine in `machine_id` ran the message's session (see Usage, below). `priced` identifies the price-table version, so an upgrade reprices old messages and rebuilds their rollups |
 | `usage_readings`, `usage_spend`, `accounts` | The shares each machine read of an account's windows and the Claude account's answers on its five-hour limit, the spend Claude Code reported per session, and the accounts seen (version 2) |
-| `account_bill_days` | Each account's bill day for Claude and for GPT, as the machine that set it last recorded it with the time it did (schema 7); the rows travel with the usage records and sync, so every machine counts the same month |
+| `account_bill_days` | Each account's bill day for Claude and for GPT, as the machine that set it last recorded it with the time it did (schema 7), a time a record keeps (schema 13); the rows travel with the usage records and sync, so every machine counts the same month |
 | `findings`, `finding_resolutions` | Short facts an agent posted for other agents (`oak finding add`), with the posting session and machine, repository and paths, and their retirements (schema 9); untrusted text, shown quoted, and carried to every machine in the record log |
 
 Rows another machine's record log filled (below) carry `synced_ms`, when they arrived, and their session's `origin` is

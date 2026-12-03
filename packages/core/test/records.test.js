@@ -1156,6 +1156,23 @@ test('usage: a saved machine that answers only with its readings adds what it me
 
 // --- the record log ---------------------------------------------------------------------------------------------------
 
+test('record log: a read of chosen kinds parses only their lines, ending each where a whole read does (2026-12-03)', (t) => {
+  const { readRecordLog } = require('../dist/index/records');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-prefixes-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, '1700000000000-aaaaaaaa.jsonl');
+  const lines = [{ t: 'batch', at: 1, v: 1 }, { t: 'sessions', r: { session_id: 's' } }, {}, { t: 'account_bill_days_x', r: {} },
+    { t: 'account_bill_days', r: { agent: 'claude', account: '', day: 3, updated_ms: 5 } }, { t: 'account_bill_days', d: { agent: 'codex', account: 'x' } }];
+  fs.writeFileSync(file, lines.map((x) => JSON.stringify(x)).join('\n') + '\n');
+  const steps = [{ seg: { name: path.basename(file), file, size: fs.statSync(file).size, base: false }, from: 0 }];
+  const whole = [...readRecordLog(steps)].filter((x) => x.rec.t === 'batch' || x.rec.t === 'account_bill_days');
+  const parse = t.mock.method(JSON, 'parse');
+  const some = [...readRecordLog(steps, ['{"t":"batch",', '{"t":"account_bill_days",'])];
+  assert.equal(parse.mock.callCount(), 3, 'no other line is parsed');
+  parse.mock.restore();
+  assert.deepEqual(some.map((x) => [x.rec.t, x.end]), whole.map((x) => [x.rec.t, x.end]));
+});
+
 /** Every record line of a machine's log here, parsed. */
 function logLines(m, host = m.host) {
   m.use();

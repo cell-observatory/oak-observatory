@@ -593,8 +593,10 @@ export function logPlan(host: string, state: LogState | null): { reset: Segment 
 }
 
 /** The whole lines of the planned segments, in order, each from where the plan starts it: a line still being written
- *  waits for its newline. A catch-up out of time stops reading and is not caught up (ingest.ts applyRecordLogs). */
-export function* readRecordLog(steps: readonly { seg: Segment; from: number }[]): Generator<LogRecord> {
+ *  waits for its newline. A catch-up out of time stops reading and is not caught up (ingest.ts applyRecordLogs). With
+ *  `prefixes`, only the lines that start with one of them. */
+export function* readRecordLog(steps: readonly { seg: Segment; from: number }[], prefixes?: readonly string[]): Generator<LogRecord> {
+  const heads = prefixes?.map((p) => Buffer.from(p));
   for (const { seg: s, from } of steps) {
     let offset = from;
     if (offset >= s.size) continue;
@@ -614,6 +616,10 @@ export function* readRecordLog(steps: readonly { seg: Segment; from: number }[])
         let at = 0;
         while (at <= nl) {
           const e = buf.indexOf(0x0a, at);
+          if (heads && !heads.some((h) => buf.compare(h, 0, h.length, at, Math.min(at + h.length, e)) === 0)) {
+            at = e + 1;
+            continue;
+          }
           const line = buf.toString('utf8', at, e);
           at = e + 1;
           if (!line.trim()) continue;

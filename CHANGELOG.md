@@ -49,6 +49,10 @@ the release notes.
   `oak usage --bill-day` on another machine reached `oak usage` and the editors, but the status line took prefs.json's or
   the subscription's day whenever it counted the month itself, and drew a changed bill day only after its next scan, up
   to ten minutes later. It now takes the cycle OAK names and draws a new one at the next render.
+- A bill day set with `oak usage --bill-day` keeps its rank once oak sync brings in another machine's records. A machine
+  gave another machine's bill day the time it read the record instead of the time it was set, so that bill day, even one
+  only taken from the subscription, outranked one set earlier on any machine, and the month started on the wrong day.
+  After the update, OAK reads the bill days of the other machines' record logs again, once, to put those rows right.
 
 - `oak siblings --repo` keeps a Claude Code session with the repository it was launched in after it changes directory.
 - Claude Code sessions without a recorded working directory show home project labels such as `~/Github`.

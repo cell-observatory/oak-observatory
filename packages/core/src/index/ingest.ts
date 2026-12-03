@@ -2087,10 +2087,10 @@ const recordSql = new WeakMap<DatabaseSync, Map<string, { cols: string[]; stmt: 
 /** The upsert for one table's records with these columns (those the table has), keyed by the machine and the record's
  *  key. A message keeps its largest snapshot, as when it is read from a file. Prepared once per database: a usage row's is
  *  21.6 KB of SQL, and preparing it for every record made applying another machine's usage 4.5x slower. */
-function recordUpsert(db: DatabaseSync, table: string, given: string[], own = false): { cols: string[]; stmt: StatementSync } {
+function recordUpsert(db: DatabaseSync, table: string, given: string[], own = false, pull = false): { cols: string[]; stmt: StatementSync } {
   let byKey = recordSql.get(db);
   if (!byKey) recordSql.set(db, (byKey = new Map()));
-  const k = `${table}\u0000${given.join(',')}\u0000${own}`;
+  const k = `${table}\u0000${given.join(',')}\u0000${own}\u0000${pull}`;
   let hit = byKey.get(k);
   if (hit) return hit;
   const have = recordColumns(db, table);
@@ -2103,7 +2103,9 @@ function recordUpsert(db: DatabaseSync, table: string, given: string[], own = fa
   // This machine's own session read back over a row its files gave: whether the listing shows it is the files' to say
   // (the record does not carry it), and a replay never hides it.
   if (table === 'sessions' && own) sql = sql.replace('listed = excluded.listed', 'listed = sessions.listed');
-  if (table === 'account_bill_days') sql += ' WHERE excluded.updated_ms >= account_bill_days.updated_ms';
+  // A machine's log holds its bill days in the order it wrote them, and its latest stands; a usage pull can arrive out of
+  // order, so it never puts an older one over a newer.
+  if (table === 'account_bill_days' && pull) sql += ' WHERE excluded.updated_ms >= account_bill_days.updated_ms';
   // Another machine's hand never replaces one this machine raised on the same row (applyRecord).
   if (table === 'attention' && !own) sql += ' WHERE attention.synced_ms IS NOT NULL';
   hit = { cols, stmt: db.prepare(sql) };
@@ -2173,11 +2175,39 @@ function applyRecord(r: Run, host: string, own: boolean, rec: Record<string, unk
     // by it, and rows that shared one would be cut off at a page's end.
     const seq = own && (USAGE_RECORD_TABLES as readonly string[]).includes(t) ? nextSeq(r) : null;
     const { stmt, cols } = recordUpsert(r.db, t, seq === null ? Object.keys(row) : [...Object.keys(row).filter((c) => c !== 'seq'), 'seq'], own);
-    const values = cols.map((c) => (c === 'seq' && seq !== null ? seq : c === 'machine_id' ? host : c === 'synced_ms' ? (own ? null : r.now) : c === 'updated_ms' ? r.now
+    // A session's `updated_ms` is when this index wrote its row; a bill day's is when its user set it, which ranks it.
+    const values = cols.map((c) => (c === 'seq' && seq !== null ? seq : c === 'machine_id' ? host : c === 'synced_ms' ? (own ? null : r.now) : c === 'updated_ms' && t === 'sessions' ? r.now
       : c === 'listed' ? (own ? row.listed ?? 0 : 0) : c === 'origin' && !own ? 'synced' : c === 'ran' && t === 'usage_messages' ? recordRan(row) : row[c]));
     stmt.run(...fitRow(r.db, t, cols, values));
   } else return;
   count(r);
+}
+
+/** The other machines' logs, whole, as schema version 13 reads them again (rereadBillDays). */
+function billDayLogs(r: Run): { host: string; steps: ReturnType<typeof logPlan>['steps'] }[] {
+  return recordHosts().filter((host) => !r.pub.owns(host)).map((host) => ({ host, steps: logPlan(host, null).steps }));
+}
+
+/** Schema version 13: the bill days of every other machine's log, read again in place of those an earlier OAK gave the
+ *  time this index read them, with the times their users set them. Only the batch and bill-day lines are parsed. All or
+ *  nothing: a log that cannot be read leaves every row as it was, for the next catch-up. */
+function rereadBillDays(r: Run): void {
+  try {
+    begin(r);
+    for (const { host, steps } of billDayLogs(r)) {
+      for (const { seg } of steps) fs.closeSync(fs.openSync(seg.file, 'r')); // the reader skips a file it cannot open
+      for (const item of readRecordLog(steps, ['{"t":"batch",', '{"t":"account_bill_days",'])) {
+        if (item.rec.t !== 'batch') applyRecord(r, host, false, item.rec, () => new Set());
+        else if (typeof item.rec.v === 'number' && item.rec.v > RECORD_FORMAT) break; // as applyRecordLogs stops there
+      }
+    }
+    r.db.prepare("DELETE FROM meta WHERE key = 'reread_bill_days'").run();
+    commit(r);
+  } catch (e) {
+    rollback(r);
+    if (e instanceof LeaseLostError) throw e;
+    r.problems.push(`reading the bill days of the record logs again: ${String((e as Error)?.message || e)}`);
+  }
 }
 
 /**
@@ -2189,6 +2219,7 @@ function applyRecord(r: Run, host: string, own: boolean, rec: Record<string, unk
  */
 function applyRecordLogs(r: Run): boolean {
   let all = true;
+  if (getMeta(r.db, 'reread_bill_days') === '1') rereadBillDays(r);
   for (const host of recordHosts()) {
     const own = r.pub.owns(host);
     if (!own) dropCovered(host);
@@ -2807,8 +2838,10 @@ export function catchUp(db: DatabaseSync, opts: CatchUpOptions = {}): CatchUpRes
       forgetElsewhere(purged);
     }
     // The record logs: every other machine's rows, and this machine's own where the index lacks them. A reader leaves a
-    // first read of logs this large to the background build, as it leaves a first build of the files.
-    const logBytes = opts.only ? 0 : unreadLogBytes(db);
+    // first read of logs this large to the background build, as it leaves a first build of the files (and schema version
+    // 13's second read of them).
+    const reread = !opts.only && getMeta(db, 'reread_bill_days') ? billDayLogs(r).reduce((n, l) => n + l.steps.reduce((m, x) => m + x.seg.size - x.from, 0), 0) : 0;
+    const logBytes = opts.only ? 0 : unreadLogBytes(db) + reread;
     if (opts.inlineBytes !== undefined && logBytes > opts.inlineBytes) {
       result.left = 1;
       result.deferredBytes = logBytes;
@@ -3175,6 +3208,7 @@ function nothingToDo(db: DatabaseSync, d: Discovery, now: number, workRefreshMs?
   if (getMeta(db, 'usage_priced') !== PRICE_VERSION) return false;
   // The demo an earlier build archived is looked for once in each index, by the first full catch-up (catchUp).
   if (getMeta(db, 'demo_archive_swept') !== '1') return false;
+  if (getMeta(db, 'reread_bill_days')) return false; // schema version 13 (rereadBillDays)
   const me = machineHostTag();
   if (!db.prepare('SELECT 1 FROM machines WHERE machine_id = ? AND is_self = 1').get(me)) return false;
   const self = new Set((db.prepare('SELECT machine_id FROM machines WHERE is_self = 1').all() as { machine_id: string }[]).map((m) => m.machine_id));
@@ -3556,7 +3590,7 @@ export function applyUsageRecords(db: DatabaseSync, a: UsageRecords, opts: { lab
           const day = Math.floor(rest.reported_ms / DAY) * DAY;
           if (dayHeld.get(machine, rest.session_id, day, day + DAY, now)) continue;
         }
-        const { stmt, cols } = recordUpsert(db, table, Object.keys(rest));
+        const { stmt, cols } = recordUpsert(db, table, Object.keys(rest), false, true);
         stmt.run(...fitRow(db, table, cols, cols.map((c) => (c === 'machine_id' ? machine : c === 'synced_ms' ? now : c === 'ran' && table === 'usage_messages' ? recordRan(rest) : rest[c]))));
         n++;
       }
