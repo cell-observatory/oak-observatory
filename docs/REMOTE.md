@@ -24,7 +24,9 @@ until `oak doctor --fix` on that machine installs the pin.
 On Windows, use Git Bash, MSYS2 or Cygwin as the SSH login shell and install herdr and OAK there first.
 OAK accepts herdr on PATH or at `~/.local/bin/herdr/herdr.exe`, finds `oak` on the login shell's PATH
 (including npm's Windows prefix), and installs its capture hooks without copying a POSIX launcher.
-If either program is missing or herdr is too old, install it on Windows and re-run the add.
+The local herdr must be at least 0.9.2 to add a Windows host. The remote herdr must meet OAK's pin.
+If either end reports an older herdr, run `oak doctor --fix` or `oak update` there and retry.
+If OAK is missing on Windows, install it there and re-run the add.
 
 Machine add checks the login shell's quoting before installing or saving the machine. Windows OpenSSH
 configured to use the WSL launcher as its login shell can lose quoted assignments; connect to the

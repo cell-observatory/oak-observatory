@@ -961,8 +961,22 @@ function herdrLoginScopeCheck(): Check {
 function python3Check(report: HerdrReport | null): Check {
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
   // herdr's Windows hooks are PowerShell: the pinned herdr.exe carries no python at all.
-  if (process.platform === 'win32')
+  if (process.platform === 'win32') {
+    if (core.statuslineInstalled()) {
+      const bash = core.bashPath();
+      // Use the status line's shell and its fallback for the Microsoft Store execution alias.
+      const python = bash && core.spawnToolSync(bash, ['-c',
+        'p=$(command -v python3) || exit 42; case "$p" in */WindowsApps/*) python3 -c "" || py -3 -c "" || exit 42;; esac',
+      ], { stdio: 'ignore', direct: true, timeout: 5000 });
+      if (python && python.status === 42)
+        return {
+          id: 'python3', label: 'python3 (bundled status line)', level: 'warn',
+          detail: 'the bundled status line skips its 5h and weekly token estimates without Python 3; percentages still show',
+          fix: 'install Python 3 and make python3 available on Git Bash’s PATH',
+        };
+    }
     return { id: 'python3', label: 'python3 (herdr agent hooks)', level: 'ok', detail: "not needed on Windows, where herdr's agent hooks run in PowerShell" };
+  }
   const present = onPath('python3') === true;
   let hooksInstalled = report !== null && Object.entries(report.integrations)
     .some(([target, state]) => (target === 'claude' || target === 'codex') && (state === 'current' || state === 'installed'));
@@ -1656,6 +1670,14 @@ async function cmdMachine(args: string[]): Promise<void> {
   const probe = ssh('if [ -f "$HOME/.local/bin/herdr/herdr.exe" ]; then "$HOME/.local/bin/herdr/herdr.exe" --version; elif [ -f "$HOME/.local/bin/herdr" ]; then "$HOME/.local/bin/herdr" --version; elif command -v herdr >/dev/null 2>&1; then herdr --version; fi');
   if (probe.status !== 0) fail(`could not probe herdr on ${target}: ${why(probe)}`);
   const already = core.parseHerdrVersion(probe.stdout);
+  if (windows) {
+    // An older herdr there is refused below (lock.version), with how to install it on Windows.
+    const minimum = '0.9.2';
+    const local = core.spawnToolSync(bin, ['--version'], { encoding: 'utf8', timeout: 5000 });
+    const localVersion = core.parseHerdrVersion(local.stdout ?? '');
+    if (localVersion && core.compareVersions(localVersion, minimum) < 0)
+      fail(`herdr ${localVersion} on this machine is too old — herdr ${minimum}+ is needed for a Windows host. Run \`oak doctor --fix\` or \`oak update\` here, then retry`);
+  }
   if (already && core.compareVersions(already, lock.version) >= 0) {
     process.stdout.write(c.dim(`${target} already runs herdr ${already}\n`));
   } else {
@@ -7073,6 +7095,27 @@ function npmGlobalPackageDir(): string | null {
   }
 }
 
+/** npm Arborist's retire-path.js puts .<package>-<eight alphanumeric characters> beside the package. */
+function cleanRetiredWindowsPackage(): void {
+  if (process.platform !== 'win32') return;
+  const fs = require('fs') as typeof import('fs');
+  const path = require('path') as typeof import('path');
+  const global = npmGlobalPackageDir();
+  if (!global) return;
+  const dir = path.dirname(global);
+  const removed: string[] = [];
+  try {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !/^\.oak-observatory-[A-Za-z0-9]{8}$/.test(entry.name)) continue;
+      try {
+        fs.rmSync(path.join(dir, entry.name), { recursive: true });
+        removed.push(entry.name);
+      } catch { /* a running terminal may still have a native module open */ }
+    }
+  } catch { /* npm's global directory may be absent or inaccessible */ }
+  if (removed.length) process.stdout.write(c.dim(`removed retired npm folders: ${removed.join(', ')}\n`));
+}
+
 /**
  * The source checkout the CLI that `oak update` would replace belongs to, or null. `npm i -g` of a release
  * over an npm link (`npm link`, `npm i -g ./packages/cli`, ./install.sh) replaces the link with a copy of
@@ -7131,6 +7174,7 @@ async function updateCliBinary(assets: ReleaseAsset[], latest: string, current: 
         `OAK's commands (oak, oak-observatory, claude-observatory): uninstall it or remove the file npm named, then ` +
         `re-run \`oak update\`. Otherwise try: npm i -g ${dest} --allow-scripts=node-pty`
     );
+  cleanRetiredWindowsPackage();
   process.stdout.write(c.green('✓ ') + `updated the CLI ${current} → ${latest}\n`);
 }
 
@@ -7773,13 +7817,15 @@ function extractZip(zip: string, destDir: string): boolean {
     // quotes of its own, which cmd.exe cannot round-trip.
     const r = core.spawnToolSync(
       'powershell.exe',
-      ['-NoProfile', '-Command', 'Expand-Archive -LiteralPath $env:CO_ZIP -DestinationPath $env:CO_DEST -Force'],
+      ['-NoProfile', '-Command', 'Expand-Archive -LiteralPath $env:CO_ZIP -DestinationPath $env:CO_DEST -Force -ErrorAction Stop'],
       { stdio: 'ignore', direct: true, env: { ...process.env, CO_ZIP: zip, CO_DEST: destDir } }
     );
     return r.status === 0;
   }
   return core.spawnToolSync('unzip', ['-qo', zip, '-d', destDir], { stdio: 'ignore', direct: true }).status === 0;
 }
+
+const JB_VERSION_JAR = /^oak-observatory-jetbrains-(\d+\.\d+\.\d+(?:[-.+][0-9A-Za-z.-]+)?)\.jar$/;
 
 /** The installed JetBrains plugin version, read from its own jar (`lib/oak-observatory-jetbrains-
  *  <version>.jar`, laid down by every install method — `install-jetbrains.sh`, the IDE's "Install Plugin
@@ -7792,7 +7838,7 @@ function jbInstalledVersion(pluginDir: string): string | null {
   try {
     for (const f of fs.readdirSync(path.join(pluginDir, 'lib'))) {
       if (f.includes('searchableOptions')) continue; // the -searchableOptions.jar carries the version too
-      const m = /^oak-observatory-jetbrains-(\d+\.\d+\.\d+(?:[-.+][0-9A-Za-z.-]+)?)\.jar$/.exec(f);
+      const m = JB_VERSION_JAR.exec(f);
       if (m) return m[1];
     }
   } catch {
@@ -7804,6 +7850,8 @@ function jbInstalledVersion(pluginDir: string): string | null {
     return null;
   }
 }
+
+const JB_WINDOWS_RETRY = 'quit the IDE and run `oak update` again';
 
 /** One-time setup line that turns a side-loaded JetBrains plugin into an auto-updating one: once
  *  JB_PLUGIN_REPO_URL is registered as a custom plugin repository, the IDE polls it for new releases. */
@@ -7833,7 +7881,7 @@ async function refreshJetbrainsPlugin(assets: ReleaseAsset[], plan: UpdatePlan, 
   for (const s of stale)
     results.set(s, done.includes(s.ref as string)
       ? { state: 'updated', detail: `${s.from} → ${plan.target}; restart the IDE to load it` }
-      : { state: 'failed', detail: `could not unzip into ${s.ref as string}` });
+      : { state: 'failed', detail: `could not install into ${s.ref as string}${process.platform === 'win32' ? ' — ' + JB_WINDOWS_RETRY : ''}` });
 }
 
 /** The precondition for unzipping into a plugin dir. Windows uses PowerShell's Expand-Archive, so only
@@ -7844,23 +7892,66 @@ function zipToolReady(): boolean {
   return false;
 }
 
+/** Stage outside the IDE's plugins directory on the same volume, then publish by rename. */
+function installWindowsJetbrainsZip(dir: string, zip: string, version: string, jarVersion: string | null = version): void {
+  const fs = require('fs') as typeof import('fs');
+  const path = require('path') as typeof import('path');
+  const stage = fs.mkdtempSync(path.join(path.dirname(dir), '.oak-plugin-'));
+  const stagedPlugin = path.join(stage, JB_PLUGIN_DIRNAME);
+  const moved: [string, string][] = [];
+  let keepStage = false;
+  try {
+    if (!extractZip(zip, stage)) throw new Error('extract failed');
+    const jars = fs.readdirSync(path.join(stagedPlugin, 'lib'), { withFileTypes: true })
+      .filter((entry) => !entry.name.includes('searchableOptions') && JB_VERSION_JAR.test(entry.name));
+    // A local artifact (--jetbrains-zip) installs at the CLI's own version whatever its jar's (jarVersion null): it still
+    // holds exactly one plugin jar.
+    if (jars.length !== 1 || !jars[0].isFile() || (jarVersion !== null && jars[0].name !== `${JB_PLUGIN_DIRNAME}-${jarVersion}.jar`))
+      throw new Error(`archive did not contain exactly ${jarVersion === null ? 'one plugin jar' : `the expected plugin jar for ${jarVersion}`}`);
+    fs.writeFileSync(path.join(stagedPlugin, JB_VERSION_SENTINEL), version);
+    for (const name of [JB_PLUGIN_DIRNAME, JB_PLUGIN_DIRNAME_OLD]) {
+      const live = path.join(dir, name);
+      if (!fs.existsSync(live)) continue;
+      const backup = path.join(stage, 'old-' + name);
+      fs.renameSync(live, backup);
+      moved.push([live, backup]);
+    }
+    fs.renameSync(stagedPlugin, path.join(dir, JB_PLUGIN_DIRNAME));
+  } catch (e) {
+    for (const [live, backup] of moved.reverse()) {
+      try { fs.renameSync(backup, live); }
+      catch { keepStage = true; }
+    }
+    if (keepStage) throw new Error(`${e} — previous plugin files saved in ${stage}`);
+    throw e;
+  } finally {
+    if (!keepStage) {
+      try { fs.rmSync(stage, { recursive: true, force: true }); }
+      catch { /* a running IDE may still hold a jar that was moved aside */ }
+    }
+  }
+}
+
 /** Unzip `zipPath` into each IDE plugin dir, stamp the version sentinel, report per dir. Returns how
  *  many succeeded. Shared by `update` and `install-extensions`. */
-function applyJetbrainsZip(dirs: string[], zipPath: string, version: string): string[] {
+function applyJetbrainsZip(dirs: string[], zipPath: string, version: string, retry = JB_WINDOWS_RETRY, jarVersion: string | null = version): string[] {
   const fs = require('fs');
   const path = require('path');
   const installed: string[] = [];
   for (const d of dirs) {
     const pluginDir = path.join(d, JB_PLUGIN_DIRNAME);
     try {
-      fs.rmSync(pluginDir, { recursive: true, force: true }); // drop files gone from the new build
-      fs.rmSync(path.join(d, JB_PLUGIN_DIRNAME_OLD), { recursive: true, force: true }); // remove the pre-rename plugin so a migrated IDE has one, not two
-      if (!extractZip(zipPath, d)) throw new Error('extract failed');
-      fs.writeFileSync(path.join(pluginDir, JB_VERSION_SENTINEL), version);
+      if (process.platform === 'win32') installWindowsJetbrainsZip(d, zipPath, version, jarVersion);
+      else {
+        fs.rmSync(pluginDir, { recursive: true, force: true }); // drop files gone from the new build
+        fs.rmSync(path.join(d, JB_PLUGIN_DIRNAME_OLD), { recursive: true, force: true }); // remove the pre-rename plugin so a migrated IDE has one, not two
+        if (!extractZip(zipPath, d)) throw new Error('extract failed');
+        fs.writeFileSync(path.join(pluginDir, JB_VERSION_SENTINEL), version);
+      }
       process.stdout.write(c.green('✓ ') + `JetBrains plugin → ${version} (${d})\n`);
       installed.push(d);
     } catch (e: any) {
-      process.stdout.write(c.yellow(`  ⚠ could not install the JetBrains plugin into ${d}: ${e?.message || e}\n`));
+      process.stdout.write(c.yellow(`  ⚠ could not install the JetBrains plugin into ${d}: ${e?.message || e}${process.platform === 'win32' ? ' — ' + retry : ''}\n`));
     }
   }
   if (installed.length) {
@@ -8072,7 +8163,7 @@ async function cmdInstallExtensions(args: string[]): Promise<void> {
           if (!zip) fail(`release v${target} has no JetBrains .zip asset to install.`);
           src = await downloadAsset(zip!);
         }
-        const n = applyJetbrainsZip(targets, src, target).length;
+        const n = applyJetbrainsZip(targets, src, target, 'quit the IDE and retry `oak install-extensions`', zipArg !== null ? null : target).length;
         did += n;
         blocked += targets.length - n;
       }
@@ -8591,6 +8682,7 @@ async function cmdUpdate(args: string[]): Promise<void> {
 
   const results = new Map<UpdateAction, RowResult>();
   if (cliStale) await updateCliBinary(assets, latest, current);
+  else cleanRetiredWindowsPackage();
   if (!cliOnly) {
     await refreshVscodeExtension(assets, plan, results);
     await refreshJetbrainsPlugin(assets, plan, results);

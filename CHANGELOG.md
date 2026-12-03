@@ -10,6 +10,9 @@ the release notes.
 
 ### Changed
 
+- On Windows, `oak doctor` warns when the bundled status line skips its token estimates because Python 3
+  is missing. The usage percentages still show.
+
 - Agents learn to delegate in OAK by default. `oak init` sets up the delegation guidance for your user (the
   `oak-delegate` skill, the `oak-builder` agent, the Codex instructions block and the `Bash(oak agent:*)` permission),
   with the model and effort each CLI already uses, and `oak update` does the same on a machine with OAK's capture hooks.
@@ -43,6 +46,11 @@ the release notes.
   counts as the paste key on Linux too, since it comes from the terminal's Mac. A terminal that does not answer within
   two seconds gets the hint to paste from its menu. Windows is unchanged: the terminal app has no way to read its
   clipboard there.
+- `oak machine add` names an old herdr on either end that prevents adding a Windows host, and says where to update it.
+- On Windows, `oak update` clears npm's retired OAK package folders once they are unlocked.
+- On Windows, `oak update` verifies the JetBrains plugin jar before replacing the installed plugin. If the update
+  fails, it says to quit the IDE and run `oak update` again.
+
 - `oak agent start --brief` never answers a folder-trust prompt. It used to press Enter at Claude Code's or Codex's
   prompt every half second, and when Enter chose "No, exit", it went on pressing Enter in the shell. While a prompt
   shows, OAK now sends no keys: the agent's row is blocked, its reason names the prompt and the herdr tab, and the
