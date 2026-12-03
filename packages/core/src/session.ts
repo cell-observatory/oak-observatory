@@ -165,7 +165,7 @@ export function listWorkspaces(): WorkspaceDir[] {
     }
     let label: string;
     if (slug === homeSlug) label = '~';
-    else if (slug.startsWith(homeSlug + '-')) label = slug.slice(homeSlug.length + 1);
+    else if (slug.startsWith(homeSlug + '-')) label = '~/' + slug.slice(homeSlug.length + 1);
     else label = slug.replace(/^-/, '');
     if (!label) label = slug || '(root)'; // a slug that reduces to nothing still needs a name
     out.push({ slug, label, dir });

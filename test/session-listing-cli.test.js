@@ -135,3 +135,71 @@ test('sessions CLI: a Codex rollout with an unsafe session id is left out, and e
   assert.deepEqual(JSON.parse(r.stdout).sessions.map(s=>s.id),[GOOD],`${JSON.stringify(extra)}: the session with a safe id is listed, the other left out`);
  }
 });
+
+test('siblings keep a session in its launch repository after it changes directory', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-siblings-cd-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const config = path.join(home, '.claude');
+  const work = path.join(home, 'work');
+  const other = path.join(home, 'other');
+  for (const cwd of [work, other]) {
+    const git = path.join(cwd, '.git');
+    fs.mkdirSync(path.join(git, 'objects'), { recursive: true });
+    fs.mkdirSync(path.join(git, 'refs'));
+    fs.writeFileSync(path.join(git, 'HEAD'), 'ref: refs/heads/main\n');
+  }
+  const id = 'fixture-sibling';
+  const project = path.join(config, 'projects', work.replace(/[^a-zA-Z0-9]/g, '-'));
+  fs.mkdirSync(project, { recursive: true });
+  fs.mkdirSync(path.join(config, 'session-env', id), { recursive: true });
+  fs.writeFileSync(path.join(project, id + '.jsonl'), [work, other].map((cwd, i) => JSON.stringify({
+    type: 'user', sessionId: id, cwd, gitBranch: i ? 'other-branch' : 'work-branch',
+    message: { role: 'user', content: 'Fixture prompt' },
+  })).join('\n') + '\n');
+
+  const siblings = (cwd, ...args) => {
+    const r = spawnSync(process.execPath, [path.resolve(__dirname, '../packages/cli/dist/index.js'),
+      'siblings', '--session', id, '--all', '--json', ...args], {
+      cwd, encoding: 'utf8', timeout: 20000,
+      env: { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: config, CODEX_HOME: path.join(home, 'codex'),
+        HERDR_BIN: path.join(home, 'absent-herdr'), HERDR_SOCKET_PATH: path.join(home, 'no-socket'), OAK_INDEX: 'off' },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout).siblings;
+  };
+  assert.deepEqual(siblings(work).map(s => [s.id, s.worktree]), [[id, work]]);
+  assert.deepEqual(siblings(other), []);
+  const inWork = siblings(work, '--repo').map(s => [s.id, s.worktree, s.gitBranch]);
+  const inOther = siblings(other, '--repo').map(s => s.id);
+  assert.deepEqual({ inWork, inOther }, { inWork: [[id, work, 'work-branch']], inOther: [] });
+});
+
+test('sessions labels a Claude project under home even without a recorded cwd', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-sessions-no-cwd-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const config = path.join(home, '.claude');
+  const project = path.join(config, 'projects', path.join(home, 'Github').replace(/[^a-zA-Z0-9]/g, '-'));
+  const id = 'fixture-no-cwd';
+  fs.mkdirSync(project, { recursive: true });
+  fs.mkdirSync(path.join(config, 'session-env', id), { recursive: true });
+  fs.writeFileSync(path.join(project, id + '.jsonl'), [
+    { type: 'user', sessionId: id, message: { role: 'user', content: 'Fixture prompt' } },
+    { type: 'assistant', message: { id: 'fixture-answer', role: 'assistant', content: [], usage: { input_tokens: 10, output_tokens: 20 } } },
+  ].map(r => JSON.stringify(r)).join('\n') + '\n');
+
+  const cli = (extra, ...args) => {
+    const r = spawnSync(process.execPath, [path.resolve(__dirname, '../packages/cli/dist/index.js'), ...args], {
+      cwd: home, encoding: 'utf8', timeout: 20000,
+      env: { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: config, CODEX_HOME: path.join(home, 'codex'),
+        HERDR_BIN: path.join(home, 'absent-herdr'), HERDR_SOCKET_PATH: path.join(home, 'no-socket'), ...extra },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  const workspace = extra => cli(extra, 'sessions', '--all', '--json').sessions.find(s => s.id === id)?.workspace;
+  assert.deepEqual([workspace({ OAK_INDEX: 'off' }), workspace({})], ['~/Github', '~/Github']);
+  if (require('../packages/core/dist').indexRuntime().ok) {
+    const row = cli({}, 'query', 'sessions').rows.find(s => s.id === id);
+    assert.equal(row?.workspace, '~/Github');
+  }
+});

@@ -472,7 +472,7 @@ export function folderNamesCwd(folder: string, cwd: string): boolean {
 /**
  * Each Claude project folder: its transcripts, the files of its sessions' `subagents/` and `tool-results/`, its auto
  * memory, and the working directory its sessions started in, read from the newest transcripts (at most CWD_TRIES of
- * them, SYNC_HEAD_BYTES from each head, then its latest cwd if the head names another folder). Transcripts Claude
+ * them, SYNC_HEAD_BYTES from each head, then the latest cwd matching the folder if the head does not). Transcripts Claude
  * Code set aside (`<session>.orphaned-…`) are not sessions and are skipped.
  */
 function scanClaudeProjects(claude: string, allowed: (real: string, from?: string) => boolean, known?: SyncListContext['known'], pulled?: (name: string) => boolean,
@@ -537,8 +537,8 @@ function scanClaudeProjects(claude: string, allowed: (real: string, from?: strin
     for (const t of ownFirst) {
       const file = path.join(base, t.name);
       let cwd = headCwd(file);
-      if (!cwd || !folderNamesCwd(d.name, cwd)) cwd = latestCwdLine(file)?.cwd ?? cwd;
-      if (cwd && folderNamesCwd(d.name, cwd)) {
+      if (!cwd || !folderNamesCwd(d.name, cwd)) cwd = latestCwdLine(file, 0, (candidate) => folderNamesCwd(d.name, candidate))?.cwd ?? null;
+      if (cwd) {
         scan.cwd = cwd;
         scan.own = !pulled?.(t.name);
         break;
