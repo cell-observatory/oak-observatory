@@ -17773,6 +17773,10 @@ test('statusline: the vendored installer keeps the fixes a sync would silently d
     'checking before each try, which a reader with the cache open on Windows makes fail for a moment (2026-11-08)');
   // A new 5h window scans at once: the last scan's 5h reads were its own window's. Upstream waits for THR.
   assert.match(sh, /^_due = \(now - last\) >= THR or not st or \(r5 and s5 is not None and abs\(r5 - s5\) > 60\)$/m, 'a new 5h window must still scan at once after a sync');
+  // The bill cycle OAK names is the one counted, and a cycle that moved is drawn at once (2026-12-02). Upstream reads
+  // prefs.json and .claude.json alone.
+  assert.match(sh, /^if OAKMO and \(OAKMO\[0\] != int\(st\.get\('mo_start'\) or 0\) or OAKMO\[1\] != int\(st\.get\('mo_end'\) or 0\)\): _due = True$/m, 'a moved bill cycle must still scan at once after a sync');
+  assert.match(sh, /^        if OAKMO: wsMO, mo_end = OAKMO$/m, "and OAK's cycle must still be the one counted");
   assert.match(sh, /^if _due or \(TOT and _hadfc\):$/m, 'and the totals are taken at the scan cadence, and by the render that drops a scan\'s file map');
   assert.match(sh, /^        if not TOT and not _due: raise _Wait\(\)$/m, 'and a render between two scans never scans');
   assert.match(sh, /\[ -z "\$\{_lt:-\}" \] \|\| _unlock/, 'released by the EXIT trap when a render ends holding it');
@@ -19707,6 +19711,45 @@ test('statusline: the month segment follows the BILL CYCLE, clamped like card bi
   const stI = JSON.parse(fs.readFileSync(stateI, 'utf8'));
   assert.equal(stI.U5, 0, 'the 4.5h-old message is OUTSIDE the ISO-anchored 5h window (naive now-anchoring would count it)');
   assert.ok(stI.U7 >= 777, '…while the weekly window still holds it (the instrument works)');
+});
+
+test('statusline: the bill cycle OAK names is counted, and a cycle that moved is drawn at once (2026-12-02)', () => {
+  // The bill day the account's machines share (`oak usage --bill-day` on any one of them) lives in OAK's database; this
+  // machine's prefs.json and .claude.json may say another day. OAK's read names the cycle (usageTotals.month, argv[10]).
+  const sh = fs.readFileSync(path.resolve(__dirname, '../../cli/statusline/install-statusline.sh'), 'utf8');
+  const lines = sh.split('\n');
+  const from = lines.findIndex((l) => l.includes("<<'PYEOF'"));
+  const py = lines.slice(from + 1, lines.indexOf('PYEOF', from + 1)).join('\n');
+  const home = freshHome();
+  fs.mkdirSync(path.join(home, 'projects'), { recursive: true });
+  fs.mkdirSync(path.join(home, 'claude-observatory'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'claude-observatory', 'prefs.json'), JSON.stringify({ billDay: 14 }));
+  const state = path.join(home, 'state.json');
+  const win = (start, end) => ({ tokens: 0, cacheRead: 0, cost: 0, start: start * 1000, end: end * 1000 });
+  const totals = (moStart, moEnd, caughtUp = true) => JSON.stringify({ caughtUp, five: win(now - 3600, now + 3600), week: win(now - 86400, now + 86400), month: win(moStart, moEnd) });
+  const run = (at, arg) => {
+    const r = require('child_process').spawnSync('python3', ['-', state, path.join(home, 'projects'), '10', '0', '20', '0', '0', '', '', arg], {
+      input: py, encoding: 'utf8',
+      env: { ...process.env, HOME: home, USERPROFILE: home, STATUSLINE_SCAN_ALARM: '30', STATUSLINE_NOW: String(at) },
+    });
+    if (r.error && r.error.code === 'ENOENT') return null;
+    assert.equal(r.status, 0, `the line must render — ${(r.stderr || '').trim()}`);
+    return JSON.parse(fs.readFileSync(state, 'utf8'));
+  };
+  const now = Date.UTC(2026, 11, 2, 22) / 1000; // Dec 2, between the 26th's cycle and the 14th's
+  const nov14 = Date.UTC(2026, 10, 14) / 1000, dec14 = Date.UTC(2026, 11, 14) / 1000;
+  const nov26 = Date.UTC(2026, 10, 26) / 1000, dec26 = Date.UTC(2026, 11, 26) / 1000;
+  // An index still catching up: its totals are not counted, but the cycle it names is.
+  const st1 = run(now, totals(nov26, dec26, false));
+  if (st1 === null) return; // no python3 on this runner
+  assert.deepEqual([st1.mo_start, st1.mo_end], [nov26, dec26], "OAK's cycle (the 26th), not prefs.json's 14th");
+  assert.deepEqual(run(now + 60, '').mo_end, dec26, 'control: a render between scans keeps the last cycle');
+  // Settled on the 14th, then the bill day moves to the 26th: the next render draws it, not the next scan (600 s on).
+  fs.unlinkSync(state);
+  assert.deepEqual(run(now, totals(nov14, dec14)).mo_end, dec14, 'the 14th first');
+  const st2 = run(now + 60, totals(nov26, dec26));
+  assert.deepEqual([st2.mo_start, st2.mo_end], [nov26, dec26], 'a minute later, the moved cycle');
+  assert.deepEqual(run(now + 120, totals(nov26, dec26)).mo_end, dec26, '…and it stays');
 });
 
 // What CLAUDE_CONFIG_DIR held when the test below began, for the test after it.

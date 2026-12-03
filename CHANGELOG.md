@@ -38,6 +38,11 @@ the release notes.
 
 ### Fixed
 
+- The Claude Code status line's month follows the bill day the account's machines share. A bill day set with
+  `oak usage --bill-day` on another machine reached `oak usage` and the editors, but the status line took prefs.json's or
+  the subscription's day whenever it counted the month itself, and drew a changed bill day only after its next scan, up
+  to ten minutes later. It now takes the cycle OAK names and draws a new one at the next render.
+
 - Cmd+V pastes into the herdr tab in Cursor's and VS Code's terminal. With
   `terminal.integrated.sendKeybindingsToShell` on, those terminals send Cmd+V as a key while herdr has the kitty
   keyboard protocol on, and paste nothing. The terminal app now reads the clipboard and pastes it, as the terminal
