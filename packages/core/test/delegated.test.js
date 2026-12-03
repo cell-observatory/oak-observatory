@@ -230,45 +230,45 @@ test('delegated: a pane herdr no longer has ends its agent; a closed tab does to
   assert.equal(stateOf('p2').state, 'done');
 });
 
-test('delegated: start — a tab labelled from the brief, its shell told not to update, herdr\'s timeout checked against the pane, no key sent to the folder-trust prompt, the brief sent and entered once the user answered it', async (t) => {
+test('delegated: start — a tab labelled from the brief, its shell told not to update, herdr\'s timeout checked against the pane, no key sent to the folder-trust prompt; the start returns, and the brief goes over once the user answered it', async (t) => {
   const f = indexFixture(t, core);
   const brief = path.join(f.dir, 'fix1-brief.md');
   fs.writeFileSync(brief, '# Fix the parser\n\nDo it.\n');
-  let infos = 0, reads = 0, waiting = null;
-  const screens = ['$ ', 'Is this a project you created or one you trust? (Like your own code)\n❯ 1. Yes, I trust this folder', '> \n? for shortcuts', 'thinking… (esc to interrupt)'];
+  let infos = 0, reads = 0;
+  const screens = ['$ ', 'Quick safety check: Is this a project you created or one you trust? (Like your own code)\n❯ 1. Yes, I trust this folder', '> \n? for shortcuts'];
   const fake = await fakeHerdr(t, {
     'tab.create': () => ({ type: 'tab_created', tab: { tab_id: 't9', workspace_id: 'w2', label: 'x', number: 3, focused: false, pane_count: 1, agent_status: 'unknown' }, root_pane: { pane_id: 'p9' } }),
     'pane.process_info': ({ pane_id }) => ({ type: 'pane_process_info', process_info: infos++ < 1 ? processInfo.idle(pane_id) : { pane_id, shell_pid: 100, foreground_process_group_id: 300, foreground_processes: [{ pid: 300, name: 'claude', argv: ['claude', '--agent', 'builder'] }] } }),
     // herdr's own start gave up while the agent was in fact starting.
     'agent.start': () => { throw Object.assign(new Error('timed out waiting for the agent'), { code: 'timeout' }); },
-    'pane.read': () => {
-      // The row as the user's views read it while the prompt is up (taken at the read that finds the composer: the user answered).
-      if (reads === 2) waiting = core.readDelegated('fix1');
-      return { type: 'pane_read', read: { pane_id: 'p9', text: screens[Math.min(reads++, screens.length - 1)], revision: reads, format: 'text', source: 'visible', tab_id: 't9', truncated: false, workspace_id: 'w2' } };
-    },
+    'pane.read': () => ({ type: 'pane_read', read: { pane_id: 'p9', text: screens[Math.min(reads++, screens.length - 1)], revision: reads, format: 'text', source: 'visible', tab_id: 't9', truncated: false, workspace_id: 'w2' } }),
     'pane.send_keys': () => ({ type: 'ok' }),
     'agent.prompt': () => ({ type: 'agent_prompted', agent: {} }),
     'agent.send_keys': () => ({ type: 'ok' }),
   });
   if (!fake) return;
   fake.snapshot = {};
-  const logs = [];
+  const logs = [], handed = [];
   const rec = await core.startDelegatedAgent({ kind: 'claude', brief, cwd: f.work, name: 'fix1', out: path.join(f.dir, 'fix1-out'), agentType: 'builder', permissionMode: 'auto',
-    herdr: { socketPath: fake.socketPath }, sleep: async () => {}, patience: 0.1, log: (l) => logs.push(l) });
+    herdr: { socketPath: fake.socketPath }, sleep: async () => {}, patience: 0.1, log: (l) => logs.push(l), handOff: (id) => { handed.push(id); } });
   const create = fake.calls('tab.create')[0];
   assert.deepEqual([create.label, create.focus, create.env, create.cwd], ['fix1: Fix the parser', false, { DISABLE_AUTO_UPDATE: 'true', OAK_DELEGATED: 'fix1' }, f.work]);
   assert.deepEqual(fake.calls('agent.start')[0].args, ['--agent', 'builder', '--permission-mode', 'auto']);
   assert.ok(logs.some((l) => /claude runs in the pane/.test(l)), 'the timeout was checked, not believed');
-  assert.deepEqual(fake.calls('pane.send_keys'), [], 'OAK never answers the folder-trust prompt');
-  assert.deepEqual(logs.filter((l) => /trust/.test(l)), ['fix1: waiting for you — answer Claude Code\'s folder-trust prompt in herdr tab "fix1: Fix the parser"; OAK never answers it'], 'said once');
-  assert.deepEqual([waiting?.state, waiting?.error], ['blocked', 'Waiting for you: answer Claude Code\'s folder-trust prompt in herdr tab "fix1: Fix the parser". OAK never answers it.'], 'the row waited on the user, saying for what');
+  assert.deepEqual(typed(fake), [], 'OAK never answers the folder-trust prompt');
+  assert.deepEqual(logs.filter((l) => /trust/.test(l)), ['fix1: waiting for you — answer Claude Code\'s folder-trust prompt in herdr tab "fix1: Fix the parser"; OAK never answers it, and sends the brief once you have'], 'said once');
+  const reason = 'Waiting for you: answer Claude Code\'s folder-trust prompt in herdr tab "fix1: Fix the parser". OAK never answers it, and sends the brief once you have.';
+  assert.deepEqual([rec.id, rec.title, rec.tab, rec.workspace, rec.pane, rec.pid, rec.state, rec.error, rec.agentType], ['fix1', 'Fix the parser', 't9', 'w2', 'p9', 300, 'blocked', reason, 'builder'], 'the row waits on the user, saying for what');
+  assert.deepEqual(handed, ['fix1'], 'and the wait for them goes on apart from the start');
+  // The wait the start handed off: the user answered, and the composer shows.
+  const sent = await core.deliverDelegatedBrief('fix1', { herdr: { socketPath: fake.socketPath }, sleep: async () => {} });
   const prompt = fake.calls('agent.prompt')[0];
   assert.equal(prompt.target, 'oak-fix1');
   assert.match(prompt.text, /^# fix1: Fix the parser\n\nYour brief is .*fix1-brief\.md\. .*write .*fix1-out\/report\.md and end your last message with DONE\.$/s);
   assert.deepEqual(fake.calls('agent.send_keys'), [{ target: 'oak-fix1', keys: ['Enter'] }], 'Enter follows the prompt');
   const order = fake.requests.map((r) => r.method).filter((m) => m !== 'pane.read' && m !== 'pane.process_info');
   assert.deepEqual(order, ['session.snapshot', 'tab.create', 'agent.start', 'agent.prompt', 'agent.send_keys']);
-  assert.deepEqual([rec.id, rec.title, rec.tab, rec.workspace, rec.pane, rec.pid, rec.state, rec.error, rec.agentType], ['fix1', 'Fix the parser', 't9', 'w2', 'p9', 300, 'starting', undefined, 'builder']);
+  assert.deepEqual([sent.state, sent.error, sent.pid], ['starting', undefined, 300]);
   const stored = core.readDelegated('fix1');
   assert.deepEqual([stored.pane, stored.state, stored.error], ['p9', 'starting', undefined], 'recorded, the wait over');
 });
@@ -292,61 +292,129 @@ const cliIn = (kind, pid = 300) => (_n, pane_id) => ({ pane_id, shell_pid: 100, 
 /** Everything typed into the pane or its composer. */
 const typed = (fake) => ['pane.send_keys', 'pane.send_text', 'agent.prompt', 'agent.send_keys'].flatMap((m) => fake.calls(m).map((p) => [m, p]));
 const noNative = () => new Map();
+/** Codex's folder-trust prompt as 0.164 and 0.166 word it (synthetic text), and its empty composer. */
+const CODEX_TRUST = {
+  '0.164': 'You are in /w/tree\n\nDo you trust the contents of this directory? Working with untrusted contents comes with higher risk of prompt injection.\n\n› 1. Yes, continue\n  2. No, quit',
+  '0.166': '  Folder access\n  /w/tree\n\n  Trust this folder? Codex can read, edit, and run files here, subject to your permission settings. Folder settings can run code\n  automatically, even without a model request.\n  Continue only if you trust these files. Your trust decision will be saved.\n\n› 1. Trust and continue\n  2. Quit\n\n  enter continue · esc quit',
+};
+const codexComposer = '› Ask Codex to do anything\n\n  ? for shortcuts';
 
 test('delegated: start — Claude Code exits at its folder-trust prompt ("No, exit"): nothing typed, before or after, and the row gone with why', async (t) => {
   const f = indexFixture(t, core);
   const brief = path.join(f.dir, 'dec1-brief.md');
   fs.writeFileSync(brief, '# Decline the folder\n');
-  // Claude Code through its second look at the pane, then the shell again; the prompt it drew stays on the screen.
+  // Claude Code through its third look at the pane, then the shell again; the prompt it drew stays on the screen.
   const fake = await trustHerdr(t, 'claude', () => 'Is this a project you created or one you trust? (Like your own code)\n  1. Yes, I trust this folder\n❯ 2. No, exit\n$ ',
     (n, pane) => n < 3 ? cliIn('claude')(n, pane) : processInfo.idle(pane));
   if (!fake) return;
   fake.snapshot = {};
   const logs = [];
-  await assert.rejects(core.startDelegatedAgent({ kind: 'claude', brief, cwd: f.work, name: 'dec1', out: path.join(f.dir, 'dec1-out'), herdr: { socketPath: fake.socketPath },
-    sleep: async () => {}, patience: 0.1, log: (l) => logs.push(l) }),
-  /^Error: claude exited at its folder-trust prompt \(declined, or the CLI ended\); OAK sent it no keys and no brief\. The tab stays open in herdr \(pane p7\)\.$/);
+  const rec = await core.startDelegatedAgent({ kind: 'claude', brief, cwd: f.work, name: 'dec1', out: path.join(f.dir, 'dec1-out'), herdr: { socketPath: fake.socketPath },
+    sleep: async () => {}, patience: 0.1, log: (l) => logs.push(l), handOff: () => {} });
+  assert.equal(rec.state, 'blocked');
+  const after = await core.deliverDelegatedBrief('dec1', { herdr: { socketPath: fake.socketPath }, sleep: async () => {} });
   assert.deepEqual(typed(fake), [], 'no key, text or brief into the prompt or the shell after it');
   assert.deepEqual(fake.calls('tab.close'), [], 'the tab is left for a look');
-  const rec = core.readDelegated('dec1');
-  assert.deepEqual([rec.state, rec.error, typeof rec.endedMs], ['gone', 'claude exited at its folder-trust prompt (declined, or the CLI ended); OAK sent it no keys and no brief', 'number']);
+  const why = 'claude exited at the prompt it waited at (declined, or the CLI ended); OAK sent it no keys and no brief';
+  assert.deepEqual([after.state, after.error, typeof after.endedMs], ['gone', why, 'number']);
+  assert.deepEqual([core.readDelegated('dec1').state, core.readDelegated('dec1').error], ['gone', why]);
   assert.equal(logs.filter((l) => /waiting for you/.test(l)).length, 1);
 });
 
-test('delegated: start — a folder-trust prompt still up at the deadline: nothing typed, the row left waiting on the user with how the brief gets there, the tab open', async (t) => {
+test('delegated: start — Codex\'s folder-trust prompt, in 0.164\'s and 0.166\'s words: nothing typed, the start returns with the row waiting on the user, and the brief goes over exactly once after they answer, however late (2026-12-02)', async (t) => {
+  // 2026-12-02: OAK did not know Codex 0.166's words, and once a wait at a prompt passed two minutes the brief was never
+  // sent: the user trusted the folder, and Codex sat at an empty composer.
   const f = indexFixture(t, core);
-  const brief = path.join(f.dir, 'tri1-brief.md');
-  fs.writeFileSync(brief, '# Triage the widgets\n');
+  for (const [id, words] of [['tri1', '0.164'], ['tri2', '0.166']]) {
+    const brief = path.join(f.dir, `${id}-brief.md`);
+    fs.writeFileSync(brief, '# Triage the widgets\n');
+    const agent = liveAgent(t, 'codex');
+    // The user answers at the waiting job's third look at the pane.
+    let screen = CODEX_TRUST[words], looks = 0, waiting = false;
+    const fake = await trustHerdr(t, 'codex', () => { if (waiting && ++looks === 3) screen = codexComposer; return screen; }, cliIn('codex', agent.pid));
+    if (!fake) return;
+    fake.snapshot = {};
+    const logs = [], handed = [];
+    const rec = await core.startDelegatedAgent({ kind: 'codex', brief, cwd: f.work, name: id, out: path.join(f.dir, `${id}-out`), herdr: { socketPath: fake.socketPath },
+      sleep: async () => {}, patience: 0.1, log: (l) => logs.push(l), handOff: (h) => { handed.push(h); } });
+    const reason = `Waiting for you: answer Codex's folder-trust prompt in herdr tab "${id}: Triage the widgets". OAK never answers it, and sends the brief once you have.`;
+    assert.deepEqual(typed(fake), [], `${words}: no key, text or brief`);
+    assert.deepEqual(fake.calls('tab.close'), [], 'the tab stays open');
+    assert.deepEqual([rec.state, rec.error, rec.endedMs, rec.pid, handed], ['blocked', reason, null, agent.pid, [id]], `${words}: the row waits on the user; the wait goes on apart from the start`);
+    assert.deepEqual(logs.filter((l) => /trust/.test(l)), [`${id}: waiting for you — answer Codex's folder-trust prompt in herdr tab "${id}: Triage the widgets"; OAK never answers it, and sends the brief once you have`]);
+    // A refresh keeps it waiting on the user: Codex links no session before its first prompt.
+    assert.deepEqual([stateOf(id, { native: noNative }).state, core.readDelegated(id).error], ['blocked', reason]);
+    const opts = { socketPath: fake.socketPath };
+    fake.snapshot = { panes: [{ pane_id: 'p7', agent: 'codex', agent_session: null }] };
+    await assert.rejects(core.checkDelegatedTell([id], opts), new RegExp(`^Error: ${id}: codex's composer is not available: its folder-trust prompt is up`));
+    // The handed-off wait, started twice at once: nothing while the prompt is up, then the brief, once.
+    waiting = true;
+    const [first, second] = await Promise.all([0, 1].map(() => core.deliverDelegatedBrief(id, { herdr: opts, sleep: async () => {} })));
+    assert.ok(looks >= 3, 'it looked while the prompt was up');
+    assert.deepEqual(typed(fake), [['agent.prompt', { target: `oak-${id}`, text: core.delegatedPrompt(rec) }], ['agent.send_keys', { target: `oak-${id}`, keys: ['Enter'] }]], `${words}: the brief once, then Enter`);
+    assert.deepEqual([first.state, second.state], ['starting', 'blocked'], 'the second found the first waiting, and left');
+    assert.deepEqual([stateOf(id, { native: noNative }).state, core.readDelegated(id).error], ['starting', undefined], 'the wait is over');
+    assert.equal(fs.existsSync(path.join(core.delegatedDir(), `${id}.brief-lock`)), false);
+  }
+});
+
+test('delegated: start — herdr refuses the brief while Codex shows its folder-trust prompt: no Enter, the row waits on the user, not "starting", and the brief goes over once they answer (2026-12-02)', async (t) => {
+  // 2026-12-02: OAK took a screen for Codex 0.166's composer, herdr refused the brief ("agent … is blocked and requires
+  // interactive input"), the start failed on that, and the row stayed "starting" with no brief once the folder was trusted.
+  const f = indexFixture(t, core);
+  const brief = path.join(f.dir, 'held1-brief.md');
+  fs.writeFileSync(brief, '# Port the widgets\n');
   const agent = liveAgent(t, 'codex');
-  let screen = 'You are in /w/tree\n\nDo you trust the contents of this directory? Working with untrusted contents comes with higher risk of prompt injection.\n\n› 1. Yes, continue\n  2. No, quit';
-  const fake = await trustHerdr(t, 'codex', () => screen, cliIn('codex', agent.pid));
+  let screen = codexComposer, prompts = 0;
+  const fake = await trustHerdr(t, 'codex', () => screen, cliIn('codex', agent.pid), {
+    'agent.prompt': () => {
+      if (prompts++ > 0) return { type: 'agent_prompted', agent: {} };
+      screen = CODEX_TRUST['0.166'];
+      throw Object.assign(new Error('agent oak-held1 is blocked and requires interactive input'), { code: 'agent_blocked' });
+    },
+  });
   if (!fake) return;
   fake.snapshot = {};
-  const logs = [];
-  const out = path.join(f.dir, 'tri1-out');
-  const rec = await core.startDelegatedAgent({ kind: 'codex', brief, cwd: f.work, name: 'tri1', out, herdr: { socketPath: fake.socketPath },
-    sleep: async () => {}, patience: 0.1, log: (l) => logs.push(l) });
-  const file = path.join(out, 'brief-prompt.md');
-  const reason = `Waiting for you: answer Codex's folder-trust prompt in herdr tab "tri1: Triage the widgets", then send the brief with: oak agent tell tri1 --file ${file}. OAK never answers the prompt, and has not sent the brief.`;
-  assert.deepEqual(typed(fake), [], 'no key, text or brief');
-  assert.deepEqual(fake.calls('tab.close'), [], 'the tab stays open');
-  assert.deepEqual([rec.state, rec.error, rec.endedMs, rec.pid], ['blocked', reason, null, agent.pid]);
-  const stored = core.readDelegated('tri1');
-  assert.deepEqual([stored.state, stored.error], ['blocked', reason], 'recorded');
-  assert.equal(fs.readFileSync(file, 'utf8'), core.delegatedPrompt(rec), 'the prompt the start would have sent');
-  assert.deepEqual(logs.filter((l) => /trust/.test(l)), ['tri1: waiting for you — answer Codex\'s folder-trust prompt in herdr tab "tri1: Triage the widgets"; OAK never answers it', `tri1: ${reason}`]);
-  // A refresh keeps it waiting on the user: Codex links no session before its first prompt.
-  assert.deepEqual([stateOf('tri1', { native: noNative }).state, core.readDelegated('tri1').error], ['blocked', reason]);
-  // `oak agent tell` refuses while the prompt is up, and delivers the brief once the user answered it; the wait is then over.
-  const opts = { socketPath: fake.socketPath };
-  fake.snapshot = { panes: [{ pane_id: 'p7', agent: 'codex', agent_session: null }] };
-  await assert.rejects(core.checkDelegatedTell(['tri1'], opts), /tri1: codex's composer is not available/);
-  assert.deepEqual(typed(fake), []);
-  screen = '› Ask Codex to do anything\n\n  ? for shortcuts';
-  const told = await core.tellDelegatedAgent('tri1', fs.readFileSync(file, 'utf8'), 'tester', opts);
-  assert.deepEqual(typed(fake), [['agent.prompt', { target: 'oak-tri1', text: core.delegatedPrompt(rec) }], ['agent.send_keys', { target: 'oak-tri1', keys: ['Enter'] }]]);
-  assert.deepEqual([told.state, told.error], ['starting', undefined]);
-  assert.deepEqual([stateOf('tri1', { native: noNative }).state, core.readDelegated('tri1').error], ['starting', undefined]);
+  const handed = [];
+  const rec = await core.startDelegatedAgent({ kind: 'codex', brief, cwd: f.work, name: 'held1', out: path.join(f.dir, 'held1-out'), herdr: { socketPath: fake.socketPath },
+    sleep: async () => {}, patience: 0.1, handOff: (h) => { handed.push(h); } });
+  assert.deepEqual(fake.calls('agent.send_keys'), [], 'no Enter: it would have gone to the prompt');
+  assert.equal(fake.calls('agent.prompt').length, 1, 'the refused brief');
+  const reason = 'Waiting for you: answer Codex\'s folder-trust prompt in herdr tab "held1: Port the widgets". OAK never answers it, and sends the brief once you have.';
+  assert.deepEqual([rec.state, rec.error, handed], ['blocked', reason, ['held1']]);
+  assert.deepEqual([core.readDelegated('held1').state, stateOf('held1', { native: noNative }).state], ['blocked', 'blocked']);
+  // The user trusted the folder.
+  screen = codexComposer;
+  const sent = await core.deliverDelegatedBrief('held1', { herdr: { socketPath: fake.socketPath }, sleep: async () => {} });
+  assert.deepEqual(fake.calls('agent.prompt').slice(1), [{ target: 'oak-held1', text: core.delegatedPrompt(rec) }]);
+  assert.deepEqual(fake.calls('agent.send_keys'), [{ target: 'oak-held1', keys: ['Enter'] }]);
+  assert.deepEqual([sent.state, sent.error], ['starting', undefined]);
+});
+
+test('delegated: start — the pid recorded is the job the shell started, not a process of the shell that names the CLI, so a row at its folder-trust prompt is not gone (2026-12-02)', { skip: process.platform === 'win32' && 'POSIX process groups' }, async (t) => {
+  // 2026-12-02: OAK recorded a pid that was not Claude Code's (herdr named Claude Code's process group, another pid); it
+  // ended within seconds, and every refresh, `oak query delegated` included, called the row gone while Claude Code
+  // waited at its folder-trust prompt. Here a process of the shell's own names the CLI as the shell starts it, as a
+  // shell hook that records the command does (synthetic: what that process was is not known).
+  const f = indexFixture(t, core);
+  const brief = path.join(f.dir, 'pid2-brief.md');
+  fs.writeFileSync(brief, '# Wait for the folder\n');
+  const agent = liveAgent(t, 'claude');
+  const hook = cp.spawn(process.execPath, ['-e', '', 'history', 'start', '--', 'claude'], { stdio: 'ignore' });
+  await new Promise((r) => hook.once('exit', r));
+  const shellHook = (_n, pane_id) => ({ pane_id, shell_pid: 100, foreground_process_group_id: 100,
+    foreground_processes: [{ pid: 100, name: 'zsh', argv: ['zsh'] }, { pid: hook.pid, name: 'hook', argv: ['hook', 'history', 'start', '--', 'claude'] }] });
+  // The shell holds the terminal for two looks; then Claude Code, at its folder-trust prompt.
+  let reads = 0;
+  const fake = await trustHerdr(t, 'claude', () => reads++ < 1 ? '$ claude' : 'Quick safety check: Is this a project you created or one you trust? (Like your own code)\n❯ 1. Yes, I trust this folder\n  2. No, exit',
+    (n, pane) => (n < 2 ? shellHook : cliIn('claude', agent.pid))(n, pane));
+  if (!fake) return;
+  fake.snapshot = {};
+  const rec = await core.startDelegatedAgent({ kind: 'claude', brief, cwd: f.work, name: 'pid2', out: path.join(f.dir, 'pid2-out'), herdr: { socketPath: fake.socketPath },
+    sleep: async () => {}, patience: 0.1, handOff: () => {} });
+  assert.deepEqual([rec.state, rec.pid], ['blocked', agent.pid], 'the CLI\'s pid, not the hook\'s');
+  // No herdr evidence, as `oak query delegated` refreshes: the pid alone says whether it runs.
+  assert.equal(stateOf('pid2', { native: noNative }).state, 'blocked', 'still waiting on the user');
 });
 
 test('delegated: a row waiting on its folder-trust prompt keeps its reason through refreshes, and drops it once it leaves', (t) => {
@@ -387,6 +455,55 @@ test('delegated: start — Claude Code\'s composer framed by rules, with no "? f
   assert.deepEqual((await core.checkDelegatedTell(['cmp1'], opts)).map((r) => r.id), ['cmp1']);
   screen = ruledComposer('❯ 1. Yes, use this key');
   await assert.rejects(core.checkDelegatedTell(['cmp1'], opts), /cmp1: claude's composer is not available/);
+});
+
+/** `claude agents --json` answering `rows`, from a stub: no real Claude Code runs. */
+function claudeAgents(t, f, rows = []) {
+  const bin = path.join(f.dir, 'claude-agents-stub');
+  fs.writeFileSync(bin, `#!/bin/sh\necho '${JSON.stringify(rows)}'\n`, { mode: 0o755 });
+  const old = process.env.CLAUDE_BIN;
+  process.env.CLAUDE_BIN = bin;
+  t.after(() => { if (old === undefined) delete process.env.CLAUDE_BIN; else process.env.CLAUDE_BIN = old; });
+}
+
+test('delegated: tell — a working Claude agent takes a message while a hand OAK saw still shows; a prompt on its screen, herdr\'s block or a trust prompt refuses, saying why (2026-12-02)', { skip: process.platform === 'win32' && 'a POSIX stub for claude agents' }, async (t) => {
+  // Claude Code 2.1.334 at work, as `oak agent tell` refused it (synthetic text): the spinner without "esc to interrupt",
+  // the composer between its rules, the hint in the footer. Its question had been answered, but the permission hand the
+  // question raised stays up until the agent's next tool call starts, so OAK still called the row blocked.
+  const f = indexFixture(t, core);
+  claudeAgents(t, f);
+  const agent = liveAgent(t, 'claude');
+  record(f, { id: 'wk1', session: 's-wk1', pane: 'p7', herdrName: 'oak-wk1', pid: agent.pid, state: 'working' });
+  core.writeAttention('s-wk1', { kind: 'permission', message: 'AskUserQuestion', ts: Date.now() - 60_000 });
+  const working = ['✽ Cultivating… (6m 50s · ↓ 33.5k tokens · thinking with xhigh effort)', '  ⎿  Tip: a tip', `${' '.repeat(60)}164649 tokens`,
+    `${'─'.repeat(56)} builder ─`, '❯ ', '─'.repeat(64), '  12:00 · Jan 1 | repo | ~/w/tree', '  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt'].join('\n');
+  // A permission prompt where the composer was: a numbered choice, the spinner's hint still in view.
+  const permission = ['✻ Working… (3s · esc to interrupt)', '╭──────────────────────────────╮', '│ Bash command                 │', '│   make build                 │',
+    '│ Do you want to proceed?      │', '│ ❯ 1. Yes                     │', '│   2. No                      │', '╰──────────────────────────────╯'].join('\n');
+  let screen = working;
+  const fake = await fakeHerdr(t, {
+    'pane.process_info': ({ pane_id }) => ({ type: 'pane_process_info', process_info: cliIn('claude', agent.pid)(0, pane_id) }),
+    'pane.read': () => ({ type: 'pane_read', read: { pane_id: 'p7', text: screen, format: 'text', source: 'visible' } }),
+    'agent.prompt': () => ({ type: 'agent_prompted', agent: {} }), 'agent.send_keys': () => ({ type: 'ok' }),
+  });
+  if (!fake) return;
+  const pane = (agent_status) => ({ panes: [{ pane_id: 'p7', agent: 'claude', agent_status, agent_session: null }] });
+  fake.snapshot = pane('working');
+  const opts = { socketPath: fake.socketPath };
+  assert.equal(stateOf('wk1').state, 'blocked', 'control: OAK still reads the hand the answered question raised');
+  const told = await core.tellDelegatedAgent('wk1', 'More scope.', 'tester', opts);
+  assert.deepEqual(typed(fake), [['agent.prompt', { target: 'oak-wk1', text: 'More scope.' }], ['agent.send_keys', { target: 'oak-wk1', keys: ['Enter'] }]], 'into the composer; Claude Code queues it');
+  assert.deepEqual(told.messages.map((m) => m.text), ['More scope.']);
+  // Where the text would answer a prompt or be lost, it is refused, and the refusal says what holds the screen.
+  screen = permission;
+  await assert.rejects(core.checkDelegatedTell(['wk1'], opts), /^Error: wk1: claude's composer is not available: no composer on its screen \(a permission prompt, a question or a menu holds it\); open its herdr tab$/);
+  screen = working;
+  fake.snapshot = pane('blocked');
+  await assert.rejects(core.checkDelegatedTell(['wk1'], opts), /^Error: wk1: claude's composer is not available: herdr reports it waiting on a prompt \(a permission or a question\); open its herdr tab$/);
+  fake.snapshot = pane('working');
+  screen = 'Quick safety check: Is this a project you created or one you trust? (Like your own code)\n❯ 1. Yes, I trust this folder\n  2. No, exit';
+  await assert.rejects(core.checkDelegatedTell(['wk1'], opts), /^Error: wk1: claude's composer is not available: its folder-trust prompt is up, which is yours to answer; open its herdr tab$/);
+  assert.equal(typed(fake).length, 2, 'nothing more typed');
 });
 
 test('delegated: start — a composer that shows before herdr names the agent still gets the brief, once herdr does (2026-11-20)', async (t) => {
