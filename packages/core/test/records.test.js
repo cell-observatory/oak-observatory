@@ -2013,6 +2013,10 @@ test('records: another machine\'s base read in part and then gone forgets none o
   b.db((db) => db.prepare("UPDATE meta SET value = '1' WHERE key = 'caught_up_ms'").run()); // past the quiet window
   b.catchUp();
   assert.deepEqual(oldHolds(), ['s-1', 's-2', 's-3'], 'a never forgot them: the other index file keeps them');
+  // Partial while it is gone, which costs nothing: the catch-ups settle, and `oak doctor` names no log.
+  assert.ok(settles(b), 'the next catch-up has nothing to do');
+  b.use();
+  assert.deepEqual(core.partialRecordLogChecks(), [], '`oak doctor` names no partial log');
   handBase(b, a.host, lines, name);
   b.catchUp();
   assert.deepEqual(b.db((db) => rows(db, "SELECT session_id FROM sessions WHERE machine_id = ? AND session_id NOT LIKE 'x-big-%' ORDER BY session_id", a.host).map((r) => r.session_id)), ['s-1', 's-2', 's-3'], 'read back once the base is here');
@@ -2046,6 +2050,15 @@ test('records: another machine\'s log read in part whose missing segment never c
   assert.equal(partial(), true, 'it stays partial');
   assert.ok(settles(b), 'the next catch-up has nothing to do');
   assert.ok(settles(b), 'nor the one after');
+  // Nor does anyone hear of it: no problem, no `oak doctor` row, and the answers, `oak usage` among them, say they are
+  // whole, with a's rows current.
+  b.db((db) => db.prepare("UPDATE meta SET value = '1' WHERE key = 'caught_up_ms'").run());
+  assert.deepEqual(b.catchUp().problems, [], 'a full catch-up names no problem');
+  b.use();
+  assert.deepEqual(core.partialRecordLogChecks(), [], '`oak doctor` names no partial log');
+  const fresh = core.queryIndex('sessions', {}).freshness;
+  assert.deepEqual([fresh.caughtUp, fresh.sources.find((s) => s.machine === a.host)?.stale], [true, false], 'the answers are whole, and a\'s rows current');
+  assert.equal(core.indexedUsageTotals({ fiveReset: null, weekReset: null })?.caughtUp, true, '`oak usage` says its totals are whole');
   // A later segment of a's is read.
   a.transcript('s-3', [userAsk('the third tapir'), turn('t-3', 100, { input_tokens: 1, output_tokens: 1 })]);
   a.catchUp();
@@ -2059,6 +2072,14 @@ test('records: another machine\'s log read in part whose missing segment never c
   assert.deepEqual(core.queryIndex('sessions', {}).rows.filter((r) => r.machine === a.host).map((r) => r.id).sort(), ['s-1', 's-3'], 'read past the missing segment');
   assert.equal(partial(), true, 'still partial');
   assert.ok(settles(b), 'and the catch-ups settle');
+  // Control: b's own log in the same state is one `oak doctor` names (its compaction waits on it).
+  b.db((db) => {
+    const own = require('../dist/index/ingest').logState(db, b.host) ?? { base: null, read: {} };
+    db.prepare('INSERT INTO ingest_state (source, kind, machine_id, state, updated_ms) VALUES (?, ?, ?, ?, ?) ON CONFLICT(source) DO UPDATE SET state = excluded.state')
+      .run(`records:${b.host}`, 'records', b.host, JSON.stringify({ ...own, read: { ...own.read, [seg.name]: 1 }, partial: true }), Date.now());
+  });
+  b.use();
+  assert.deepEqual(core.partialRecordLogChecks().map((c) => c.id), [`sync-records-partial:${b.host}`], 'control: named for this machine\'s own log');
 });
 
 test('records: a read of this machine\'s own log that stopped on its last record is whole: a delete\'s compaction runs and the catch-ups settle', { skip }, (t) => {
