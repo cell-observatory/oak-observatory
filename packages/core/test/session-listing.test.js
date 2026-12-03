@@ -78,7 +78,8 @@ test('a session resumed in another project folder uses the newest transcript and
  assert.equal(core.newestSessionGlobal(),id);
 });
 test('latest transcript cwd crosses chunk boundaries and ignores metadata, pasted cwd and a torn tail',t=>{
- const f=fixture(t),cwd=path.join(f.work,'caf\u00e9'),file=f.claude('fixture-tail',f.work,[user('Before'),answer]);
+ // Filed under the folder of the cwd appended last (a session resumed there after a move), so that cwd is the session's.
+ const f=fixture(t),cwd=path.join(f.work,'caf\u00e9'),file=f.claude('fixture-tail',f.work,[user('Before'),answer],cwd);
  const original=fs.readFileSync(file);
  fs.appendFileSync(file,JSON.stringify({cwd,sessionId:'fixture-tail',...user('x'.repeat(160_000))})+'\n'+
    JSON.stringify({type:'user',message:{content:'{"cwd":"/pasted"}'}})+'\n'+
@@ -87,6 +88,27 @@ test('latest transcript cwd crosses chunk boundaries and ignores metadata, paste
  assert.equal(core.isMirroredTranscript(file).recordedCwd,cwd);
  fs.writeFileSync(file,original);
  assert.equal(core.isMirroredTranscript(file).recordedCwd,f.work,'a truncated transcript invalidates the cached cwd');
+});
+test('a session that changes directory stays under the folder it was launched in',t=>{
+ const f=fixture(t),stamp=Date.now()-60_000;
+ const turn=(id,cwd,text,ms)=>[{cwd,sessionId:id,...user(text),timestamp:new Date(ms).toISOString(),uuid:text},
+   {cwd,sessionId:id,...answer,timestamp:new Date(ms+1).toISOString(),message:{...answer.message,id:text}}].map(r=>JSON.stringify(r)).join('\n')+'\n';
+ // Launched in work, then the agent ran `cd sub`: Claude Code keeps the transcript in work's folder.
+ const id='fixture-cd',sub=path.join(f.work,'sub');fs.mkdirSync(sub);
+ const file=f.claude(id,f.work,[]);fs.writeFileSync(file,turn(id,f.work,'Start in work',stamp)+turn(id,sub,'Continue in sub',stamp+1000));
+ assert.equal(core.latestCwdLine(file).cwd,sub,'the fixture changed directory');
+ assert.deepEqual(core.isMirroredTranscript(file),{mirrored:false,recordedCwd:f.work});
+ assert.equal(core.describeSession(id).cwd,f.work);
+ assert.equal(core.resolveSessionContinuation(id).cwd,f.work,'resume runs where Claude Code filed the transcript');
+ assert.equal(core.listSiblings(f.work).find(r=>r.id===id)?.worktree,f.work);
+ assert.equal(core.sessionMeta(f.work).sessions.find(r=>r.id===id)?.workspace,f.work);
+ // Resumed after a move (a copied prefix keeps the old cwd), then changed directory: the new folder's, and still local.
+ const moved='fixture-moved-cd',old=path.join(f.dir,'old'),current=path.join(f.dir,'current');
+ const copy=f.claude(moved,old,[],current);
+ fs.writeFileSync(copy,turn(moved,old,'Before the move',stamp)+turn(moved,current,'After the move',stamp+1000)+
+   turn(moved,path.join(current,'sub'),'Then in sub',stamp+2000)+JSON.stringify({type:'queue-operation',content:'x'.repeat(160_000)})+'\n');
+ assert.deepEqual(core.isMirroredTranscript(copy),{mirrored:false,recordedCwd:current});
+ assert.equal(core.sessionMeta(current).sessions.find(r=>r.id===moved)?.workspace,current);
 });
 test('local transcript stays; mirrored copies and bridge pointers cannot list or resolve',t=>{
   const f=fixture(t);
