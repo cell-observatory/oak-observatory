@@ -27,7 +27,6 @@ function fixture(t) {
     let stdout = '';
     if (a[0] === 'status') stdout = state.status;
     else if (a[0] === 'rev-parse') stdout = a.includes('--abbrev-ref') || a.includes('--symbolic-full-name') ? 'main\n' : state.head + '\n';
-    else if (a[0] === 'merge-base') stdout = 'a'.repeat(40) + '\n';
     else if (a[0] === 'rev-list') stdout = state.counts;
     else if (a[0] === 'diff') stdout = a.includes('--numstat') ? state.diff : state.treeDiff;
     else if (a[0] === 'worktree' && a[1] === 'list') { if (state.listFails) return { status: 128, stdout: '', stderr: state.listFails }; stdout = state.list; }
@@ -307,6 +306,22 @@ test('agent worktree: real read-only Git reports synthetic clean, dirty, ahead, 
   assert.match(core.diagnoseAgentWorktrees(g.repository).detail, /agent-x/);
   assert.ok(!fs.existsSync(path.join(g.tree, '.git/index.lock')));
   t.diagnostic(`real Git reads: clean ${clean.durationMs} ms/${clean.calls} calls; dirty ${dirty.durationMs} ms/${dirty.calls} calls; ahead ${ahead.durationMs} ms/${ahead.calls} calls; merged ${merged.durationMs} ms/${merged.calls} calls`);
+});
+
+test('agent worktree: an agent started in an existing tree (--cwd) counts only its own changes, not the commits its branch had (2026-12-02)', t => {
+  // A tree made from another branch (dev, ahead of the repository's checked-out main) was measured from its merge-base
+  // with main: every such agent showed the branch's earlier commits as its own ("180 files +4941 −1383").
+  const f = indexFixture(t, core);
+  const g = require('./fixtures/agent-git.cjs')(f.dir);
+  g.agent(g.commit('one\nfrom the branch\n', g.initial.id));
+  const w = core.detectAgentWorktree(g.tree);
+  const read = () => core.readAgentWorktree(w, Date.now(), 10000);
+  const start = read();
+  assert.equal(start.error, undefined);
+  assert.deepEqual([start.files, start.added, start.removed], [0, 0, 0], 'nothing of the agent\'s yet');
+  fs.appendFileSync(path.join(g.tree, 'file.txt'), 'the agent\'s line\n');
+  const after = read();
+  assert.deepEqual([after.files, after.added, after.removed, after.dirty], [1, 1, 0, true], 'the agent\'s one line');
 });
 
 test('agent worktree: real Git creates, reads and removes an agent worktree, and deletes its merged branch', (t) => {

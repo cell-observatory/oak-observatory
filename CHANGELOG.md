@@ -59,10 +59,20 @@ the release notes.
 - `oak agent start --brief` never answers a folder-trust prompt. It used to press Enter at Claude Code's or Codex's
   prompt every half second, and when Enter chose "No, exit", it went on pressing Enter in the shell. While a prompt
   shows, OAK now sends no keys: the agent's row is blocked, its reason names the prompt and the herdr tab, and the
-  brief goes over once you trust the folder. If the CLI exits at the prompt, the start stops at once and the row is
-  gone, saying why. A prompt still open after two minutes leaves the tab open and the row blocked, and the reason gives
-  the `oak agent tell <id> --file <path>` command that sends the brief after you answer. `oak agent list`, the terminal
-  app's Observatory and the Workers views in VS Code and JetBrains show the reason.
+  brief goes over once you trust the folder. If the CLI exits at the prompt, the row is gone, saying why.
+  `oak agent list`, the terminal app's Observatory and the Workers views in VS Code and JetBrains show the reason.
+- `oak agent start --brief` sends the brief once you answer a folder-trust prompt, however long it stays open. The
+  start returns while the prompt is up, and a job it leaves running sends the brief once the composer shows. A prompt
+  open for more than two minutes used to leave the brief unsent. Codex 0.166's prompt ("Trust this folder?") was not
+  recognized, and when herdr refused the brief because Codex sat at that prompt, the start failed and the row stayed
+  "starting". A Claude Code agent waiting at its prompt showed as gone: OAK had recorded the pid of another process
+  in the pane, which had already ended.
+- `oak agent tell` delivers to a working agent, which queues the message as it does what you type. It refused with
+  "composer is not available" after a permission prompt OAK had seen was answered. It still refuses at a folder-trust
+  prompt, a permission prompt or a question, and now says which.
+- The diff of an agent started with `--cwd` in an existing worktree counts only the agent's own work. It started at the
+  merge-base with the repository's checked-out branch, so a tree on another branch showed that branch's earlier
+  commits as the agent's. It now starts at the commit the tree was at when the agent started.
 - `oak agent start --brief` and `oak agent tell` recognize Claude Code's composer as 2.1.329 draws it with auto mode
   on, without the "? for shortcuts" footer. The start gave up with "claude's composer never appeared" and marked the
   row gone, and `oak agent tell` refused, while Claude Code waited at its composer. A start that gives up waiting for

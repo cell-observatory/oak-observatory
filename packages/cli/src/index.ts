@@ -2419,6 +2419,8 @@ async function cmdAgent(args: string[]): Promise<void> {
   if (args[0] === 'tell') return cmdAgentTell(args.slice(1));
   if (args[0] === '__tell') return cmdAgentTellPayload();
   if (args[0] === '__after') return cmdAgentAfter(args[1]);
+  // Internal, hidden: started detached by a start that waits on the user, to send the brief once they answer.
+  if (args[0] === '__brief') { if (core.isDelegatedId(args[1])) await core.deliverDelegatedBrief(args[1]); return; }
   if (args[0] === 'list') return cmdAgentList(args.slice(1));
   if (args[0] === 'wait') return cmdAgentWait(args.slice(1));
   if (args[0] === 'close') return cmdAgentClose(args.slice(1));
@@ -2662,7 +2664,7 @@ async function cmdAgentStartBrief(kind: 'claude' | 'codex', args: string[]): Pro
   if (args.includes('--json')) emitJson(rec);
   else {
     process.stdout.write(`Started ${rec.id} (${kind}) in herdr tab "${rec.id}: ${rec.title}", pane ${rec.pane}. Its report: ${rec.report}\n`);
-    // Still at its folder-trust prompt, which OAK never answers: the reason says how the brief gets there.
+    // Still at its folder-trust prompt, which OAK never answers: the reason says the brief follows the user's answer.
     if (rec.state === 'blocked') process.stdout.write(c.yellow(`${rec.error}\n`));
   }
 }
@@ -2700,8 +2702,8 @@ async function cmdAgentStartRemote(label: string, args: string[]): Promise<void>
   if (args.includes('--json')) emitJson(rec);
   else {
     process.stdout.write(`Started ${rec.id} (${rec.kind}) on ${label} in herdr tab "${there.id}: ${rec.title}", pane ${rec.pane}. Its report there: ${rec.report}\n`);
-    // Still at its folder-trust prompt there; the reason names that machine's id and paths, so its command runs there.
-    if (there.state === 'blocked') process.stdout.write(c.yellow(`On ${label}: ${there.error} Run that command on ${label}.\n`));
+    // Still at its folder-trust prompt there: the brief goes over there once the user answers it.
+    if (there.state === 'blocked') process.stdout.write(c.yellow(`On ${label}: ${there.error}\n`));
   }
 }
 

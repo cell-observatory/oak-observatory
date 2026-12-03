@@ -502,6 +502,43 @@ test('agent start --after: queued immediately, survives launcher exit, waits for
   assert.equal(fake.calls('agent.start').length, 1);
 });
 
+test('agent start: at Codex\'s folder-trust prompt the start returns with the row waiting on the user; a job it leaves sends the brief once they answer, then ends (2026-12-02)', { skip: posix }, async t => {
+  const f = fixture(t), agent = liveAgent(t, 'codex');
+  let answered = false, infos = 0;
+  const trust = '  Trust this folder? Codex can read, edit, and run files here, subject to your permission settings.\n\n› 1. Trust and continue\n  2. Quit\n\n  enter continue · esc quit';
+  const fake = await fakeHerdr(t, {
+    'tab.create': () => ({ type: 'tab_created', tab: { tab_id: 'tt', workspace_id: 'tw' }, root_pane: { pane_id: 'tp' } }),
+    'pane.process_info': ({ pane_id }) => ({ type: 'pane_process_info', process_info: infos++ < 1 ? processInfo.idle(pane_id)
+      : { pane_id, shell_pid: 100, foreground_process_group_id: agent.pid, foreground_processes: [{ pid: agent.pid, name: 'codex', argv: ['codex'] }] } }),
+    'agent.start': () => ({ type: 'agent_started', agent: {}, argv: [] }),
+    'pane.read': () => ({ type: 'pane_read', read: { text: answered ? '› Ask Codex to do anything\n\n  ? for shortcuts' : trust } }),
+    'agent.prompt': () => ({ type: 'agent_prompted', agent: {} }), 'agent.send_keys': () => ({ type: 'ok' }),
+    'tab.close': () => ({ type: 'ok' }),
+  });
+  if (!fake) return;
+  fake.snapshot = { panes: [{ pane_id: 'tp', agent: 'codex', agent_session: null }] };
+  f.env.HERDR_SOCKET_PATH = fake.socketPath;
+  const file = path.join(f.store, 'delegated', 'tr.json'), lock = path.join(f.store, 'delegated', 'tr.brief-lock');
+  // Let the job leave if the test fails before it sent the brief.
+  t.after(async () => { try { fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file)), closedMs: Date.now() })); } catch { /* none */ } await sleep(1500); });
+  const brief = path.join(f.home, 'tr-brief.md'); fs.writeFileSync(brief, '# Trust first\n');
+  const r = await runAsync(f, ['agent', 'start', '--kind', 'codex', '--brief', brief, '--cwd', f.work, '--name', 'tr', '--json']);
+  assert.equal(r.status, 0, r.stderr);
+  const rec = JSON.parse(r.stdout);
+  assert.deepEqual([rec.state, rec.error], ['blocked', 'Waiting for you: answer Codex\'s folder-trust prompt in herdr tab "tr: Trust first". OAK never answers it, and sends the brief once you have.']);
+  await sleep(1500);
+  assert.deepEqual([fake.calls('agent.prompt'), fake.calls('agent.send_keys'), fake.calls('pane.send_keys')], [[], [], []], 'nothing typed while the prompt is up');
+  assert.ok(fs.existsSync(lock), 'the job waits');
+  answered = true;
+  await eventually(() => fake.calls('agent.send_keys').length === 1 && !fs.existsSync(lock));
+  assert.deepEqual(fake.calls('agent.prompt').map(p => p.target), ['oak-tr']);
+  assert.deepEqual(fake.calls('agent.send_keys'), [{ target: 'oak-tr', keys: ['Enter'] }]);
+  const after = JSON.parse(fs.readFileSync(file));
+  assert.deepEqual([after.state, after.error], ['starting', undefined]);
+  await sleep(1500);
+  assert.equal(fake.calls('agent.prompt').length, 1, 'sent once');
+});
+
 test('agent start --after: failed dependency never starts; after-any accepts gone; unknown and cycles refused before queue', { skip: posix }, async t => {
   const q = await queueFixture(t); if (!q) return;
   const { f, fake, start } = q;

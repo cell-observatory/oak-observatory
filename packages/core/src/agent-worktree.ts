@@ -55,9 +55,10 @@ export function detectAgentWorktree(cwd: string): AgentWorktree | undefined {
   const common = commonDir(root);
   if (!common) return undefined;
   const repository = path.dirname(common);
-  const baseBranch = branchAt(repository);
-  const base = git(root, ['merge-base', 'HEAD', baseBranch ?? 'HEAD']).trim();
-  return { path: root, repository, branch: branchAt(root), base, baseBranch };
+  // The commit the tree is at as the agent starts, as createAgentWorktree records: what its branch already had (a tree
+  // made from another branch than the repository's) is not the agent's work.
+  const base = git(root, ['rev-parse', '--verify', 'HEAD^{commit}']).trim();
+  return { path: root, repository, branch: branchAt(root), base, baseBranch: branchAt(repository) };
 }
 
 /** Only Git reads the index and changed paths. Six bounded commands, 256 KiB each, with a 1.5 s total deadline (a third
