@@ -1082,10 +1082,23 @@ def _anchored(w, r, per):
     return (not r and not rs) or (bool(r) and bool(rs) and abs(rs - r) < per / 2)
 TOT = _totals()
 if TOT and not (_anchored(TOT['five'], r5, W5) and _anchored(TOT['week'], r7, W7)): TOT = None
+# THE BILL CYCLE OAK PLACES (2026-12-02). OAK's month comes from the bill day as the account's machines share it (`oak
+# usage --bill-day` on any of them), which prefs.json and .claude.json here may not hold: those were read in its place
+# whenever the totals above were not used, and a cycle that moved was drawn only from the next scan. The cycle OAK's read
+# names, when this render falls in it, is the one counted, totals or not, and a cycle other than the last scan's scans now.
+def _oakcycle():
+    try:
+        v = json.loads(sys.argv[10]) if len(sys.argv) > 10 and sys.argv[10] else None
+        m = v.get('month') if isinstance(v, dict) else None
+        s, e = (int(fts(m.get('start'))), int(fts(m.get('end')))) if isinstance(m, dict) else (0, 0)
+        return (s, e) if 0 < s <= now < e else None
+    except Exception: return None
+OAKMO = _oakcycle()
 # `r5 or r7` used to be required here too. Without a reset time the windows simply anchor at now
 # (see ws5/ws7 below), which is exactly right for a plan that has no reset to anchor to.
 _scanned = False
 _due = (now - last) >= THR or not st or (r5 and s5 is not None and abs(r5 - s5) > 60)
+if OAKMO and (OAKMO[0] != int(st.get('mo_start') or 0) or OAKMO[1] != int(st.get('mo_end') or 0)): _due = True
 _hadfc = bool(fc)
 if _due or (TOT and _hadfc):
     # BaseException, NOT Exception: nearly all scan wall-time is inside scan(), whose broad
@@ -1151,7 +1164,8 @@ if _due or (TOT and _hadfc):
             return int(datetime.datetime(y, mo, min(_bd, _cal.monthrange(y, mo)[1]), tzinfo=datetime.timezone.utc).timestamp())
         _g = datetime.datetime.fromtimestamp(now, datetime.timezone.utc)
         _cand = _cyc(_g.year, _g.month)
-        if now >= _cand:
+        if OAKMO: wsMO, mo_end = OAKMO
+        elif now >= _cand:
             wsMO = _cand
             _ny, _nm = (_g.year + 1, 1) if _g.month == 12 else (_g.year, _g.month + 1)
             mo_end = _cyc(_ny, _nm)
