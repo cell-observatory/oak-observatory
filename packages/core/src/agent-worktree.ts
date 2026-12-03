@@ -133,6 +133,11 @@ export function removeAgentWorktree(w: AgentWorktree): void {
     try { git(w.repository, ['branch', '-d', '--', w.branch]); } catch { /* not merged into HEAD: kept */ }
   }
 }
+/** Whether Git's spelling of a worktree's path and OAK's name the same folder: Git for Windows lists `C:/…`, and OAK records
+ *  `path.join`'s `C:\…`, in either case. */
+function samePath(a: string, b: string): boolean {
+  return process.platform === 'win32' ? path.win32.resolve(a).toLowerCase() === path.win32.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b);
+}
 /** OAK's orphaned worktrees in the current and recorded repositories, and each repository whose worktrees could not be
  *  listed, with Git's reason. */
 export function scanAgentWorktrees(cwd = process.cwd()): { orphans: { id: string; path: string }[]; unread: { repository: string; error: string }[] } {
@@ -155,8 +160,8 @@ export function scanAgentWorktrees(cwd = process.cwd()): { orphans: { id: string
     }
     for (const block of listing.split('\n\n')) {
       const p = /^worktree (.+)$/m.exec(block)?.[1];
-      if (!p || p === repo) continue;
-      const row = rows.find(r => r.worktree?.path === p);
+      if (!p || samePath(p, repo)) continue;
+      const row = rows.find(r => !!r.worktree && samePath(r.worktree.path, p));
       // Only a worktree OAK made (its `oak/<id>` branch) is OAK's to call orphaned, recorded for an agent or not: the
       // user's own worktrees, on their branches or detached, are never named, even when an agent started in one.
       const oakId = /^branch refs\/heads\/oak\/(.+)$/m.exec(block)?.[1];

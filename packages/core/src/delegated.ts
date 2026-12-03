@@ -764,6 +764,17 @@ async function handOffBrief(id: string, o: DelegatedStartOptions): Promise<void>
   await deliverDelegatedBrief(id, { herdr: o.herdr, sleep: o.sleep });
 }
 
+/** Whether a live job holds a brief's lock: the pid it names is running, or it names none yet and was taken a moment ago. */
+function briefLockHeld(lock: string): boolean {
+  try {
+    const pid = Number(fs.readFileSync(lock, 'utf8').trim());
+    if (pid > 0) return (require('./daemon') as typeof import('./daemon')).pidAlive(pid, { reaped: true });
+    return Date.now() - fs.statSync(lock).mtimeMs < 5000;
+  } catch {
+    return false; // gone meanwhile
+  }
+}
+
 /**
  * The brief of a start that waits on the user (startDelegatedAgent, step 3). OAK sends the prompt nothing; once the user
  * has answered it and the composer shows, the brief goes over, and an Enter follows. One job a row (`<id>.brief-lock`),
@@ -778,8 +789,18 @@ export async function deliverDelegatedBrief(id: string, o: { herdr?: HerdrOption
   const first = readDelegated(id);
   if (!first?.pane || !first.herdrName || first.machine) return first;
   const lock = path.join(delegatedDir(), `${id}.brief-lock`);
-  let fd: number;
-  try { fd = fs.openSync(lock, 'wx', 0o600); } catch { return first; } // another job waits for it
+  let fd: number | undefined;
+  for (let tries = 0; fd === undefined; tries++) {
+    try {
+      fd = fs.openSync(lock, 'wx', 0o600);
+      fs.writeSync(fd, String(process.pid));
+    } catch {
+      // Another job waits for it, unless the job that took it was killed (a logout, a reboot): with no job left, the brief
+      // was never sent, and every later job left at the lock. The lock names its job's pid; one with none is just taken.
+      if (tries > 0 || briefLockHeld(lock)) return first;
+      try { fs.unlinkSync(lock); } catch { /* taken over already */ }
+    }
+  }
   try {
     for (let unanswered = 0; ;) {
       const rec = readDelegated(id);

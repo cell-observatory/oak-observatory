@@ -297,7 +297,7 @@ of its own:
    empty `[Unreleased]`. That section is what the Release workflow publishes as the release notes;
    GitHub takes notes of up to 125,000 characters, so a longer section is published up to the last
    entry that fits, with a link to the rest in the changelog. The stamp does not date the release on
-   the site: in `docs/_content/releases.html`, set the entry's
+   the site. In `docs/_content/releases.html`, add an entry for the release if it is missing and set its
    `<time datetime="YYYY-MM-DD">YYYY-MM-DD</time>` to the date of the changelog heading, then run
    `node scripts/build-docs.mjs`. Commit the stamp and the date: the merge in step 2 refuses to run
    over uncommitted changes.
@@ -330,7 +330,8 @@ of its own:
 4. Open the PR from `release/X.Y.Z` to `main`. Once CI is green, merge it and push the `vX.Y.Z` tag;
    the Release workflow checks the tag against the committed version before it builds anything.
 5. On `dev`, in one change: take the released CHANGELOG from `main`, keeping under `[Unreleased]` any
-   entries `dev` gained since the branch was cut, and bump the committed version to the next target
+   entries `dev` gained since the branch was cut. Bring back the dated release entry in
+   `docs/_content/releases.html` and run `node scripts/build-docs.mjs`. Bump the committed version to the next target
    **as a prerelease of it** — `node scripts/version.mjs 0.11.0-dev.0`, not `0.11.0` (see *Version
    numbering*). The entries to keep are the lines `git diff vX.Y.Z origin/dev -- CHANGELOG.md` adds.
    Besides them it removes the release's heading, and an entry the release branch reworded shows as

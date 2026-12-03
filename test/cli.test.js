@@ -4045,7 +4045,7 @@ test('CLI update: one plan for this machine and every saved machine, then each s
   assert.equal(row(check.stdout, 'herdr'), `current (${JSON.parse(fs.readFileSync(path.join(root, 'herdr.lock'), 'utf8')).version})`);
   assert.equal(row(check.stdout, 'machine current'), `current (${target})`);
   assert.equal(row(check.stdout, 'machine stale'), `VS Code server 0.10.0 → ${target}`);
-  assert.match(row(check.stdout, 'machine bare'), /OAK is not installed there — `oak machine add bare me@bare` installs it/);
+  assert.match(row(check.stdout, 'machine bare'), /OAK is not installed there — on Windows, install OAK there and put oak on the SSH login shell's PATH\. On Unix, run `oak machine add bare me@bare`/);
   assert.match(row(check.stdout, 'machine legacy'), /predates `oak update --here` — run `oak update` there once/);
   assert.match(row(check.stdout, 'machine slow'), /no answer within 8 s/);
   assert.equal(row(check.stdout, 'machine off'), 'disabled in herdr — skipped');
@@ -4159,13 +4159,13 @@ const into = (p) => String(p).startsWith(process.env.APPDATA + path.sep) ? path.
 for (const k of ['writeFileSync', 'rmSync']) { const real = fs[k]; fs[k] = (p, ...rest) => real(into(p), ...rest); }
 `);
   const oak = (preload, args) => run(b, process.execPath, ['--require', preload, cli, ...args], { timeout: 60_000 });
-  for (const args of [['update'], ['update', '--here'], ['install-extensions'], ['install-extensions', '--vscode-only']]) {
+  for (const args of [['update'], ['update', '--here'], ['install-extensions'], ['install-extensions', '--vscode-only'], ['install-extensions', '--json']]) {
     const r = oak(app, args);
     assert.equal(r.status, 1, `${args.join(' ')}: ${r.stderr}`);
     assert.match(r.stderr, new RegExp(`^oak: this runs inside the Claude desktop app \\(Claude_pzs8sxrjxfjjc\\), .* run \`oak ${args[0]}\` from a normal terminal`), args.join(' '));
   }
   // What only reads still runs there; a terminal, the app installed or not, is never refused.
-  for (const [preload, args] of [[app, ['update', '--check']], [app, ['update', '--json']], [terminal, ['update']], [terminal, ['install-extensions']]]) {
+  for (const [preload, args] of [[app, ['update', '--check']], [app, ['update', '--json']], [app, ['install-extensions', '--check']], [app, ['install-extensions', '--check', '--json']], [terminal, ['update']], [terminal, ['install-extensions']]]) {
     const r = oak(preload, args);
     assert.doesNotMatch(r.stderr, /Claude desktop app/, args.join(' '));
     assert.match(r.stderr, /could not (check for updates|reach the release feed)|need network access to github\.com/, `${args.join(' ')}: it went on to the release feed\n${r.stderr}`);

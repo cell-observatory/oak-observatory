@@ -2082,11 +2082,12 @@ const CONVERSATION_TABLES = new Set(['sessions', 'prompts', 'actions', 'agents',
  *  its own store waits until this machine's store of the session is gone (attention keeps its own rule, applyRecord). */
 const STORE_TABLES = new Set(['edits', 'edit_ops', 'capture_gaps', 'units', 'comments', 'waits', 'blobs']);
 
-const recordSql = new WeakMap<DatabaseSync, Map<string, { sql: string; cols: string[] }>>();
+const recordSql = new WeakMap<DatabaseSync, Map<string, { cols: string[]; stmt: StatementSync }>>();
 
 /** The upsert for one table's records with these columns (those the table has), keyed by the machine and the record's
- *  key. A message keeps its largest snapshot, as when it is read from a file. */
-function recordUpsert(db: DatabaseSync, table: string, given: string[], own = false): { sql: string; cols: string[] } {
+ *  key. A message keeps its largest snapshot, as when it is read from a file. Prepared once per database: a usage row's is
+ *  21.6 KB of SQL, and preparing it for every record made applying another machine's usage 4.5x slower. */
+function recordUpsert(db: DatabaseSync, table: string, given: string[], own = false): { cols: string[]; stmt: StatementSync } {
   let byKey = recordSql.get(db);
   if (!byKey) recordSql.set(db, (byKey = new Map()));
   const k = `${table}\u0000${given.join(',')}\u0000${own}`;
@@ -2105,7 +2106,7 @@ function recordUpsert(db: DatabaseSync, table: string, given: string[], own = fa
   if (table === 'account_bill_days') sql += ' WHERE excluded.updated_ms >= account_bill_days.updated_ms';
   // Another machine's hand never replaces one this machine raised on the same row (applyRecord).
   if (table === 'attention' && !own) sql += ' WHERE attention.synced_ms IS NOT NULL';
-  hit = { sql, cols };
+  hit = { cols, stmt: db.prepare(sql) };
   byKey.set(k, hit);
   return hit;
 }
@@ -2171,10 +2172,10 @@ function applyRecord(r: Run, host: string, own: boolean, rec: Record<string, unk
     // This machine's own usage read back takes a write sequence of its own, as each write here does: the usage pull pages
     // by it, and rows that shared one would be cut off at a page's end.
     const seq = own && (USAGE_RECORD_TABLES as readonly string[]).includes(t) ? nextSeq(r) : null;
-    const { sql, cols } = recordUpsert(r.db, t, seq === null ? Object.keys(row) : [...Object.keys(row).filter((c) => c !== 'seq'), 'seq'], own);
+    const { stmt, cols } = recordUpsert(r.db, t, seq === null ? Object.keys(row) : [...Object.keys(row).filter((c) => c !== 'seq'), 'seq'], own);
     const values = cols.map((c) => (c === 'seq' && seq !== null ? seq : c === 'machine_id' ? host : c === 'synced_ms' ? (own ? null : r.now) : c === 'updated_ms' ? r.now
       : c === 'listed' ? (own ? row.listed ?? 0 : 0) : c === 'origin' && !own ? 'synced' : c === 'ran' && t === 'usage_messages' ? recordRan(row) : row[c]));
-    r.db.prepare(sql).run(...fitRow(r.db, t, cols, values));
+    stmt.run(...fitRow(r.db, t, cols, values));
   } else return;
   count(r);
 }
@@ -3555,8 +3556,8 @@ export function applyUsageRecords(db: DatabaseSync, a: UsageRecords, opts: { lab
           const day = Math.floor(rest.reported_ms / DAY) * DAY;
           if (dayHeld.get(machine, rest.session_id, day, day + DAY, now)) continue;
         }
-        const { sql, cols } = recordUpsert(db, table, Object.keys(rest));
-        db.prepare(sql).run(...fitRow(db, table, cols, cols.map((c) => (c === 'machine_id' ? machine : c === 'synced_ms' ? now : c === 'ran' && table === 'usage_messages' ? recordRan(rest) : rest[c]))));
+        const { stmt, cols } = recordUpsert(db, table, Object.keys(rest));
+        stmt.run(...fitRow(db, table, cols, cols.map((c) => (c === 'machine_id' ? machine : c === 'synced_ms' ? now : c === 'ran' && table === 'usage_messages' ? recordRan(rest) : rest[c]))));
         n++;
       }
     };

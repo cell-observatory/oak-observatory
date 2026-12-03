@@ -313,6 +313,9 @@ test('agent worktree: real read-only Git reports synthetic clean, dirty, ahead, 
   g.main(g.commit('one\ntwo\nthree\n', next.id));
   assert.equal(read().behind, 1);
   assert.match(core.diagnoseAgentWorktrees(g.repository).detail, /agent-x/);
+  // A running agent's tree is its own, however Git spells the path: Git for Windows lists C:/…, OAK records C:\… (2026-12-03).
+  core.writeDelegated({ id: 'agent-x', kind: 'codex', startedMs: 1, state: 'working', closedMs: null, worktree: w });
+  assert.equal(core.diagnoseAgentWorktrees(g.repository).level, 'ok', "a running agent's tree is not orphaned");
   assert.ok(!fs.existsSync(path.join(g.tree, '.git/index.lock')));
   t.diagnostic(`real Git reads: clean ${clean.durationMs} ms/${clean.calls} calls; dirty ${dirty.durationMs} ms/${dirty.calls} calls; ahead ${ahead.durationMs} ms/${ahead.calls} calls; merged ${merged.durationMs} ms/${merged.calls} calls`);
 });

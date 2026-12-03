@@ -199,7 +199,9 @@ exceptions. Where this machine has no current reading of the Claude account's 5-
 per-model weekly share (a laptop signed in to Claude Code whose agents run on another machine, so its
 own shares go out of date), the terminal app, both editors and `oak usage --json` show a saved
 machine's reading of the same account. The shares are the account's, so no readout names the machine a
-reading came from: `✳ claude wk: 22% · mo: 2%`. Whether the account has a five-hour limit is decided by its usage answers alone, never by a
+reading came from: `✳ claude wk: 22% · mo: 2%`. The usage JSON keeps the per-window machine fields
+and the aggregate fields `claudeMachineNote`, `claudeMachineBarNote` and `claudeMachineTipNote`.
+Whether the account has a five-hour limit is decided by its usage answers alone, never by a
 5-hour share: each machine's answer carries when its account last answered with no 5-hour window (as a
 verified Ultra account's does) and when it last answered with one, as do its records (a reading in its
 local database for each answer, which `oak sync` and the read below carry), and the newest of those answers,

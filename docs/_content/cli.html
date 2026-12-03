@@ -5,7 +5,7 @@
 <table>
   <thead><tr><th>Command</th><th>What it does</th></tr></thead>
   <tbody>
-    <tr><td><code>oak init</code></td><td>Install the capture <a href="capture.html#hook">hooks</a> in your user settings; <code>--project</code> writes them into this repository's <code>.claude/settings.json</code> instead. Without <code>--project</code> or <code>--codex</code> it also sets up the agent delegation guidance for your user, unless <code>oak agent setup --remove</code> took it out.</td></tr>
+    <tr><td><code>oak init</code></td><td>Install the capture <a href="capture.html#hook">hooks</a> in your user settings; <code>--project</code> writes them into this repository's <code>.claude/settings.json</code> instead. User installs, including <code>oak init --codex</code>, also set up delegation guidance: the <code>oak-delegate</code> skill, the <code>oak-builder</code> agent, a Codex instructions block and the <code>Bash(oak agent:*)</code> allow rule. <code>oak agent setup --remove</code> takes it out and keeps it out. <code>--no-codex</code> skips only Codex capture.</td></tr>
     <tr><td><code>oak install-extensions</code></td><td>Side-load the VS Code + JetBrains extensions. The VS Code one then self-updates; JetBrains updates once you add its plugin repository (the command prints the step).</td></tr>
     <tr><td><code>oak status</code></td><td>Confirm the hook is installed and show what's captured.</td></tr>
     <tr><td><code>oak doctor</code></td><td>Diagnose capture and configuration problems.</td></tr>

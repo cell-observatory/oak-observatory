@@ -384,6 +384,28 @@ test('Windows plugin PATH includes the herdr executable directory', () => {
   assert.ok(extra.includes('"$userDir\\.local\\bin\\herdr"'));
 });
 
+test('A detached CLI run goes through the editor\'s own runtime only when the CLI can run on it (2026-12-03)', () => {
+  // The CLI refuses a Node older than 24, and VS Code 1.85, the oldest this extension supports, runs Node 18: every
+  // refresh and warm-up run on the editor's runtime failed, unseen. There the CLI runs as itself, on the machine's node.
+  const runs = (node, bin) => {
+    const spawned = [];
+    const sandbox = { fs, path, os, shimScript: () => null, resolveObservatoryBin: () => bin,
+      process: { execPath: '/fixture/editor', versions: { node }, env: { HOME: '/fixture-home' } },
+      core: { spawnTool: (file, args, opts) => { spawned.push([file, [...args], opts.env?.ELECTRON_RUN_AS_NODE, opts.detached]); return { on() {}, unref() {} }; } } };
+    vm.runInNewContext(ts.transpile(`${functions.get('spawnOakDetached')}\nglobalThis.run = spawnOakDetached;`), sandbox);
+    sandbox.run(['warm', '--root', '/workspace', '--since', '24h'], '/workspace');
+    return spawned;
+  };
+  const args = ['warm', '--root', '/workspace', '--since', '24h'];
+  const js = '/fixture/oak/dist/index.js';
+  for (const node of ['18.18.2', '22.20.0', '23.11.1'])
+    assert.deepEqual(runs(node, js), [[js, args, undefined, true]], `Node ${node}: the CLI runs as itself`);
+  for (const node of ['24.0.0', '25.1.0'])
+    assert.deepEqual(runs(node, js), [['/fixture/editor', [js, ...args], '1', true]], `Node ${node}: the CLI runs on the editor's own runtime`);
+  // Control: a CLI that is no script node runs is spawned as itself whatever the editor's runtime.
+  assert.deepEqual(runs('24.0.0', '/fixture/oak/bin/oak-binary'), [['/fixture/oak/bin/oak-binary', args, undefined, true]]);
+});
+
 test('usage refresh tooltips describe local account usage', () => {
   assert.ok(source.includes('OAK: refresh usage now'));
   assert.ok(source.includes('Refresh now — pull your account usage'));

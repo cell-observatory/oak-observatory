@@ -19,6 +19,8 @@ const core = require('../dist/index.js');
 const tui = require('../../tui/dist/index.js');
 const CAPTURE = path.resolve(__dirname, '../../cli/dist/capture.js');
 const CLI = path.resolve(__dirname, '../../cli/dist/index.js');
+// Preloaded into the CLI by the tests of which editor launcher it finds: this machine's own editors are not found.
+const HIDE_HOST_EDITORS = path.join(__dirname, 'fixtures', 'hide-host-editors.cjs');
 
 // Every temp dir the helpers below make is removed when this file ends. `npm test` removes its whole
 // temp root anyway, but a direct `node --test` of this file left each one behind in the system's.
@@ -9393,6 +9395,7 @@ test('fleet: listSiblings lists project sessions with status/pending/files/risk 
   const proj = core.projectDir(cwd);
   fs.mkdirSync(proj, { recursive: true });
   const SELF = 'self1', SIB = 'sib1';
+  ranHere(SELF); // the sibling has a store (seedEdit below)
   fs.writeFileSync(path.join(proj, SELF + '.jsonl'), JSON.stringify({ message: { role: 'assistant', content: [] } }));
   // sibling ran a destructive Bash command (for the risk flag) — lives in its transcript, not the store.
   fs.writeFileSync(
@@ -9915,6 +9918,7 @@ test('fleet: listRepoSiblings unions two worktree dirs of one repo (excludes an 
     const dir = core.projectDir(cwd);
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, id + '.jsonl'), JSON.stringify({ type: 'user', cwd, sessionId: id, gitBranch: branch }) + '\n');
+    ranHere(id);
   };
   seedSession(main, MAIN, 'main');
   seedSession(wtA, WTA, 'feat/x');
@@ -10273,6 +10277,7 @@ test('fleet: listSiblings wires each session\'s live phase via agentPhase (S4)',
   const proj = core.projectDir(cwd);
   fs.mkdirSync(proj, { recursive: true });
   const WORK = 'wk1', WAIT = 'wt1';
+  ranHere(WORK, WAIT);
   fs.writeFileSync(path.join(proj, WORK + '.jsonl'), JSON.stringify({ message: { role: 'assistant', content: [{ type: 'tool_use', id: 'b1', name: 'Bash', input: { command: 'ls' } }] } }));
   fs.writeFileSync(path.join(proj, WAIT + '.jsonl'), JSON.stringify({ message: { role: 'assistant', content: [{ type: 'tool_use', id: 'q1', name: 'AskUserQuestion', input: { questions: [{ question: 'go?' }] } }] } }));
   const list = core.listSiblings(cwd, WORK);
@@ -11068,6 +11073,7 @@ test('subagents/fleet: phase CONFIDENCE is propagated — heuristic staleness ne
   const cwd = tmpWork();
   const proj = core.projectDir(cwd);
   const S = 'conf';
+  ranHere(S);
   fs.mkdirSync(path.join(proj, S, 'subagents'), { recursive: true });
   fs.writeFileSync(path.join(proj, S + '.jsonl'), JSON.stringify(asstToolUse('m1', 'Read', { file_path: '/x.ts' })) + '\n');
   // A subagent with a pending tool_use gone stale >10s → awaiting-permission, but only as a HEURISTIC.
@@ -17848,10 +17854,10 @@ test('statusline: a turn in a shared folder counts as this machine’s only when
   fs.writeFileSync(path.join(proj, 'sess-store.jsonl'), L('/groups/lab/share', 'sess-store', 'm3', 3));
   // A copy: no folder of its session here.
   fs.writeFileSync(path.join(proj, 'sess-copy.jsonl'), L('/groups/lab/share', 'sess-copy', 'm4', 5000));
-  // Under this machine's home, and with no session id: ours, as before, with no folder needed.
+  // Under this machine's home and run here (its session-env folder), and with no session id: ours, with no folder needed.
+  fs.mkdirSync(path.join(cfg, 'session-env', 'sess-home'), { recursive: true });
   fs.writeFileSync(path.join(proj, 'home.jsonl'), L('/home/tester/proj', 'sess-home', 'm5', 400) + L('/groups/lab/share', '', 'm6', 7000));
-  // Under the same home spelling, run by another Linux machine: OAK holds that machine's replica of it, so it is a copy.
-  fs.mkdirSync(path.join(cfg, 'claude-observatory', 'sync', 'replicas', 'abcdef123456', 'sess-other'), { recursive: true });
+  // Under the same home spelling, run by another Linux machine: only its transcript here, so it is a copy.
   fs.writeFileSync(path.join(proj, 'sess-other.jsonl'), L('/home/tester/proj', 'sess-other', 'm7', 900));
   const state = path.join(cfg, 'usage-state.json');
   const r = require('child_process').spawnSync('python3', ['-', state, projects, '10', '0', '20', '0'], {
@@ -17912,6 +17918,53 @@ test('statusline: a session whose only sign that this machine ran it is a line o
     '{"display":"cut","pastedContents":{},"sessionId":"sess-copy',
   ].join('\n'));
   assert.deepEqual(scan(), [50, 750], 'this machine: 50 in the 5 hours, 50 + 700 in the week; never the copy\'s 5000');
+});
+
+test('statusline: a transcript a file sync copied from a machine with the same home spelling is not this machine\'s, in a file the last scan kept too', () => {
+  // Two Linux machines, one username: a sync outside OAK copied only the transcript, so nothing here says this machine ran
+  // it (no session-env or file-history folder, no store, no history line, no OAK replica). OAK's database calls it a copy
+  // (index ranHere); the scan counted it as this machine's because its cwd sat under this home.
+  const sh = fs.readFileSync(path.resolve(__dirname, '../../cli/statusline/install-statusline.sh'), 'utf8');
+  const lines = sh.split('\n');
+  const from = lines.findIndex((l) => l.includes("<<'PYEOF'"));
+  const py = lines.slice(from + 1, lines.indexOf('PYEOF', from + 1)).join('\n');
+  const cfg = freshHome();
+  const projects = path.join(cfg, 'projects');
+  const proj = path.join(projects, '-home-tester-proj');
+  fs.mkdirSync(proj, { recursive: true });
+  const L = (ts, sessionId, id, tokens) =>
+    JSON.stringify({ timestamp: new Date(ts).toISOString(), cwd: '/home/tester/proj', sessionId, message: { id, usage: { input_tokens: tokens, output_tokens: 0, cache_creation_input_tokens: 0 } } }) + '\n';
+  const now = Date.now();
+  // In the 5 hours: a session this machine ran (its session-env folder) and a copy.
+  fs.mkdirSync(path.join(cfg, 'session-env', 'sess-local'), { recursive: true });
+  fs.writeFileSync(path.join(proj, 'sess-local.jsonl'), L(now - 60_000, 'sess-local', 'm1', 20));
+  fs.writeFileSync(path.join(proj, 'sess-copy.jsonl'), L(now - 60_000, 'sess-copy', 'm2', 500));
+  // In the week, old enough that a scan keeps its count for the next: another copy.
+  const old = path.join(proj, 'sess-oldcopy.jsonl');
+  fs.writeFileSync(old, L(now - 6 * 3600_000, 'sess-oldcopy', 'm3', 7000));
+  fs.utimesSync(old, new Date(now - 6 * 3600_000), new Date(now - 6 * 3600_000));
+  const state = path.join(cfg, 'usage-state.json');
+  const scan = () => {
+    const r = require('child_process').spawnSync('python3', ['-', state, projects, '10', '0', '20', '0'], {
+      input: py, encoding: 'utf8', env: { ...process.env, HOME: '/home/tester', USERPROFILE: '/home/tester', STATUSLINE_SCAN_ALARM: '30' },
+    });
+    if (r.error && r.error.code === 'ENOENT') return null; // no python3 on this runner
+    assert.equal(r.status, 0, `the embedded scan must run — python said: ${(r.stderr || '').trim()}`);
+    return (r.stdout || '').trim().split(/\s+/).map(Number);
+  };
+  const first = scan();
+  if (!first) return;
+  assert.deepEqual(first.slice(4, 6), [20, 20], `this machine's: only the session it ran, never the copies' 500 and 7000 (got: ${first})`);
+  const st = JSON.parse(fs.readFileSync(state, 'utf8'));
+  assert.equal(st.U7, 7520, 'the union keeps the copies');
+  // A map an earlier status line kept counted the old copy as this machine's: it is read again, not reused.
+  const kept = st.fc[old];
+  assert.ok(kept && kept.ids.m3, 'control: the scan kept the old file\'s map');
+  kept.ids.m3[1] = 1;
+  kept.ev = 12; // the scan cache epoch before this rule
+  st.last_scan = 0;
+  fs.writeFileSync(state, JSON.stringify(st));
+  assert.deepEqual(scan().slice(4, 6), [20, 20], 'a map kept before the rule changed is read again');
 });
 
 test('pricing + breakdown: models are priced by rate card, buckets follow the account week (0.10.0)', () => {
@@ -20138,8 +20191,8 @@ test('install-extensions: Cursor\'s agent shim is not the editor (2026-11-09)', 
   // The editor's own command later on PATH is the one OAK drives, not the shim ahead of it.
   fs.writeFileSync(ide, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   assert.equal(cursorRow(`${shimDir}:${ideDir}:${sys}`).cli, ide);
-  // With the editor's command first, as before: the bare name.
-  assert.equal(cursorRow(`${ideDir}:${shimDir}:${sys}`).cli, 'cursor');
+  // With the editor's command first: that command, by its path, as the terminal app finds it (core.cursorEditorCli).
+  assert.equal(cursorRow(`${ideDir}:${shimDir}:${sys}`).cli, ide);
 });
 
 test('install-extensions: inside WSL, Windows\' own VS Code on PATH is skipped with a note, not failed (section 8)', { skip: process.platform !== 'linux' && 'WSL is Linux' }, () => {
@@ -20157,8 +20210,9 @@ test('install-extensions: inside WSL, Windows\' own VS Code on PATH is skipped w
     const env = { ...process.env, HOME: home, USERPROFILE: home, PATH: `${winBin}:/usr/bin:/bin`, CLAUDE_OBSERVATORY_RELEASES_API: 'http://127.0.0.1:1/offline', CLAUDE_OBSERVATORY_NO_UPDATE_CHECK: '1' };
     delete env.CLAUDE_CONFIG_DIR; delete env.WSL_DISTRO_NAME; delete env.WSLENV;
     if (wsl) env.WSL_DISTRO_NAME = 'Ubuntu';
-    // Unscoped, as bootstrap.sh runs it; --vsix keeps the run offline.
-    return cp.spawnSync(process.execPath, [CLI, 'install-extensions', '--vsix', vsix], { env, encoding: 'utf8' });
+    // Unscoped, as bootstrap.sh runs it; --vsix keeps the run offline. This machine's own VS Code is hidden: the search
+    // goes on past Windows' launcher to the places a Linux one is installed.
+    return cp.spawnSync(process.execPath, ['--require', HIDE_HOST_EDITORS, CLI, 'install-extensions', '--vsix', vsix], { env, encoding: 'utf8' });
   };
   let r = run(true);
   assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -20171,6 +20225,50 @@ test('install-extensions: inside WSL, Windows\' own VS Code on PATH is skipped w
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stdout, /VS Code --install-extension failed/);
   assert.equal(fs.readFileSync(ran, 'utf8'), `--install-extension ${vsix} --force\n`);
+});
+
+test('install-extensions: inside WSL, Windows\' own VS Code is skipped through a symlink and ahead of a Linux one (2026-12-03)', { skip: process.platform !== 'linux' && 'WSL is Linux' }, () => {
+  // A symlink to Windows' launcher was taken for a Linux editor, whose `code.cmd` was looked for beside the link: Windows'
+  // editor was run. Windows' launcher first on PATH nulled the row, and the Linux one after it was never tried; the run
+  // then said both "already at" and "no VS Code-family editor found".
+  const home = freshHome();
+  const winBin = path.join(home, 'mnt', 'c', 'Microsoft VS Code', 'bin');
+  const linuxBin = path.join(home, 'linux', 'bin');
+  const linkBin = path.join(home, 'link', 'bin');
+  for (const d of [winBin, linuxBin, linkBin]) fs.mkdirSync(d, { recursive: true });
+  const ranWin = path.join(home, 'windows-code-ran'), ranLinux = path.join(home, 'linux-code-ran');
+  fs.writeFileSync(path.join(winBin, 'code'), `#!/bin/sh\necho "$*" >> '${ranWin}'\nexit 1\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(winBin, 'code.cmd'), '@echo off\r\n');
+  fs.writeFileSync(path.join(linuxBin, 'code'), `#!/bin/sh\necho "$*" >> '${ranLinux}'\nexit 0\n`, { mode: 0o755 });
+  fs.symlinkSync(path.join(winBin, 'code'), path.join(linkBin, 'code'));
+  const vsix = path.join(home, 'oak.vsix');
+  fs.writeFileSync(vsix, 'not a real vsix');
+  const run = (dirs) => {
+    for (const f of [ranWin, ranLinux]) fs.rmSync(f, { force: true });
+    const env = { ...process.env, HOME: home, USERPROFILE: home, PATH: [...dirs, '/usr/bin', '/bin'].join(':'), WSL_DISTRO_NAME: 'Fixture',
+      CLAUDE_OBSERVATORY_RELEASES_API: 'http://127.0.0.1:1/offline', CLAUDE_OBSERVATORY_NO_UPDATE_CHECK: '1' };
+    delete env.CLAUDE_CONFIG_DIR; delete env.WSLENV;
+    const r = cp.spawnSync(process.execPath, ['--require', HIDE_HOST_EDITORS, CLI, 'install-extensions', '--vscode-only', '--vsix', vsix], { env, encoding: 'utf8' });
+    return { ...r, out: r.stdout + r.stderr, win: fs.existsSync(ranWin) && fs.readFileSync(ranWin, 'utf8'), linux: fs.existsSync(ranLinux) && fs.readFileSync(ranLinux, 'utf8') };
+  };
+  // Through a symlink, Windows' launcher is still Windows': not run, and said to be skipped. No usable editor is not
+  // "already at" anything.
+  let r = run([linkBin]);
+  assert.equal(r.win, false, 'Windows\' code is not run through a link to it');
+  assert.match(r.out, /VS Code: the `code` on PATH is Windows' own, reached through WSL interop — skipped\./);
+  assert.doesNotMatch(r.out, /already at/);
+  assert.match(r.out, /no VS Code-family editor found on this machine/);
+  assert.equal(r.status, 1, r.out);
+  // Windows' launcher ahead of a Linux one: the Linux one installs, and nothing is said about Windows'.
+  r = run([winBin, linuxBin]);
+  assert.equal(r.win, false, 'Windows\' code is not run');
+  assert.equal(r.linux, `--install-extension ${vsix} --force\n`, 'the Linux code after it installs');
+  assert.doesNotMatch(r.out, /WSL interop|no VS Code-family editor found|already at/);
+  assert.equal(r.status, 0, r.out);
+  // Control: the Linux one alone installs as well.
+  r = run([linuxBin]);
+  assert.equal(r.linux, `--install-extension ${vsix} --force\n`);
+  assert.equal(r.status, 0, r.out);
 });
 
 test('install-extensions: installs a LOCAL artifact into a bare JetBrains IDE (0.10.0)', () => {
@@ -31219,4 +31317,22 @@ test('machineSshEnv: an ssh to a saved machine carries none of this machine\'s s
   assert.deepEqual(core.machineSshEnv({ ...keep, ...drop }), { ...keep, SSH_ASKPASS_REQUIRE: 'never' });
   // Whatever the caller asked for: `force` or `prefer` would open the dialog even with a terminal to ask on.
   for (const asked of ['force', 'prefer']) assert.equal(core.machineSshEnv({ ...keep, SSH_ASKPASS_REQUIRE: asked }).SSH_ASKPASS_REQUIRE, 'never', asked);
+});
+
+test('month refresh: a refresh claimed a moment ago is seen before Git Bash is looked for on the PATH (Windows; 0.12.0 review)', { skip: process.platform !== 'win32' && 'Windows only: elsewhere the runner is bash by name' }, (t) => {
+  const cfg = core.claudeConfigDir();
+  fs.mkdirSync(cfg, { recursive: true });
+  fs.writeFileSync(path.join(cfg, 'statusline.sh'), '#!/bin/bash\n');
+  fs.writeFileSync(path.join(cfg, 'statusline-last.json.month-refresh'), String(process.pid)); // claimed just now
+  // Every usage read, each editor poll and the terminal app kick it; finding Git Bash stats each PATH entry for git.exe.
+  const dirs = Array.from({ length: 20 }, (_, i) => path.join(os.tmpdir(), `oak-fixture-path-${i}`));
+  const was = { PATH: process.env.PATH, background: process.env.OAK_NO_BACKGROUND };
+  const stat = fs.statSync; let probed = 0;
+  t.after(() => { fs.statSync = stat; process.env.PATH = was.PATH; if (was.background === undefined) delete process.env.OAK_NO_BACKGROUND; else process.env.OAK_NO_BACKGROUND = was.background; });
+  process.env.PATH = dirs.join(';');
+  delete process.env.OAK_NO_BACKGROUND;
+  fs.statSync = function (p, ...rest) { if (dirs.some((d) => String(p).startsWith(d))) probed++; return stat.call(this, p, ...rest); };
+  core.kickMonthRefresh(process.cwd());
+  fs.statSync = stat;
+  assert.equal(probed, 0, 'no PATH entry is looked at while a refresh is claimed');
 });

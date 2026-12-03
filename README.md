@@ -519,7 +519,8 @@ into PowerShell is the one thing to avoid: with WSL installed it silently instal
 WSL, where Claude Code on the Windows side cannot see it. Install and update from a normal terminal, not
 from a session in the Claude desktop app: the app's MSIX package keeps what an install writes under
 `%APPDATA%` in a copy only the app's own sessions see, so `install.ps1`, `oak update` and
-`oak install-extensions` stop there and say so (`--check` and `--json`, which only read, still run).
+`oak install-extensions` stop there and say so. `oak update --check`, `oak update --json` and
+`oak install-extensions --check` (with or without `--json`) still run there.
 `oak doctor` warns about a copy left under `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\npm`
 and says how to remove it. Windows does not let a running `herdr.exe` be replaced, so `oak update` and
 `oak doctor --fix` move the old one aside and delete it on a later run, once nothing runs it. `oak update`

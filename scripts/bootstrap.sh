@@ -96,7 +96,7 @@ JSON="$(curl -fsSL -H 'Accept: application/vnd.github+json' "$REL_URL")" || {
 # does too, or it lands a version behind the editors. A release outranks its own pre-releases, so the release wins
 # when its x.y.z is at least the pre-release's. Node reads both from files: a release's notes run past the 128 KiB
 # that one argument or environment variable can hold on Linux (0.11.0's JSON is 131,125 bytes).
-if [ "$CHANNEL" = "dev" ] && LATEST_JSON="$(curl -fsSL -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null)" &&
+if [ "$CHANNEL" = "dev" ] && LATEST_JSON="$(curl -fsSL --max-time 10 -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null)" &&
   printf '%s' "$JSON" > "$TMP/pre.json" && printf '%s' "$LATEST_JSON" > "$TMP/latest.json" && node -e '
     const xyz = (f) => { try { const r = JSON.parse(require("fs").readFileSync(f, "utf8")); const t = String(r.tag_name || "").replace(/^v/i, "");
       const m = (/^\d{1,9}\.\d{1,9}\.\d{1,9}/.test(t) ? t : String(r.name || "").slice(0, 256)).match(/(\d{1,9})\.(\d{1,9})\.(\d{1,9})/);

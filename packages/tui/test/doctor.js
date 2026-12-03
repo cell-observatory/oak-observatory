@@ -263,12 +263,14 @@ test('doctor PTY: timeout kills the diagnostic child and reports failure', async
 // `__after-update` probes in a child of its own (Windows report §2): the fakes hold their process open the way ConPTY's
 // exit thread and output worker do, and start a child of their own, as ConPTY starts conhost and cmd.
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-test('doctor PTY: isolated, a PTY that never finishes is killed with the tree it started, and the caller is not held', { skip: process.platform === 'win32' && 'POSIX process groups' }, async t => {
+// On POSIX the timeout kills its process group; on Windows, `taskkill /T` the tree under its pid (review 2026-12-03: the
+// Windows half never ran in a test).
+test('doctor PTY: isolated, a PTY that never finishes is killed with the tree it started, and the caller is not held', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-doctor-pty-hang-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.writeFileSync(path.join(dir, 'index.js'), `
     exports.spawn = () => {
-      const kid = require('child_process').spawn('sleep', ['60'], { stdio: 'ignore' });
+      const kid = require('child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
       require('fs').writeFileSync(require('path').join(__dirname, 'pids'), JSON.stringify([process.pid, kid.pid]));
       setInterval(() => {}, 1000);
       return { onData() {}, onExit() {}, kill() { throw new Error('the isolated probe never calls kill()'); } };
@@ -280,6 +282,8 @@ test('doctor PTY: isolated, a PTY that never finishes is killed with the tree it
   assert.equal(check.level, 'fail');
   assert.match(check.detail, /timed out/);
   const [probe, kid] = JSON.parse(fs.readFileSync(path.join(dir, 'pids'), 'utf8'));
+  // Whatever outlives a failed kill is ended here: left running, it holds this file's pipes open, and the run hangs.
+  t.after(() => { for (const pid of [kid, probe]) try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } });
   assert.notEqual(probe, process.pid);
   for (let i = 0; i < 50 && (alive(probe) || alive(kid)); i++) await new Promise(r => setTimeout(r, 100));
   assert.deepEqual([alive(probe), alive(kid)], [false, false]);

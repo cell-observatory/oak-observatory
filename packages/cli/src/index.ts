@@ -6593,7 +6593,7 @@ function cmdUsage(args: string[]): void {
     return;
   }
   if (args.includes('--breakdown')) return cmdUsageBreakdown(args);
-  if (args.includes('--window') || args.some((a) => a.startsWith('--window=')) || args.includes('--by') || args.some((a) => a.startsWith('--by='))) return cmdUsageWindow(args);
+  if (['--window', '--by', '--since', '--until'].some(flag => args.some(a => a === flag || a.startsWith(flag + '=')))) return cmdUsageWindow(args);
   // The detached account pull: one process fetches the account's own usage (pcts + resets +
   // fable) and merges it into the statusline cache — the numbers stay live with NO claude
   // session open. Hidden verb; every poller kicks it via the claim below.
@@ -7306,10 +7306,11 @@ function statuslineCurrent(): boolean {
   }
 }
 
-/** Whether `oak init` has put OAK's capture hooks in the user's Claude Code settings. */
+/** Whether OAK's user capture hooks are installed for Claude Code or Codex. */
 function userHooksInstalled(): boolean {
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
-  return core.installStatus().some((f) => f.scope === 'user' && f.exists && f.installed);
+  return core.installStatus().some((f) => f.scope === 'user' && f.exists && f.installed) ||
+    core.codexHooksStatus(core.isOurCommand).installed;
 }
 
 /** What this CLI would change in OAK's own setup here. Reads only. */
@@ -7319,7 +7320,7 @@ async function componentPlan(): Promise<UpdateComponent[]> {
   const out: UpdateComponent[] = [];
   const setup = core.agentSetupStatus();
   const setupItems = setup.flatMap(p => p.items);
-  // The user's guidance is set up by default wherever OAK set up Claude Code (its hooks), unless the user removed it.
+  // The user's guidance is set up by default wherever OAK installed user capture hooks, unless the user removed it.
   const byDefault = userHooksInstalled() && core.defaultAgentSetupPending();
   if (setup.length || byDefault) out.push(row('agent-setup', 'Agent delegation guidance')(byDefault || setupItems.some(e => e.state === 'outdated' || e.state === 'missing') ? 'update' : setupItems.some(e => e.state === 'edited') ? 'manual' : 'current',
     // Each preference OAK sets is an item in the one prefs.json: name each file and state once.
@@ -7433,13 +7434,19 @@ function resolveEditorCli(cli: string, app: string, winApp: string): string | nu
   const fs = require('fs');
   const path = require('path');
   const os = require('os');
+  if (cli === 'cursor' && process.platform !== 'win32') {
+    // Cursor's own command as the terminal app finds it (core.cursorEditorCli): never the agent's shim (isCursorAgentShim)
+    // or a file it cannot run; inside WSL, never Windows' own launcher (isWslInteropCli).
+    const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
+    const dirs = String(process.env.PATH || '').split(':').filter((d) => d && !isWslInteropCli(path.join(d, cli)));
+    return core.cursorEditorCli(dirs.join(':'), core.cursorInstalls().filter((p) => !isWslInteropCli(p)));
+  }
   if (onPath(cli)) {
-    if (cli !== 'cursor' || process.platform === 'win32') return cli; // bare name; the launcher routes it through cmd.exe on Windows
-    // The editor's own command is the first `cursor` on PATH that is not the agent's shim (see isCursorAgentShim).
-    const found = String(process.env.PATH || '').split(':').filter(Boolean).map((d) => path.join(d, cli))
-      .filter((p) => { try { fs.accessSync(p, fs.constants.X_OK); return fs.statSync(p).isFile(); } catch { return false; } });
-    if (!found.length || !isCursorAgentShim(found[0])) return cli;
-    const editor = found.find((p) => !isCursorAgentShim(p));
+    // A bare name: the launcher routes it through cmd.exe on Windows.
+    if (process.platform === 'win32' || !isWslInteropCli(cli)) return cli;
+    // Inside WSL, the editor's own command is the first on PATH that is not Windows' own launcher (see isWslInteropCli).
+    const editor = String(process.env.PATH || '').split(':').filter(Boolean).map((d) => path.join(d, cli))
+      .find((p) => { try { fs.accessSync(p, fs.constants.X_OK); return fs.statSync(p).isFile() && !isWslInteropCli(p); } catch { return false; } });
     if (editor) return editor;
   }
   const home = os.homedir();
@@ -7464,7 +7471,7 @@ function resolveEditorCli(cli: string, app: string, winApp: string): string | nu
     cands.push(`/usr/share/${cli}/bin/${cli}`, `/usr/bin/${cli}`, `/snap/bin/${cli}`, path.join(home, '.local', 'bin', cli));
   }
   for (const p of cands) {
-    try { if (fs.existsSync(p) && !isCursorAgentShim(p)) return p; } catch { /* ignore */ }
+    try { if (fs.existsSync(p) && !isCursorAgentShim(p) && !isWslInteropCli(p)) return p; } catch { /* ignore */ }
   }
   return null;
 }
@@ -7474,14 +7481,16 @@ const isCursorAgentShim = (file: string): boolean => (require('@oak-observatory/
 /** Inside WSL, the `code` (or `cursor`, …) on PATH can be the Windows editor's own launcher, reached through interop:
  *  the sh script its Windows install keeps in bin\ beside `<name>.cmd`. It drives Windows' editor, which cannot read
  *  this distro's paths, so its `--install-extension` failed; and a window connected to WSL loads the extension
- *  (extensionKind workspace) from this distro's server, not from Windows. WSL is detected as the TUI does. */
+ *  (extensionKind workspace) from this distro's server, not from Windows. WSL is detected as the TUI does. A link to
+ *  the launcher is the launcher: `<name>.cmd` is looked for beside the file it leads to. */
 function isWslInteropCli(cli: string): boolean {
   if (process.platform !== 'linux' || !(process.env.WSL_DISTRO_NAME || process.env.WSLENV)) return false;
   const fs = require('fs');
   const path = require('path');
   const file = path.isAbsolute(cli) ? cli : String(process.env.PATH || '').split(':').filter(Boolean).map((d: string) => path.join(d, cli))
     .find((p: string) => { try { fs.accessSync(p, fs.constants.X_OK); return fs.statSync(p).isFile(); } catch { return false; } });
-  return !!file && fs.existsSync(`${file}.cmd`);
+  if (!file) return false;
+  try { return fs.existsSync(`${fs.realpathSync(file)}.cmd`); } catch { return false; }
 }
 
 /**
@@ -7595,8 +7604,9 @@ function vscodeEditors(): EditorRow[] {
       }
     }
     const cli = ed.server ? serverCli(path.join(home, ed.server), ed.cli) : resolveEditorCli(ed.cli, ed.app, ed.winApp);
-    const interop = !ed.server && cli !== null && isWslInteropCli(cli);
-    out.push({ label: ed.label, extDirs: ed.extDirs, extRoots, cli: interop ? null : cli, cliName: ed.cli, version: best, hasOld, gallery, server: Boolean(ed.server), ...(interop ? { interop } : {}) });
+    // resolveEditorCli passes over Windows' launcher; found and nothing else, it is said to be Windows'.
+    const interop = !ed.server && cli === null && isWslInteropCli(ed.cli);
+    out.push({ label: ed.label, extDirs: ed.extDirs, extRoots, cli, cliName: ed.cli, version: best, hasOld, gallery, server: Boolean(ed.server), ...(interop ? { interop } : {}) });
   }
   return out;
 }
@@ -8138,8 +8148,10 @@ async function cmdInstallExtensions(args: string[]): Promise<void> {
     // the common case on a re-run (which is how the docs say to update), and it was reporting
     // "no editor detected" — while the truthful line was reachable only on runs that also failed.
     if (!editors.length && !allEditors.some((e) => e.interop)) process.stdout.write(c.dim('VS Code family: no editor detected — skipped.\n'));
-    else if (!actionable.length && !noCli.length) process.stdout.write(c.green('✓ ') + `VS Code family already at ${target}\n`);
-    else {
+    else if (!actionable.length && !noCli.length) {
+      // Only an editor OAK can install into is at a version: Windows' own inside WSL, or a server with no binary, is not.
+      if (editors.some((e) => e.cli)) process.stdout.write(c.green('✓ ') + `VS Code family already at ${target}\n`);
+    } else {
       let src = vsixArg;
       if (src === null) {
         const vsix = assets.find((a) => /\.vsix$/i.test(a.name));
@@ -8406,7 +8418,7 @@ function machineRow(m: import('@oak-observatory/core').HerdrMachine, r: Awaited<
   const row = (state: MachineState, detail: string, plan?: any): MachineUpdate => ({ label: m.label, target: m.target, state, detail, ...(plan ? { plan } : {}) });
   const reason = sshReason(r.stderr);
   switch (r.state) {
-    case 'no-oak': return row('no-oak', `OAK is not installed there — \`oak machine add ${m.label} ${m.target}\` installs it`);
+    case 'no-oak': return row('no-oak', `OAK is not installed there — on Windows, install OAK there and put oak on the SSH login shell's PATH. On Unix, run \`oak machine add ${m.label} ${m.target}\``);
     case 'old-oak': return row('old-oak', `its OAK predates \`oak update --here\` — run \`oak update\` there once`);
     case 'linked': return row('linked', `its CLI is ${linkedText(r.linked ?? '')}; its OAK there predates leaving such a CLI alone, so nothing ran there`);
     case 'provisioned': return row('provisioned', `its OAK is a copy \`oak machine add\` pushed, from a release whose \`oak update\` installs a CLI that nothing there runs, so nothing ran there; \`oak machine add ${m.label} ${m.target}\` updates it`);
@@ -8852,11 +8864,15 @@ function usage(): void {
       `                       install capture hooks (--project = repo ./.claude/settings.json;\n` +
       `                       --with-statusline also installs the bundled status line; --repair\n` +
       `                       re-canonicalizes every recorded install — the fix for doubled hooks\n` +
-      `                       left by older versions)\n` +
+      `                       left by older versions). --no-codex skips Codex capture only.\n` +
+      `                       User installs also set up delegation guidance (oak-delegate skill,\n` +
+      `                       oak-builder agent, Codex instructions and Bash(oak agent:*) allow rule).\n` +
+      `                       oak agent setup --remove takes it out and keeps it out.\n` +
       `  init --codex [--no-verify]\n` +
       `                       install capture hooks for codex (~/.codex/hooks.json + trust state;\n` +
       `                       foreign entries preserved); checks hooks.json + trust locally, no model\n` +
-      `                       run — codex skips untrusted hooks silently, so status re-checks them\n` +
+      `                       run — codex skips untrusted hooks silently, so status re-checks them;\n` +
+      `                       also sets up the delegation guidance above for the user\n` +
       `  statusline [--force] install/refresh the bundled claude-statusline (usage bars; needs bash+jq,\n` +
       `                       on Windows Git Bash); refuses to replace another tool's statusLine\n` +
       `                       unless --force\n` +
@@ -9195,7 +9211,7 @@ function usage(): void {
       `                       [--agent claude|codex|both] [--weeks N]; --bill-day N anchors Claude month\n` +
       `                       figures to your bill cycle, --gpt-bill-day N does the same for GPT (0 clears).\n` +
       `                       A Claude window with no current share here shows a saved machine's reading\n` +
-      `                       of the same account, named (with no Claude Code login here, of the one account\n` +
+      `                       of the same account (with no Claude Code login here, of the one account\n` +
       `                       the saved machines name; "machineUsage": false in prefs.json turns that off);\n` +
       `                       --window 5h|week|bill|month|day|all [--by machine|model|session|day|agent|account]\n` +
       `                       [--agent claude|codex] [--json] breaks a window down from the local database, each\n` +
@@ -9530,6 +9546,7 @@ function main(): void {
     case 'init':
       if (rest.includes('--codex')) {
         cmdInitCodex(!rest.includes('--no-verify'));
+        if (!rest.includes('--project')) initAgentSetup();
         break;
       }
       cmdInit(rest.includes('--project'), rest.includes('--with-statusline'), rest.includes('--repair'), rest.includes('--force'));
