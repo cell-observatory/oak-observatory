@@ -881,8 +881,11 @@ const masterCols = Math.floor(140 * 0.3); // the Observatory master's width at 1
     } else if (check === 'sync-inbox') {
       // sync's status is read through the CLI as the app starts, and its last run shows under this machine.
       assert.ok(cliRuns.some(a => a.join(' ') === 'sync status --json'), 'the app read sync\'s status');
-      const master = lastFrame.map(l => l.slice(1, masterCols).trim()).join(' ');
-      assert.match(master, /workstation sync · last run [^(]+ \(partial\) · 1 conflict in the inbox · 1 warning in the options backup · \/mnt\/share\/oak-backup · key a11b-f2dc-f733-a548 · failed: the backup folder holds a record/);
+      const master = () => lastFrame.map(l => l.slice(1, masterCols).trim()).join(' ');
+      const syncSummary = /workstation sync · last run [^(]+ \(partial\) · 1 conflict in the inbox · 1 warning in the options backup · \/mnt\/share\/oak-backup · key a11b-f2dc-f733-a548 · failed: the backup folder holds a record/;
+      for (const deadline = Date.now() + 10000; Date.now() < deadline && !syncSummary.test(master());) await wait();
+      const summary = master();
+      assert.match(summary, syncSummary, `the workstation's sync summary did not paint:\n${summary}`);
       // The open conflict follows the hands in the inbox, said as `oak inbox` says it.
       await key('i');
       assert.match(state.overlay.title, /^needs you — \d+ waiting · 1 sync conflict · /);

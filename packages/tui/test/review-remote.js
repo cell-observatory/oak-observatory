@@ -1761,8 +1761,10 @@ exec "${process.execPath}" "${CLI}" "$@"
         fs.writeFileSync(path.join(fx.remote, '.local/bin/oak'), `#!/bin/sh\n[ "$1" = search ] && { echo 'oak: unknown command "search"' >&2; exit 1; }\nexec "${process.execPath}" "${CLI}" "$@"\n`, { mode: 0o755 });
         await press(...'zebrafish');
         await until(lines, /could not search build-box/);
+        const rows = () => picker(lines)?.rows ?? [];
+        await until(rows, /Tidy the parser/);
         assert.match(lines().join('\n'), /! could not search build-box's conversations — unknown command "search"/, lines().join('\n'));
-        assert.match(picker(lines).rows.join('\n'), /Tidy the parser/, "this machine's answer still shows");
+        assert.match(rows().join('\n'), /Tidy the parser/, `this machine's answer did not paint:\n${lines().join('\n')}`);
       }, talk);
     });
     it('a machine with more matches than its answer held says so in the search box', async () => {
