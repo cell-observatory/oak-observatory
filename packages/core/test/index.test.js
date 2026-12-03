@@ -2491,6 +2491,84 @@ test('account usage: bill days also arrive through the existing sync record log'
   assert.equal(core.billDay(), 14);
 });
 
+/** Two machines with one account. A's bill day is the one its prefs.json names (14), which ranks below any set with
+ *  `oak usage --bill-day`; B has none until its user sets one. */
+function billDayPeers(t) {
+  const f = accountUsageFixture(t, { remote: false }), records = core.recordsRoot(), homeA = process.env.HOME, homeB = path.join(f.dir, 'sync-machine');
+  const as = (home) => {
+    process.env.HOME = process.env.USERPROFILE = home; // os.homedir() reads USERPROFILE on Windows
+    process.env.CLAUDE_CONFIG_DIR = path.join(home, '.claude');
+    process.env.CODEX_HOME = path.join(home, '.codex');
+    core.clearRootMemo(); core.clearFsCache();
+    return core.machineHostTag();
+  };
+  const hostA = as(homeA);
+  const carry = () => {
+    as(homeA);
+    core.indexUsageRecords(null);
+    assert.notEqual(as(homeB), hostA, 'two machines');
+    fs.cpSync(records, core.recordsRoot(), { recursive: true });
+    withIndex(() => {});
+  };
+  const claudeRow = (db) => db.prepare("SELECT day, updated_ms, synced_ms FROM account_bill_days WHERE agent = 'claude' AND synced_ms IS NOT NULL").get();
+  // What an earlier OAK left on B: A's rows with the time B read them, and one of B's own read back from its log for an
+  // account it was signed in to before, in a schema 12 index.
+  const stamp = () => withIndex((db) => {
+    db.prepare('UPDATE account_bill_days SET updated_ms = synced_ms WHERE synced_ms IS NOT NULL').run();
+    db.prepare("INSERT INTO account_bill_days (machine_id, agent, account, day, updated_ms) VALUES (?, 'claude', 'earlier-account', 9, ?)").run(core.machineHostTag(), Date.now());
+    db.exec('PRAGMA user_version = 12');
+  });
+  return { as, carry, claudeRow, stamp, homeA, logA: () => path.join(core.recordsRoot(), hostA) };
+}
+
+test('account usage: a bill day another machine\'s record log brings keeps the time it was set there, and an index that gave it the time it was read is put right once (2026-12-03)', { skip }, (t) => {
+  const p = billDayPeers(t);
+  p.carry();
+  assert.equal(core.billDay(), 14);
+  p.stamp();
+  // While A's log cannot be opened, the rows stay as they were, and the next catch-up tries again.
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', function (file, ...rest) {
+    if (String(file).startsWith(p.logA())) throw Object.assign(new Error('synthetic EACCES'), { code: 'EACCES' });
+    return open.call(this, file, ...rest);
+  });
+  withIndex((db) => {
+    const row = p.claudeRow(db);
+    assert.equal(row.updated_ms, row.synced_ms, 'kept as it was');
+    assert.equal(db.prepare("SELECT count(*) AS n FROM meta WHERE key = 'reread_bill_days'").get().n, 1, 'still to do');
+  });
+  fs.openSync.mock.restore();
+  withIndex((db) => {
+    assert.deepEqual({ ...p.claudeRow(db), synced_ms: undefined }, { day: 14, updated_ms: 0, synced_ms: undefined }, 'read again from A\'s log, with its own time');
+    assert.equal(db.prepare("SELECT count(*) AS n FROM meta WHERE key = 'reread_bill_days'").get().n, 0, 'once');
+    assert.equal(db.prepare("SELECT count(*) AS n FROM account_bill_days WHERE account = 'earlier-account'").get().n, 0, 'B\'s own, written again from its settings');
+  });
+  // B's user sets the 26th; later A's user sets the 22nd, which ranks first on both machines.
+  core.setAccountBillDay('claude', 26);
+  p.as(p.homeA);
+  core.setAccountBillDay('claude', 22);
+  p.carry();
+  assert.equal(core.billDay(), 22);
+  // Then A's prefs.json is edited by hand to the 15th, which ranks below a day set with --bill-day: B's copy of A's row
+  // follows A's log, and B's 26th ranks first.
+  p.as(p.homeA);
+  core.writePrefs({ ...core.readPrefs(), billDay: 15 });
+  p.carry();
+  withIndex((db) => assert.deepEqual({ ...p.claudeRow(db), synced_ms: undefined }, { day: 15, updated_ms: 0, synced_ms: undefined }));
+  assert.equal(core.billDay(), 26);
+});
+
+test('account usage: the second read of bill days stops where another machine\'s log turns to a newer record format (2026-12-03)', { skip }, (t) => {
+  const p = billDayPeers(t);
+  p.carry();
+  p.stamp();
+  const seg = fs.readdirSync(p.logA()).filter((n) => n.endsWith('.jsonl')).sort().pop();
+  const { RECORD_FORMAT } = require('../dist/index/records');
+  fs.appendFileSync(path.join(p.logA(), seg), [{ t: 'batch', at: Date.now(), v: RECORD_FORMAT + 1 },
+    { t: 'account_bill_days', r: { agent: 'claude', account: '', day: 28, updated_ms: Date.now() } }].map((x) => JSON.stringify(x)).join('\n') + '\n');
+  withIndex((db) => assert.deepEqual({ ...p.claudeRow(db), synced_ms: undefined }, { day: 14, updated_ms: 0, synced_ms: undefined }));
+});
+
 test('account usage: CLI JSON, usageBrief and breakdown use the retained database totals', { skip }, (t) => {
   const f = accountUsageFixture(t);
   const clock = path.join(f.dir, 'clock.cjs');
