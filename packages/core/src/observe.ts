@@ -33,6 +33,8 @@ import { codexSessionSources, type CodexSessionSource } from './codex';
 import { codexTranscriptFile, codexPromptText, isCodexTranscriptFile, codexDerivedTurnOpen } from './codex-events';
 import { remoteSessionTitle } from './remote-titles';
 import { pidAlive } from './daemon';
+import { claudeRanHere, oakSyncOrigin } from './ran-here';
+import { readManifest, type SyncManifest } from './sync-state';
 
 /** Locate the Claude Code transcript jsonl for a session, walking up from cwd (like resolveSessionId). */
 export function findTranscript(cwd: string, sessionId: string): string | null {
@@ -1157,12 +1159,23 @@ export function listingFacts(id: string, disc: ListingDiscovery, cwd: string = o
  */
 export function sessionMeta(cwd: string, reviewing?: string | null, opts: { includeEmpty?: boolean; includeReviews?: boolean } = {}): SessionMeta {
   const disc = discoverListing(listingTranscripts(), codexSessionSources());
+  const stores = allStoreSessionIds();
+  const stored = new Set(stores);
+  let manifest: SyncManifest | null = null;
+  // A copy a file sync brought of a Claude session this machine did not run (no store here, nothing Claude Code keeps of
+  // a session it ran) and oak sync did not pull: no machine's session to list here, as the index lists none
+  // (sessions.ran, schema 12) and usage counts its messages toward no machine.
+  const copied = (f: SessionListingFacts): boolean => f.agent === 'claude' && !f.rollout && !!f.transcript && !stored.has(f.id) && !claudeRanHere(f.id)
+    && !oakSyncOrigin(f.transcript, (manifest ??= readManifest()));
   // The store first, then every session with a TRANSCRIPT here. A store directory appears the first time the capture
   // hook fires, so a conversation that only asked, read and ran things has none — and listing the store alone hid it
   // completely. This used to be patched for exactly two ids, the active one and the pinned one, which is the same hole
   // with two exceptions cut in it. An Auto-review thread that will not be listed costs nothing to leave out.
-  return composeSessionMeta(cwd, reviewing, opts, [...allStoreSessionIds(), ...disc.byId.keys()], (id) =>
-    disc.byId.get(id)?.review && !opts.includeReviews && id !== reviewing ? null : listingFacts(id, disc, cwd));
+  return composeSessionMeta(cwd, reviewing, opts, [...stores, ...disc.byId.keys()], (id) => {
+    if (disc.byId.get(id)?.review && !opts.includeReviews && id !== reviewing) return null;
+    const f = listingFacts(id, disc, cwd);
+    return f && copied(f) ? null : f;
+  });
 }
 
 /**

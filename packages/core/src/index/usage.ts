@@ -198,8 +198,8 @@ const utcDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 /** What a message is named by where no machine says it ran its session (`ran` 0: a copy of its transcript, which a file
  *  sync brought, or a record from an OAK before schema version 10), in place of the machine that holds the copy, and the
  *  label it shows under. Never a machine id (RECORD_HOST_ID). */
-const UNKNOWN_MACHINE = 'unknown';
-const UNKNOWN_LABEL = 'unknown machine (copies)';
+export const UNKNOWN_MACHINE = 'unknown';
+export const UNKNOWN_LABEL = 'unknown machine (copies)';
 const creditedTo = (t: string): string => `CASE WHEN ${t}ran = 1 THEN ${t}machine_id ELSE '${UNKNOWN_MACHINE}' END`;
 
 /** The totals of the rows a window counts (`self`: this machine's ids; `account`: the account counted). Its whole UTC days

@@ -43,8 +43,16 @@ const CLOCK = String.raw`(?:\d\d:\d\d:\d\d|[A-Z][a-z]{2} \d{1,2} \d\d:\d\d)`;
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
 const ID = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
-/** A transcript whose first record carries no working directory (as Claude Code's often do) and whose second does. */
+/** Claude Code's folder of a session's environment, which it keeps on the machine that ran the session and no sync
+ *  copies: without it (or another sign) a transcript is a copy, listed as no machine's. */
+function ranOn(home, id) {
+  fs.mkdirSync(path.join(home, '.claude', 'session-env', id), { recursive: true });
+}
+
+/** A transcript whose first record carries no working directory (as Claude Code's often do) and whose second does, of a
+ *  session `home`'s machine ran. */
 function transcript(home, cwd, id, extra = '', mtime) {
+  ranOn(home, id);
   const file = path.join(home, '.claude', 'projects', claudeFolder(cwd), `${id}.jsonl`);
   write(file, line({ type: 'queue-operation', operation: 'enqueue' }) + line({ type: 'user', cwd, sessionId: id, message: { role: 'user', content: 'hello' } }) + extra, mtime);
   return file;
@@ -53,6 +61,7 @@ function transcript(home, cwd, id, extra = '', mtime) {
 /** A session that asked and was answered (its usage with it), in the folder Claude Code names after `cwd`, written ten
  *  minutes ago: a session the listings title by its ask. */
 function conversation(home, cwd, id, ask) {
+  ranOn(home, id);
   const at = new Date(Date.now() - 10 * 60_000).toISOString();
   const file = path.join(home, '.claude', 'projects', claudeFolder(cwd), `${id}.jsonl`);
   write(file, line({ type: 'user', cwd, sessionId: id, timestamp: at, message: { role: 'user', content: ask } }) +

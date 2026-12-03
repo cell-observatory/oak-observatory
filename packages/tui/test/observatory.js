@@ -506,6 +506,7 @@ test('Observatory master: a session with two workers working and three finished 
   const S = 'fixture-five-workers', now = Date.now();
   const dir = path.join(core.projectDir(root), S, 'subagents');
   fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(path.join(core.claudeConfigDir(), 'session-env', S), { recursive: true }); // a session this machine ran
   const line = records => records.map(r => JSON.stringify(r)).join('\n') + '\n';
   const at = ms => new Date(now - ms).toISOString();
   const ids = ['working-1', 'working-2', 'finished-1', 'finished-2', 'finished-3'];

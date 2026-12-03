@@ -38,6 +38,11 @@ function freshHome() {
 function tmpWork() {
   return tmpDir('cc-work-');
 }
+/** Sessions this machine ran: Claude Code keeps a folder of each one's environment beside its transcripts, which a copy
+ *  of the transcripts brings none of (a transcript with no such sign is a copy, and is listed as no machine's). */
+function ranHere(...ids) {
+  for (const id of ids) fs.mkdirSync(path.join(core.claudeConfigDir(), 'session-env', id), { recursive: true });
+}
 /** The built CLI laid out as an install, outside any checkout: `oak update` leaves a CLI that runs from a
  *  checkout alone, as the one built here does, so a test of the update itself runs this copy. `version`
  *  stamps the copy: this tree's own is a local build (dev.0) on `dev`, which `oak update` leaves alone. */
@@ -4681,6 +4686,7 @@ test('sessions: a conversation that edited nothing is still a session', () => {
     const other = core.projectDir(path.resolve('/Users/x/elsewhere'));
     fs.mkdirSync(other, { recursive: true });
     fs.writeFileSync(path.join(other, 'foreign.jsonl'), '{}\n');
+    ranHere('noedits', 'foreign');
     // Only the first gets a store: `capture` creates it, and nothing here captured for the second.
     const store = path.join(core.rootDir(), 'withedits');
     fs.mkdirSync(store, { recursive: true });
@@ -4731,6 +4737,7 @@ test('sessions: every workspace is listed, each row saying which one, and bridge
       const d = core.projectDir(cwd);
       fs.mkdirSync(d, { recursive: true });
       fs.writeFileSync(path.join(d, `${id}.jsonl`), '{"type":"user"}\n');
+      ranHere(id);
     }
     // A bridge POINTER: one line, no conversation. Claude Code writes these for sessions whose
     // content lives on its bridge — they are not empty local sessions, and saying "no edits" about
@@ -13414,6 +13421,7 @@ test('titles: rename > claude.ai title > ai-title > first prompt on every surfac
   const P = 'bridgePrefixed';
   const reply = rec({ timestamp: new Date(2000).toISOString(), type: 'assistant', sessionId: P, message: { role: 'assistant', content: [{ type: 'text', text: 'Fixed.' }] } });
   fs.writeFileSync(path.join(proj, P + '.jsonl'), [bridge(P, 'cse_fixtureDelta'), prompt(P), reply].join('\n') + '\n');
+  ranHere(P);
   assert.equal(core.sessionMeta(cwd).sessions.find((r) => r.id === P)?.title, 'Docs pass', 'a bridge-prefixed conversation carries its claude.ai title');
 
   // No Remote Control id, or an id claude.ai does not know: the local order stands.
@@ -13437,6 +13445,7 @@ test('titles: `oak titles` reads claude.ai with the saved login, reports, and sw
     { type: 'user', sessionId: 'bridgedFixture', message: { role: 'user', content: 'Update the docs index' } },
     { type: 'assistant', sessionId: 'bridgedFixture', message: { role: 'assistant', content: [{ type: 'text', text: 'Done.' }] } },
   ].map((r) => JSON.stringify(r)).join('\n') + '\n');
+  fs.mkdirSync(path.join(cfg, 'session-env', 'bridgedFixture'), { recursive: true }); // a session this machine ran (ranHere), in this test's own config
   const http = require('http');
   const seen = [];
   const srv = http.createServer((req, res) => {
@@ -13511,6 +13520,7 @@ test('sessions: an untitled row reads its agent\'s placeholder, which realSessio
   // A real conversation with no rename, no title and no prompt text yet: the row still reads something.
   const S = 'untitledFixture';
   fs.writeFileSync(path.join(proj, S + '.jsonl'), JSON.stringify({ type: 'assistant', sessionId: S, message: { role: 'assistant', content: [{ type: 'text', text: 'Ready.' }] } }) + '\n');
+  ranHere(S);
   const row = core.sessionMeta(cwd).sessions.find((r) => r.id === S);
   assert.equal(row.title, core.UNTITLED_SESSION_TITLES.claude, 'the listing shows the placeholder');
   assert.equal(core.realSessionTitle(row.title), null, 'the placeholder the listing produces is recognised as no name');
@@ -17848,6 +17858,56 @@ test('statusline: a turn in a shared folder counts as this machine’s only when
   const out = (r.stdout || '').trim().split(/\s+/);
   assert.deepEqual([out[4], out[5]], ['7523', '7523'], `own: 100 + 20 + 3 + 400 + 7000, never the copies' 5000 and 900 (got: ${r.stdout})`);
   assert.equal(JSON.parse(fs.readFileSync(state, 'utf8')).U5, 13423, 'the union keeps the copies');
+});
+
+test('statusline: a session whose only sign that this machine ran it is a line of Claude Code\'s history.jsonl counts as this machine\'s, in a file the last scan kept too', () => {
+  const sh = fs.readFileSync(path.resolve(__dirname, '../../cli/statusline/install-statusline.sh'), 'utf8');
+  const lines = sh.split('\n');
+  const from = lines.findIndex((l) => l.includes("<<'PYEOF'"));
+  const py = lines.slice(from + 1, lines.indexOf('PYEOF', from + 1)).join('\n');
+  const cfg = freshHome();
+  const projects = path.join(cfg, 'projects');
+  const proj = path.join(projects, '-groups-lab-share');
+  fs.mkdirSync(proj, { recursive: true });
+  const L = (ts, sessionId, id, tokens) =>
+    JSON.stringify({ timestamp: new Date(ts).toISOString(), cwd: '/groups/lab/share', sessionId, message: { id, usage: { input_tokens: tokens, output_tokens: 0, cache_creation_input_tokens: 0 } } }) + '\n';
+  const now = Date.now();
+  // A session typed here (its history line) and a copy, each in the 5 hours; and an older one typed here, in the week,
+  // whose file is old enough that a scan keeps its count for the next.
+  fs.writeFileSync(path.join(proj, 'sess-typed.jsonl'), L(now - 60_000, 'sess-typed', 'm1', 50));
+  fs.writeFileSync(path.join(proj, 'sess-copy.jsonl'), L(now - 60_000, 'sess-copy', 'm2', 5000));
+  const old = path.join(proj, 'sess-old.jsonl');
+  fs.writeFileSync(old, L(now - 6 * 3600_000, 'sess-old', 'm3', 700));
+  fs.utimesSync(old, new Date(now - 6 * 3600_000), new Date(now - 6 * 3600_000));
+  const state = path.join(cfg, 'usage-state.json');
+  const scan = () => {
+    const r = require('child_process').spawnSync('python3', ['-', state, projects, '10', '0', '20', '0'], {
+      input: py, encoding: 'utf8', env: { ...process.env, HOME: '/home/tester', USERPROFILE: '/home/tester', STATUSLINE_SCAN_ALARM: '30' },
+    });
+    if (r.error && r.error.code === 'ENOENT') return null; // no python3 on this runner
+    assert.equal(r.status, 0, `the embedded scan must run — python said: ${(r.stderr || '').trim()}`);
+    return (r.stdout || '').trim().split(/\s+/).slice(4, 6).map(Number);
+  };
+  // Before any history line, as an earlier status line kept its scan: the old file's count, none of it this machine's.
+  const before = scan();
+  if (!before) return;
+  assert.deepEqual(before, [0, 0], 'control: no history.jsonl, nothing is this machine\'s');
+  const st = JSON.parse(fs.readFileSync(state, 'utf8'));
+  const kept = st.fc[old];
+  assert.ok(kept && kept.ids.m3[1] === 0, 'control: the scan kept the old file\'s count, as a copy\'s');
+  kept.ev = 11; // as the status line before history.jsonl kept it
+  st.last_scan = 0;
+  fs.writeFileSync(state, JSON.stringify(st));
+  // Claude Code's history: one line per prompt typed here. A line with no session id, one that is not JSON and a last
+  // line cut short say nothing.
+  fs.writeFileSync(path.join(cfg, 'history.jsonl'), [
+    JSON.stringify({ display: 'typed', pastedContents: {}, timestamp: now - 60_000, project: '/groups/lab/share', sessionId: 'sess-typed' }),
+    JSON.stringify({ display: 'typed long ago', pastedContents: {}, timestamp: now - 6 * 3600_000, project: '/groups/lab/share', sessionId: 'sess-old' }),
+    JSON.stringify({ display: 'no session', pastedContents: {}, timestamp: 1, project: '/x' }),
+    'not json',
+    '{"display":"cut","pastedContents":{},"sessionId":"sess-copy',
+  ].join('\n'));
+  assert.deepEqual(scan(), [50, 750], 'this machine: 50 in the 5 hours, 50 + 700 in the week; never the copy\'s 5000');
 });
 
 test('pricing + breakdown: models are priced by rate card, buckets follow the account week (0.10.0)', () => {
@@ -26434,6 +26494,7 @@ test('sessionMeta costs each session from ITS OWN transcript, not the caller cwd
       [JSON.stringify({ type: 'user', cwd: ws, timestamp: '2026-01-01T00:00:00.000Z', message: { role: 'user', content: 'name me' } }),
        JSON.stringify({ type: 'assistant', timestamp: '2026-01-01T00:10:00.000Z',
          message: { role: 'assistant', model: 'claude-opus-4-5-20251101', usage: { input_tokens: 700, output_tokens: 300, cache_creation_input_tokens: 0, cache_read_input_tokens: 9000000 } } })].join('\n') + '\n');
+    ranHere(id);
     const row = core.sessionMeta(elsewhere).sessions.find((r) => r.id === id);
     assert.ok(row, 'the session was not listed at all from a foreign cwd');
     // input+output only. cacheRead is 9M here precisely so a regression that folds it back in is loud.
@@ -30960,6 +31021,7 @@ test('session listing: a Codex row carries its turn clock, which a reattach neve
       { type: 'assistant', cwd: work, sessionId: 'buried-session', timestamp: ago(59), message: { role: 'assistant', content: [{ type: 'text', text: 'Started.' }] } },
       ...Array.from({ length: 9000 }, (_, i) => ({ type: 'system', sessionId: 'buried-session', timestamp: ago(30), note: `${i} ${'x'.repeat(1000)}` })),
     ].map((r) => JSON.stringify(r)).join('\n') + '\n');
+    ranHere('buried-session');
     const buried = core.sessionMeta(home).sessions.find((r) => r.id === 'buried-session');
     assert.ok(buried, 'control: the session is listed');
     assert.ok(!('lastTurnMs' in buried), JSON.stringify(buried.lastTurnMs));

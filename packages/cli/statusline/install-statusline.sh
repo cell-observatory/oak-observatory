@@ -836,7 +836,8 @@ def ep(s):
 # mount), or a session another machine with the SAME home spelling ran (two Linux boxes, one
 # username). There the session decides, as OAKs database does (core ranHere): a session this
 # machine ran is ours (Claude Code keeps its environment and its edit history in folders beside the
-# transcripts, which no sync copies, and OAKs capture keeps its store here), and a session OAK holds
+# transcripts, and a line of history.jsonl for each prompt typed here, none of which a sync copies,
+# and OAKs capture keeps its store here), and a session OAK holds
 # as another machines (its sync replica) is that machines; counting such a copy here as well counted
 # it twice. Otherwise a line under this home, or with no session id, counts as ours, as before, and
 # one under no home does not.
@@ -849,10 +850,22 @@ def homeroot(p):
 MYROOT = homeroot(os.path.expanduser('~'))
 _CFG = os.path.dirname(os.path.abspath(proj))
 _RAN = {}
+_TYPED = None
+def typed_here():
+    # The sessions history.jsonl names (core ran-here.ts): one JSON line per prompt typed here, its session in sessionId.
+    # Read once a scan, only for a session no folder places; a key inside a quoted prompt is escaped, and never matches.
+    global _TYPED
+    if _TYPED is None:
+        _TYPED = set()
+        try:
+            with open(os.path.join(_CFG, 'history.jsonl'), 'rb') as h:
+                _TYPED = {m.decode('latin-1') for m in re.findall(rb'"sessionId":\s*"([^"\\]+)"', h.read())}
+        except Exception: pass
+    return _TYPED
 def ran_here(sid):
     v = _RAN.get(sid)
     if v is None:
-        v = _RAN[sid] = any(os.path.isdir(os.path.join(_CFG, d, sid)) for d in ('session-env', 'file-history', 'claude-observatory'))
+        v = _RAN[sid] = any(os.path.isdir(os.path.join(_CFG, d, sid)) for d in ('session-env', 'file-history', 'claude-observatory')) or sid in typed_here()
     return v
 _COPIES = None
 def copied_here(sid):
@@ -1171,11 +1184,12 @@ if _due or (TOT and _hadfc):
                 ids = scan(path, ws30)
             else:                                          # colder: id map cached by (mtime, horizon)
                 c = fc.get(path)
-                if c and c.get('mtime') == m and c.get('k') == ws30 and c.get('ev') == 11 and 'ids' in c:
+                # ev 12: whether a line is this machine's reads history.jsonl too; a map kept before is read again.
+                if c and c.get('mtime') == m and c.get('k') == ws30 and c.get('ev') == 12 and 'ids' in c:
                     ids = c['ids']
                 else:
                     ids = scan(path, ws30)  # horizon holds all month, so the key is month-stable
-            nfc[path] = {'mtime': m, 'k': ws30, 'ev': 11, 'ids': ids}
+            nfc[path] = {'mtime': m, 'k': ws30, 'ev': 12, 'ids': ids}
             gmerge(g, ids)
         nL5 = nL7 = nU5 = nU7 = nL30 = nU30 = nR30 = nR7 = nR5 = 0.0
         nRO5 = nRO7 = nRO30 = 0.0  # OWN reads — what this machine exports (additive across machines)

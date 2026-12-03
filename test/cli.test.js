@@ -236,6 +236,7 @@ test('CLI views and sessions: a pipe gets the title bytes exactly, and --session
   fs.mkdirSync(dir, { recursive: true });
   const timestamp = '2025-03-04T12:00:00.000Z';
   const file = path.join(dir, `${id}.jsonl`);
+  fs.mkdirSync(path.join(b.env.CLAUDE_CONFIG_DIR, 'session-env', id), { recursive: true }); // a session this machine ran
   // A prompt with no answer and long idle: listed only while it is the session under review.
   fs.writeFileSync(file, [
     { type: 'user', cwd: b.home, sessionId: id, timestamp, message: { role: 'user', content: 'Hello' } },
@@ -1794,6 +1795,7 @@ test('CLI sessions --json --machine: a machine whose record log oak sync keeps c
   const at = new Date(Date.now() - 3 * 3600_000);
   const transcript = path.join(remote, '.claude', 'projects', '-build-p', 'r1.jsonl');
   fs.mkdirSync(path.dirname(transcript), { recursive: true });
+  fs.mkdirSync(path.join(remote, '.claude', 'session-env', 'r1'), { recursive: true }); // a session the remote ran
   fs.writeFileSync(transcript, [
     { type: 'user', timestamp: at.toISOString(), cwd: '/build/p', sessionId: 'r1', message: { role: 'user', content: 'tidy the build' } },
     { type: 'assistant', timestamp: at.toISOString(), cwd: '/build/p', sessionId: 'r1', message: { id: 'msg-r1', role: 'assistant', model: 'claude-opus-4-8', content: [{ type: 'text', text: 'done' }], usage: { input_tokens: 10, output_tokens: 1 } } },
@@ -2424,6 +2426,7 @@ test('CLI human output: an agent-written escape sequence never reaches the termi
   const reply = 'Done \x1b]52;c;ZXZpbA==\x07 \x1b[31mred\x1b[0m';
   const project = path.join(b.env.CLAUDE_CONFIG_DIR, 'projects', work.replace(/[^a-zA-Z0-9]/g, '-'));
   fs.mkdirSync(project, { recursive: true });
+  fs.mkdirSync(path.join(b.env.CLAUDE_CONFIG_DIR, 'session-env', id), { recursive: true }); // a session this machine ran
   fs.writeFileSync(path.join(project, `${id}.jsonl`), [
     { type: 'user', cwd: work, sessionId: id, message: { role: 'user', content: title } },
     { type: 'assistant', cwd: work, message: { id: 'a', role: 'assistant', model: 'claude-opus-4-1', content: [{ type: 'text', text: reply }], usage: { input_tokens: 1, output_tokens: 2 } } },
@@ -2807,6 +2810,7 @@ test('CLI tui --tab review, nothing named, outside any repo: Review opens on the
   fs.mkdirSync(project, { recursive: true });
   fs.mkdirSync(here, { recursive: true });
   const local = path.join(project, 'local-session.jsonl');
+  fs.mkdirSync(path.join(f.b.env.CLAUDE_CONFIG_DIR, 'session-env', 'local-session'), { recursive: true }); // run here
   const ago = (min) => new Date(Date.now() - min * 60_000).toISOString();
   const writeLocal = (turnMinutesAgo, resumedNow) => fs.writeFileSync(local, [
     { type: 'user', cwd: here, sessionId: 'local-session', timestamp: ago(turnMinutesAgo + 1), message: { role: 'user', content: 'Tidy the local notes.' } },
@@ -2829,6 +2833,7 @@ test('CLI tui --tab review, nothing named, outside any repo: Review opens on the
   // A session opened just now and never prompted (what Claude Code writes when it starts) is listed, but it
   // never took a turn, so it never wins however fresh its file.
   const fresh = path.join(project, 'fresh-session.jsonl');
+  fs.mkdirSync(path.join(f.b.env.CLAUDE_CONFIG_DIR, 'session-env', 'fresh-session'), { recursive: true }); // its SessionStart hook's
   fs.writeFileSync(fresh, [
     { type: 'mode', mode: 'default', sessionId: 'fresh-session' },
     { type: 'permission-mode', permissionMode: 'default', sessionId: 'fresh-session' },
@@ -2858,6 +2863,7 @@ test('CLI tui --tab review, nothing named, outside any repo: Review opens on the
   const repoProject = path.join(f.b.env.CLAUDE_CONFIG_DIR, 'projects', repo.replace(/[^a-zA-Z0-9]/g, '-'));
   fs.mkdirSync(repoProject, { recursive: true });
   const repoTranscript = path.join(repoProject, 'repo-session.jsonl');
+  fs.mkdirSync(path.join(f.b.env.CLAUDE_CONFIG_DIR, 'session-env', 'repo-session'), { recursive: true }); // run here
   fs.writeFileSync(repoTranscript, [
     { type: 'user', cwd: repo, sessionId: 'repo-session', timestamp: new Date().toISOString(), message: { role: 'user', content: 'Fix the repo build.' } },
     { type: 'assistant', cwd: repo, sessionId: 'repo-session', timestamp: new Date().toISOString(), message: { role: 'assistant', content: [{ type: 'text', text: 'Fixed.' }] } },

@@ -16,6 +16,7 @@ test('sessions --all and --session follow the continued copy after a workspace m
    {type:'assistant',cwd,sessionId:id,timestamp:new Date((sec+1)*1000).toISOString(),message:{id:prompt,role:'assistant',content:[{type:'text',text:prompt+' response'}],usage:{input_tokens:10,output_tokens:20}}},
  ].map(r=>JSON.stringify(r)).join('\n')+'\n';
  for(const cwd of [old,current])fs.mkdirSync(path.dirname(file(cwd)),{recursive:true});
+ fs.mkdirSync(path.join(env.CLAUDE_CONFIG_DIR,'session-env',id),{recursive:true}); // a session this machine ran
  fs.writeFileSync(file(old),records(old,'Before the move',1000));fs.utimesSync(file(old),1000,1000);
  fs.writeFileSync(file(current),fs.readFileSync(file(old),'utf8')+records(current,'Kestrel continuation',2000));fs.utimesSync(file(current),2000,2000);
  for(const extra of [{},{OAK_INDEX:'off'}]){
@@ -39,6 +40,7 @@ test('a session that changes directory lists under the folder it was launched in
    {type:'assistant',cwd,sessionId:id,timestamp:new Date((sec+1)*1000).toISOString(),message:{id:prompt,role:'assistant',content:[{type:'text',text:prompt+' response'}],usage:{input_tokens:10,output_tokens:20}}},
  ].map(r=>JSON.stringify(r)).join('\n')+'\n';
  fs.mkdirSync(path.dirname(file),{recursive:true});
+ fs.mkdirSync(path.join(env.CLAUDE_CONFIG_DIR,'session-env',id),{recursive:true}); // a session this machine ran
  fs.writeFileSync(file,records(work,'Start in work',1000)+records(sub,'Continue in sub',2000));fs.utimesSync(file,2000,2000);
  const cli=(extra,...args)=>{const r=spawnSync(process.execPath,[process.env.OAK_LISTING_TEST_CLI || path.resolve(__dirname,'../packages/cli/dist/index.js'),...args],{cwd:work,env:{...env,...extra},encoding:'utf8',timeout:20000});assert.equal(r.status,0,r.stderr);return JSON.parse(r.stdout);};
  // `oak query sessions` reads the index; with OAK_INDEX=off, `oak sessions` reads the transcripts and provenance files.
@@ -58,11 +60,12 @@ test('sessions CLI scopes and groups local workspaces; batched JSON shares the c
  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  const env={...process.env,HOME:dir,USERPROFILE:dir,CLAUDE_CONFIG_DIR:path.join(dir,'config'),CODEX_HOME:path.join(dir,'codex'),XDG_CONFIG_HOME:path.join(dir,'xdg'),HERDR_BIN:path.join(dir,'absent-herdr'),HERDR_SOCKET_PATH:path.join(dir,'no-socket')};
  const work=path.join(dir,'work'),other=path.join(dir,'other');fs.mkdirSync(work);fs.mkdirSync(other);
- const seed=(id,cwd,folder=cwd)=>{const base=path.join(env.CLAUDE_CONFIG_DIR,'projects',folder.replace(/[^a-zA-Z0-9]/g,'-'));fs.mkdirSync(base,{recursive:true});fs.writeFileSync(path.join(base,id+'.jsonl'),[
+ // A session this machine ran (Claude Code's folder of its environment beside it), or with `ran` false a copy of one.
+ const seed=(id,cwd,folder=cwd,ran=true)=>{if(ran)fs.mkdirSync(path.join(env.CLAUDE_CONFIG_DIR,'session-env',id),{recursive:true});const base=path.join(env.CLAUDE_CONFIG_DIR,'projects',folder.replace(/[^a-zA-Z0-9]/g,'-'));fs.mkdirSync(base,{recursive:true});fs.writeFileSync(path.join(base,id+'.jsonl'),[
  {type:'user',cwd,sessionId:id,message:{role:'user',content:'Local fixture title'}},
  {type:'assistant',cwd,message:{id:'fixture-answer',role:'assistant',model:'claude-opus-4-1',content:[],usage:{input_tokens:10,output_tokens:20}}},
  ].map(r=>JSON.stringify(r)).join('\n')+'\n');};
- seed('fixture-here',work);seed('fixture-other',other);seed('fixture-mirror',path.join(dir,'foreign-host'),work);
+ seed('fixture-here',work);seed('fixture-other',other);seed('fixture-mirror',path.join(dir,'foreign-host'),work,false);
  // A session in which nothing happened (a `/model`, then quit), long quiet: neither editor lists it.
  const empty=path.join(env.CLAUDE_CONFIG_DIR,'projects',work.replace(/[^a-zA-Z0-9]/g,'-'),'fixture-empty.jsonl');
  fs.writeFileSync(empty,JSON.stringify({type:'user',cwd:work,sessionId:'fixture-empty',message:{role:'user',content:'<command-name>/model</command-name>'}})+'\n');fs.utimesSync(empty,1e6,1e6);

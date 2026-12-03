@@ -793,7 +793,25 @@ DELETE FROM ingest_state WHERE source LIKE 'unit:usage:%' OR source LIKE 'unit:d
  */
 const V11 = `DELETE FROM usage_messages WHERE session_id GLOB 'demo-${'[0-9a-f]'.repeat(8)}';`;
 
-export const MIGRATIONS: readonly string[] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11];
+/**
+ * Schema version 12: a session is listed as the machine's that ran it, as its usage counts toward that machine.
+ *
+ * - `sessions.ran`: 1 where the machine the session is filed under ran it, as `usage_messages.ran` says of a message
+ *   (ingest.ts ranHere); 0 for a Claude session filed here that this machine did not run and oak sync did not pull: a
+ *   copy of its transcript a file sync brought. The session lists leave it out, this machine's and, from its record, every
+ *   other machine's; the named queries name its machine as usage does (usage.ts UNKNOWN_MACHINE). A row of an OAK before
+ *   this version, or one another machine's record brought without it, is 1, listed as it was.
+ * - Claude Code's history.jsonl now says a session ran here too (ran-here.ts). Each Claude session filed here has its
+ *   facts derived again, and each session's usage is looked at again, once: one now known to have run here claims its
+ *   messages (its transcripts read again from their start, as with schema version 10); any other reads nothing new.
+ */
+const V12 = `
+ALTER TABLE sessions ADD COLUMN ran INTEGER NOT NULL DEFAULT 1;
+UPDATE sessions SET inputs = '' WHERE origin = 'local' AND agent = 'claude';
+DELETE FROM ingest_state WHERE source LIKE 'unit:usage:%' OR source LIKE 'unit:deleted-usage:%';
+`;
+
+export const MIGRATIONS: readonly string[] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
 

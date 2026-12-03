@@ -1189,6 +1189,7 @@ ixl(){ printf '{"type":"user","cwd":"%s","sessionId":"%s","timestamp":"2026-10-0
 ixa(){ printf '{"type":"assistant","cwd":"%s","sessionId":"%s","timestamp":"2026-10-01T10:00:0%sZ","message":{"id":"%s","role":"assistant","model":"claude-opus-4-8","content":[{"type":"%s","%s":"%s"}],"usage":{"input_tokens":10,"output_tokens":5}}}\n' "$IXW" "$1" "$2" "$3" "$4" "$5" "$6"; }
 { ixl "$IXS" 1 "Teach the zebracorn parser"; ixa "$IXS" 2 m1 thinking thinking "plan"; ixa "$IXS" 3 m1 text text "The parser now splits zebracorn tokens."; } > "$IXP/$IXS.jsonl"
 { ixl "$IXT" 4 "Write the release notes"; ixa "$IXT" 5 m2 text text "Notes drafted."; } > "$IXP/$IXT.jsonl"
+mkdir -p "$HOME/.claude/session-env/$IXT"   # a session this machine ran (IXS has its store); a bare transcript is a copy
 node -e 'const core=require(process.argv[1]),path=require("path");const S=process.argv[3],W=process.argv[2];core.ensureStore(S);core.appendLog(S,{ts:Date.now()-1000,tool:"Edit",file:path.join(W,"a.ts"),beforeBlob:core.writeBlob(S,Buffer.from("a\n")),afterBlob:core.writeBlob(S,Buffer.from("b\n")),status:"pending"});' "$CORE" "$IXW" "$IXS"
 ix(){ ( cd "$IXW" && node "$CLI" "$@" ); }
 ixoff(){ ( cd "$IXW" && OAK_INDEX=off node "$CLI" "$@" ); }
@@ -1218,7 +1219,7 @@ ix sessions --delete "$IXT" --force >/dev/null
 ok "a deliberate delete forgets the session"                "ix query sessions --all | jq -e '[.rows[].id] | index(\"$IXT\") == null' >/dev/null && ix query search --text notes --all | jq -e '.rowCount == 0' >/dev/null"
 # Shadow mode serves the files' listing and records where the index differs: none here; then a planted difference.
 rm -f "$HOME/.claude/claude-observatory-index/shadow.jsonl"
-{ ixl "$IXS-3" 6 "A third session"; ixa "$IXS-3" 7 m3 text text "ok"; } > "$IXP/$IXS-3.jsonl"
+{ ixl "$IXS-3" 6 "A third session"; ixa "$IXS-3" 7 m3 text text "ok"; } > "$IXP/$IXS-3.jsonl"; mkdir -p "$HOME/.claude/session-env/$IXS-3"
 ok "shadow mode lists the files' answer"                    "[ \"\$( cd \"$IXW\" && OAK_INDEX=shadow node \"$CLI\" sessions --json)\" = \"\$(ixoff sessions --json)\" ] && [ ! -e \"$HOME/.claude/claude-observatory-index/shadow.jsonl\" ]"
 node -e 'const s=require("node:sqlite");const f=require("fs").readdirSync(process.argv[1]).find(n=>/^index-v1-.*\.sqlite$/.test(n));const db=new s.DatabaseSync(process.argv[1]+"/"+f);db.prepare("UPDATE sessions SET facts = json_set(facts, ?, 999999) WHERE session_id = ?").run("$.tokens",process.argv[2]);db.close();' "$HOME/.claude/claude-observatory-index" "$IXS-3"
 ok "…and records a difference it finds"                     "( cd \"$IXW\" && OAK_INDEX=shadow node \"$CLI\" sessions --json >/dev/null ) && grep -q 'tokens' \"$HOME/.claude/claude-observatory-index/shadow.jsonl\""

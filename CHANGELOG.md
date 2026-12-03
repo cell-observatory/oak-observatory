@@ -92,6 +92,16 @@ the release notes.
   transcripts itself, as it does while OAK's usage totals are catching up. A copy of another machine's transcript in a
   folder outside any home, or under the same home folder as this machine's, counted on both machines, so the account's
   usage counted it twice. A session now counts on the machine that ran it, as in OAK's database.
+- A Claude Code transcript that a file sync such as rsync or iCloud copied from another machine is no longer listed as
+  this machine's session. `oak sessions`, the pickers and Sessions views in the terminal app, VS Code and JetBrains,
+  another machine's `oak sessions --synced` and `oak siblings --repo` leave it out, as `oak usage` already left its
+  turns out of this machine's. `oak query sessions`, `prompts`, `search` and `workers` name its machine `unknown`
+  (`unknown machine (copies)`). A session this machine ran, and one oak sync pulled, are listed as before. The database
+  moves to schema 12 and derives each Claude session's facts once more.
+- Claude Code's `history.jsonl` now counts as a sign that a session ran on this machine, alongside its `session-env`
+  and `file-history` folders and OAK's store. A session whose only sign was a line of `history.jsonl` counted as a
+  copy in `oak usage --by machine` and the status line's split, and is now this machine's there and in the session
+  lists. Schema 12 reads each session's usage once more to record it.
 - On Windows, `oak update` and `oak doctor --fix` upgrade herdr while its server is running. Windows does not let a
   running herdr.exe be replaced, so the old one stayed in place and the update still reported it as installed. OAK
   now moves the old herdr.exe aside and deletes it on a later run, once nothing runs it. An install that still leaves

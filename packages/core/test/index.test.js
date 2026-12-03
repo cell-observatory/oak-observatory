@@ -1126,7 +1126,8 @@ test('index: another machine\'s log kept under sync/replicas is indexed under th
 
 test('index: a transcript oak sync pulled is filed under the machine it came from, and listed as before', { skip }, (t) => {
   const f = indexFixture(t, core);
-  const file = f.claude('fixture-pulled', f.work, [ask('Work done on the other machine'), reply('p1', [text('Done there.')])]);
+  // A copy: nothing of the session is kept here but its transcript, which oak sync's manifest names.
+  const file = f.claude('fixture-pulled', f.work, [ask('Work done on the other machine'), reply('p1', [text('Done there.')])], f.work, false);
   fs.mkdirSync(core.syncDir(), { recursive: true });
   const name = `${path.basename(path.dirname(file))}/fixture-pulled.jsonl`;
   const st = fs.statSync(file);
@@ -1146,7 +1147,7 @@ test('index: a transcript oak sync pulled is filed under the machine it came fro
   // session is its machine's again, as that machine's records describe it, and never archived here.
   assert.deepEqual(core.queryIndex('sessions', { archived: true }).rows.map((r) => [r.id, r.machine, r.origin, r.archived]), [['fixture-pulled', 'peer00000001', 'synced', 0]]);
   // A copy older than the retention went with Claude Code's sweep here: archived, as a session of this machine's would be.
-  const old = f.claude('fixture-old', f.work, [ask('Work done long ago on the other machine'), reply('p3', [text('Done there.')])]);
+  const old = f.claude('fixture-old', f.work, [ask('Work done long ago on the other machine'), reply('p3', [text('Done there.')])], f.work, false);
   const then = new Date(Date.now() - 100 * 86_400_000);
   fs.utimesSync(old, then, then);
   const ost = fs.statSync(old);
@@ -1163,7 +1164,7 @@ test('index: a transcript oak sync pulled is filed under the machine it came fro
 test('index: a copy from a machine that names its directory differently is filed nowhere here, and one filed here before goes', { skip }, (t) => {
   const f = indexFixture(t, core);
   f.claude('fixture-own', f.work, [ask('Own work here'), reply('o1', [text('ok')])]);
-  const file = f.claude('fixture-copy', path.join(f.dir, 'there', 'src', 'app'), [ask('Work done on the other machine'), reply('c1', [text('Done there.')])], f.work);
+  const file = f.claude('fixture-copy', path.join(f.dir, 'there', 'src', 'app'), [ask('Work done on the other machine'), reply('c1', [text('Done there.')])], f.work, false);
   fs.mkdirSync(core.syncDir(), { recursive: true });
   const st = fs.statSync(file);
   // As oak sync records a file it landed: its size, time and hash then (sync-engine.ts).
@@ -1227,7 +1228,7 @@ test('index: another machine read from its records: its pulled sessions with its
   const host = 'abcdef012345';
   const old = Date.now() - 3 * 3600_000;
   // A session of peer's that oak sync fetched here: its transcript, and the manifest naming peer as its origin.
-  const file = f.claude('fixture-pulled', f.work, [ask('zebra migration plan'), reply('p1', [text('ok')])]);
+  const file = f.claude('fixture-pulled', f.work, [ask('zebra migration plan'), reply('p1', [text('ok')])], f.work, false);
   fs.utimesSync(file, old / 1000, old / 1000);
   const st = fs.statSync(file);
   fs.mkdirSync(core.syncDir(), { recursive: true });

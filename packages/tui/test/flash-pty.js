@@ -156,6 +156,7 @@ test('built CLI: transcript titles and search snippets cannot drive the terminal
   fs.writeFileSync(path.join(store, '.update-check'), JSON.stringify({ checkedMs: Date.now(), latestTag: 'v99.0.0', latestDevTag: 'v99.0.0-dev.0' }));
   const projects = path.join(env.CLAUDE_CONFIG_DIR, 'projects', dir.replace(/[^a-zA-Z0-9]/g, '-'));
   fs.mkdirSync(projects, { recursive: true });
+  fs.mkdirSync(path.join(env.CLAUDE_CONFIG_DIR, 'session-env', 'flash-real'), { recursive: true }); // a session this machine ran
   fs.writeFileSync(path.join(projects, 'flash-real.jsonl'), [
     { type: 'custom-title', sessionId: 'flash-real', customTitle: 'TITLE\x07TEXT' },
     { type: 'user', sessionId: 'flash-real', cwd: dir, timestamp: new Date().toISOString(), message: { role: 'user', content: 'FLASHMATCH CONVERSATION\x07TEXT ERASE\x1b[2JEND' } },

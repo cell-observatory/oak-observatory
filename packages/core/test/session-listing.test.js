@@ -12,7 +12,8 @@ function fixture(t) {
   const work = path.join(dir, 'work'); fs.mkdirSync(work);
   t.after(() => { for (const k of Object.keys(process.env)) if (!(k in old)) delete process.env[k]; Object.assign(process.env, old); core.clearFsCache(); fs.rmSync(dir,{recursive:true,force:true}); });
   const write = (file, records) => { fs.mkdirSync(path.dirname(file),{recursive:true}); fs.writeFileSync(file,records.map(x=>JSON.stringify(x)).join('\n')+'\n'); return file; };
-  const claude = (id,cwd,records,folder=cwd) => write(path.join(core.projectDir(folder),id+'.jsonl'),records.map(r=>({cwd,sessionId:id,...r})));
+  // A session this machine ran: Claude Code keeps a folder of its environment beside its transcript.
+  const claude = (id,cwd,records,folder=cwd) => { fs.mkdirSync(path.join(process.env.CLAUDE_CONFIG_DIR,'session-env',id),{recursive:true}); return write(path.join(core.projectDir(folder),id+'.jsonl'),records.map(r=>({cwd,sessionId:id,...r}))); };
   const rollout = (id,records,extra={}) => write(path.join(process.env.CODEX_HOME,'sessions',id+'.jsonl'),[
     {type:'session_meta',timestamp:'2026-01-01T00:00:00Z',payload:{id,cwd:work,...extra}},...records]);
   return {dir,work,write,claude,rollout};
@@ -664,8 +665,8 @@ test('a session in a directory whose project name Claude Code shortens is local,
   const deep = path.join(f.work, ...Array.from({ length: 12 }, (_, i) => `fixture-nested-directory-${i}`));
   fs.mkdirSync(deep, { recursive: true });
   assert.ok(deep.length > 200);
-  const transcript = (id, cwd, folder) => f.write(path.join(process.env.CLAUDE_CONFIG_DIR, 'projects', folder, `${id}.jsonl`),
-    [user('Work deep in the tree'), answer].map((r) => ({ cwd, sessionId: id, ...r })));
+  const transcript = (id, cwd, folder) => (fs.mkdirSync(path.join(process.env.CLAUDE_CONFIG_DIR, 'session-env', id), { recursive: true }),
+    f.write(path.join(process.env.CLAUDE_CONFIG_DIR, 'projects', folder, `${id}.jsonl`), [user('Work deep in the tree'), answer].map((r) => ({ cwd, sessionId: id, ...r }))));
   const file = transcript('fixture-deep', deep, claudeCodeFolder(deep));
   assert.equal(core.isMirroredTranscript(file).mirrored, false);
   assert.equal(core.projectDir(deep), path.dirname(file), 'resolved from its own directory, too');

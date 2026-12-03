@@ -27,7 +27,9 @@ function fixture(t) {
   fs.mkdirSync(work, { recursive: true });
   const mangle = (cwd) => cwd.replace(/[^a-zA-Z0-9]/g, '-');
   const lines = (records) => records.map((r) => JSON.stringify(r)).join('\n') + '\n';
+  // A session this machine ran: Claude Code keeps a folder of its environment beside its transcript.
   const claude = (id, cwd, records, folder = cwd) => {
+    fs.mkdirSync(path.join(env.CLAUDE_CONFIG_DIR, 'session-env', id), { recursive: true });
     const file = path.join(env.CLAUDE_CONFIG_DIR, 'projects', mangle(folder), `${id}.jsonl`);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, lines(records.map((r) => ({ cwd, sessionId: id, ...r }))));

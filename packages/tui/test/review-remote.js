@@ -1615,7 +1615,7 @@ exec "${process.execPath}" "${CLI}" "$@"
       for (let i = 0; i < 30; i++) {
         const id = `local-${String(i).padStart(2, '0')}`, cwd = path.join(fx.home, `w${i}`);
         const dir = path.join(fx.home, '.claude/projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'));
-        for (const d of [dir, cwd]) fs.mkdirSync(d, { recursive: true });
+        for (const d of [dir, cwd, path.join(fx.home, '.claude/session-env', id)]) fs.mkdirSync(d, { recursive: true }); // run here
         fs.writeFileSync(path.join(dir, `${id}.jsonl`), JSON.stringify({ type: 'user', sessionId: id, cwd,
           timestamp: new Date().toISOString(), message: { role: 'user', content: `Local filler ${i}` } }) + '\n');
       }
@@ -1680,7 +1680,7 @@ exec "${process.execPath}" "${CLI}" "$@"
       const say = (home, id, ask, answer) => {
         const cwd = path.join(home, `w-${id}`);
         const dir = path.join(home, '.claude/projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'));
-        for (const d of [dir, cwd]) fs.mkdirSync(d, { recursive: true });
+        for (const d of [dir, cwd, path.join(home, '.claude/session-env', id)]) fs.mkdirSync(d, { recursive: true }); // run here
         fs.appendFileSync(path.join(dir, `${id}.jsonl`), [
           { type: 'user', sessionId: id, cwd, timestamp: new Date().toISOString(), message: { role: 'user', content: ask } },
           { type: 'assistant', sessionId: id, cwd, timestamp: new Date().toISOString(), message: { id: `a-${id}`, role: 'assistant', content: [{ type: 'text', text: answer }] } },

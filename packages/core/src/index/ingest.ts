@@ -28,6 +28,7 @@ import * as path from 'path';
 import { createHash } from 'crypto';
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import { claudeConfigDir } from '../paths';
+import { claudeRanHere } from '../ran-here';
 import { graphemeHead } from '../graphemes';
 import { rootDir, allStoreSessionIds, logPath, storeDir, hiddenSessions, readLogFile, readOperations, readSkips, isSafeSessionId, isReservedStoreDir, keepOwnFoldersFromOldClean, type EditRecord } from '../store';
 import { listWorkspaces, isMirroredTranscript } from '../session';
@@ -792,10 +793,15 @@ function writeSession(r: Run, s: SessionSources, codexIndex: string, filedUnder:
   // Its conversation has gone while its store stays (Claude Code's retention swept the transcript): what only the
   // conversation could tell is kept as it was, never blanked.
   if (!f && prev) for (const c of CONVERSATION_COLS) row[c] = prev[c] ?? row[c];
+  // Whether the machine it is filed under ran it, as usage asks it of each message (ingestUsage): a Claude session filed
+  // here that this machine did not run is a copy a file sync brought, which no list shows as this machine's (schema 12).
+  // Another machine's (oak sync pulled it) and Codex's (its rollouts are read where Codex ran them) are their machine's.
+  row.ran = !r.pub.owns(machine) || row.agent === 'codex' || ranHere(r, s) ? 1 : 0;
+  const cols = [...SESSION_COLS, 'ran'];
   // The write lock is taken here, after the files are read: begun before them, it was held for the whole parse of a
   // large transcript (1.2 s for 150 MB), and every other writer waited.
   begin(r);
-  r.db.prepare(upsertSql('sessions', ['machine_id', 'session_id'], SESSION_COLS)).run(...fitRow(r.db, 'sessions', SESSION_COLS, SESSION_COLS.map((c) => row[c] ?? null)));
+  r.db.prepare(upsertSql('sessions', ['machine_id', 'session_id'], cols)).run(...fitRow(r.db, 'sessions', cols, cols.map((c) => row[c] ?? null)));
   count(r);
   // What changes while a session runs, for the phase view.
   let turnOpen: number | null = null;
@@ -1883,14 +1889,11 @@ function ingestUsageMachine(r: Run, account: string | null): void {
 }
 
 /** Whether this machine ran a Claude Code session, not only holds a copy of its transcript (one a file sync brought):
- *  Claude Code keeps the session's environment and its edits' history in folders of its own beside the transcripts, which
- *  no sync of the transcripts copies, and OAK's capture keeps its store here. A session with none of them (one run before
- *  they were kept, or whose folders were cleaned) is taken for a copy. */
+ *  OAK's capture keeps its store here, and Claude Code keeps the session's environment and its edits' history in folders
+ *  of its own and a line of its history.jsonl for each prompt typed here, none of which a sync of the transcripts copies
+ *  (ran-here.ts). A session with none of them (one whose folders and history lines were cleaned) is taken for a copy. */
 function ranHere(r: Run, s: SessionSources): boolean {
-  if (s.store || storeHere(r, s.id)) return true;
-  if (!isSafeSessionId(s.id)) return false;
-  const dir = claudeConfigDir();
-  return fs.existsSync(path.join(dir, 'session-env', s.id)) || fs.existsSync(path.join(dir, 'file-history', s.id));
+  return s.store || storeHere(r, s.id) || claudeRanHere(s.id);
 }
 
 /** The usage of one session's files: its transcripts and their workers', or its rollouts (`deleted`: deletedUsage). A

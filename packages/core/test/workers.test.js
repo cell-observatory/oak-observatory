@@ -107,6 +107,7 @@ test('workers: a killed session with an unfinished tool call is gone', async t =
   const f = fixture(t);
   const id = 'killed-session', dir = core.projectDir(f.cwd);
   fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(path.join(core.claudeConfigDir(), 'session-env', id), { recursive: true }); // a session this machine ran
   fs.writeFileSync(path.join(dir, id+'.jsonl'), JSON.stringify({ type: 'assistant', sessionId: id, cwd: f.cwd, timestamp: new Date().toISOString(), message: {
     role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'sleep 10' } }] } })+'\n');
   const result = await core.readWorkerFleet(f.cwd, id, { ...f.options, alive: () => false });
@@ -160,6 +161,7 @@ test('workers: the serve protocol queues fleet and ordinary views, including std
   const f = fixture(t), cp = require('node:child_process');
   const id = 'warm-worker';
   fs.mkdirSync(core.projectDir(f.cwd), { recursive: true });
+  fs.mkdirSync(path.join(core.claudeConfigDir(), 'session-env', id), { recursive: true }); // a session this machine ran
   fs.writeFileSync(path.join(core.projectDir(f.cwd), `${id}.jsonl`), JSON.stringify({ type: 'user', sessionId: id, cwd: f.cwd,
     timestamp: new Date().toISOString(), message: { role: 'user', content: 'Synthetic worker' } })+'\n');
   const cli = path.resolve(__dirname, '../../cli/dist/index.js');
