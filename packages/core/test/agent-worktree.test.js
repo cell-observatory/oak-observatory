@@ -20,8 +20,8 @@ function fixture(t) {
     state.calls.push(a);
     // A status that takes `statusMs`: past its timeout, spawnSync kills it and says ETIMEDOUT, after the warning Git for
     // Windows writes when it reads a file with LF endings (core.autocrlf), which the error once reported in its place.
-    // A worktree listing that takes `listMs` times out the same way.
-    if (options.timeout < ((a[0] === 'status' ? state.statusMs : a[0] === 'worktree' && a[1] === 'list' ? state.listMs : 0) ?? 0))
+    // A worktree listing that takes `listMs`, and a rev-parse that takes `revParseMs`, time out the same way.
+    if (options.timeout < ((a[0] === 'status' ? state.statusMs : a[0] === 'worktree' && a[1] === 'list' ? state.listMs : a[0] === 'rev-parse' ? state.revParseMs : 0) ?? 0))
       return { status: null, signal: 'SIGTERM', error: Object.assign(new Error('spawnSync git ETIMEDOUT'), { code: 'ETIMEDOUT' }), stdout: '',
         stderr: "warning: in the working copy of 'file.txt', LF will be replaced by CRLF the next time Git touches it\n" };
     let stdout = '';
@@ -74,6 +74,15 @@ test('agent worktree: removal waits on a Git slower than a refresh allows, and s
   f.state.statusMs = 60000; // past the removal's wait too
   assert.throws(() => core.removeAgentWorktree(v), /^Error: could not read the worktree before removal \(agent worktree: spawnSync git ETIMEDOUT\); nothing was removed$/);
   assert.ok(fs.existsSync(v.path), 'a worktree it could not read stays');
+});
+
+test('agent worktree: an agent start waits on a Git slower than a refresh allows (Windows CI 2026-12-03)', (t) => {
+  const f = fixture(t);
+  f.state.statusMs = f.state.revParseMs = 2000; // a loaded Windows runner took past 1 s for one rev-parse
+  const w = core.createAgentWorktree(f.work, 'agent-x');
+  assert.equal(core.detectAgentWorktree(w.path).base, 'a'.repeat(40), 'an agent started in an existing tree (--cwd)');
+  f.state.revParseMs = 60000; // past the start's wait too
+  assert.throws(() => core.detectAgentWorktree(w.path), /^Error: agent worktree: spawnSync git ETIMEDOUT$/);
 });
 
 test('agent worktree: clean, dirty, ahead, behind, merged, binary and untracked changes', (t) => {

@@ -20,7 +20,9 @@ export function parseAgentWorktree(text: string): AgentWorktree | undefined {
   } catch { return undefined; }
 }
 
-function git(cwd: string, args: string[], timeout = 1000): string {
+/** A one-off command (an agent's start, a removal, a listing) waits on Git up to 10 s: a loaded Windows runner took past
+ *  1 s for a single rev-parse, and the agent did not start (2026-12-03). A refresh passes its own, shorter deadline. */
+function git(cwd: string, args: string[], timeout = 10000): string {
   const r = spawnToolSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-C', cwd, ...args],
     { encoding: 'utf8', timeout, maxBuffer: 256 * 1024, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } });
   // The spawn error first: a command past its timeout has often written a warning already (Windows' CRLF note on every
@@ -46,7 +48,7 @@ export function createAgentWorktree(cwd: string, id: string, base = 'HEAD'): Age
   const baseBranch = base === 'HEAD' ? branchAt(root) : git(root, ['rev-parse', '--symbolic-full-name', '--verify', '--end-of-options', base]).trim().replace(/^refs\/heads\//, '') || null;
   const target = path.join(path.dirname(root), id);
   if (fs.existsSync(target)) throw new Error(`agent worktree already exists: ${target}`);
-  git(root, ['worktree', 'add', '-b', `oak/${id}`, '--', target, commit], 10000);
+  git(root, ['worktree', 'add', '-b', `oak/${id}`, '--', target, commit]);
   return { path: target, repository: root, branch: `oak/${id}`, base: commit, baseBranch };
 }
 export function detectAgentWorktree(cwd: string): AgentWorktree | undefined {
@@ -124,11 +126,11 @@ export function removeAgentWorktree(w: AgentWorktree): void {
   const state = readAgentWorktree(w, Date.now(), 10000);
   if (state.error && !state.dirty) throw new Error(`could not read the worktree before removal (${state.error}); nothing was removed`);
   if (state.dirty || !state.merged) throw new Error('worktree must be clean and merged before removal; review its changes in OAK first');
-  git(w.repository, ['worktree', 'remove', '--', w.path], 10000);
+  git(w.repository, ['worktree', 'remove', '--', w.path]);
   w.removedMs = Date.now();
   // The agent's own branch goes with its worktree. `-d` refuses a branch that is not merged into HEAD, which then stays.
   if (w.branch?.startsWith('oak/')) {
-    try { git(w.repository, ['branch', '-d', '--', w.branch], 10000); } catch { /* not merged into HEAD: kept */ }
+    try { git(w.repository, ['branch', '-d', '--', w.branch]); } catch { /* not merged into HEAD: kept */ }
   }
 }
 /** OAK's orphaned worktrees in the current and recorded repositories, and each repository whose worktrees could not be
@@ -143,9 +145,9 @@ export function scanAgentWorktrees(cwd = process.cwd()): { orphans: { id: string
     if (!fs.existsSync(path.join(repo, '.git'))) continue;
     let listing: string;
     try {
-      // A one-off listing waits on Git as a removal does (10 s). With the default 1 s, a listing that ran longer on a
-      // slow Windows runner timed out, and read as no worktrees at all (2026-11-10).
-      listing = git(repo, ['worktree', 'list', '--porcelain'], 10000);
+      // A one-off listing waits on Git as a removal does (10 s). With 1 s, a listing that ran longer on a slow Windows
+      // runner timed out, and read as no worktrees at all (2026-11-10).
+      listing = git(repo, ['worktree', 'list', '--porcelain']);
     } catch (e) {
       // Any other failure is said: read as none, it called a repository clear that Git could not list.
       unread.push({ repository: repo, error: String((e as Error).message).replace(/^agent worktree: /, '') });
