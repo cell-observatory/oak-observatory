@@ -1376,15 +1376,17 @@ test('sync inventory and fetch follow the newest copy of a session resumed in an
   const first = conversation(s.A, old, id, 'Before the fixture move');
   const moved = path.join(s.A, '.claude', 'projects', claudeFolder(current), `${id}.jsonl`);
   const continued = fs.readFileSync(first, 'utf8') + line({ type: 'user', cwd: current, sessionId: id, message: { role: 'user', content: 'Kestrel continuation' } });
+  const afterCd = continued + line({ type: 'user', cwd: path.join(s.A, 'another-project'), sessionId: id,
+    message: { role: 'user', content: 'Changed directory after resuming' } });
   write(first, fs.readFileSync(first), Date.now() - 60_000);
-  write(moved, continued, Date.now() - 30_000);
+  write(moved, afterCd, Date.now() - 30_000);
   const inventory = w.json('linux-a', ['__sync-inventory', '--user', me]);
   assert.equal(inventory.projects.find(p => p.folder === claudeFolder(current))?.cwd, current);
   assert.equal(inventory.families.transcripts.filter(f => f.name.endsWith(`${id}.jsonl`)).length, 2, 'backups retain both files');
   w.json('mac', ['sync', 'now']);
   const fetched = w.json('mac', ['sync', 'fetch', id]);
   assert.ok(fetched.path.endsWith(path.join(claudeFolder(path.join(s.M, 'z-new')), `${id}.jsonl`)));
-  assert.equal(fs.readFileSync(fetched.path, 'utf8'), continued);
+  assert.equal(fs.readFileSync(fetched.path, 'utf8'), afterCd);
   const stale = path.join(s.M, '.claude', 'projects', claudeFolder(path.join(s.M, 'zz-stale')), `${id}.jsonl`);
   write(stale, fs.readFileSync(first), Date.now() - 60_000);
   const again = w.json('mac', ['sync', 'fetch', id]);

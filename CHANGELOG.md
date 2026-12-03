@@ -43,6 +43,10 @@ the release notes.
   the subscription's day whenever it counted the month itself, and drew a changed bill day only after its next scan, up
   to ten minutes later. It now takes the cycle OAK names and draws a new one at the next render.
 
+- `oak siblings --repo` keeps a Claude Code session with the repository it was launched in after it changes directory.
+- Claude Code sessions without a recorded working directory show home project labels such as `~/Github`.
+- Sync can identify the project folder of a Claude Code session that changed directory after resuming in a new workspace.
+
 - Cmd+V pastes into the herdr tab in Cursor's and VS Code's terminal. With
   `terminal.integrated.sendKeybindingsToShell` on, those terminals send Cmd+V as a key while herdr has the kitty
   keyboard protocol on, and paste nothing. The terminal app now reads the clipboard and pastes it, as the terminal

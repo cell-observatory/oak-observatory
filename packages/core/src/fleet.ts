@@ -256,10 +256,9 @@ export function listSiblings(cwd: string, activeSessionId?: string): SiblingSess
     // A copy of another machine's session that oak sync landed here is no sibling: it runs there (syncCopy).
     const transcript = claudeSessionTranscript(id);
     if (!transcript) continue;
-    if (isMirroredTranscript(transcript).mirrored || isBridgePointer(transcript) || syncCopy(id, transcript)) continue;
-    // A resumed session can have moved since this project folder was written. The branch is
-    // unresolved on this path; listRepoSiblings reads it from the transcript.
-    const s = buildSibling(id, transcript, isMirroredTranscript(transcript).recordedCwd ?? cwd, null, activeSessionId, now);
+    const { mirrored, recordedCwd } = isMirroredTranscript(transcript);
+    if (mirrored || isBridgePointer(transcript) || syncCopy(id, transcript)) continue;
+    const s = buildSibling(id, transcript, recordedCwd ?? cwd, null, activeSessionId, now);
     if (s) out.push(s);
   }
   return out.sort((a, b) => b.lastMs - a.lastMs);
@@ -269,8 +268,8 @@ export function listSiblings(cwd: string, activeSessionId?: string): SiblingSess
  * Every session across ALL worktrees of the same logical repo as `cwd` — the repo-scoped superset of
  * listSiblings. Two worktrees launch from different cwds, so they mangle to different project dirs and
  * listSiblings (one dir) can't see across them; this unions every projectDir whose commonDir (§S2)
- * equals this cwd's. Each candidate's real cwd is read from its transcript (latestCwdLine — the mangled
- * folder name is irreversible), then keyed via repoKeyForSession. Git-free, path-only, zero token.
+ * equals this cwd's. Candidates use the same recorded workspace as the session listing, keyed via
+ * repoKeyForSession. Git-free, path-only, zero token.
  * Returns [] when this cwd has no resolvable repo (never unions on a null key — that would wrongly
  * group every unrelated non-repo session together).
  */
@@ -299,12 +298,12 @@ export function listRepoSiblings(cwd: string, activeSessionId?: string): Sibling
       const id = name.slice(0, -'.jsonl'.length);
       if (!isSafeSessionId(id)) continue;
       const transcript = path.join(dir, name);
-      if (isMirroredTranscript(transcript).mirrored || isBridgePointer(transcript) || syncCopy(id, transcript)) continue;
+      const { mirrored, recordedCwd } = isMirroredTranscript(transcript);
+      if (mirrored || !recordedCwd || isBridgePointer(transcript) || syncCopy(id, transcript)) continue;
       if (claudeSessionTranscript(id) !== transcript) continue;
-      const first = latestCwdLine(transcript);
-      if (!first) continue; // no cwd line ⇒ can't resolve its repo; skip (never guess membership)
-      if (repoKeyForSession(id, first.cwd) !== key) continue; // different (or unresolvable) repo
-      const s = buildSibling(id, transcript, first.cwd, first.gitBranch, activeSessionId, now);
+      if (repoKeyForSession(id, recordedCwd) !== key) continue;
+      const branch = latestCwdLine(transcript, 0, (cwd) => cwd === recordedCwd)?.gitBranch ?? null;
+      const s = buildSibling(id, transcript, recordedCwd, branch, activeSessionId, now);
       if (s) out.push(s);
     }
   }
