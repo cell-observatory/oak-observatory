@@ -834,13 +834,13 @@ def ep(s):
 # are added up. Per LINE, not per file: one session resumed across machines splits correctly. The
 # home cannot place the rest: a cwd under no recognizable home (a shared folder such as a network
 # mount), or a session another machine with the SAME home spelling ran (two Linux boxes, one
-# username). There the session decides, as OAKs database does (core ranHere): a session this
-# machine ran is ours (Claude Code keeps its environment and its edit history in folders beside the
-# transcripts, and a line of history.jsonl for each prompt typed here, none of which a sync copies,
-# and OAKs capture keeps its store here), and a session OAK holds
-# as another machines (its sync replica) is that machines; counting such a copy here as well counted
-# it twice. Otherwise a line under this home, or with no session id, counts as ours, as before, and
-# one under no home does not.
+# username). So a line under this home or under none is ours only when its session ran here, as
+# OAKs database decides (core ranHere): Claude Code keeps its environment and its edit history in
+# folders beside the transcripts, and a line of history.jsonl for each prompt typed here, none of
+# which a sync copies, and OAKs capture keeps its store here. A session with none of them is a
+# copy (an oak sync replica, or a transcript an rsync or iCloud copied), counted by the machine that
+# ran it; counting it here as well counted it twice. A line with no usable session id is placed by
+# its home alone: ours unless another home holds it.
 _HOMES = (re.compile(r'^(/(?:home|Users)/[^/]+)(?:/|$)'), re.compile(r'^([A-Za-z]:[\\/]Users[\\/][^\\/]+)(?:[\\/]|$)'))
 def homeroot(p):
     for rx in _HOMES:
@@ -867,25 +867,12 @@ def ran_here(sid):
     if v is None:
         v = _RAN[sid] = any(os.path.isdir(os.path.join(_CFG, d, sid)) for d in ('session-env', 'file-history', 'claude-observatory')) or sid in typed_here()
     return v
-_COPIES = None
-def copied_here(sid):
-    # The sessions OAK holds another machines records of: claude-observatory/sync/replicas/<machine>/<session>.
-    global _COPIES
-    if _COPIES is None:
-        _COPIES, base = set(), os.path.join(_CFG, 'claude-observatory', 'sync', 'replicas')
-        try:
-            for host in os.listdir(base):
-                try: _COPIES.update(os.listdir(os.path.join(base, host)))
-                except Exception: pass
-        except Exception: pass
-    return sid in _COPIES
 def own(cwd, sid=''):
     r = homeroot(cwd)
     if not MYROOT: return True
     if r and r != MYROOT: return False
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,199}', sid or ''): return True
-    if ran_here(sid): return True
-    return bool(r) and not copied_here(sid)
+    return ran_here(sid)
 # API list prices per 1M tokens and the rules that pick one: a mirror of packages/core/src/pricing.ts modelRate and
 # priceUsage; keep the two in sync (a test runs the same ids through both). A rate is (input, output, 5-minute write,
 # 1-hour write, read, long tier, fast, US-only 1.1x, approx): the long tier (over, input, output, 5m write, 1h write,
@@ -1198,12 +1185,13 @@ if _due or (TOT and _hadfc):
                 ids = scan(path, ws30)
             else:                                          # colder: id map cached by (mtime, horizon)
                 c = fc.get(path)
-                # ev 12: whether a line is this machine's reads history.jsonl too; a map kept before is read again.
-                if c and c.get('mtime') == m and c.get('k') == ws30 and c.get('ev') == 12 and 'ids' in c:
+                # ev 13: a line under this home is this machine's only when its session ran here; a map kept before is
+                # read again.
+                if c and c.get('mtime') == m and c.get('k') == ws30 and c.get('ev') == 13 and 'ids' in c:
                     ids = c['ids']
                 else:
                     ids = scan(path, ws30)  # horizon holds all month, so the key is month-stable
-            nfc[path] = {'mtime': m, 'k': ws30, 'ev': 12, 'ids': ids}
+            nfc[path] = {'mtime': m, 'k': ws30, 'ev': 13, 'ids': ids}
             gmerge(g, ids)
         nL5 = nL7 = nU5 = nU7 = nL30 = nU30 = nR30 = nR7 = nR5 = 0.0
         nRO5 = nRO7 = nRO30 = 0.0  # OWN reads — what this machine exports (additive across machines)

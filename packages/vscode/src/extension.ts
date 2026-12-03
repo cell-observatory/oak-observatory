@@ -2865,7 +2865,7 @@ export function shimScript(shim: string): string | null {
  *  script, and a GUI editor's PATH often carries no node — the child died AT THE SHEBANG with
  *  stdio ignored, which read as "refresh does nothing" (measured on the Mac, 2026-09-09:
  *  `env: node: No such file or directory`). A script that shebangs node runs on the editor's
- *  OWN runtime instead (ELECTRON_RUN_AS_NODE), and so does the script behind Windows' `oak.cmd`,
+ *  OWN runtime instead (ELECTRON_RUN_AS_NODE) when the CLI can run on it, and so does the script behind Windows' `oak.cmd`,
  *  which, run through cmd.exe, would start node in a console window of its own for as long as the
  *  refresh runs, and the bundle behind the launcher `oak machine add` writes (a sh script that execs
  *  ~/.local/lib/oak/index.js), as the CLI sees through it. Anything else spawns as before. Every
@@ -2898,7 +2898,9 @@ function spawnOakDetached(args: string[], cwd?: string): void {
         /* unreadable, or the launcher's bundle is gone — spawn as-is */
       }
     }
-    const child = viaNode
+    // The CLI refuses a Node older than 24 (launch.ts), and an editor this extension supports can run one (VS Code 1.85
+    // runs Node 18): there the CLI runs as itself, on the machine's node, as before.
+    const child = viaNode && Number(process.versions.node.split('.')[0]) >= 24
       ? core.spawnTool(process.execPath, [target, ...args], { cwd, detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } })
       : core.spawnTool(bin, args, { cwd, detached: true, stdio: 'ignore', windowsHide: true });
     child.on('error', () => { /* a later refresh can retry when the CLI is available */ });

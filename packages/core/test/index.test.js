@@ -661,6 +661,28 @@ test('index: a catch-up takes the sessions it finds up to date off the failed li
   }
 });
 
+test('index: a copy listed as failed comes off the list once a catch-up finds it as it was', { skip }, (t) => {
+  const f = indexFixture(t, core);
+  f.claude('fixture-own', f.work, [ask('Own work here'), reply('o1', [text('ok')])]);
+  const file = f.claude('fixture-copy', path.join(f.dir, 'there', 'src', 'app'), [ask('Work done on the other machine'), reply('c1', [text('Done there.')])], f.work, false);
+  fs.mkdirSync(core.syncDir(), { recursive: true });
+  const st = fs.statSync(file);
+  fs.writeFileSync(path.join(core.syncDir(), 'manifest.jsonl'), JSON.stringify({ family: 'transcripts', name: `${path.basename(path.dirname(file))}/fixture-copy.jsonl`,
+    size: st.size, mtime: Math.floor(st.mtimeMs), sha256: require('crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex'), origin: 'peer00000001' }) + '\n');
+  const o = core.openIndex();
+  assert.ok(o.ok, o.reason);
+  try {
+    assert.equal(core.catchUp(o.db).caughtUp, true);
+    assert.ok(o.db.prepare("SELECT state FROM ingest_state WHERE source = 'copy:fixture-copy'").get(), 'control: kept as a copy');
+    o.db.prepare("INSERT INTO meta (key, value) VALUES ('failed_sessions', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .run(JSON.stringify([{ id: 'fixture-copy', problem: 'Session transcript changed while reading its listing', at: Date.now() - 60_000 }]));
+    assert.deepEqual(core.failedSessions(o.db).map((x) => x.id), ['fixture-copy'], 'control: listed');
+    const again = core.catchUp(o.db);
+    assert.deepEqual(core.failedSessions(o.db), [], 'the copy, found as it was, is off the failed list');
+    assert.equal(again.caughtUp, true);
+  } finally { o.close(); }
+});
+
 // A catch-up that stalled past its lease, while another process took the catch-up over, went on writing when it resumed:
 // a session it had failed stayed listed as failed after the catch-up that took over had read it whole (2026-12-02). It
 // may resume anywhere: before its next session's write, or before its last write, the failures'.
@@ -723,6 +745,9 @@ const r = core.catchUp(o.db); o.close(); console.log(JSON.stringify({ ran: r.ran
       assert.notEqual(version, null, 'control: the other process took over');
       assert.match(r.problems.join('\n'), /fixture-lease-fail: Session transcript changed while reading its listing/, 'control: this catch-up failed the session');
       assert.equal(r.caughtUp, false);
+      // Losing the lease is the catch-up left to the other process, not a problem of its own to report.
+      assert.ok(!r.problems.some((p) => /took the catch-up over/.test(p)), r.problems.join('\n'));
+      assert.ok(r.left > 0, 'it says it left work');
       assert.deepEqual(core.failedSessions(reader.db), [], 'its failure is not listed');
       assert.equal(one(reader.db, 'PRAGMA data_version').data_version, version, 'nor anything else written');
     } finally {
@@ -2284,6 +2309,23 @@ test('index: WAL open stops at the busy timeout and releases its failed handle',
   }
 });
 
+test('index: another machine\'s usage records are applied with one prepared statement, not one per record (0.12.0 review)', { skip }, (t) => {
+  indexFixture(t, core);
+  const now = Date.now();
+  const messages = Array.from({ length: 200 }, (_, i) => ({ message_id: `claude:remote-${i}`, agent: 'claude', session_id: 'remote-session',
+    model: 'claude-opus-4-8', ts: now - 60_000 - i, input: 10, output: 5, cache_create: 0, cache_read: 0, ran: 1 }));
+  const remote = { usageRecords: 1, host: 'bbbbbbbbbbbb', hosts: ['bbbbbbbbbbbb'], at: now, cursor: 'fixture:1:0', more: false, messages,
+    readings: [], accounts: [], spend: [], purged: [] };
+  withIndex((db) => {
+    // A usage record's upsert is 21.6 KB of SQL: prepared for every record, a 20,000-message page took 17 s, not 0.4 s.
+    const prepare = db.prepare; let prepared = 0;
+    db.prepare = function (sql) { prepared++; return prepare.call(this, sql); };
+    try { core.applyUsageRecords(db, remote, { label: 'build-box', skewMs: 0, now }); } finally { db.prepare = prepare; }
+    assert.ok(prepared < 50, `${prepared} statements prepared to apply 200 records`);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM usage_messages WHERE machine_id = ?').get('bbbbbbbbbbbb').n, 200);
+  });
+});
+
 function accountUsageFixture(t, { remote: fromRemote = true } = {}) {
   const f = indexFixture(t, core);
   const now = Date.parse('2026-11-04T12:00:00Z'), weekReset = now + 4 * 86400_000;
@@ -2513,4 +2555,38 @@ test('account JSON: unprefixed fields explicitly name the active provider', { sk
   assert.equal(gpt.usageFrom, 'codex');
   assert.equal(gpt.monthCost, gpt.gptMonthCost);
   assert.equal(gpt.claudeAccount.usageFrom, 'claude');
+});
+
+test('usage: a message no machine claims is no other machine\'s measurement in the status line\'s machineMeasured, as after schema 10 before a catch-up claims this machine\'s own', { skip }, () => {
+  // Schema 10 leaves every Claude message ran = 0 until a catch-up reads its session again: this machine's own turns sat
+  // in the unknown bucket, othersMeasured passed them on as another machine's, and the status line's scan added them to
+  // its own count of the same turns (about twice the usage, until the catch-up ended).
+  const { DatabaseSync } = require('node:sqlite');
+  const { MIGRATIONS } = require(path.join(DIST, 'index', 'schema.js'));
+  const db = new DatabaseSync(':memory:');
+  for (const m of MIGRATIONS) db.exec(m);
+  const now = Date.now();
+  db.prepare("INSERT INTO machines (machine_id, label, is_self) VALUES ('aaaaaaaaaaaa', 'here', 1), ('bbbbbbbbbbbb', 'saved', 0)").run();
+  const put = db.prepare(`INSERT INTO usage_messages (message_id, agent, machine_id, session_id, model, ts, input, output, cache_create, cache_read, cost, ran, top_tier)
+    VALUES (?, 'claude', ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)`);
+  // This machine's own turns, filed here and not yet claimed.
+  put.run('m-own', 'aaaaaaaaaaaa', 's-here', 'claude-opus-4-1', now - 60_000, 1500, 30, 0.1, 0, 0);
+  put.run('m-own-fable', 'aaaaaaaaaaaa', 's-here', 'claude-fable-5', now - 60_000, 200, 4, 0.02, 0, 1);
+  const totals = () => core.usageTotals(db, { fiveReset: now + 3600_000, weekReset: now + 86400_000, now });
+  const t = totals();
+  assert.equal(t.week.others.tokens, 1700, 'control: the window still counts the unclaimed turns among the others, as `oak usage --by machine` names them');
+  assert.deepEqual(t.week.others.machines, ['unknown']);
+  assert.equal(core.othersMeasured(t), null, 'no other machine measured anything');
+  // Another machine's claimed turns pass on; the unclaimed ones beside them do not.
+  put.run('m-saved', 'bbbbbbbbbbbb', 's-there', 'claude-fable-5', now - 120_000, 900, 9, 0.05, 1, 1);
+  put.run('m-copy', 'bbbbbbbbbbbb', 's-copy', 'claude-fable-5', now - 120_000, 70, 1, 0.01, 0, 1);
+  const u = totals();
+  assert.equal(u.week.others.tokens, 2670, 'control: the window\'s others are as before');
+  const m = core.othersMeasured(u);
+  assert.deepEqual([m.five.tok, m.five.reads, m.five.hosts], [900, 9, 'bbbbbbbbbbbb']);
+  assert.deepEqual([m.week.tok, m.week.reads, m.week.fable, m.week.fableReads, m.week.hosts], [900, 9, 900, 9, 'bbbbbbbbbbbb']);
+  assert.deepEqual([m.month.tok, m.month.reads, m.month.hosts], [900, 9, 'bbbbbbbbbbbb']);
+  assert.deepEqual([m.month.cost, u.month.others.cost], [0.05, 0.18], 'the month\'s list price leaves the unclaimed out');
+  assert.equal(m.machines, 'saved');
+  db.close();
 });

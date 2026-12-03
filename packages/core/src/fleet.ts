@@ -13,7 +13,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { claudeConfigDir } from './paths';
-import { projectDir, commonDir, repoKeyForSession, latestCwdLine, claudeSessionTranscript, isMirroredTranscript, isBridgePointer } from './session';
+import { projectDir, commonDir, repoKeyForSession, latestCwdLine, isMirroredTranscript, isBridgePointer } from './session';
 import { readLog, isSafeSessionId, sidecarMemo, storeDir } from './store';
 import { readManifest, manifestKey, syncDir, type SyncManifest } from './sync-state';
 import { machineHostTag } from './machine-usage';
@@ -22,6 +22,7 @@ import { cancelledMemberIds } from './units';
 import { parseTranscriptActions, agentPhaseDetail } from './actions';
 import { sessionCounts } from './observe';
 import { derivedInventory } from './derived';
+import { claudeRanHere, oakSyncOrigin } from './ran-here';
 
 /** A session whose transcript mtime is within this of now is "active" (an agent is live in it). */
 export const FLEET_ACTIVE_MS = 60_000;
@@ -213,6 +214,14 @@ function buildSibling(
 /** oak sync's manifest, read again only when its file changed (its stat), and only for a transcript with no store. */
 let manifestMemo: { stamp: string; manifest: SyncManifest } | null = null;
 
+/** oak sync's manifest (manifestMemo); throws where there is none. */
+function syncManifest(): SyncManifest {
+  const st = fs.statSync(path.join(syncDir(), 'manifest.jsonl'));
+  const stamp = `${st.size}:${st.mtimeMs}`;
+  if (manifestMemo?.stamp !== stamp) manifestMemo = { stamp, manifest: readManifest() };
+  return manifestMemo.manifest;
+}
+
 /** A transcript oak sync copied here from another machine, as it landed (the manifest names that machine, with the size
  *  and time it landed at), of a session with no store here: that machine's session, running there, which `oak sync fetch`
  *  brought or a later run kept current (index ingest.ts copyOrigin takes it so). One resumed or captured here is this
@@ -221,17 +230,93 @@ let manifestMemo: { stamp: string; manifest: SyncManifest } | null = null;
 function syncCopy(id: string, transcript: string): boolean {
   try {
     if (fs.existsSync(storeDir(id))) return false;
-    const file = path.join(syncDir(), 'manifest.jsonl');
-    const st = fs.statSync(file);
-    const stamp = `${st.size}:${st.mtimeMs}`;
-    if (manifestMemo?.stamp !== stamp) manifestMemo = { stamp, manifest: readManifest() };
     const rel = path.relative(path.join(claudeConfigDir(), 'projects'), transcript).split(path.sep).join('/');
-    const e = manifestMemo.manifest.get(manifestKey('transcripts', rel));
+    const e = syncManifest().get(manifestKey('transcripts', rel));
     if (!e?.origin || e.origin === machineHostTag() || !e.sha256 || e.changed) return false;
     const now = fs.statSync(transcript);
     return e.size === now.size && e.mtime === Math.floor(now.mtimeMs);
   } catch {
     return false; // no sync here, or the file went: a session of this machine's
+  }
+}
+
+/** A transcript a file sync outside OAK (rsync, iCloud) copied here of a session this machine did not run: no store here,
+ *  none of what Claude Code keeps of a session it runs (ran-here.ts), and no oak sync pull. No machine's session here,
+ *  as `oak sessions` lists none (observe.ts sessionMeta). */
+function fileCopy(id: string, transcript: string): boolean {
+  if (fs.existsSync(storeDir(id)) || claudeRanHere(id)) return false;
+  let manifest: SyncManifest = new Map();
+  try {
+    manifest = syncManifest();
+  } catch {
+    /* no sync here */
+  }
+  return !oakSyncOrigin(transcript, manifest);
+}
+
+/**
+ * Each session id's transcript as claudeSessionTranscript chooses it (the newest that is neither mirrored nor a bridge
+ * pointer, the first in folder order on a tie), for every candidate of one call: the projects folder and each project
+ * folder are read once, and only an id's own files are looked at. Asking claudeSessionTranscript of each candidate read
+ * the projects folder and stat'ed the id in every project folder, each time: quadratic across a repository's candidates.
+ * `projects` is the projects folder's listing where the caller has read it.
+ */
+function transcriptChooser(projects?: string[]): (id: string) => string | null {
+  const root = path.join(claudeConfigDir(), 'projects');
+  const files = new Map<string, string[]>();
+  try {
+    projects ??= derivedInventory(`fleet-directory:${root}`, () => fs.readdirSync(root));
+  } catch {
+    projects = []; // no projects folder: no transcript
+  }
+  for (const proj of [...projects].sort()) {
+    const dir = path.join(root, proj);
+    let names: string[];
+    try {
+      names = derivedInventory(`fleet-directory:${dir}`, () => fs.readdirSync(dir));
+    } catch {
+      continue; // not a directory / unreadable
+    }
+    for (const name of names) {
+      if (!name.endsWith('.jsonl')) continue;
+      const id = name.slice(0, -'.jsonl'.length);
+      const all = files.get(id);
+      if (all) all.push(path.join(dir, name));
+      else files.set(id, [path.join(dir, name)]);
+    }
+  }
+  const chosen = new Map<string, string | null>();
+  return (id) => {
+    let newest = chosen.get(id);
+    if (newest !== undefined) return newest;
+    newest = null;
+    let mtime = -Infinity;
+    for (const file of files.get(id) ?? []) {
+      try {
+        const st = fs.statSync(file);
+        if (st.isFile() && st.mtimeMs > mtime && !isMirroredTranscript(file, false).mirrored && !isBridgePointer(file)) {
+          newest = file;
+          mtime = st.mtimeMs;
+        }
+      } catch {
+        /* gone */
+      }
+    }
+    chosen.set(id, newest);
+    return newest;
+  };
+}
+
+/** Whether two spellings name one file: the project folder named from a cwd can differ in case from the one Claude Code
+ *  made (a drive letter on Windows) where the file system ignores case. */
+function sameFile(a: string, b: string): boolean {
+  if (a === b) return true;
+  try {
+    const x = fs.statSync(a);
+    const y = fs.statSync(b);
+    return x.dev === y.dev && x.ino === y.ino;
+  } catch {
+    return false;
   }
 }
 
@@ -248,16 +333,19 @@ export function listSiblings(cwd: string, activeSessionId?: string): SiblingSess
     return [];
   }
   const now = Date.now();
+  const transcriptOf = transcriptChooser();
   const out: SiblingSession[] = [];
   for (const name of entries) {
     if (!name.endsWith('.jsonl')) continue;
     const id = name.slice(0, -'.jsonl'.length);
     if (!isSafeSessionId(id)) continue;
-    // A copy of another machine's session that oak sync landed here is no sibling: it runs there (syncCopy).
-    const transcript = claudeSessionTranscript(id);
-    if (!transcript) continue;
+    // A session resumed in another project folder is that folder's sibling, where the session listing files it.
+    const transcript = transcriptOf(id);
+    if (!transcript || !sameFile(transcript, path.join(dir, name))) continue;
+    // A copy of another machine's session that oak sync landed here is no sibling: it runs there (syncCopy). Nor is
+    // one another file sync brought (fileCopy).
     const { mirrored, recordedCwd } = isMirroredTranscript(transcript);
-    if (mirrored || isBridgePointer(transcript) || syncCopy(id, transcript)) continue;
+    if (mirrored || isBridgePointer(transcript) || syncCopy(id, transcript) || fileCopy(id, transcript)) continue;
     const s = buildSibling(id, transcript, recordedCwd ?? cwd, null, activeSessionId, now);
     if (s) out.push(s);
   }
@@ -284,6 +372,7 @@ export function listRepoSiblings(cwd: string, activeSessionId?: string): Sibling
     return [];
   }
   const now = Date.now();
+  const transcriptOf = transcriptChooser(projects);
   const out: SiblingSession[] = [];
   for (const proj of projects) {
     const dir = path.join(root, proj);
@@ -300,7 +389,7 @@ export function listRepoSiblings(cwd: string, activeSessionId?: string): Sibling
       const transcript = path.join(dir, name);
       const { mirrored, recordedCwd } = isMirroredTranscript(transcript);
       if (mirrored || !recordedCwd || isBridgePointer(transcript) || syncCopy(id, transcript)) continue;
-      if (claudeSessionTranscript(id) !== transcript) continue;
+      if (transcriptOf(id) !== transcript || fileCopy(id, transcript)) continue;
       if (repoKeyForSession(id, recordedCwd) !== key) continue;
       const branch = latestCwdLine(transcript, 0, (cwd) => cwd === recordedCwd)?.gitBranch ?? null;
       const s = buildSibling(id, transcript, recordedCwd, branch, activeSessionId, now);

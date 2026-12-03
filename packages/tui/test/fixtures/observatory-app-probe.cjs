@@ -1637,6 +1637,23 @@ const masterCols = Math.floor(140 * 0.3); // the Observatory master's width at 1
         assert.equal(client.pasted.length, pastes, 'a late answer is not pasted');
         assert.equal(sent(), answer('too late'), 'it goes on to herdr as a reply no one asked for');
         assert.match(state.status, /came as a key, not a paste, and the clipboard is on the other machine — paste from the terminal's menu/);
+        // Inside tmux no tool runs, tmux's included: its buffer holds what was last copied in tmux. Nor is the terminal
+        // asked: tmux answers the question itself, with that buffer (`set-clipboard on`) or not at all (tmux 3.6,
+        // 2026-12-03). The key is said to have come at once.
+        process.env.TMUX = '/fixture/tmux,1,0';
+        clipTools.tmux = reading('stale tmux buffer');
+        runs.length = 0; bytes.length = 0; state.status = '';
+        const asks = asked();
+        await key(pasteKey); await key(released);
+        assert.deepEqual(runs, [], 'inside tmux no tool reads a clipboard');
+        assert.equal(asked(), asks, 'inside tmux the terminal is not asked');
+        assert.equal(client.pasted.length, pastes, 'and nothing is pasted');
+        assert.equal(sent(), '');
+        assert.match(state.status, /came as a key, not a paste, and the clipboard is on the other machine — paste from the terminal's menu/);
+        // ^V inside tmux still pastes tmux's buffer, which OAK's own copies fill there.
+        await key('\x02'); await key('m'); await key('/');
+        await key('\x16');
+        assert.equal(state.filter, 'stale tmux buffer');
       } else {
         Object.assign(clipTools, { xclip: reading('', 1), pbpaste: reading('', 1) }, { [pasteTool]: reading('from the clipboard\nline two') });
         bytes.length = 0;
@@ -1670,12 +1687,21 @@ const masterCols = Math.floor(140 * 0.3); // the Observatory master's width at 1
         assert.equal(client.pasted.length, 1);
         assert.equal(sent(), '');
         assert.equal(state.status, `the paste key came as a key, not a paste, and ${macClipboard ? 'pbpaste' : 'wl-paste, xclip, pbpaste'} read nothing — paste from the terminal's menu`);
+        // Inside tmux too the key pastes the clipboard: tmux's buffer holds what was last copied in tmux, not what the
+        // terminal's paste key means (2026-12-03).
+        process.env.TMUX = '/fixture/tmux,1,0';
+        Object.assign(clipTools, { tmux: reading('stale tmux buffer'), [pasteTool]: reading('from the clipboard') });
+        await key(pasteKey); await key(released);
+        assert.deepEqual(client.pasted.slice(1), ['from the clipboard'], 'inside tmux the clipboard is pasted, not tmux\'s buffer');
         // On OAK's own tab the key pastes where ^V does: the filter.
         clipTools[pasteTool] = reading('needle');
         await key('\x02'); await key('m'); await key('/');
         assert.equal(active(), 'observatory');
         await key(pasteKey); await key(released);
         assert.equal(state.filter, 'needle', 'the filter takes the paste once');
+        // ^V inside tmux still pastes tmux's buffer, which OAK's own copies fill there.
+        await key('\x16');
+        assert.equal(state.filter, 'needlestale tmux buffer');
       }
     } else if (check === 'copy-remote') {
       // Over ssh the system's tools would copy to the remote machine's clipboard: herdr's copy too large for OSC 52 is

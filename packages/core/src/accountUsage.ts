@@ -370,12 +370,17 @@ export function dueAccountUsagePull(maxAgeMs = 60_000, claimMs = 45_000): boolea
  */
 export function dueMonthRefresh(claimMs = 5 * 60_000): boolean {
   try {
+    if (monthRefreshClaimed(claimMs)) return false;
     const marker = path.join(claudeConfigDir(), 'statusline-last.json.month-refresh');
-    try { if (Date.now() - fs.statSync(marker).mtimeMs < claimMs) return false; } catch { /* no claim standing */ }
     fs.mkdirSync(claudeConfigDir(), { recursive: true });
     fs.writeFileSync(marker, String(process.pid), { mode: 0o600 });
     return true;
   } catch { return false; }
+}
+
+/** Whether a month refresh was claimed within `claimMs`. It only reads: dueMonthRefresh claims. */
+function monthRefreshClaimed(claimMs = 5 * 60_000): boolean {
+  try { return Date.now() - fs.statSync(path.join(claudeConfigDir(), 'statusline-last.json.month-refresh')).mtimeMs < claimMs; } catch { return false; }
 }
 
 /**
@@ -405,7 +410,9 @@ export function monthRefreshSpawn(script: string, opts: BashLookup = {}): { file
 export function kickMonthRefresh(cwd: string): void {
   try {
     const script = path.join(claudeConfigDir(), 'statusline.sh');
-    if (noBackgroundChildren() || !fs.existsSync(script)) return;
+    // The claim is looked at before the script's runner is found, which on Windows walks the PATH: every usage read, each
+    // editor poll and the terminal app ask, and a refresh is due once in five minutes. It is made only with a runner.
+    if (noBackgroundChildren() || !fs.existsSync(script) || monthRefreshClaimed()) return;
     const run = monthRefreshSpawn(script);
     if (!run || !dueMonthRefresh()) return;
     // The payload names the workspace, not the process's directory: on Windows the process starts at

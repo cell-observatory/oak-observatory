@@ -146,7 +146,7 @@ try {
             if ($t -match '(\d{1,9})\.(\d{1,9})\.(\d{1,9})') { [version]::new([int]$Matches[1], [int]$Matches[2], [int]$Matches[3]) } else { $null }
         }
         try {
-            $stable = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ Accept = 'application/vnd.github+json' } -UseBasicParsing
+            $stable = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ Accept = 'application/vnd.github+json' } -UseBasicParsing -TimeoutSec 10
             $pv = & $xyz $rel
             $sv = & $xyz $stable
             if ($pv -and $sv -and $sv -ge $pv) {

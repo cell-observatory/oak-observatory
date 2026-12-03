@@ -230,7 +230,9 @@ test('delegated: a pane herdr no longer has ends its agent; a closed tab does to
   assert.equal(stateOf('p2').state, 'done');
 });
 
-test('delegated: start — a tab labelled from the brief, its shell told not to update, herdr\'s timeout checked against the pane, no key sent to the folder-trust prompt; the start returns, and the brief goes over once the user answered it', async (t) => {
+// The tests that drive the brief's job (deliverDelegatedBrief) end in 30 s: one whose exit check regressed looped for good,
+// and the run would have waited out the CI job's six hours instead of failing (review 2026-12-03).
+test('delegated: start — a tab labelled from the brief, its shell told not to update, herdr\'s timeout checked against the pane, no key sent to the folder-trust prompt; the start returns, and the brief goes over once the user answered it', { timeout: 30_000 }, async (t) => {
   const f = indexFixture(t, core);
   const brief = path.join(f.dir, 'fix1-brief.md');
   fs.writeFileSync(brief, '# Fix the parser\n\nDo it.\n');
@@ -299,7 +301,7 @@ const CODEX_TRUST = {
 };
 const codexComposer = '› Ask Codex to do anything\n\n  ? for shortcuts';
 
-test('delegated: start — Claude Code exits at its folder-trust prompt ("No, exit"): nothing typed, before or after, and the row gone with why', async (t) => {
+test('delegated: start — Claude Code exits at its folder-trust prompt ("No, exit"): nothing typed, before or after, and the row gone with why', { timeout: 30_000 }, async (t) => {
   const f = indexFixture(t, core);
   const brief = path.join(f.dir, 'dec1-brief.md');
   fs.writeFileSync(brief, '# Decline the folder\n');
@@ -321,7 +323,7 @@ test('delegated: start — Claude Code exits at its folder-trust prompt ("No, ex
   assert.equal(logs.filter((l) => /waiting for you/.test(l)).length, 1);
 });
 
-test('delegated: start — Codex\'s folder-trust prompt, in 0.164\'s and 0.166\'s words: nothing typed, the start returns with the row waiting on the user, and the brief goes over exactly once after they answer, however late (2026-12-02)', async (t) => {
+test('delegated: start — Codex\'s folder-trust prompt, in 0.164\'s and 0.166\'s words: nothing typed, the start returns with the row waiting on the user, and the brief goes over exactly once after they answer, however late (2026-12-02)', { timeout: 30_000 }, async (t) => {
   // 2026-12-02: OAK did not know Codex 0.166's words, and once a wait at a prompt passed two minutes the brief was never
   // sent: the user trusted the folder, and Codex sat at an empty composer.
   const f = indexFixture(t, core);
@@ -358,7 +360,23 @@ test('delegated: start — Codex\'s folder-trust prompt, in 0.164\'s and 0.166\'
   }
 });
 
-test('delegated: start — herdr refuses the brief while Codex shows its folder-trust prompt: no Enter, the row waits on the user, not "starting", and the brief goes over once they answer (2026-12-02)', async (t) => {
+test('delegated: a brief whose waiting job was killed is still sent by the next job; a live job keeps its lock (review 2026-12-03)', { timeout: 30_000 }, async (t) => {
+  const f = indexFixture(t, core);
+  record(f, { state: 'blocked', herdrName: 'oak-a1', pane: 'p1' });
+  const lock = path.join(core.delegatedDir(), 'a1.brief-lock');
+  // No herdr answers here: a job that gets past the lock asks herdr for the pane once a second, and gives up after 20.
+  const looks = async () => { let n = 0; await core.deliverDelegatedBrief('a1', { herdr: { socketPath: path.join(f.dir, 'no-herdr.sock') }, sleep: async () => { n++; } }); return n; };
+  const dead = cp.spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
+  fs.writeFileSync(lock, dead.stdout);
+  assert.ok(await looks() > 0, 'the job that took the lock is gone: this one waits in its place');
+  assert.equal(fs.existsSync(lock), false, 'and lets it go when it ends');
+  const live = liveAgent(t, 'brief-job');
+  fs.writeFileSync(lock, String(live.pid));
+  assert.equal(await looks(), 0, 'a running job keeps it');
+  assert.equal(fs.readFileSync(lock, 'utf8'), String(live.pid));
+});
+
+test('delegated: start — herdr refuses the brief while Codex shows its folder-trust prompt: no Enter, the row waits on the user, not "starting", and the brief goes over once they answer (2026-12-02)', { timeout: 30_000 }, async (t) => {
   // 2026-12-02: OAK took a screen for Codex 0.166's composer, herdr refused the brief ("agent … is blocked and requires
   // interactive input"), the start failed on that, and the row stayed "starting" with no brief once the folder was trusted.
   const f = indexFixture(t, core);
@@ -504,6 +522,28 @@ test('delegated: tell — a working Claude agent takes a message while a hand OA
   screen = 'Quick safety check: Is this a project you created or one you trust? (Like your own code)\n❯ 1. Yes, I trust this folder\n  2. No, exit';
   await assert.rejects(core.checkDelegatedTell(['wk1'], opts), /^Error: wk1: claude's composer is not available: its folder-trust prompt is up, which is yours to answer; open its herdr tab$/);
   assert.equal(typed(fake).length, 2, 'nothing more typed');
+});
+
+test('delegated: tell — the brief sent by hand to a row that waited at its folder-trust prompt ends the wait (review 2026-12-03)', { skip: process.platform === 'win32' && 'a POSIX stub for claude agents' }, async (t) => {
+  // The row's own reason says how: `oak agent tell <id> --file <out>/brief-prompt.md`, once the prompt is answered.
+  const f = indexFixture(t, core);
+  claudeAgents(t, f);
+  const agent = liveAgent(t, 'claude');
+  const reason = 'Waiting for you: answer Claude Code\'s folder-trust prompt in herdr tab "bt1: Fix the parser". OAK never answers it, and sends the brief once you have.';
+  record(f, { id: 'bt1', session: null, pane: 'p8', herdrName: 'oak-bt1', pid: agent.pid, state: 'blocked', error: reason });
+  const composer = [`${'─'.repeat(56)} builder ─`, '❯ ', '─'.repeat(64), '  ? for shortcuts'].join('\n');
+  const fake = await fakeHerdr(t, {
+    'pane.process_info': ({ pane_id }) => ({ type: 'pane_process_info', process_info: cliIn('claude', agent.pid)(0, pane_id) }),
+    'pane.read': () => ({ type: 'pane_read', read: { pane_id: 'p8', text: composer, format: 'text', source: 'visible' } }),
+    'agent.prompt': () => ({ type: 'agent_prompted', agent: {} }), 'agent.send_keys': () => ({ type: 'ok' }),
+  });
+  if (!fake) return;
+  fake.snapshot = { panes: [{ pane_id: 'p8', agent: 'claude', agent_status: 'idle', agent_session: null }] };
+  assert.deepEqual([stateOf('bt1').state, core.readDelegated('bt1').error], ['blocked', reason], 'control: the row waits on the user');
+  const told = await core.tellDelegatedAgent('bt1', 'The brief.', 'tester', { socketPath: fake.socketPath });
+  assert.deepEqual(typed(fake), [['agent.prompt', { target: 'oak-bt1', text: 'The brief.' }], ['agent.send_keys', { target: 'oak-bt1', keys: ['Enter'] }]]);
+  assert.deepEqual([told.state, told.error], ['starting', undefined], 'the wait is over');
+  assert.deepEqual([core.readDelegated('bt1').state, core.readDelegated('bt1').error], ['starting', undefined], 'and so it is recorded');
 });
 
 test('delegated: start — a composer that shows before herdr names the agent still gets the brief, once herdr does (2026-11-20)', async (t) => {

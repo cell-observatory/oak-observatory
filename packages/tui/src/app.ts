@@ -4844,7 +4844,8 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
           schedulePaint();
         };
         // The terminal's paste key reached this app over ssh as a key: the terminal holds the clipboard meant, so it is asked.
-        if (pasteKey) return askTerminalClipboard((text) => (text === null ? hint() : deliver(text)));
+        // Not inside tmux, which answers the question itself: with its own buffer (`set-clipboard on`) or not at all.
+        if (pasteKey && !process.env.TMUX) return askTerminalClipboard((text) => (text === null ? hint() : deliver(text)));
         return hint();
       }
       const ladder = plan.via === 'tmux' ? ([['tmux', ['save-buffer', '-']]] as const) : plan.tools;
@@ -4878,7 +4879,8 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       };
       tryTool(0);
     };
-    run(pastePlan({ tmux: !!process.env.TMUX, remote: REMOTE_CLIPBOARD, platform: process.platform }));
+    // The paste key skips tmux's buffer: it holds what was last copied in tmux, not what the terminal's paste key means.
+    run(pastePlan({ tmux: !pasteKey && !!process.env.TMUX, remote: REMOTE_CLIPBOARD, platform: process.platform }));
   };
 
   const copySpan = (a: { row: number; col: number }, b: { row: number; col: number }, clip?: SpanClip): void => {

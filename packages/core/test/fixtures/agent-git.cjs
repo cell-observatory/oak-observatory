@@ -38,7 +38,8 @@ module.exports = function agentGit(base) {
   fs.writeFileSync(path.join(tree, '.git'), `gitdir: ${admin}\n`);
   fs.writeFileSync(path.join(admin, 'HEAD'), 'ref: refs/heads/oak/agent-x\n');
   fs.writeFileSync(path.join(admin, 'commondir'), '../..\n');
-  fs.writeFileSync(path.join(admin, 'gitdir'), path.join(tree, '.git') + '\n');
+  // As Git writes it, with forward slashes on Windows too: there Git lists the worktree as C:/…/agent-x.
+  fs.writeFileSync(path.join(admin, 'gitdir'), path.join(tree, '.git').split(path.sep).join('/') + '\n');
   checkout(initial, repository, path.join(dir, 'index')); checkout(initial, tree, path.join(admin, 'index'));
   return { repository, tree, initial, commit,
     agent(c) { fs.writeFileSync(path.join(dir, 'refs/heads/oak/agent-x'), c.id + '\n'); checkout(c, tree, path.join(admin, 'index')); },

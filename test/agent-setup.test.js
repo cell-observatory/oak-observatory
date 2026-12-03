@@ -16,6 +16,20 @@ function run(f, args) {
   return { status: r.status, stdout: fs.readFileSync(output, 'utf8'), stderr: fs.readFileSync(error, 'utf8') };
 }
 
+test('oak usage: date flags select the index breakdown without --by', t => {
+  const f = indexFixture(t, core);
+  for (const flag of ['--since', '--until']) {
+    for (const args of [[flag, '12h'], [flag + '=12h']]) {
+      const result = run(f, ['usage', ...args, '--json']);
+      assert.equal(result.status, 0, result.stderr);
+      const answer = JSON.parse(result.stdout);
+      assert.equal(answer.query, 'usage', args.join(' '));
+      assert.equal(answer.params.by, 'machine');
+      assert.equal(typeof answer.params[flag.slice(2)], 'number');
+    }
+  }
+});
+
 test('agent setup CLI: opt-in plan, --yes, --check, JSON, project scope and uninstall', t => {
   const f = indexFixture(t, core);
   require('./fixtures/git.cjs').gitDir(path.join(f.work, '.git'));
@@ -45,7 +59,7 @@ test('agent setup CLI: opt-in plan, --yes, --check, JSON, project scope and unin
 function commands(coreOverride = core) {
   const ts = require('typescript'), vm = require('node:vm');
   const source = fs.readFileSync(path.join(__dirname, '../packages/cli/src/index.ts'), 'utf8')
-    .replace(/main\(\);\s*$/, 'module.exports = { applyComponents, componentPlan, cmdAgentStartBrief };');
+    .replace(/main\(\);\s*$/, 'module.exports = { applyComponents, componentPlan, cmdAgentStartBrief, resolveEditorCli };');
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const module = { exports: {} };
   vm.runInNewContext(code, { module, exports: module.exports, Buffer, Date, process,
@@ -97,6 +111,46 @@ test('agent setup by default: oak init makes it, --remove keeps it out of init a
   assert.equal(applied.state, 'updated');
   assert.match(applied.detail, /set up by default/);
   assert.ok(fs.existsSync(skill), 'oak update sets it up');
+});
+
+test('agent setup by default: Codex-only init adds guidance and respects removal', t => {
+  const f = indexFixture(t, core);
+  const skill = path.join(process.env.CLAUDE_CONFIG_DIR, 'skills/oak-delegate/SKILL.md');
+  const init = () => run(f, ['init', '--codex', '--no-verify']);
+  const first = init();
+  assert.equal(first.status, 0, first.stderr);
+  assert.ok(fs.existsSync(skill), 'Codex-only init sets up user guidance');
+  assert.equal(run(f, ['agent', 'setup', '--remove', '--yes']).status, 0);
+  assert.equal(init().status, 0);
+  assert.equal(fs.existsSync(skill), false);
+});
+
+test('agent setup by default: update plans and applies guidance with only Codex capture', async t => {
+  indexFixture(t, core);
+  core.installCodexHooks(core.captureHookCommand('codex'), core.isOurCommand);
+  assert.ok(core.codexHooksStatus(core.isOurCommand).installed);
+  assert.ok(!core.installStatus().some(f => f.scope === 'user' && f.installed));
+  const cmd = commands();
+  const row = async () => (await cmd.componentPlan()).find(c => c.id === 'agent-setup');
+  const planned = await row();
+  assert.equal(planned?.state, 'update');
+  assert.equal((await cmd.applyComponents([planned]))[0].state, 'updated');
+  assert.equal((await row()).state, 'current');
+});
+
+test('Cursor editor lookup requires an executable Unix launcher', { skip: process.platform !== 'linux' }, t => {
+  indexFixture(t, core);
+  const cursor = path.join(require('node:os').homedir(), '.local/bin/cursor');
+  fs.mkdirSync(path.dirname(cursor), { recursive: true });
+  fs.writeFileSync(cursor, '#!/bin/sh\n', { mode: 0o644 });
+  const { resolveEditorCli } = commands({
+    ...core,
+    spawnToolSync: () => ({ status: 1 }),
+    cursorEditorCli: () => core.cursorEditorCli('', [cursor]),
+  });
+  assert.equal(resolveEditorCli('cursor', 'Cursor', 'Cursor'), null);
+  fs.chmodSync(cursor, 0o755);
+  assert.equal(resolveEditorCli('cursor', 'Cursor', 'Cursor'), cursor);
 });
 
 test('agent start CLI passes repeatable writable roots and optional worktree base', async t => {

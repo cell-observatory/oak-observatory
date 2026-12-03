@@ -70,7 +70,7 @@ function runBootstrap(t, { npmFails = false, pty = false, digest, plugin = true,
   if (tools) for (const tool of ['python3', 'make', 'g++']) fs.writeFileSync(path.join(bin, tool), '#!/bin/sh\n', { mode: 0o755 });
   const script = (body) => `#!/bin/sh\nprintf '%s\\n' "$(basename "$0") $*" >> "${log}"\n${body}\n`;
   fs.writeFileSync(path.join(bin, 'curl'), script(`out=""; url=""
-while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2 ;; -H) shift 2 ;; -*) shift ;; *) url="$1"; shift ;; esac; done
+while [ $# -gt 0 ]; do case "$1" in --max-time) shift 2 ;; -o) out="$2"; shift 2 ;; -H) shift 2 ;; -*) shift ;; *) url="$1"; shift ;; esac; done
 case "$url" in *releases/tags/dev-latest) cat "${preJson}" ;; *releases/latest) ${stableFails ? 'exit 22' : `cat "${json}"`} ;; *api.github.com*) cat "${json}" ;; *) cp "${tgz}" "$out" ;; esac`), { mode: 0o755 });
   fs.writeFileSync(path.join(bin, 'npm'), script(`case "$1" in
   ls) exit 1 ;;
@@ -103,11 +103,16 @@ test('bootstrap: verifies the tarball, installs with --allow-scripts=node-pty an
   assert.doesNotMatch(built.out, /node-pty did not build/, 'a node-pty that loads is not reported');
 });
 
+test('install.ps1 bounds its optional stable release request', () => {
+  assert.match(read('install.ps1'), /\$stable = Invoke-RestMethod [^\n]*releases\/latest[^\n]*-TimeoutSec [1-9]\d*\b/);
+});
+
 test('bootstrap: the dev channel installs the newer of the pre-release and the latest release, as `oak update` does', { skip: process.platform === 'win32' && 'POSIX bash' }, t => {
   const fetched = (r) => (/^curl .*?(https:\/\/fixture\.invalid\/\S+\.tgz)/m.exec(r.calls) || [])[1];
   // Right after a release, before the next push to dev: 9.9.9 outranks 9.9.9-dev.4.
   const promoted = runBootstrap(t, { args: ['--channel', 'dev'], pre: '9.9.9-dev.4' });
   assert.equal(promoted.status, 0, promoted.out);
+  assert.match(promoted.calls, /^curl .*--max-time [1-9]\d* .*releases\/latest$/m);
   assert.equal(fetched(promoted), 'https://fixture.invalid/oak-observatory-9.9.9.tgz');
   assert.match(promoted.out, /The latest release is newer than the pre-release, so the dev channel installs it\.[\s\S]*Release: v9\.9\.9  \(channel: dev\)/);
   // A pre-release ahead of the release, and one with no release to compare it with: the pre-release.

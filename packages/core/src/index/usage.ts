@@ -68,9 +68,10 @@ export interface UsageWindowSpan {
 
 /** What the rows counted in a window add up to. `tokens` is input + output + cache creation; `cost` the list price
  *  (pricing.ts); `spend` what Claude Code itself reported for its sessions in the window (the status line's ledger).
- *  `others` is the part from machines other than this one, with which machines. A saved machine that answers only with its
- *  readings adds what it measured of its own turns (usageTotals addBriefOnly) to `tokens`, `cacheRead`, `topTier` and
- *  `spend` (the month's to `cost`), and to `others`, never to `messages`, `input`, `output` or `cacheCreate`. */
+ *  `others` is the part from machines other than this one, with which machines, and of it `copies`, the messages no
+ *  machine claims (UNKNOWN_MACHINE). A saved machine that answers only with its readings adds what it measured of its
+ *  own turns (usageTotals addBriefOnly) to `tokens`, `cacheRead`, `topTier` and `spend` (the month's to `cost`), and to
+ *  `others`, never to `messages`, `input`, `output` or `cacheCreate`. */
 export interface UsageWindowTotals extends UsageWindowSpan {
   messages: number;
   tokens: number;
@@ -87,7 +88,8 @@ export interface UsageWindowTotals extends UsageWindowSpan {
   spend: number;
   /** The per-model weekly cap's family (fable, mythos): its tokens and cache reads in the window. */
   topTier: { tokens: number; cacheRead: number };
-  others: { tokens: number; cacheRead: number; cost: number; spend: number; topTier: { tokens: number; cacheRead: number }; machines: string[] };
+  others: { tokens: number; cacheRead: number; cost: number; spend: number; topTier: { tokens: number; cacheRead: number }; machines: string[];
+    copies: { tokens: number; cacheRead: number; cost: number; topTier: { tokens: number; cacheRead: number } } };
 }
 
 /** What `oak usage --json` adds as `usageTotals`: the account's 5-hour, weekly and bill-cycle windows from the index. */
@@ -225,11 +227,13 @@ export function windowTotals(db: DatabaseSync, agent: string, span: UsageWindowS
     WHERE reported_ms >= ? AND reported_ms < ? AND ${counted} GROUP BY machine_id`).all(...self, span.start, span.end, ...args) as { own: number; machine: string; spend: number }[];
   const all = { ...ZERO };
   const others = { ...ZERO };
+  const copies = { ...ZERO };
   const machines = new Set<string>();
   for (const r of rows) {
     for (const k of Object.keys(ZERO) as (keyof typeof ZERO)[]) {
       all[k] += r[k];
       if (!r.own) others[k] += r[k];
+      if (!r.own && r.machine === UNKNOWN_MACHINE) copies[k] += r[k];
     }
     if (!r.own) machines.add(r.machine);
   }
@@ -246,7 +250,7 @@ export function windowTotals(db: DatabaseSync, agent: string, span: UsageWindowS
     ...span, messages: all.messages, tokens: all.tokens, input: all.input, output: all.output, cacheCreate: all.cacheCreate, cacheCreate1h: all.cacheCreate1h,
     cacheRead: all.cacheRead, cost: money(all.cost), approx: all.approx, spend: money(spendAll), topTier: { tokens: all.top, cacheRead: all.topRead },
     others: { tokens: others.tokens, cacheRead: others.cacheRead, cost: money(others.cost), spend: money(spendOthers), topTier: { tokens: others.top, cacheRead: others.topRead },
-      machines: [...machines].sort() },
+      machines: [...machines].sort(), copies: { tokens: copies.tokens, cacheRead: copies.cacheRead, cost: money(copies.cost), topTier: { tokens: copies.top, cacheRead: copies.topRead } } },
   };
 }
 
@@ -504,19 +508,26 @@ export function machineReadingEntries(db: DatabaseSync): MachineUsageEntry[] {
 /** What the other machines whose rows a window counts measured in it (UsageWindowTotals.others), in the shape the status
  *  line and the readouts' tooltips take it (observe.ts UsageLine.machineMeasured): per window, their tokens, cache
  *  reads and spend (the month's at list price), the window, and which machines; null when no other machine counts. The
- *  name list leaves out the copies no machine claims (UNKNOWN_MACHINE), whose usage the sums still count. */
+ *  copies no machine claims (UNKNOWN_MACHINE, `others.copies`) are no other machine's measurement, and are left out: the
+ *  status line adds these figures to its own count of this machine's turns, and its union counts the copies it holds.
+ *  Right after schema version 10, until a catch-up claims them, this machine's own messages are such copies. */
 export function othersMeasured(t: UsageTotals): UsageLineMeasured {
   const names = new Map(t.machines.map((m): [string, string] => [m.machine, m.label ?? m.machine]));
-  const hosts = (w: UsageWindowTotals): string => [...w.others.machines].sort().join(',');
-  const any = (w: UsageWindowTotals): boolean => w.others.machines.length > 0;
+  const machines = (w: UsageWindowTotals): string[] => w.others.machines.filter((h) => h !== UNKNOWN_MACHINE);
+  const hosts = (w: UsageWindowTotals): string => machines(w).sort().join(',');
+  const any = (w: UsageWindowTotals): boolean => machines(w).length > 0;
   if (!any(t.five) && !any(t.week) && !any(t.month)) return null;
-  const all = new Set([...t.five.others.machines, ...t.week.others.machines, ...t.month.others.machines]);
+  const all = new Set([...machines(t.five), ...machines(t.week), ...machines(t.month)]);
+  const tok = (w: UsageWindowTotals): number => w.others.tokens - w.others.copies.tokens;
+  const reads = (w: UsageWindowTotals): number => w.others.cacheRead - w.others.copies.cacheRead;
   return {
-    five: any(t.five) && t.five.reset !== null ? { tok: t.five.others.tokens, reads: t.five.others.cacheRead, cost: t.five.others.spend, reset: t.five.reset, hosts: hosts(t.five) } : null,
-    week: any(t.week) && t.week.reset !== null ? { tok: t.week.others.tokens, reads: t.week.others.cacheRead, cost: t.week.others.spend, fable: t.week.others.topTier.tokens,
-      fableReads: t.week.others.topTier.cacheRead, reset: t.week.reset, hosts: hosts(t.week) } : null,
-    month: any(t.month) ? { tok: t.month.others.tokens, reads: t.month.others.cacheRead, cost: t.month.others.cost, start: t.month.start, reset: t.month.end, hosts: hosts(t.month) } : null,
-    machines: [...all].filter((h) => h !== UNKNOWN_MACHINE).sort().map((h) => plainLabel(names.get(h) ?? h)).join(', '),
+    five: any(t.five) && t.five.reset !== null ? { tok: tok(t.five), reads: reads(t.five), cost: t.five.others.spend, reset: t.five.reset, hosts: hosts(t.five) } : null,
+    week: any(t.week) && t.week.reset !== null ? { tok: tok(t.week), reads: reads(t.week), cost: t.week.others.spend,
+      fable: t.week.others.topTier.tokens - t.week.others.copies.topTier.tokens, fableReads: t.week.others.topTier.cacheRead - t.week.others.copies.topTier.cacheRead,
+      reset: t.week.reset, hosts: hosts(t.week) } : null,
+    month: any(t.month) ? { tok: tok(t.month), reads: reads(t.month), cost: money(t.month.others.cost - t.month.others.copies.cost), start: t.month.start, reset: t.month.end,
+      hosts: hosts(t.month) } : null,
+    machines: [...all].sort().map((h) => plainLabel(names.get(h) ?? h)).join(', '),
   };
 }
 
