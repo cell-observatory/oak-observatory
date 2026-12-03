@@ -77,6 +77,8 @@ the release notes.
 - The diff of an agent started with `--cwd` in an existing worktree counts only the agent's own work. It started at the
   merge-base with the repository's checked-out branch, so a tree on another branch showed that branch's earlier
   commits as the agent's. It now starts at the commit the tree was at when the agent started.
+- `oak agent start --worktree` and `--cwd` wait up to 10 s for each Git command they run, where they waited 1 s. On a
+  loaded Windows machine one command took longer, and the agent did not start.
 - `oak agent start --brief` and `oak agent tell` recognize Claude Code's composer as 2.1.329 draws it with auto mode
   on, without the "? for shortcuts" footer. The start gave up with "claude's composer never appeared" and marked the
   row gone, and `oak agent tell` refused, while Claude Code waited at its composer. A start that gives up waiting for
