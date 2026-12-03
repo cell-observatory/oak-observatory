@@ -811,7 +811,18 @@ UPDATE sessions SET inputs = '' WHERE origin = 'local' AND agent = 'claude';
 DELETE FROM ingest_state WHERE source LIKE 'unit:usage:%' OR source LIKE 'unit:deleted-usage:%';
 `;
 
-export const MIGRATIONS: readonly string[] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12];
+/**
+ * Schema version 13: a bill day a record brings keeps the time its user set it, which ranks it (account-billing.ts
+ * accountBillDay). An earlier OAK gave it the time this index read the record, so another machine's bill day outranked one
+ * set before then, and this machine's own read back from its log outranked every other. An index that holds another
+ * machine's such rows reads the bill days of every other machine's log again, once (ingest.ts rereadBillDays). This
+ * machine's own go: it ranks its own from its settings (localBillDays), and a catch-up within the hour writes them again.
+ */
+const V13 = `INSERT OR REPLACE INTO meta (key, value) SELECT 'reread_bill_days', '1'
+  WHERE EXISTS (SELECT 1 FROM account_bill_days WHERE synced_ms IS NOT NULL AND updated_ms = synced_ms);
+DELETE FROM account_bill_days WHERE synced_ms IS NULL;`;
+
+export const MIGRATIONS: readonly string[] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
