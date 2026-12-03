@@ -391,7 +391,7 @@ test('workflows: every setup-node step is the current major, and Pages builds on
 
 test('workflows: Gradle and the JDK are set up before release.sh builds the JetBrains plugin, and packaging runs on Node 24', () => {
   // Set up after `npm run release`, the wrapper downloaded Gradle uncached and with no retry. @vscode/vsce 4 and
-  // its @azure dependencies need Node 22 or newer; OAK supports 24. vscode.yml runs on a self-hosted runner, which has no default JDK.
+  // its @azure dependencies need Node 22 or newer; OAK supports 24. vscode.yml sets up the JDK itself rather than rely on a runner's default.
   assert.match(read('scripts/release.sh'), /gradlew buildPlugin/, 'release.sh builds the plugin itself');
   for (const [file, steps] of [['release.yml', ['actions/setup-java@', 'gradle/actions/setup-gradle@']],
     ['dev-release.yml', ['actions/setup-java@', 'gradle/actions/setup-gradle@']], ['vscode.yml', ['actions/setup-java@', 'gradle/actions/setup-gradle@']]]) {
