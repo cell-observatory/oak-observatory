@@ -7682,6 +7682,12 @@ function installedSurfaces(): InstalledSurface[] {
 /** Install `vsixPath` into each target with `--install-extension --force`, handle the 0.8.6 publisher
  *  cleanup, and report per editor. Returns how many succeeded. Shared by `update` (refresh what is
  *  there) and `install-extensions` (put it where it is missing) so the two cannot drift. */
+/** How to fully quit an editor on this platform: ⌘Q on macOS; File → Exit on Windows and Linux, in VS Code and the
+ *  JetBrains IDEs alike. */
+function quitHint(): string {
+  return process.platform === 'darwin' ? '⌘Q' : 'File → Exit';
+}
+
 function applyVsix(targets: EditorRow[], vsixPath: string, version: string): EditorRow[] {
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
   const installed: EditorRow[] = [];
@@ -7704,7 +7710,7 @@ function applyVsix(targets: EditorRow[], vsixPath: string, version: string): Edi
       process.stdout.write(c.yellow(`  ⚠ ${h.label} --install-extension failed — install the .vsix manually from the release\n`));
     }
   }
-  if (installed.length) process.stdout.write(c.dim('  fully quit the editor (⌘Q) once so the activity-bar icon refreshes.\n'));
+  if (installed.length) process.stdout.write(c.dim(`  fully quit the editor (${quitHint()}) once so the activity-bar icon refreshes.\n`));
   return installed;
 }
 
@@ -7957,7 +7963,7 @@ function applyJetbrainsZip(dirs: string[], zipPath: string, version: string, ret
     }
   }
   if (installed.length) {
-    process.stdout.write(c.dim('  fully restart the IDE (⌘Q → reopen) — a running JVM can’t hot-swap plugin classes.\n'));
+    process.stdout.write(c.dim(`  fully restart the IDE (${quitHint()}, then reopen) — a running JVM can’t hot-swap plugin classes.\n`));
     process.stdout.write(jetbrainsAutoUpdateHint());
   }
   return installed;

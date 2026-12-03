@@ -587,9 +587,9 @@ cd packages/vscode && npm run package     # -> oak-observatory.vsix (needs Node.
 code --install-extension oak-observatory.vsix
 ```
 
-Fully quit VS Code (⌘Q) once after installing so the activity-bar icon refreshes. The extension then
-keeps itself current — a daily background check offers a one-click **Update now** (see [Keeping up to
-date](#keeping-up-to-date)).
+Fully quit VS Code (⌘Q on macOS, File → Exit elsewhere) once after installing so the activity-bar icon
+refreshes. The extension then keeps itself current — a daily background check offers a one-click **Update
+now** (see [Keeping up to date](#keeping-up-to-date)).
 
 **JetBrains / PyCharm plugin** (optional; building it needs a JDK 17 or newer to run the Gradle
 wrapper, which downloads Gradle, and a JDK 21 when the machine has none — or grab the `.zip` from a
