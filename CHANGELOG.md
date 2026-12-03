@@ -84,6 +84,10 @@ the release notes.
 - A session deleted on purpose keeps its usage in every database file OAK keeps, as it does in the current one. The
   other files (one an earlier format left until `oak clean` removes it, or the file of the same store reached by
   another path) deleted the session's usage, so their usage figures came out lower than the current file's.
+- Writing oak sync's settings back into a `prefs.json` that OAK 0.10 rewrote looks at the file once more right before
+  it replaces it, and leaves it to a save that OAK 0.10 or an editor made meanwhile. A save landing after the earlier
+  check was replaced. Neither takes the lock later OAKs share, so a save landing in the last few tens of microseconds
+  before the replacement is still replaced.
 - The demo simulator's sessions (`oak demo`) count in no usage figure. Their turns, which no one spent, counted in
   `oak usage`, `oak stats`, the status line and the editors' usage readouts, on the machine that ran the demo and on
   any that held a copy of its transcripts. The database moves to schema 11, which removes the simulator's usage an

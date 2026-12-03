@@ -676,18 +676,24 @@ export function noteKeptPrefs(out: Record<string, unknown>, restored: readonly s
   }
 }
 
-/** Replace `file` with `next` unless it no longer holds `text`, under keptPrefs' lock shared with writePrefs. */
+/** Replace `file` with `next` unless it no longer holds `text`, under keptPrefs' lock shared with writePrefs. A save that
+ *  takes no lock (OAK 0.10's, an editor's) can still land between the last look and the rename, which Node has no way to
+ *  make one step. The last look is a stat right before the rename, compared with one taken before the read: a save
+ *  renamed over it is another file, one written into it has another size or time. The file is not held open between
+ *  them, since on Windows a rename over an open file fails, and that save would be lost instead. */
 function replaceIfUnchanged(file: string, text: string | null, next: string): boolean {
   const tmp = `${file}.tmp-${process.pid}`;
   try {
     fs.writeFileSync(tmp, next);
-    let now: string | null = null;
     try {
-      now = fs.readFileSync(file, 'utf8');
+      const read = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+      if (!read) return false; // gone: nothing to put them back in
+      if (fs.readFileSync(file, 'utf8') !== text) return false;
+      const now = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+      if (!now || now.dev !== read.dev || now.ino !== read.ino || now.size !== read.size || now.mtimeNs !== read.mtimeNs || now.ctimeNs !== read.ctimeNs) return false;
     } catch {
-      /* gone: nothing to put them back in */
+      return false; // unreadable: left as it is
     }
-    if (now === null || now !== text) return false;
     fs.renameSync(tmp, file);
     return true;
   } finally {
