@@ -733,7 +733,9 @@ test('built CLI: a selection held on the bottom rows copies nothing when they mo
   // The terminal changes size: the selection is dropped at once, and says so.
   assert.deepEqual(await drag(rows - 1, async () => {
     child.resize(cols, rows + 4); term.resize(cols, rows + 4);
-    assert.ok(await until(() => text(rows + 1) === 'nothing copied: the terminal changed size during the selection'.slice(0, cols)), text(rows + 1));
+    // A macOS CI run once found this row blank for the whole wait: the message carries the screen and the app's last output.
+    assert.ok(await until(() => text(rows + 1) === 'nothing copied: the terminal changed size during the selection'.slice(0, cols)),
+      `status row ${JSON.stringify(text(rows + 1))}\n${Array.from({ length: rows + 4 }, (_, i) => `${String(i).padStart(2)}|${text(i)}`).join('\n')}\n${JSON.stringify(app.raw.slice(-600))}`);
     assert.equal(band(rows + 3, 0, 10), '.'.repeat(11), 'no band after the resize');
   }), [], 'nothing is copied');
   // That toast goes by itself.
