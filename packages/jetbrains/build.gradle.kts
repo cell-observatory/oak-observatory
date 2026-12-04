@@ -99,4 +99,6 @@ tasks.test {
     listOf("HERDR_PANE_ID", "HERDR_TAB_ID", "HERDR_WORKSPACE_ID", "HERDR_ENV", "DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS").forEach { environment.remove(it) }
     systemProperty("java.util.prefs.userRoot", home.resolve(".java").path)
     systemProperty("java.io.tmpdir", home.resolve("tmp").path)
+    // A failed test's assertion message and stack in the build log: Gradle's default names only the class and line.
+    testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
 }
