@@ -200,7 +200,7 @@ kbd{font-family:var(--font-mono);font-size:10.5px;background:var(--bg-2);border:
 <a class="skip" href="#main">Skip to content</a>
 <header class="nav" id="nav">
   <div class="nav-in">
-    <a class="brand" href="showcase.html"><span class="m">🔬</span> OAK <span class="ver" data-co-version>v0.12.0-dev.0</span></a>
+    <a class="brand" href="showcase.html"><span class="m">🔬</span> OAK <span class="ver" data-co-version>v0.13.0-dev.0</span></a>
     <nav class="nav-links" aria-label="Primary">
       <a href="what-is-oak.html" class="on">Docs</a>
       <a href="releases.html">Releases</a>
@@ -240,6 +240,18 @@ kbd{font-family:var(--font-mono);font-size:10.5px;background:var(--bg-2);border:
     <p class="deck">OAK ships on a stable and a dev channel; this page explains how updates reach you.</p>
     <div class="prose">
 <p>OAK ships on two channels — a <strong>stable</strong> channel of tagged releases and a rolling <strong>pre-release</strong> channel off the dev branch. Both update the same way, from one chip in the editors or one flag in the terminal. The site has a copy for each channel: the version menu at the top of every page switches between the stable site and the <a href="https://cell-observatory.github.io/oak-observatory/dev/">pre-release site</a>, which describes the newest dev build. Every release's changes are in the <a href="https://github.com/cell-observatory/oak-observatory/blob/main/CHANGELOG.md">changelog</a>.</p>
+
+<h2 id="v0-12-0"><a class="anchor" href="#v0-12-0" aria-label="Link to this section"></a>0.12.0</h2>
+<p><strong>Released <time datetime="2026-12-03">2026-12-03</time></strong> · <a href="https://github.com/cell-observatory/oak-observatory/releases/tag/v0.12.0">downloads and the full release notes</a></p>
+<p>OAK 0.12.0 fixes a long list of problems on Windows, installs herdr 0.9.5, and sets agents up to delegate through OAK by default. Most of the rest fixes agents, usage and sessions across machines.</p>
+<ul>
+  <li><strong>Windows.</strong> OAK runs its scripts and the Claude Code status line with Git Bash, found as Claude Code finds it, and <code>oak doctor</code> has a Git Bash row. <code>oak update</code> upgrades herdr while its server is running, and <code>oak machine add</code> accepts a Windows machine running Git Bash, MSYS2 or Cygwin. Install OAK on the Windows machine and put <code>oak</code> on the SSH login shell’s PATH before using it remotely.</li>
+  <li><strong>herdr 0.9.5.</strong> <code>oak update</code> and <code>oak doctor --fix</code> install it, here and on saved machines. A herdr server that is already running keeps the old binary until it restarts.</li>
+  <li><strong>Delegation by default.</strong> <code>oak init</code> and <code>oak update</code> set up the delegation guidance for your user: the <code>oak-delegate</code> skill, the <code>oak-builder</code> agent, the Codex instructions block and the <code>oak agent</code> permission. <code>oak agent setup --remove</code> takes it out.</li>
+  <li><strong>Agents.</strong> <code>oak agent start --brief</code> waits for you to answer a folder-trust prompt instead of answering it, and <code>oak agent tell</code> reaches an agent while it works. An agent started with <code>--cwd</code> in an existing worktree counts only its own changes.</li>
+  <li><strong>Usage.</strong> <code>oak usage --by machine</code> credits each message to the machine that ran its session, and the usage readouts no longer name machines: an account’s shares belong to the account. The Claude status line’s month follows the bill day the account’s machines share.</li>
+  <li><strong>Sessions.</strong> A transcript that a file sync copied from another machine is no longer listed as this machine’s, and a session that changed directory stays with the workspace it was launched in.</li>
+</ul>
 
 <h2 id="v0-11-0"><a class="anchor" href="#v0-11-0" aria-label="Link to this section"></a>0.11.0</h2>
 <p><strong>Released <time datetime="2026-11-07">2026-11-07</time></strong> · <a href="https://github.com/cell-observatory/oak-observatory/releases/tag/v0.11.0">downloads and the full release notes</a></p>
@@ -302,7 +314,7 @@ oak update            # install it — everything OAK installed, here and on sav
     </footer>
   </main>
 
-  <aside class="toc"><div class="toc-h">On this page</div><ul><li class="l2"><a href="#v0-11-0">0.11.0</a></li><li class="l2"><a href="#v0-10-0">0.10.0</a></li><li class="l2"><a href="#the-two-channels">The two channels</a></li><li class="l3"><a href="#stable">Stable</a></li><li class="l3"><a href="#pre-release">Pre-release</a></li><li class="l2"><a href="#switching-updating">Switching &amp; updating</a></li></ul></aside>
+  <aside class="toc"><div class="toc-h">On this page</div><ul><li class="l2"><a href="#v0-12-0">0.12.0</a></li><li class="l2"><a href="#v0-11-0">0.11.0</a></li><li class="l2"><a href="#v0-10-0">0.10.0</a></li><li class="l2"><a href="#the-two-channels">The two channels</a></li><li class="l3"><a href="#stable">Stable</a></li><li class="l3"><a href="#pre-release">Pre-release</a></li><li class="l2"><a href="#switching-updating">Switching &amp; updating</a></li></ul></aside>
 </div>
 
 <div class="kmodal" id="kmodal" hidden>
