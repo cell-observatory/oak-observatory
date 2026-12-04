@@ -2546,6 +2546,8 @@ test('account usage: a bill day another machine\'s record log brings keeps the t
   // B's user sets the 26th; later A's user sets the 22nd, which ranks first on both machines.
   core.setAccountBillDay('claude', 26);
   p.as(p.homeA);
+  // Later by the clock too: two days set in the same millisecond rank by machine id.
+  for (const at = Date.now(); Date.now() === at;);
   core.setAccountBillDay('claude', 22);
   p.carry();
   assert.equal(core.billDay(), 22);
