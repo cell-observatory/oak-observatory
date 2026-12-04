@@ -7911,7 +7911,7 @@ function zipToolReady(): boolean {
 }
 
 /** Stage outside the IDE's plugins directory on the same volume, then publish by rename. */
-function installWindowsJetbrainsZip(dir: string, zip: string, version: string, jarVersion: string | null = version): void {
+function installWindowsJetbrainsZip(dir: string, zip: string, version: string, jarVersion: string | null = version): string {
   const fs = require('fs') as typeof import('fs');
   const path = require('path') as typeof import('path');
   const stage = fs.mkdtempSync(path.join(path.dirname(dir), '.oak-plugin-'));
@@ -7922,11 +7922,12 @@ function installWindowsJetbrainsZip(dir: string, zip: string, version: string, j
     if (!extractZip(zip, stage)) throw new Error('extract failed');
     const jars = fs.readdirSync(path.join(stagedPlugin, 'lib'), { withFileTypes: true })
       .filter((entry) => !entry.name.includes('searchableOptions') && JB_VERSION_JAR.test(entry.name));
-    // A local artifact (--jetbrains-zip) installs at the CLI's own version whatever its jar's (jarVersion null): it still
+    // A local artifact (--jetbrains-zip, jarVersion null) may hold any version's jar, and is stamped with it: it still
     // holds exactly one plugin jar.
     if (jars.length !== 1 || !jars[0].isFile() || (jarVersion !== null && jars[0].name !== `${JB_PLUGIN_DIRNAME}-${jarVersion}.jar`))
       throw new Error(`archive did not contain exactly ${jarVersion === null ? 'one plugin jar' : `the expected plugin jar for ${jarVersion}`}`);
-    fs.writeFileSync(path.join(stagedPlugin, JB_VERSION_SENTINEL), version);
+    const stamp = jarVersion === null ? JB_VERSION_JAR.exec(jars[0].name)![1] : version;
+    fs.writeFileSync(path.join(stagedPlugin, JB_VERSION_SENTINEL), stamp);
     for (const name of [JB_PLUGIN_DIRNAME, JB_PLUGIN_DIRNAME_OLD]) {
       const live = path.join(dir, name);
       if (!fs.existsSync(live)) continue;
@@ -7935,6 +7936,7 @@ function installWindowsJetbrainsZip(dir: string, zip: string, version: string, j
       moved.push([live, backup]);
     }
     fs.renameSync(stagedPlugin, path.join(dir, JB_PLUGIN_DIRNAME));
+    return stamp;
   } catch (e) {
     for (const [live, backup] of moved.reverse()) {
       try { fs.renameSync(backup, live); }
@@ -7959,14 +7961,17 @@ function applyJetbrainsZip(dirs: string[], zipPath: string, version: string, ret
   for (const d of dirs) {
     const pluginDir = path.join(d, JB_PLUGIN_DIRNAME);
     try {
-      if (process.platform === 'win32') installWindowsJetbrainsZip(d, zipPath, version, jarVersion);
+      let stamp = version;
+      if (process.platform === 'win32') stamp = installWindowsJetbrainsZip(d, zipPath, version, jarVersion);
       else {
         fs.rmSync(pluginDir, { recursive: true, force: true }); // drop files gone from the new build
         fs.rmSync(path.join(d, JB_PLUGIN_DIRNAME_OLD), { recursive: true, force: true }); // remove the pre-rename plugin so a migrated IDE has one, not two
         if (!extractZip(zipPath, d)) throw new Error('extract failed');
-        fs.writeFileSync(path.join(pluginDir, JB_VERSION_SENTINEL), version);
+        // A local artifact (jarVersion null) is at its own jar's version, which need not be the CLI's.
+        if (jarVersion === null) stamp = jbInstalledVersion(pluginDir) ?? version;
+        fs.writeFileSync(path.join(pluginDir, JB_VERSION_SENTINEL), stamp);
       }
-      process.stdout.write(c.green('✓ ') + `JetBrains plugin → ${version} (${d})\n`);
+      process.stdout.write(c.green('✓ ') + `JetBrains plugin → ${stamp} (${d})\n`);
       installed.push(d);
     } catch (e: any) {
       process.stdout.write(c.yellow(`  ⚠ could not install the JetBrains plugin into ${d}: ${e?.message || e}${process.platform === 'win32' ? ' — ' + retry : ''}\n`));
@@ -8143,7 +8148,8 @@ async function cmdInstallExtensions(args: string[]): Promise<void> {
       );
       blocked++;
     }
-    detected += editors.length;
+    // Windows' own editor inside WSL is not one OAK can install into: alone, it leaves this family undetected.
+    detected += editors.filter((e) => !e.interop).length;
     // Guard on whether an editor EXISTS, not on whether there is work: everything-already-current is
     // the common case on a re-run (which is how the docs say to update), and it was reporting
     // "no editor detected" — while the truthful line was reachable only on runs that also failed.
@@ -8197,7 +8203,8 @@ async function cmdInstallExtensions(args: string[]): Promise<void> {
     process.exitCode = 1;
     return;
   }
-  if (local) {
+  // A family left out by --vscode-only or --jetbrains-only is not skipped for want of an artifact.
+  if (local && only === 'both') {
     if (!doVscode && editors.length)
       process.stdout.write(c.dim(`VS Code family: skipped — no --vsix given (${editors.length} editor(s) detected).\n`));
     if (!doJetbrains && jbDirs.length)
