@@ -17,7 +17,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { claudeConfigDir } from './paths';
-import { spawnToolSync, spawnTool, noBackgroundChildren } from './spawn';
+import { spawnToolSync, spawnTool, noBackgroundChildren, bashPath, HIDDEN_CONSOLE_LAUNCHER, type BashLookup } from './spawn';
 import { withFileMutation } from './store';
 import { rewriteStatuslineCache } from './statusline-lock';
 
@@ -370,12 +370,34 @@ export function dueAccountUsagePull(maxAgeMs = 60_000, claimMs = 45_000): boolea
  */
 export function dueMonthRefresh(claimMs = 5 * 60_000): boolean {
   try {
+    if (monthRefreshClaimed(claimMs)) return false;
     const marker = path.join(claudeConfigDir(), 'statusline-last.json.month-refresh');
-    try { if (Date.now() - fs.statSync(marker).mtimeMs < claimMs) return false; } catch { /* no claim standing */ }
     fs.mkdirSync(claudeConfigDir(), { recursive: true });
     fs.writeFileSync(marker, String(process.pid), { mode: 0o600 });
     return true;
   } catch { return false; }
+}
+
+/** Whether a month refresh was claimed within `claimMs`. It only reads: dueMonthRefresh claims. */
+function monthRefreshClaimed(claimMs = 5 * 60_000): boolean {
+  try { return Date.now() - fs.statSync(path.join(claudeConfigDir(), 'statusline-last.json.month-refresh')).mtimeMs < claimMs; } catch { return false; }
+}
+
+/**
+ * How kickMonthRefresh starts the script, or null when nothing here can run it. Elsewhere that is bash.
+ * On Windows it is Git Bash (bashPath; the bare name is the WSL launcher whenever WSL is on), and never
+ * detached itself: with no console, the MSYS2 runtime opens a hidden one with CREATE_NEW_CONSOLE, and a
+ * default terminal other than the console host shows it as a window. So a detached node runs
+ * HIDDEN_CONSOLE_LAUNCHER, which starts Git Bash with `windowsHide` and no `detached`: libuv passes
+ * CREATE_NO_WINDOW, and bash and every program the script runs share one console with no window. The
+ * launcher waits for bash, so the job libuv kills its children with closes only once the scan is done;
+ * detached, the launcher itself is outside the caller's job and outlives it. ELECTRON_RUN_AS_NODE makes
+ * an editor's runtime (VS Code's extension host) run the launcher as node.
+ */
+export function monthRefreshSpawn(script: string, opts: BashLookup = {}): { file: string; args: string[]; env?: NodeJS.ProcessEnv } | null {
+  if ((opts.platform ?? process.platform) !== 'win32') return { file: 'bash', args: [script] };
+  const bash = bashPath(opts);
+  return bash ? { file: process.execPath, args: ['-e', HIDDEN_CONSOLE_LAUNCHER, bash, script], env: { ...(opts.env ?? process.env), ELECTRON_RUN_AS_NODE: '1' } } : null;
 }
 
 /**
@@ -388,10 +410,14 @@ export function dueMonthRefresh(claimMs = 5 * 60_000): boolean {
 export function kickMonthRefresh(cwd: string): void {
   try {
     const script = path.join(claudeConfigDir(), 'statusline.sh');
-    if (noBackgroundChildren() || !fs.existsSync(script) || !dueMonthRefresh()) return;
+    // The claim is looked at before the script's runner is found, which on Windows walks the PATH: every usage read, each
+    // editor poll and the terminal app ask, and a refresh is due once in five minutes. It is made only with a runner.
+    if (noBackgroundChildren() || !fs.existsSync(script) || monthRefreshClaimed()) return;
+    const run = monthRefreshSpawn(script);
+    if (!run || !dueMonthRefresh()) return;
     // The payload names the workspace, not the process's directory: on Windows the process starts at
     // home, elsewhere in the caller's directory (see spawnTool).
-    const child = spawnTool('bash', [script], { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
+    const child = spawnTool(run.file, run.args, { detached: true, stdio: ['pipe', 'ignore', 'ignore'], ...(run.env ? { env: run.env } : {}) });
     try { child.stdin?.end(JSON.stringify({ cwd })); } catch { /* no stdin to write */ }
     child.unref();
   } catch { /* best-effort — the month stays stale until the next poll */ }

@@ -229,8 +229,17 @@ test('a coloured terminal cell paints one row, never over the row below it', asy
   // A home, profile and short TMPDIR of its own, removed afterwards, and no bus, desktop or host names (runChrome).
   // Extensions off: a system package can install one into every new profile, whose native host crashes
   // (KDE's Plasma Integration does).
-  const dom = runChrome(chrome, ['--headless', '--disable-extensions', '--disable-gpu', '--no-sandbox', '--ozone-platform=headless', '--dump-dom', pathToFileURL(page).href],
-    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 60000 });
+  // On a macOS runner Chrome wrote the whole page, then exited with status 2 (2026-11-19). The page is what this measures,
+  // so a complete one is used and the exit noted; without one the failure stands, with Chrome's stderr.
+  let dom;
+  try {
+    dom = runChrome(chrome, ['--headless', '--disable-extensions', '--disable-gpu', '--no-sandbox', '--ozone-platform=headless', '--dump-dom', pathToFileURL(page).href],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 });
+  } catch (error) {
+    if (!/data-cells="[^"]*"/.test(error.stdout ?? '')) throw error;
+    t.diagnostic(`Chrome exited with status ${error.status ?? error.signal} after it wrote the page: ${String(error.stderr ?? '').trim().slice(-500)}`);
+    dom = error.stdout;
+  }
   const pages = JSON.parse(/data-cells="([^"]*)"/.exec(dom)[1].replace(/&quot;/g, '"'));
   assert.equal(pages.length, lineHeights.length);
   for (const [i, cells] of pages.entries()) {

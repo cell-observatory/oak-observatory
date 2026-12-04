@@ -37,13 +37,16 @@ the `statusline-last.json` it writes.
   and the last 7 days), the session title follows OAK's order, the usage
   windows count each message once, in a herdr pane a changed title starts
   OAK's tab sync (`oak __tab-sync`) in the background, the rows render intact under Git Bash on
-  Windows, and the month's dollar figure prices each model by the rules of OAK's own usage views
+  Windows, under Git Bash or Cygwin the `statusLine` command names Git Bash's `bash.exe` and the script by
+  their Windows paths, with the drive letter outside the quotes (`C:"/Program Files/Git/bin/bash.exe"
+  "C:/Users/me/.claude/statusline.sh"`), so PowerShell and Git Bash both run it and neither reaches the WSL
+  launcher, with no Python installed the Microsoft Store's `python3` stub is passed over for `py -3`, or the
+  token estimate is skipped, and the month's dollar figure prices each model by the rules of OAK's own usage views
   (`packages/core/src/pricing.ts`), so a model OAK cannot price adds nothing, and prices 5-minute and 1-hour
   cache writes each at its own rate. Where this machine has no
   current reading of a window, the line draws the saved machine's reading of the same account that OAK's
-  own readouts show, taken from the `oak usage` call it already makes, and names that machine in a dim
-  label ahead of the windows (`(build-box)`, or `(build-box: wk mo)` when only some came from it); it
-  records none of that reading in `statusline-last.json`, and none of it calibrates the token estimate.
+  own readouts show, taken from the `oak usage` call it already makes, drawn as this machine's own would be
+  and naming no machine, since the shares are the account's; it records none of that reading in `statusline-last.json`, and none of it calibrates the token estimate.
   The token and dollar estimates calibrate against the account's measured usage, once a scan interval: the
   account's totals for the 5-hour, weekly and bill-cycle windows that the same `oak usage` call carries
   from OAK's local database (`usageTotals`, each message once across every machine whose usage the database

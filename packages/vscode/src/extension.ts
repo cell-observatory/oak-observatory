@@ -1942,7 +1942,7 @@ function maybeInstallCodexHooksFromExtension(): string | null {
   try {
     const found = core.spawnToolSync(process.platform === 'win32' ? 'where' : 'which', ['codex'], { encoding: 'utf8' });
     if (found.status !== 0 || !String(found.stdout ?? '').trim()) return null;
-    const res = core.installCodexHooks(`oak capture --agent codex #${core.HOOK_MARKER}`, core.isOurCommand);
+    const res = core.installCodexHooks(core.captureHookCommand('codex'), core.isOurCommand);
     return res.hooksJson === 'unchanged'
       ? 'codex hooks: already installed.'
       : `codex hooks ${res.hooksJson} — run \`oak init --codex\` in a terminal to live-verify they fire (codex skips untrusted hooks silently).`;
@@ -1954,7 +1954,7 @@ function maybeInstallCodexHooksFromExtension(): string | null {
 /** Install the capture hooks into ~/.claude/settings.json (portable command), then offer a reload. */
 function installHooksFromExtension(): void {
   try {
-    const res = core.installHooks(`oak capture #${core.HOOK_MARKER}`);
+    const res = core.installHooks(core.captureHookCommand('claude'));
     if (res.ledgerError) {
       // The install itself succeeded; the RECORD of it did not — and ledger-wide uninstall can
       // only clean what the ledger knows. The CLI says this out loud; so does this surface.
@@ -2865,12 +2865,12 @@ export function shimScript(shim: string): string | null {
  *  script, and a GUI editor's PATH often carries no node — the child died AT THE SHEBANG with
  *  stdio ignored, which read as "refresh does nothing" (measured on the Mac, 2026-09-09:
  *  `env: node: No such file or directory`). A script that shebangs node runs on the editor's
- *  OWN runtime instead (ELECTRON_RUN_AS_NODE), and so does the script behind Windows' `oak.cmd`,
+ *  OWN runtime instead (ELECTRON_RUN_AS_NODE) when the CLI can run on it, and so does the script behind Windows' `oak.cmd`,
  *  which, run through cmd.exe, would start node in a console window of its own for as long as the
  *  refresh runs, and the bundle behind the launcher `oak machine add` writes (a sh script that execs
  *  ~/.local/lib/oak/index.js), as the CLI sees through it. Anything else spawns as before. Every
  *  spawn here asks Windows for no window. */
-function spawnOakDetached(args: string[]): void {
+function spawnOakDetached(args: string[], cwd?: string): void {
   try {
     const bin = resolveObservatoryBin();
     let target = bin;
@@ -2898,9 +2898,11 @@ function spawnOakDetached(args: string[]): void {
         /* unreadable, or the launcher's bundle is gone — spawn as-is */
       }
     }
-    const child = viaNode
-      ? core.spawnTool(process.execPath, [target, ...args], { detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } })
-      : core.spawnTool(bin, args, { detached: true, stdio: 'ignore', windowsHide: true });
+    // The CLI refuses a Node older than 24 (launch.ts), and an editor this extension supports can run one (VS Code 1.85
+    // runs Node 18): there the CLI runs as itself, on the machine's node, as before.
+    const child = viaNode && Number(process.versions.node.split('.')[0]) >= 24
+      ? core.spawnTool(process.execPath, [target, ...args], { cwd, detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } })
+      : core.spawnTool(bin, args, { cwd, detached: true, stdio: 'ignore', windowsHide: true });
     child.on('error', () => { /* a later refresh can retry when the CLI is available */ });
     child.unref();
   } catch {
@@ -3086,13 +3088,12 @@ function combinedShell(): string {
       if(d.getFullYear()===n.getFullYear() && d.getMonth()===n.getMonth() && d.getDate()===n.getDate()) return p2(d.getHours())+':'+p2(d.getMinutes());
       if(d.getFullYear()===n.getFullYear()) return MN[d.getMonth()]+' '+d.getDate()+' '+p2(d.getHours())+':'+p2(d.getMinutes());
       return d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate()); }
-    // The cache's last refresh, and the saved machine a reading came from when this machine had none current, with
-    // when that machine measured it (its label with no control, bidirectional, zero-width or other hidden characters,
-    // the class core.plainLabel drops, which needs the u flag: it is herdr's, whatever was typed), and the saved
-    // machines whose own usage the estimates add to this machine's (core machineMeasured).
-    function plainLabel(s){ return String(s).replace(/${core.PLAIN_LABEL_SOURCE}/gu,''); }
-    function usageStamp(u){ return [u.cachedAtMs? 'updated '+atTime(u.cachedAtMs) : '', u.machineNote? 'measured on '+plainLabel(u.machineNote)+(u.machineAt? ' at '+atTime(u.machineAt) : '') : '',
-      u.machineMeasured && u.machineMeasured.machines ? 'estimates include usage measured on '+plainLabel(u.machineMeasured.machines) : '', u.usageFreshness || ''].filter(Boolean).join(' \u00b7 '); }
+    // The cache's last refresh; when a saved machine measured a reading this machine had none current of; and whether the
+    // estimates add the account's usage on other machines (core machineMeasured; GPT's gptOthersMeasured). The shares are
+    // the account's, so no machine is named.
+    function usageStamp(u){ return [u.cachedAtMs? 'updated '+atTime(u.cachedAtMs) : '', u.machineNote && u.machineAt ? 'measured at '+atTime(u.machineAt) : '',
+      u.machineMeasured ? 'estimates include the account’s usage on other machines' : '',
+      u.usageFreshness || ''].filter(Boolean).join(' \u00b7 '); }
     function renderUsage(u){ LASTU=u; var hint=document.getElementById('uhint');
       if(!u){ setRow('ctx',null); setRow('5h',null); setRow('wk',null); setRow('mo',null); setRow('$',null); var fb0=rowOf('fable'); if(fb0) fb0.style.display='none'; if(hint) hint.style.display='none'; return; }
       // One tab per subscription: gpt appears only when codex reports windows.
@@ -3123,7 +3124,7 @@ function combinedShell(): string {
         if(u.gptMonthCost) setRow('$', gmp, '~'+usd(u.gptMonthCost), u.gptMonthCostTotal? '~'+usd(u.gptMonthCostTotal):'', '');
         var prg=document.getElementById('upromo'); if(prg) prg.style.display='none';
         if(hint) hint.style.display='none';
-        var ulg=document.getElementById('ulast'); if(ulg) ulg.textContent = usageStamp({ cachedAtMs: u.cachedAtMs, machineMeasured: { machines: u.gptMeasuredMachines }, usageFreshness: u.gptUsageFreshness });
+        var ulg=document.getElementById('ulast'); if(ulg) ulg.textContent = usageStamp({ cachedAtMs: u.cachedAtMs, machineMeasured: u.gptOthersMeasured, usageFreshness: u.gptUsageFreshness });
         return;
       }
       var showC=['ctx','mo','$'];
@@ -3185,7 +3186,7 @@ function combinedShell(): string {
         // The month keeps its share wherever the statusline gave it a budget, as JetBrains' panel draws it (a
         // month measured at 0 reads 0%), and a month never measured shows no figure rather than ~0.
         setRow('mo', moPct, spent(u.monthTokens,moPct,u.monthTokensTotal), u.monthTokensTotal? humanTok(u.monthTokensTotal):'', u.monthReads? '+'+humanTok(u.monthReads)+'\u21ba':'');
-        var rmo=rowOf('mo'); if(rmo) rmo.title='tokens this bill cycle, measured on this machine'+(u.machineMeasured && u.machineMeasured.month ? ' and on '+plainLabel(u.machineMeasured.machines) : '');
+        var rmo=rowOf('mo'); if(rmo) rmo.title='tokens this bill cycle, measured on this machine'+(u.machineMeasured && u.machineMeasured.month ? ' and on the account’s other machines' : '');
         if(u.monthCost!=null){ setRow('$', dPct, '~'+usd(u.monthCost), u.monthCostTotal? '~'+usd(u.monthCostTotal):'', ''); var rd=rowOf('$'); if(rd) rd.title='this cycle’s cost, estimated from its tokens at today’s API list prices — not a bill'; }
         else { var rd0=rowOf('$'); if(rd0) rd0.style.display='none'; } // no spend: no row, rather than the last post's figures
         showCredits(u);
@@ -8105,7 +8106,7 @@ class StatsUsageViewProvider implements vscode.WebviewViewProvider {
               gptWeekTok: g.weekTok, gptWeekTotal: g.weekTotal,
               gptMonthStart: g.monthStart, gptMonthReset: g.monthReset,
               gptMonthTok: g.monthTok, gptMonthTokTotal: g.monthTokTotal, gptMonthReads: g.monthReads,
-              gptMonthCost: g.monthCost, gptMonthCostTotal: g.monthCostTotal, gptMeasuredMachines: g.measuredMachines, gptUsageSource: g.usageSource, gptUsageFreshness: g.usageFreshness }
+              gptMonthCost: g.monthCost, gptMonthCostTotal: g.monthCostTotal, gptOthersMeasured: g.othersMeasured, gptUsageSource: g.usageSource, gptUsageFreshness: g.usageFreshness }
           : u0;
       } catch { u = u0; }
     }
@@ -9958,20 +9959,11 @@ class ChangeMapViewProvider implements vscode.WebviewViewProvider {
     const now = Date.now();
     if (now - this.warmedAt < 10 * 60_000 || core.noBackgroundChildren()) return; // at most once every ten minutes
     this.warmedAt = now;
-    try {
-      // Also `--root <cwd>`: same unquoted-concatenation defect as spawnCliJson above.
-      const child = core.spawnTool(resolveObservatoryBin(), ['warm', '--root', cwd, '--since', '24h'], {
-        cwd,
-        stdio: 'ignore',
-        detached: true,
-      });
-      child.on('error', () => {
-        /* no CLI on PATH — switching stays slow, which is the pre-0.9.0 behaviour, not a failure */
-      });
-      child.unref();
-    } catch {
-      /* best-effort by construction */
-    }
+    // Also `--root <cwd>`: same unquoted-concatenation defect as spawnCliJson above. Through spawnOakDetached, as the
+    // poll's refreshes go: Windows' `oak.cmd`, spawned detached, ran cmd.exe with no console, so the node it started
+    // opened a console window of its own for as long as the warm-up ran. With no CLI on PATH, switching stays slow,
+    // which is the pre-0.9.0 behaviour, not a failure.
+    spawnOakDetached(['warm', '--root', cwd, '--since', '24h'], cwd);
   }
 
   private spawnJson(args: string[], cwd: string, cb: (data: unknown | null, stderr?: string) => void): void {
@@ -10857,6 +10849,7 @@ const OVERVIEW_SCRIPT = `
       h+='<span class="mt-badge" style="background:'+phaseColor(a.phase)+'">'+esc(a.state||phaseLabel(a.phase))+'</span>';
       h+='<span class="mt-meta">'+esc(a.machine||'this machine')+' · '+esc(a.kind||'claude')+' · '+relAge(a.lastActiveMs)+'</span>';
       if(a.state==='queued') h+='<span class="mt-meta">waiting on '+esc((a.after||[]).join(', '))+'</span>';
+      if(a.error) h+='<span class="mt-cur" title="'+esc(a.error)+'">'+esc(a.error)+'</span>';
       if(a.loaded===false){
         // Never draw +0/−0/0 tok for a map nobody built — that reads as "this session did nothing".
         // No apostrophe in this title: the TS template literal would unescape it and break the JS string.
@@ -13076,12 +13069,6 @@ export function activate(context: vscode.ExtensionContext): void {
     win.show();
     return true;
   };
-  // A saved machine's label is herdr's, so whatever was typed into it: its control characters (ESC, BEL, TAB),
-  // bidirectional controls and zero-width characters are dropped wherever it is shown (core.plainLabel), and on
-  // the bar, which draws `$(name)` as an icon, that syntax is escaped. The tooltip is plain text (VS Code sets it as
-  // the hover's textContent), so an escape there would show.
-  const plainLabel = core.plainLabel;
-  const barLabel = (s: string): string => plainLabel(s).replace(/\$\((?=[A-Za-z0-9-]+(?:~[A-Za-z]+)?\))/g, '\\$(');
   // A clock time to the minute, with the date when it is not today (core.relTime keeps a same-day time's seconds).
   const usageAt = (ms: number): string => core.relTime(ms).replace(/^(\d\d:\d\d):\d\d$/, '$1');
   const usageTip = (label: string, pct: number | null, reset: number | null, est: number | null, tot: number | null): string => {
@@ -13141,12 +13128,13 @@ export function activate(context: vscode.ExtensionContext): void {
         (u.monthReads ? `\nmo cache reads +${usageHuman(u.monthReads)}\u21ba` : '') +
         (mu && !mu.startsWith('~') ? `\nmo ${mu} spent, as Claude Code reported it`
           : u.monthCost ? `\nmo ~${musd(u.monthCost)} spent${u.monthCostTotal ? ` of ~${musd(u.monthCostTotal)}` : ''}, estimated at today’s API list prices` : '') +
-        // When it was measured there: a machine that stops answering keeps its last reading, however old.
+        // When it was measured there: a machine that stops answering keeps its last reading, however old. The shares are
+        // the account's, so no machine is named.
         (!u.machineTipNote ? ''
-          : u.machineUnmatched ? `\nmeasured on a saved machine (${plainLabel(u.machineTipNote)})${u.machineTipAt ? ` at ${usageAt(u.machineTipAt)}` : ''}; this machine has no Claude Code login to match its account with`
-          : `\nmeasured on a saved machine signed in to the same Claude account (${plainLabel(u.machineTipNote)})${u.machineTipAt ? ` at ${usageAt(u.machineTipAt)}` : ''}`) +
-        // The saved machines whose own usage the estimates and the month add to this machine's.
-        (u.machineMeasured?.machines ? `\nestimates include usage measured on ${plainLabel(u.machineMeasured.machines)}` : '') +
+          : u.machineUnmatched ? `\nmeasured on a saved machine${u.machineTipAt ? ` at ${usageAt(u.machineTipAt)}` : ''}; this machine has no Claude Code login to match its account with`
+          : `\nmeasured on a saved machine signed in to the same Claude account${u.machineTipAt ? ` at ${usageAt(u.machineTipAt)}` : ''}`) +
+        // Whether the estimates and the month add the account's usage on other machines.
+        (u.machineMeasured ? '\nestimates include the account’s usage on other machines' : '') +
         (u.usageFreshness ? `\n${u.usageFreshness}` : '') +
         '\nClick for the Stats panel.';
       let shown = [
@@ -13164,9 +13152,8 @@ export function activate(context: vscode.ExtensionContext): void {
         shown = true;
       }
       if (shown) {
-        // A saved machine's reading is named beside the icon, as the terminal app's bar names it, by the windows the
-        // bar shows (machineBarNote): the per-model cap is the tooltip's, which machineNote names.
-        claudeIcon.text = u.machineBarNote ? `\u2733 (${barLabel(u.machineBarNote)})` : '\u2733';
+        // A saved machine's reading of the account names no machine, as on the terminal app's bar.
+        claudeIcon.text = '\u2733';
         claudeIcon.color = new vscode.ThemeColor('charts.orange');
         claudeIcon.tooltip = tip;
         claudeIcon.show();
@@ -13184,7 +13171,7 @@ export function activate(context: vscode.ExtensionContext): void {
         usageTip('wk', g?.weekPct ?? null, g?.weekReset ?? null, g?.weekTok ?? null, null) +
         (g?.monthTok != null ? `\nmo ${usageHuman(g.monthTok)} tokens · bill cycle · ${usageUntil(g.monthReset)}` : '') +
         (gusd ? `\nmo ${gusd} spent, estimated at today’s API list prices` : '') +
-        (g?.measuredMachines ? `\nestimates include usage measured on ${plainLabel(g.measuredMachines)}` : '') +
+        (g?.othersMeasured ? '\nestimates include the account’s usage on other machines' : '') +
         (g?.usageFreshness ? `\n${g.usageFreshness}` : '') +
         '\nClick for the Stats panel.';
       // wk · mo, the same windows claude shows; its 5h is the Stats panel's.

@@ -6,7 +6,7 @@ Standalone, git-free, **per-edit Keep / Undo for [Claude Code](https://claude.co
 
 ## Install
 
-Install oak, get herdr. The backend is a hard dependency pinned at 0.9.1 in `herdr.lock`;
+Install oak, get herdr. The backend is a hard dependency pinned at 0.9.5 in `herdr.lock`;
 installation verifies its checksum and preserves newer versions already installed. OAK needs Node.js
 24 or newer: its local database uses the SQLite built into Node, with full-text search. On Linux, npm compiles node-pty, the helper the terminal app's herdr tab runs herdr in:
 that needs `python3`, `make` and a C++ compiler (`g++`, or whatever `$CXX` names), and npm 12 runs the
@@ -166,7 +166,7 @@ The `remotes` command and its SSH session scanner are retired: OAK reads a saved
 machine's own `oak` over SSH (`--machine`). Usage is measured on each machine for itself; where this
 machine has no current reading of the Claude account's 5-hour or weekly share, the readouts show a saved
 machine's reading of the same account (with no Claude Code login here, of the one account the saved
-machines name) and name it. An account with no five-hour limit, whose usage answer carries no 5-hour
+machines name), naming no machine: the shares are the account's. An account with no five-hour limit, whose usage answer carries no 5-hour
 window (as a verified Ultra plan's does), shows no 5-hour readout. To read it, the terminal app, both
 editors, `oak usage` and the bundled status line run `oak __usage-records --json` on each enabled saved
 machine over SSH, in the background, at most every five minutes, and keep that machine's usage in the

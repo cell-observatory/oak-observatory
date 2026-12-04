@@ -370,8 +370,18 @@ export function editorBin(command: string): string {
 
 /** Where a non-interactive ssh finds the remote's `oak`, and the programs a remote command runs. Such a
  *  shell sources no profile, so its PATH is the system's alone: `oak machine add` installs to
- *  ~/.local/bin, and npm or Homebrew globals land in /opt/homebrew/bin (Apple silicon) or /usr/local/bin. */
-export const MACHINE_PATH = '$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH';
+ *  ~/.local/bin, and npm or Homebrew globals land in /opt/homebrew/bin (Apple silicon) or /usr/local/bin. ~/bin
+ *  follows ~/.local/bin, as a Debian or Ubuntu login profile orders them: an editor command kept there (an AppImage
+ *  Cursor's) was found by a login shell and not by an `oak update` over ssh (2026-11-09). */
+export const MACHINE_PATH = '$HOME/.local/bin:$HOME/bin:/opt/homebrew/bin:/usr/local/bin:$PATH';
+
+/** Carry a command past a login shell that re-quotes its arguments. fd 3 keeps the caller's stdin
+ *  for commands such as sync fetch and ignore --stdin; the decoded script has a separate pipe. */
+export function remoteShellCommand(command: string): string {
+  const encoded = Buffer.from(`${command} <&3 3<&-\n`, 'utf8').toString('base64');
+  // macOS decodes with -D, which is not decode everywhere: GNU coreutils, busybox and Git Bash refuse it and decode with -d.
+  return `{ { printf %s ${encoded} | base64 -D 2>/dev/null || printf %s ${encoded} | base64 -d; } | sh; } 3<&0`;
+}
 
 /** The environment for an ssh to a saved machine: an ssh_config SendEnv wildcard must not export this
  *  machine's store or agent identity, and no ssh asks anything in a dialog. With no terminal to ask on
@@ -551,12 +561,41 @@ export function detectEditors(
     // One entry per EDITOR, not per binary: `hx` and `helix` are the same program, and offering both
     // makes the reader step past a duplicate to reach the next real choice.
     if (seenLabel.has(e.label)) continue;
-    const found = dirs.some((d) => exts.some((x) => isExec(path.join(d, e.bin + x))));
+    // Cursor's agent puts a `cursor` of its own on PATH (isCursorAgentShim), which is not the editor.
+    const found = dirs.some((d) => exts.some((x) => isExec(path.join(d, e.bin + x)) && !(e.bin === 'cursor' && !win && isCursorAgentShim(path.join(d, e.bin + x)))));
     if (!found) continue;
     seenLabel.add(e.label);
     out.push({ command: e.command, label: e.label });
   }
   return out;
+}
+
+/** Cursor's agent CLI installs a `cursor` script in ~/.local/bin that runs the next `cursor` on PATH and, with none,
+ *  exits 1 ("No Cursor IDE installation found"). It is not the editor: an `--install-extension` through it failed
+ *  wherever the editor's own command was not on PATH (2026-11-09), and W ran it in the editor's place. */
+export function isCursorAgentShim(file: string): boolean {
+  try {
+    return fs.statSync(file).size < 16384 && fs.readFileSync(file, 'utf8').includes('No Cursor IDE installation found');
+  } catch {
+    return false;
+  }
+}
+
+/** Where an installed Cursor keeps its own command when that is not on PATH: the macOS app bundle, and the usual
+ *  Linux install folders. */
+export function cursorInstalls(home = os.homedir()): string[] {
+  return process.platform === 'darwin'
+    ? ['/Applications', path.join(home, 'Applications')].map((root) => path.join(root, 'Cursor.app', 'Contents', 'Resources', 'app', 'bin', 'cursor'))
+    : ['/usr/share/cursor/bin/cursor', '/usr/bin/cursor', '/snap/bin/cursor', path.join(home, '.local', 'bin', 'cursor')];
+}
+
+/** The Cursor editor's own command, outside Windows: the first `cursor` on PATH that is not the agent's shim, else an
+ *  installed Cursor's (cursorInstalls), else null when only the agent's is here, or none. */
+export function cursorEditorCli(pathVar = process.env.PATH ?? '', installs = cursorInstalls()): string | null {
+  const runnable = (p: string) => {
+    try { fs.accessSync(p, fs.constants.X_OK); return fs.statSync(p).isFile() && !isCursorAgentShim(p); } catch { return false; }
+  };
+  return [...pathVar.split(':').filter(Boolean).map((d) => path.join(d, 'cursor')), ...installs].find(runnable) ?? null;
 }
 
 /** What a detected command is called, for the row that names it. Empty for anything hand-typed. */

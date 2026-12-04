@@ -144,6 +144,7 @@ export function isCorrupt(e: unknown): boolean {
 export function write<T>(db: DatabaseSync, fn: () => T): T {
   db.exec('BEGIN IMMEDIATE');
   try {
+    checkLease(db);
     const out = fn();
     db.exec('COMMIT');
     return out;
@@ -160,18 +161,39 @@ export function write<T>(db: DatabaseSync, fn: () => T): T {
 /** This process's lease holder name. */
 export const LEASE_HOLDER = `${process.pid}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
 
+/** The connections a lease was taken on (tryLease), by its holder: what each writes, it writes only while it holds it. */
+const leased = new WeakMap<DatabaseSync, string>();
+
+/** Another process took the catch-up lease over (this one stalled past it): what this one had yet to write is not written. */
+export class LeaseLostError extends Error {
+  constructor() {
+    super('another process took the catch-up over');
+    this.name = 'LeaseLostError';
+  }
+}
+
+/** Inside a write transaction on `db`, which holds the write lock (so no other process takes the lease until it ends):
+ *  throw LeaseLostError where a lease was taken on `db` and its holder no longer holds it. */
+export function checkLease(db: DatabaseSync): void {
+  const holder = leased.get(db);
+  if (holder !== undefined && (db.prepare('SELECT holder FROM lease WHERE id = 1').get() as { holder: string | null } | undefined)?.holder !== holder) throw new LeaseLostError();
+}
+
 /**
  * Take the catch-up lease if nobody holds it: a holder that is this process, an expired one, or one whose process is
  * gone does not count. False at once when another live process holds it: the caller answers from what is there.
  */
 export function tryLease(db: DatabaseSync, now = Date.now(), holder = LEASE_HOLDER): boolean {
+  leased.delete(db);
   try {
-    return write(db, () => {
+    const got = write(db, () => {
       const row = db.prepare('SELECT holder, pid, until_ms FROM lease WHERE id = 1').get() as { holder: string | null; pid: number | null; until_ms: number | null } | undefined;
       if (row?.holder && row.holder !== holder && (row.until_ms ?? 0) >= now && row.pid !== null && pidAlive(row.pid)) return false;
       db.prepare('UPDATE lease SET holder = ?, pid = ?, until_ms = ? WHERE id = 1').run(holder, process.pid, now + LEASE_MS);
       return true;
     });
+    if (got) leased.set(db, holder);
+    return got;
   } catch {
     return false; // busy past the timeout: someone is writing; read what is there
   }
@@ -188,6 +210,7 @@ export function renewLease(db: DatabaseSync, now = Date.now(), holder = LEASE_HO
 }
 
 export function releaseLease(db: DatabaseSync, holder = LEASE_HOLDER): void {
+  if (leased.get(db) === holder) leased.delete(db);
   try {
     db.prepare('UPDATE lease SET holder = NULL, pid = NULL, until_ms = NULL WHERE id = 1 AND holder = ?').run(holder);
   } catch {
@@ -263,9 +286,9 @@ export function ofSessions(ids: readonly string[]): [string, string] {
 
 /** A deliberate delete reaches every index file in the folder, not only the current one: a superseded format's file is
  *  kept until `oak clean` removes it, and held the session's text until then. Each file's own tables that name a
- *  session lose its rows (their full-text entries go with them, by that file's triggers); `machine`, another machine's
- *  delete (its record log forgot the sessions), only that machine's rows. Best effort: a file that cannot be opened is
- *  left as it was. */
+ *  session lose its rows (their full-text entries go with them, by that file's triggers), but for its usage, kept without
+ *  the session as the current file keeps it (ingest.ts keepUsageOf); `machine`, another machine's delete (its record log
+ *  forgot the sessions), only that machine's rows. Best effort: a file that cannot be opened is left as it was. */
 export function forgetElsewhere(ids: readonly string[], current: string = indexFile(), machine?: string): void {
   const rt = indexRuntime();
   if (!rt.ok || !ids.length) return;
@@ -281,6 +304,13 @@ export function forgetElsewhere(ids: readonly string[], current: string = indexF
       const [where, arg] = ofSessions(ids);
       write(other, () => {
         for (const t of tables) {
+          // The simulator's usage goes with it, which no one was billed for (records.ts DEMO_GLOB); a spend report kept at
+          // the very time of another such report is dropped.
+          if (t.name === 'usage_messages' || t.name === 'usage_spend') {
+            const keep = `UPDATE OR IGNORE "${t.name}" SET session_id = '' WHERE session_id NOT GLOB 'demo-${'[0-9a-f]'.repeat(8)}' AND`;
+            if (machine === undefined) other.prepare(`${keep} ${where}`).run(arg);
+            else if (t.cols.includes('machine_id')) other.prepare(`${keep} machine_id = ? AND ${where}`).run(machine, arg);
+          }
           if (machine === undefined) other.prepare(`DELETE FROM "${t.name}" WHERE ${where}`).run(arg);
           else if (t.cols.includes('machine_id')) other.prepare(`DELETE FROM "${t.name}" WHERE machine_id = ? AND ${where}`).run(machine, arg);
         }

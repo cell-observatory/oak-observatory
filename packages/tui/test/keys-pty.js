@@ -97,6 +97,19 @@ function fixture() {
     env: Object.fromEntries(Object.entries(template.env).map(([k, v]) => [k, swap(v)])) };
 }
 
+// node-pty says only "posix_spawnp failed." (macOS) or "forkpty(3) failed." (Linux), whether it could not open a terminal or
+// could not start the process; one row on a macOS runner failed so (2026-11-10). What still works just after says more.
+function spawnState() {
+  let ptmx, fds, ttys;
+  try { fs.closeSync(fs.openSync('/dev/ptmx', fs.constants.O_RDWR | fs.constants.O_NOCTTY)); ptmx = 'opens'; } catch (e) { ptmx = e.code; }
+  try { fds = fs.readdirSync('/dev/fd').length; } catch (e) { fds = e.code; }
+  const sh = cp.spawnSync('/bin/sh', ['-c', 'echo "$(ulimit -n) $(ps -ax -o pid= | wc -l)"'], { encoding: 'utf8' });
+  const [nofile, procs] = sh.error ? [] : sh.stdout.trim().split(/\s+/);
+  try { ttys = process.platform === 'darwin' ? fs.readdirSync('/dev').filter((n) => /^ttys\d+$/.test(n)).length : fs.readdirSync('/dev/pts').filter((n) => /^\d+$/.test(n)).length; } catch (e) { ttys = e.code; }
+  return `just after: a new terminal (/dev/ptmx) ${ptmx}; terminals in /dev: ${ttys}; this process's open descriptors: ${fds} of ${nofile ?? '?'}; `
+    + (sh.error ? `a plain process did not start: ${sh.error.code}` : `processes: ${procs}`);
+}
+
 /** Run one row: start the app on its tab, press its keys, and check what happened. */
 async function drive(row) {
   const fx = fixture();
@@ -114,8 +127,13 @@ async function drive(row) {
   const env = { ...fx.env, ...row.env };
   for (const [k, v] of Object.entries(env)) if (v === undefined) delete env[k];
   const term = new Terminal({ cols: COLS, rows: ROWS, allowProposedApi: true });
-  const child = pty.spawn(process.execPath, [CLI, 'tui', '--session', fx.session, '--root', fx.ws, '--tab', row.tab ?? 'review'],
-    { cols: COLS, rows: ROWS, cwd: fx.ws, env, name: 'xterm-256color' });
+  let child;
+  try {
+    child = pty.spawn(process.execPath, [CLI, 'tui', '--session', fx.session, '--root', fx.ws, '--tab', row.tab ?? 'review'],
+      { cols: COLS, rows: ROWS, cwd: fx.ws, env, name: 'xterm-256color' });
+  } catch (error) {
+    throw new Error(`the app's terminal did not start: ${error.message}\n${spawnState()}`, { cause: error });
+  }
   let raw = '', last = Date.now(), exited = false;
   child.onData((d) => { raw += d; last = Date.now(); term.write(d); });
   child.onExit(() => { exited = true; });
@@ -125,8 +143,16 @@ async function drive(row) {
   const settle = async (ms) => { last = Math.max(last, Date.now()); const until = Date.now() + 5000; while (Date.now() - last < ms && Date.now() < until) await new Promise((r) => setTimeout(r, 30)); await flush(); };
   // A verb still running says so on the status row (`redoing 1 edit(s)…`): quiet is not done. Its answer is
   // waited for, as a reader would wait, up to a deadline a loaded machine still meets.
-  // A key row may wait for the screen to show something before its next key (a tab's program starting).
-  const until = async (re, ms = 10000) => { for (const end = Date.now() + ms; Date.now() < end && !re.test(lines().join('\n'));) { await new Promise((r) => setTimeout(r, 50)); await flush(); } };
+  // What a failed row saw: the screen, what the fake herdr client received, and whether the app had exited.
+  const shown = () => `screen:\n${lines().join('\n')}\nherdr received: ${JSON.stringify(fs.existsSync(fx.herdrLog) ? fs.readFileSync(fx.herdrLog, 'utf8') : '')}${exited ? '\nthe app had exited' : ''}`;
+  // A key row may wait for the screen to show something before its next key (a tab's program starting). A wait that
+  // ends without it fails there, rather than as a later check after keys that went to a screen not yet drawn.
+  const until = async (re, ms = 10000) => {
+    for (const end = Date.now() + ms; !re.test(lines().join('\n'));) {
+      if (Date.now() >= end) throw new Error(`the screen did not show ${re} within ${ms} ms\n${shown()}`);
+      await new Promise((r) => setTimeout(r, 50)); await flush();
+    }
+  };
   const answered = async () => { for (const end = Date.now() + 15000; Date.now() < end && /…\s*$/.test(lines()[ROWS - 3]);) { await new Promise((r) => setTimeout(r, 50)); await flush(); } };
   try {
     // The empty transcript has no title. Workers names its session row `ws`; the catalog's temporary
@@ -177,7 +203,7 @@ async function drive(row) {
     const checkedAt = Date.now();
     for (;;) {
       try { row.check(view(lines())); break; } catch (error) {
-        if (Date.now() - checkedAt > 10000) throw error;
+        if (Date.now() - checkedAt > 10000) throw new Error(`the check still failed after 10 s: ${error.message}\n${shown()}`, { cause: error });
         await new Promise((r) => setTimeout(r, 100)); await flush(); list = null;
       }
     }
@@ -252,6 +278,12 @@ const onlyEditors = (...editors) => (fx) => {
   fs.rmSync(path.join(fx.dir, 'bin/code'));
   for (const name of editors) fakeEditor(fx, name);
   fx.env.PATH = path.join(fx.dir, 'bin') + path.delimiter + NO_GUI_PATH;
+};
+/** Cursor's agent `cursor` (see core isCursorAgentShim) in `dir`: it says no Cursor is installed, and logs that it ran. */
+const fakeCursorAgent = (fx, dir) => {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'cursor'), `#!${process.execPath}\nrequire('fs').appendFileSync(${JSON.stringify(fx.edLog)}, JSON.stringify(['cursor agent', ...process.argv.slice(2)]) + '\\n');\n`
+    + `console.error("Error: No Cursor IDE installation found. Use 'cursor agent' or 'agent' to run the agent.");\nprocess.exit(1);\n`, { mode: 0o755 });
 };
 const OPEN_B = [K.enter, K.down]; // unfold b.ts (the newest file, listed first) and select its one edit, #2
 const status = (re) => (r) => assert.match(r.bottom, re);
@@ -614,7 +646,7 @@ fs.writeFileSync(${JSON.stringify(fx.edLog)}, JSON.stringify([requests.length ? 
     env: { DISPLAY: ':synthetic' }, check: r => { assert.deepEqual(r.editor, []); assert.match(r.bottom, /W needs a GUI editor — set GUI editor under o \(prefs\.guiEditor\)/); } },
   { id: 'workspace window: W runs the GUI editor when the terminal editor is nvim, here the first on PATH', tab: 'observatory', keys: [K.down, 'W'], mentions: 'workspace window', cols: 200,
     prefs: { editor: 'nvim' }, env: { EDITOR: undefined, DISPLAY: ':synthetic' }, prep: onlyEditors('cursor', 'nvim'),
-    check: r => { assert.deepEqual(r.editor, [['cursor', '']]); assert.match(r.bottom, /GUI editor cursor, from the first GUI editor on PATH — ran cursor \S+/); } },
+    check: r => { assert.deepEqual(r.editor, [['cursor', '']]); assert.match(r.bottom, /GUI editor cursor, from the first GUI editor on PATH — ran \S+\/cursor \S+/); } },
   { id: 'workspace window: the GUI editor setting wins over $EDITOR', tab: 'observatory', keys: [K.down, 'W'], mentions: 'workspace window', cols: 200,
     prefs: { guiEditor: 'cursor' }, env: { DISPLAY: ':synthetic' }, prep: (fx) => fakeEditor(fx, 'cursor'),
     check: r => { assert.deepEqual(r.editor, [['cursor', '']]); assert.match(r.bottom, /GUI editor cursor, from the GUI editor setting/); } },
@@ -626,6 +658,14 @@ fs.writeFileSync(${JSON.stringify(fx.edLog)}, JSON.stringify([requests.length ? 
   { id: 'workspace window: with no GUI editor anywhere W says to set the GUI editor', tab: 'observatory', keys: [K.down, 'W'], mentions: 'workspace window', cols: 200,
     prefs: { editor: 'nvim' }, env: { EDITOR: undefined, DISPLAY: ':synthetic' }, prep: onlyEditors('nvim'),
     check: r => { assert.deepEqual(r.editor, []); assert.match(r.bottom, /W needs a GUI editor — set GUI editor under o \(prefs\.guiEditor\)/); } },
+  // Cursor's agent puts a `cursor` of its own on PATH, which runs the editor's only when that is on PATH too.
+  { id: "workspace window: W never runs Cursor's agent command, even with nothing else to run", tab: 'observatory', keys: [K.down, 'W'], mentions: 'workspace window', cols: 200,
+    prefs: { editor: 'nvim' }, env: { EDITOR: undefined, DISPLAY: ':synthetic' }, prep: (fx) => { onlyEditors('nvim')(fx); fakeCursorAgent(fx, path.join(fx.dir, 'bin')); },
+    check: r => { assert.deepEqual(r.editor, []); assert.match(r.bottom, /W needs a GUI editor — set GUI editor under o \(prefs\.guiEditor\)/); } },
+  { id: "workspace window: W runs Cursor's editor, past Cursor's agent command first on PATH", tab: 'observatory', keys: [K.down, 'W'], mentions: 'workspace window', cols: 200,
+    prefs: { guiEditor: 'cursor' }, env: { DISPLAY: ':synthetic' },
+    prep: (fx) => { onlyEditors('cursor')(fx); const agent = path.join(fx.dir, 'agent-bin'); fakeCursorAgent(fx, agent); fx.env.PATH = agent + path.delimiter + fx.env.PATH; },
+    check: r => { assert.deepEqual(r.editor, [['cursor', '']]); assert.match(r.bottom, /GUI editor cursor, from the GUI editor setting — ran \S+\/bin\/cursor /); } },
   { id: 'workspace window: W prints the command over SSH without a GUI', tab: 'observatory', keys: [K.down, 'W'], mentions: 'workspace window', env: { SSH_CONNECTION: '192.0.2.1 1234 192.0.2.2 22', DISPLAY: undefined, WAYLAND_DISPLAY: undefined },
     check: r => { assert.deepEqual(r.editor, []); assert.match(r.bottom, /Run on the machine with the editor: code --remote ssh-remote\+/); } },
   { id: 'Observatory ? opens the help, over its own key row', tab: 'observatory', keys: ['?'], mentions: 'these keys',
@@ -902,7 +942,7 @@ fs.writeFileSync(${JSON.stringify(fx.edLog)}, JSON.stringify([requests.length ? 
       } };
   })(),
   { id: ':doctor shows oak sync\'s rows and the local index\'s, each with its fix', prep: syncWorld, mentions: 'type a command (status, doctor',
-    keys: [':', ...'doctor', K.enter, (c, { until }) => until(/doctor — esc to close/, 20000), 'G'],
+    keys: [':', ...'doctor', K.enter, (c, { until }) => until(/doctor\s+—\s+esc to close/, 20000), 'G'],
     wait: 2500, check: (r) => {
       // Read whole: a row the overlay wraps goes on after a ▸.
       const text = r.text.replace(/\s*▸/g, ' ').replace(/\s+/g, ' ');

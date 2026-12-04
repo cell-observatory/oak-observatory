@@ -5,7 +5,7 @@
 #   ./scripts/install-jetbrains.sh --no-build   # install the zip already in build/distributions
 #   ./scripts/install-jetbrains.sh --build-only # build only, print the zip path (used by install.sh)
 #
-# Then fully restart the IDE (⌘Q → reopen); a plugin's classes can't hot-swap in a running JVM.
+# Then fully restart the IDE (⌘Q on macOS, File → Exit elsewhere; then reopen); a plugin's classes can't hot-swap in a running JVM.
 #
 # The INSTALL half is `oak install-extensions --jetbrains-zip`, so IDE detection lives in
 # one place (the CLI) instead of being reimplemented here in bash — which also means it works on Windows

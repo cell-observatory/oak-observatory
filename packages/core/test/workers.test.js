@@ -31,7 +31,7 @@ function fixture(t) {
   ].map(x => JSON.stringify({ timestamp: new Date().toISOString(), ...x })).join('\n')+'\n');
   const pane = { pane_id: 'pane-1', tab_id: 'tab-1', workspace_id: 'ws', agent: 'codex', agent_status: 'unknown', cwd: wt,
     agent_session: { value: id, agent: 'codex' } };
-  const snapshot = { version: '0.9.1', protocol: 22, workspaces: [], tabs: [{ tab_id: 'tab-1', label: 'Verify copper widgets' }], panes: [pane], agents: [{ ...pane, name: 'worker-1' }] };
+  const snapshot = { version: core.HERDR_LOCK.version, protocol: 22, workspaces: [], tabs: [{ tab_id: 'tab-1', label: 'Verify copper widgets' }], panes: [pane], agents: [{ ...pane, name: 'worker-1' }] };
   const options = { snapshot, native: new Map(), alive: () => true };
   return { home, cwd, wt, id, snapshot, options };
 }
@@ -62,6 +62,18 @@ test('workers: herdr Codex in a sibling worktree uses its tab title, once', asyn
   // A rollout with no herdr pane is still discovered across the repository's worktrees.
   const bare = await core.readWorkerFleet(f.cwd, null, { ...f.options, snapshot: { ...f.snapshot, agents: [], panes: [] } });
   assert.ok(bare.workers.some(r => r.session === f.id));
+});
+
+test('workers: an agent OAK started, waiting at its folder-trust prompt before any session, is one row, blocked, saying why', async t => {
+  const f = fixture(t);
+  const why = 'Waiting for you: answer Claude Code\'s folder-trust prompt in herdr tab "trust1: Fix the parser". OAK never answers it.';
+  const now = Date.now(), out = path.join(f.home, 'trust1-out');
+  core.writeDelegated({ id: 'trust1', title: 'Fix the parser', brief: path.join(f.home, 'trust1-brief.md'), cwd: f.cwd, out, report: path.join(out, 'report.md'), kind: 'claude',
+    agentType: null, model: null, effort: null, sandbox: null, machine: null, workspace: 'ws', tab: 'tab-2', pane: 'pane-2', herdrName: 'oak-trust1', pid: null,
+    session: null, parent: null, startedMs: now - 5000, endedMs: null, closedMs: null, state: 'blocked', since: now - 4000, error: why });
+  const pane = { pane_id: 'pane-2', tab_id: 'tab-2', workspace_id: 'ws', agent: 'claude', agent_status: 'unknown', cwd: f.cwd, agent_session: null };
+  const result = await core.readWorkerFleet(f.cwd, null, { ...f.options, snapshot: { ...f.snapshot, panes: [...f.snapshot.panes, pane] } });
+  assert.deepEqual(result.workers.filter(r => r.pane === 'pane-2').map(r => [r.title, r.state, r.phase, r.error]), [['Fix the parser', 'blocked', 'awaiting-input', why]]);
 });
 
 test('tab labels: Workers ignores placeholders at the workspace position, including after tabs move', async t => {
@@ -95,6 +107,7 @@ test('workers: a killed session with an unfinished tool call is gone', async t =
   const f = fixture(t);
   const id = 'killed-session', dir = core.projectDir(f.cwd);
   fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(path.join(core.claudeConfigDir(), 'session-env', id), { recursive: true }); // a session this machine ran
   fs.writeFileSync(path.join(dir, id+'.jsonl'), JSON.stringify({ type: 'assistant', sessionId: id, cwd: f.cwd, timestamp: new Date().toISOString(), message: {
     role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'sleep 10' } }] } })+'\n');
   const result = await core.readWorkerFleet(f.cwd, id, { ...f.options, alive: () => false });
@@ -148,6 +161,7 @@ test('workers: the serve protocol queues fleet and ordinary views, including std
   const f = fixture(t), cp = require('node:child_process');
   const id = 'warm-worker';
   fs.mkdirSync(core.projectDir(f.cwd), { recursive: true });
+  fs.mkdirSync(path.join(core.claudeConfigDir(), 'session-env', id), { recursive: true }); // a session this machine ran
   fs.writeFileSync(path.join(core.projectDir(f.cwd), `${id}.jsonl`), JSON.stringify({ type: 'user', sessionId: id, cwd: f.cwd,
     timestamp: new Date().toISOString(), message: { role: 'user', content: 'Synthetic worker' } })+'\n');
   const cli = path.resolve(__dirname, '../../cli/dist/index.js');

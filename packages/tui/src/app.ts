@@ -86,6 +86,7 @@ import {
   selectionIds,
   clipboardPlan,
   pastePlan,
+  isPasteKey,
   seenTransitions,
   sessionActive,
   sessionRowCountersX,
@@ -3551,10 +3552,18 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       } else core.writeEditorReviewRequest({ editor, session: o.session, workspace: o.folder!, action: 'workspace' });
     }
     const quote = (word: string) => /^[a-zA-Z0-9_./:@+=,-]+$/.test(word) ? word : process.platform === 'win32' ? `'${word.replace(/'/g, "''")}'` : `'${word.replace(/'/g, "'\\''")}'`;
-    const ran = (process.platform === 'win32' ? '& ' : '') + [launch.command, ...launch.args].map(quote).join(' ');
+    let ran = (process.platform === 'win32' ? '& ' : '') + [launch.command, ...launch.args].map(quote).join(' ');
     const noGui = !!(process.env.SSH_CONNECTION || process.env.SSH_TTY) || (process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY);
     // Which editor and why first: the command can be long enough for the status row to cut it.
     if (noGui) { state.status = `${from}${after}. Run on the machine with the editor: ${ran}`; return; }
+    // Cursor's agent puts a `cursor` of its own first on PATH, which runs the editor's only when that is on PATH too, and
+    // otherwise fails: run the editor's own command, here or in its app.
+    if (process.platform !== 'win32' && launch.command === 'cursor') {
+      const editor = core.cursorEditorCli();
+      if (!editor) throw new Error(`Cursor's editor is not installed here: the cursor on PATH is Cursor's agent. Install Cursor, or set another GUI editor under ${keyForAction('options')} (prefs.guiEditor)`);
+      launch.command = editor;
+      ran = [launch.command, ...launch.args].map(quote).join(' ');
+    }
     await new Promise<void>((resolve) => {
       const child = core.spawnTool(launch.command, launch.args, { stdio: 'ignore', cwd, detached: true, windowsHide: false });
       child.once('error', (e: Error) => { state.status = `Could not run ${ran}: ${e.message}. Run on the machine with the editor: ${ran}`; resolve(); });
@@ -4024,6 +4033,11 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     }
   };
   const onEvent = (ev: InputEvent | NativeKeyEvent): void => {
+    // The terminal's paste key sent as a key (isPasteKey) pastes on OAK's own screens as ^V does (an overlay over the herdr tab).
+    if (ev.t === 'key' && 'event' in ev && isPasteKey(ev, process.platform)) {
+      if (ev.event !== 'release') pasteFromClipboard(undefined, true);
+      return;
+    }
     if (ev.t === 'key' && 'event' in ev && (ev.event === 'release' || ev.super || ev.hyper || ev.meta)) return;
     // Acting in the Review tab settles what it reviews: the launch no longer moves it (adoptNewestAnywhere).
     // Leaving it is not acting in it: quit, the tab-switch keys (Tab, shift+Tab, ctrl+n/ctrl+p,
@@ -4100,6 +4114,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       }
     }
     if (ev.t === 'reply') {
+      if (takeClipboardReply(ev.raw ?? '')) return;
       // The background-colour answer (OSC 11), asked for at startup: it derives the SELECTION
       // colour (mix the real ground 28% toward black/white by relative luminance — theme-proof on
       // any terminal, herdr adoption) and, when no theme is chosen, picks the light palette.
@@ -4128,6 +4143,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
 
   const routeInput = (part: NativeInputPart): void => {
     if (routeNativeHostReply(part.bytes)) return;
+    if (part.events.some((ev) => ev.t === 'reply' && takeClipboardReply(ev.raw ?? ''))) return;
     // The window regaining focus repaints every row, so a terminal's "clear buffer" heals. Before the routing below:
     // on a native tab the report goes on to the program too.
     if (part.events.some(ev => ev.t === 'focus' && ev.focused)) { onScreen = null; schedulePaint(); }
@@ -4156,6 +4172,12 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       && (herdrTabKeyPart(part) || (quitHeld && herdrQuitPart(part, sess, heldByProgram)) || herdrPrefixPart(part, sess, heldByProgram)
         || (ownKey && herdrQuitPart(part, sess, heldByProgram)))) return;
     if (sess && !sess.ended && !state.overlay && !ownKey) {
+      // The terminal sent its paste key instead of pasting (isPasteKey): OAK reads the clipboard and pastes it, as the
+      // terminal would have. Its release is no one's.
+      if (key && 'event' in key && isPasteKey(key, process.platform)) {
+        if (key.event !== 'release') pasteFromClipboard(sess);
+        return;
+      }
       // Only actual mouse events need coordinates. In particular a pasted escape sequence is text.
       if (!mouse) { sess.write(part.bytes); return; }
       // A selection on OAK's bottom rows holds the pointer until its release, wherever it goes: its motion over the
@@ -4399,7 +4421,9 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     const topRows = lay.tabbar.length ? 1 : 0; // single-row tab bar (no rules)
     const bodyH = Math.max(0, lay.rows - topRows - lay.chrome.bottom + 1);
     let sess = nativeSessions.get(tab.id);
-    const cmd = tab.command && tab.command.length ? [...tab.command] : [process.env.SHELL || 'bash'];
+    // With no SHELL on Windows (only an MSYS shell such as Git Bash sets one) a bare `bash` is the WSL launcher.
+    const cmd = tab.command && tab.command.length ? [...tab.command]
+      : [process.env.SHELL || (process.platform === 'win32' ? process.env.ComSpec || 'cmd.exe' : 'bash')];
     const launchFailed = `could not launch ${cmd[0]}${tab.id === 'herdr' ? ' — run oak doctor --fix' : ''}`;
     // A child that died within moments with nothing of its own on screen never really started (its exec
     // failed — herdr not installed, say): the screen holds at most node-pty's `execvp(3) failed.` and
@@ -4765,11 +4789,35 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   /** The OS-paste chord (^V), read through the SAME ladder the copy writes: the tmux buffer inside
    *  tmux, the platform's own tools on a local terminal — and an honest pointer at the terminal's
    *  own paste where neither can reach the right clipboard (remote, no tmux: the machine's tools
-   *  would read the REMOTE clipboard, which is not the one the reader means). */
-  const pasteFromClipboard = (): void => {
+   *  would read the REMOTE clipboard, which is not the one the reader means).
+   *  `pasteKey`: the terminal sent its paste key instead of pasting (isPasteKey), so its own paste is not the way out.
+   *  `into`: the program on a native tab, which gets the text as a terminal's paste; it says what it pasted itself. */
+  /** The clipboard asked of the terminal itself (OSC 52 `?`), for the paste key over ssh, where this machine's tools would
+   *  read the wrong clipboard: VS Code's and Cursor's terminal answer with the clipboard of the machine they run on. One
+   *  ask at a time; no answer in two seconds is none (a terminal that does not answer reads). */
+  let clipboardAsk: { done: (text: string | null) => void; timer: ReturnType<typeof setTimeout> } | null = null;
+  const askTerminalClipboard = (done: (text: string | null) => void): void => {
+    if (clipboardAsk) { clearTimeout(clipboardAsk.timer); clipboardAsk.done(null); }
+    const asking = { done, timer: setTimeout(() => { if (clipboardAsk === asking) { clipboardAsk = null; done(null); } }, 2000) };
+    clipboardAsk = asking;
+    out.write('\x1b]52;c;?\x07');
+  };
+  /** Whether `raw` is the terminal's answer to askTerminalClipboard, which it then takes: never passed on to the program. */
+  const takeClipboardReply = (raw: string): boolean => {
+    const m = /^\x1b\]52;[^;\x07\x1b]*;([A-Za-z0-9+/=]*)(?:\x07|\x1b\\)$/.exec(raw);
+    if (!m || !clipboardAsk) return false;
+    const answered = clipboardAsk;
+    clipboardAsk = null;
+    clearTimeout(answered.timer);
+    answered.done(Buffer.from(m[1], 'base64').toString('utf8'));
+    return true;
+  };
+
+  const pasteFromClipboard = (into?: NativeSession, pasteKey = !!into): void => {
+    const sentAsKey = 'the paste key came as a key, not a paste';
     // Only what takes text takes a paste. Elsewhere the paste went nowhere while the status
     // row said "pasted N chars".
-    if (!takesPaste()) {
+    if (!into && !takesPaste()) {
       state.status = `nothing here takes a paste — ^V pastes into the filter (${keyForAction('filter')}), a search box or a reply box`;
       return schedulePaint();
     }
@@ -4780,14 +4828,25 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       }
       const cut = text.length > PASTE_MAX;
       // Cut where a character ends: cut at a UTF-16 index, the paste could end in half of an emoji's surrogate pair.
-      routePaste(cut ? core.graphemeHead(text, PASTE_MAX) : text);
+      const head = cut ? core.graphemeHead(text, PASTE_MAX) : text;
+      if (into) {
+        into.paste?.(head);
+        if (!cut) return;
+      } else routePaste(head);
       state.status = cut ? `pasted the first ${Math.round(PASTE_MAX / 1024)}KB — the clipboard held more` : `pasted ${charCount(text)}`;
       schedulePaint();
     };
     const run = (plan: ReturnType<typeof pastePlan>): void => {
       if (plan.via === 'hint') {
-        state.status = "clipboard is on the other machine — paste with cmd+V / ctrl+shift+V";
-        return schedulePaint();
+        const hint = (): void => {
+          state.status = pasteKey ? `${sentAsKey}, and the clipboard is on the other machine — paste from the terminal's menu`
+            : "clipboard is on the other machine — paste with cmd+V / ctrl+shift+V";
+          schedulePaint();
+        };
+        // The terminal's paste key reached this app over ssh as a key: the terminal holds the clipboard meant, so it is asked.
+        // Not inside tmux, which answers the question itself: with its own buffer (`set-clipboard on`) or not at all.
+        if (pasteKey && !process.env.TMUX) return askTerminalClipboard((text) => (text === null ? hint() : deliver(text)));
+        return hint();
       }
       const ladder = plan.via === 'tmux' ? ([['tmux', ['save-buffer', '-']]] as const) : plan.tools;
       const tryTool = (i: number): void => {
@@ -4795,7 +4854,8 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
           // The tmux rung exhausted (an empty buffer errors) falls to the non-tmux plan; the tools
           // rung exhausted is the end of the road.
           if (plan.via === 'tmux') return run(pastePlan({ tmux: false, remote: REMOTE_CLIPBOARD, platform: process.platform }));
-          state.status = "nothing to paste — use cmd+V / ctrl+shift+V";
+          state.status = pasteKey ? `${sentAsKey}, and ${ladder.map(([cmd]) => cmd).join(', ')} read nothing — paste from the terminal's menu`
+            : "nothing to paste — use cmd+V / ctrl+shift+V";
           return schedulePaint();
         }
         const [cmd, args] = ladder[i];
@@ -4819,7 +4879,8 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       };
       tryTool(0);
     };
-    run(pastePlan({ tmux: !!process.env.TMUX, remote: REMOTE_CLIPBOARD, platform: process.platform }));
+    // The paste key skips tmux's buffer: it holds what was last copied in tmux, not what the terminal's paste key means.
+    run(pastePlan({ tmux: !pasteKey && !!process.env.TMUX, remote: REMOTE_CLIPBOARD, platform: process.platform }));
   };
 
   const copySpan = (a: { row: number; col: number }, b: { row: number; col: number }, clip?: SpanClip): void => {

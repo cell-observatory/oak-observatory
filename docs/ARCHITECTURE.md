@@ -622,7 +622,7 @@ ExperimentalWarning as `node:sqlite` loads, which would land on the terminal app
 dropped while the module loads. Where the database is unavailable (no `node:sqlite`, no FTS5, or `OAK_INDEX=off`), every
 reader lists the way it did before the database existed.
 
-**Schema** (version 9, `PRAGMA user_version`). Ordinary tables are STRICT. Session records carry the source machine
+**Schema** (version 13, `PRAGMA user_version`). Ordinary tables are STRICT. Session records carry the source machine
 (machineHostTag), so a session id can repeat across machines; usage messages are deduplicated by message id. Times are epoch milliseconds; every field a query filters or
 sorts on is a typed column with an index; text is searched through FTS5, and a row's whole record rides beside its
 columns for display only.
@@ -630,7 +630,7 @@ columns for display only.
 | Table | Holds |
 | --- | --- |
 | `machines` | This machine and every machine whose rows the database holds: `label`, the name each gives itself (`this machine` for this one), and since version 4 `saved_label`, the label this machine saved it under (herdr's list, which `--machine` takes), as oak sync's last run or the usage pull reached it by; null where it saved none |
-| `sessions` (+ `sessions_fts` on title and first prompt) | One row per session with the facts the session listing derives from its files (`SessionListingFacts`), the archive columns `archived_ms` and `archived_reason`, and the stamp of the files the facts came from |
+| `sessions` (+ `sessions_fts` on title and first prompt) | One row per session with the facts the session listing derives from its files (`SessionListingFacts`), the archive columns `archived_ms` and `archived_reason`, the stamp of the files the facts came from, and since version 12 `ran`, whether the machine it is filed under ran it (below) |
 | `session_live` | The inputs of a session's phase; the phase itself is the view `session_phase`, never stored, because it depends on the time it is asked. Since version 4 the view follows a raised hand first, this machine's or one another machine's records brought: `awaiting-permission`, `awaiting-input` (an input or a question) or `done` (a turn's end), never `working` while a hand is up. Since version 3 also its native tab's link (`tab`, from `tab.json`) and the workers found finished, each by its transcript's name with the stamp it was judged at (`workers`; null where no folder of workers is beside the session's transcript) |
 | `prompts` (+ `prompts_fts` on the ask and its answer) | Each ask and the prose that answered it, folded by the search's own fold, on every machine |
 | `delegated` | Agents started from a brief, their machine, native tab, linked session, report path and OAK-derived state (schema 5), and the agent's worktree with its git state (`worktree_json`, schema 8); these rows travel in the record log |
@@ -639,9 +639,9 @@ columns for display only.
 | `attention`, `waits` | Raised hands and the waits the attention ledger recorded; since version 4 every machine's hands, another machine's marked with `synced_ms` |
 | `comments` (+ `comments_fts`), `notes` (+ `notes_fts`) | Review comments; plans, memories and skills |
 | `tombstones`, `ingest_state`, `meta`, `lease` | Deliberate deletes, each file's cursor and stamp, the database's own records, and the catch-up lease |
-| `usage_messages`, `usage_daily` | One row per assistant message at its largest snapshot, kept for ever, and its rollup by day (version 2; see Usage, below). Schema 6 adds `cache_create_1h` and `cost_approx` to both tables, and `worker`, `provider`, `speed`, `geo` and `priced` to messages. `cache_create` holds total cache writes; its one-hour subset is priced separately from the remainder. `priced` identifies the price-table version, so an upgrade reprices old messages and rebuilds their rollups |
+| `usage_messages`, `usage_daily` | One row per assistant message at its largest snapshot, kept for ever, and its rollup by day (version 2; see Usage, below). Schema 6 adds `cache_create_1h` and `cost_approx` to both tables, and `worker`, `provider`, `speed`, `geo` and `priced` to messages. `cache_create` holds total cache writes; its one-hour subset is priced separately from the remainder. `ran` on messages and the rollup says whether the machine in `machine_id` ran the message's session (see Usage, below). `priced` identifies the price-table version, so an upgrade reprices old messages and rebuilds their rollups |
 | `usage_readings`, `usage_spend`, `accounts` | The shares each machine read of an account's windows and the Claude account's answers on its five-hour limit, the spend Claude Code reported per session, and the accounts seen (version 2) |
-| `account_bill_days` | Each account's bill day for Claude and for GPT, as the machine that set it last recorded it with the time it did (schema 7); the rows travel with the usage records and sync, so every machine counts the same month |
+| `account_bill_days` | Each account's bill day for Claude and for GPT, as the machine that set it last recorded it with the time it did (schema 7), a time a record keeps (schema 13); the rows travel with the usage records and sync, so every machine counts the same month |
 | `findings`, `finding_resolutions` | Short facts an agent posted for other agents (`oak finding add`), with the posting session and machine, repository and paths, and their retirements (schema 9); untrusted text, shown quoted, and carried to every machine in the record log |
 
 Rows another machine's record log filled (below) carry `synced_ms`, when they arrived, and their session's `origin` is
@@ -652,7 +652,11 @@ what the database read of another machine's store logs; a session pulled here an
 capture under its key, which neither that machine's records nor the copy of its store log replace. (An answer's
 `freshness.sources[].origin` is another thing: `replica` there marks every machine but this one.) A copy from a machine
 that names that directory differently, which the listing leaves out as the files do, is filed nowhere here: its machine's
-records describe it, and nothing of it is published as this machine's.
+records describe it, and nothing of it is published as this machine's. A Claude session filed here that this machine did
+not run, with none of the signs Usage (below) names and no oak sync origin, is a copy a file sync brought: its row has
+`ran` 0, which its record carries to every machine. The session lists leave it out (this machine's, the pickers' and
+another machine's `--synced`), as the files' listing does, and the named queries name its machine `unknown`
+(`unknown machine (copies)`), as usage does. A row from an OAK before version 12 is `ran` 1, listed as before.
 
 A change a migration can make is a step that raises `user_version`; an OAK that finds a higher version than it knows
 writes nothing to that file. So does one that finds facts derived by a newer `INGEST_VERSION` (recorded in `meta`):
@@ -660,7 +664,7 @@ deriving them again would only be undone by the newer OAK, and the two would tak
 files as before, and `oak doctor` names the update. A change none can make raises the format in the file's name, and a
 new file is built.
 
-**Derivation version.** `INGEST_VERSION` is 5. A Codex rollout is published only after the same file stamp still holds after derivation. If it grows or is replaced while being read, the catch-up defers it without publishing partial facts or advancing its saved stamp; a later pass retries it. Upgrading to version 5 derives older facts again, including prompt cursors whose source files have not changed.
+**Derivation version.** `INGEST_VERSION` is 9. A Codex rollout is published only after the same file stamp still holds after derivation. If it grows or is replaced while being read, the catch-up defers it without publishing partial facts or advancing its saved stamp; a later pass retries it. Upgrading to version 5 derives older facts again, including prompt cursors whose source files have not changed. Version 6 starts file paths at the current worktree's root and keeps a native child session's parent. Claude Code continues a session resumed after its workspace moved in a new project folder that starts with a copy of the old history; in version 7 such a session is read from its most recently written transcript, with its latest recorded working directory. Version 8 uses the recorded working directory that the session's project folder names instead of the latest one, so a session that changes directory with `cd` stays under the workspace it was started in. Version 9 labels project folders under the home directory with `~/` when no working directory was recorded. Each upgrade derives every session's facts again once.
 
 **Catching up.** A read first catches the database up with the files on disk (`ingest.ts`):
 
@@ -676,10 +680,11 @@ new file is built.
 - Writers use `BEGIN IMMEDIATE` with a 5-second busy timeout (a deferred `BEGIN` fails with SQLITE_BUSY rather than
   waiting) and hold each transaction to at most 5,000 rows or about 50 ms.
 - One process at a time catches up: it holds the lease, a row naming it that expires, which a process that has died or
-  stopped renewing loses. A reader that finds the lease held answers from what the database holds and says so
-  (`caughtUp: false`). OAK's cleanup, which must record the sessions it removes, asks for the lease instead: the holder
-  hands it over at its next session, and the cleanup says so when it could not record them (the lease still held after
-  30 seconds, or the database not writable).
+  stopped renewing loses. One that lost it (it stalled past it while another process took it over) writes nothing more:
+  each of its write transactions first checks that the lease is still its own. A reader that finds the lease held
+  answers from what the database holds and says so (`caughtUp: false`). OAK's cleanup, which must record the sessions
+  it removes, asks for the lease instead: the holder hands it over at its next session, and the cleanup says so when it
+  could not record them (the lease still held after 30 seconds, or the database not writable).
 - A listing's catch-up re-reads a changing session's tool calls and workers, which no listing shows, at most every
   30 seconds: each read parses the whole transcript. `oak query` reads them whenever they changed.
 - A reader gives the catch-up two seconds, checked between sessions, and never waits for a first build that would read
@@ -738,7 +743,7 @@ pages.
 
 The purge another machine's record log carries, including the purge retained in a compacted base, is applied as a delete
 here is: the session's rows of that machine go from every
-database file in the folder (the one applying it keeps their usage, without the session), and the write-ahead log is
+database file in the folder (each keeps their usage, without the session), and the write-ahead log is
 checkpointed. That is how the other machines forget what the stores `--purge-store` removes held. They let their copies
 of those stores go, as after any cleanup, once a run there reads this machine's inventory, which lists them as cleaned
 up (`sync/evicted.jsonl`, which the purge keeps while oak sync has other state here). A machine that does not read it
@@ -781,8 +786,14 @@ at most 5.5 MB, each answered in under half a second; the next, after one more t
 row per assistant message, Claude Code's message id or a Codex turn's, at its largest snapshot: a message Claude Code
 writes as several lines while it streams counts once, at the line with the most input, output and cache-creation tokens
 (the earlier of two equal ones), with its cache reads, model, list-price cost (`pricing.ts`), session, account and the
-machine it was first seen on. A message two machines hold, such as a transcript oak sync copied, is one row. Rows are
-kept for ever, and `usage_daily` rolls them up by UTC day, machine, agent, account and model, kept in step by triggers,
+machine it counts toward. That is the machine that ran its session (`ran` 1): a machine claims a session when Claude
+Code's `session-env` or `file-history` folder for it, a line of its `history.jsonl` naming it (schema 12), or OAK's
+store of it, is there, which no sync of the transcripts copies (`ran-here.ts`; the status line's scan asks the same). A claim replaces a copy's row whichever arrived first, travels in the record log and the usage pull, and
+between two machines that both ran the session (one resumed on another machine) goes to the lower machine id; a
+Codex message always carries the claim. A message no machine claims (`ran` 0: a copy a file sync brought, or a
+record from an OAK before the claim) counts toward `unknown machine (copies)` in the breakdowns, and once in the
+totals. A message two machines hold, such as a transcript oak sync copied, is one row. Rows are
+kept for ever, and `usage_daily` rolls them up by UTC day, machine, claim (`ran`), agent, account and model, kept in step by triggers,
 so a window longer than 35 days is summed from the rollup. `usage_readings` keeps each share a machine read of an
 account's windows (the 5-hour, weekly and per-model weekly shares, and the bill-cycle month its status line projected)
 with its reset and when it was measured, once per measurement, and the Claude account's answers on its five-hour limit
@@ -794,7 +805,9 @@ Readings and spend reports are kept whole for 35 days; older, each machine keeps
 kind and hour (the hour's last, and of the answers the hour's last of each) and one report of each session and UTC day (the day's last, its delta what that day's
 reports added, so a span of whole days sums to the same spend), and every machine downsamples alike once a day. A day
 that took another machine's rows in the last day waits, so that a log read again is whole before it folds, and a usage
-pull leaves alone an old day this database already holds, which the sending machine may have folded already. A session deleted on purpose keeps its usage
+pull leaves alone an old day this database already holds, which the sending machine may have folded already. The demo simulator's sessions (`demo-` and eight hex digits) have
+no usage rows, as no one spent their turns: the catch-up reads none, schema 11 removed those an earlier OAK kept, and
+the transcript scans of `stats.ts`, `breakdown.ts` and the status line pass over them. A session deleted on purpose keeps its usage
 rows, without the session: the account was billed for its turns. The catch-up reads them from each transcript's own byte cursor (worker transcripts included), each Codex
 rollout's token counts and rate limits, and the status line's and Codex's usage caches. It reads no credentials: the
 account tag is the hash `claudeAccountTag` makes of the account id in `.claude.json`.
@@ -1129,7 +1142,10 @@ where this machine has no login; machine configuration belongs to herdr, not OAK
 `herdr.lock` pins the upstream version, protocol, asset URLs and SHA-256 checksums. Core embeds
 that pin through `gen:herdr-lock`; `gen:herdr` regenerates the API declarations. The CLI distribution
 ships `dist/herdr-plugin/`; the pin travels compiled into the bundle. `ensureHerdr()` owns installation and integration
-setup and preserves newer installed binaries.
+setup and preserves newer installed binaries. On Windows, where a running `herdr.exe` cannot be replaced, it renames
+the old binary aside and deletes it on a later run, and an install that still leaves an older herdr fails. Before it
+reinstalls herdr's Codex integration, which moves hooks within `hooks.json`, it records which hooks Codex trusts, and
+afterwards writes that trust at each moved hook's new position (`carryCodexHookTrust`).
 
 The focus endpoint reports its protocol and build stamp before accepting operations. The TUI
 replaces an outdated endpoint at startup; `oak doctor --fix` performs the same repair and reports

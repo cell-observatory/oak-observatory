@@ -506,6 +506,7 @@ test('Observatory master: a session with two workers working and three finished 
   const S = 'fixture-five-workers', now = Date.now();
   const dir = path.join(core.projectDir(root), S, 'subagents');
   fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(path.join(core.claudeConfigDir(), 'session-env', S), { recursive: true }); // a session this machine ran
   const line = records => records.map(r => JSON.stringify(r)).join('\n') + '\n';
   const at = ms => new Date(now - ms).toISOString();
   const ids = ['working-1', 'working-2', 'finished-1', 'finished-2', 'finished-3'];
@@ -2412,8 +2413,8 @@ for (const check of ['drag-master', 'drag-detail', 'drag-button', 'click-release
 // Who holds a press on the herdr tab (herdr's rows as far as OAK shows them, a tab left with a button down, herdr's
 // prefix pressed during its drag), and what a copy says and runs: a toast for every outcome, one process at a time on
 // each path and stopped after ten seconds, and messages that name herdr's copy and the tool that failed (2026-10-13).
-for (const check of ['herdr-hold', 'copy-outcomes', 'copy-lanes', 'copy-stuck', 'copy-messages', 'copy-remote', 'copy-remote-narrow', 'copy-remote-ready', 'copy-remote-toast-ends']) test(`terminal app pointer and copies: ${check}`, () => {
-  for (const platform of ['copy-lanes', 'copy-stuck', 'copy-messages'].includes(check) ? ['linux', 'darwin'] : [null]) {
+for (const check of ['herdr-hold', 'copy-outcomes', 'copy-lanes', 'copy-stuck', 'copy-messages', 'copy-remote', 'copy-remote-narrow', 'copy-remote-ready', 'copy-remote-toast-ends', 'copy-paste-key', 'copy-remote-paste-key']) test(`terminal app pointer and copies: ${check}`, () => {
+  for (const platform of ['copy-lanes', 'copy-stuck', 'copy-messages', 'copy-paste-key', 'copy-remote-paste-key'].includes(check) ? ['linux', 'darwin'] : [null]) {
     const probe = path.join(__dirname, 'fixtures/observatory-app-probe.cjs');
     const args = platform ? ['-e', `Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)} }); process.argv[1] = ${JSON.stringify(probe)}; require(process.argv[1]);`] : [probe];
     const result = require('child_process').spawnSync(process.execPath, args, {
@@ -3085,7 +3086,7 @@ test('herdr tab titles: the app\'s pass leaves alone a tab its session\'s own sy
   const passes = [];
   const state = { session: S, views: { sessions: { sessions: [] } }, observatory: { machines: [{ id: 'local', label: 'laptop', local: true }], details: {} } };
   const fake = { ...core, findHerdrBin: () => '/herdr', herdrSocketPath: () => herdr.socketPath, resolveMonitor: () => null,
-    herdrSnapshot: async () => ({ version: '0.9.1', protocol: 22, layouts: [], ...JSON.parse(JSON.stringify(server)) }),
+    herdrSnapshot: async () => ({ version: core.HERDR_LOCK.version, protocol: 22, layouts: [], ...JSON.parse(JSON.stringify(server)) }),
     herdrRequest: (method, params, o) => core.herdrRequest(method, params, { ...o, ...options }),
     herdrSubscribe: () => ({ close() {} }), herdrMachines: async () => [], readHerdrPaneLink: () => null, observatoryRoots: () => [],
     ensureHerdrTabs: async opts => { const done = await core.ensureHerdrTabs(opts); passes.push(opts.listedAt); return done; } };
@@ -3232,7 +3233,7 @@ test('oak tui --once: a saved machine\'s pinned session reads its previews in on
   fs.writeFileSync(path.join(bin, 'herdr'), `#!${process.execPath}
 const argv = process.argv.slice(2);
 if (argv.join(' ') === 'machine list --json') process.stdout.write(${JSON.stringify(JSON.stringify([{ id: 'm1', label: 'build-box', target: 'builder@build-box.example', session: 'default', enabled: true, selected: false }]))});
-else if (argv[0] === '--machine') process.stdout.write('{"result":{"snapshot":{"version":"0.9.1","protocol":22,"panes":[],"agents":[],"workspaces":[],"tabs":[]}}}');
+else if (argv[0] === '--machine') process.stdout.write('{"result":{"snapshot":{"version":"${core.HERDR_LOCK.version}","protocol":22,"panes":[],"agents":[],"workspaces":[],"tabs":[]}}}');
 `, { mode: 0o755 });
   // The remote's oak: this build, and one line per run of what it was asked and how many bytes it answered.
   fs.writeFileSync(path.join(remote, '.local', 'bin', 'oak'), `#!${process.execPath}
@@ -3940,6 +3941,17 @@ test('Observatory master: delegated agents with their states, since, error and w
   } finally { runtime.close(); }
   // None started: the master is as it was.
   assert.equal(lines(render(fixture())), lines(render({ ...fixture(), views: { ...fixture().views, multitask: { agents: [], delegated: [] } } })));
+});
+
+// An agent at its folder-trust prompt, which OAK never answers: blocked, waiting for the user, with the reason naming it.
+test('Observatory master: an agent waiting at its folder-trust prompt shows blocked, with the reason', () => {
+  const state = fixture();
+  const since = Date.UTC(2026, 8, 18, 13, 58, 7);
+  const why = 'Waiting for you: answer Codex\'s folder-trust prompt in herdr tab "tri1: Triage the widgets". OAK never answers it.';
+  state.views = { ...state.views, multitask: { ...(state.views.multitask ?? {}), agents: [], delegated: [
+    { id: 'tri1', title: 'Triage the widgets', kind: 'codex', machine: null, tab: 't1', pane: 'p9', session: null, cwd: '/w/tree', state: 'blocked', since, error: why, workers: [] },
+  ] } };
+  assert.match(lines(render(state, 200)), /^  tri1 · Triage the widgets\n    \S+ blocked · since 13:58:07 · codex · tab tri1\n    Waiting for you: answer Codex's folder-trust prompt in herdr tab "tri1: Triage the widgets"\. OAK never answers it\.$/m);
 });
 
 test('Observatory findings count stays visible without delegated agents and updates on refresh', () => {

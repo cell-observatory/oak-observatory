@@ -75,6 +75,13 @@ function fail(msg: string): never {
   process.exit(1);
 }
 
+/** Inside the Claude desktop app's Windows package, what an install writes under %APPDATA% lands in the package's
+ *  private copy (core.claudeDesktopPackage), which no terminal and no editor outside the app sees: refused there. */
+function refuseInsideDesktopApp(verb: string): void {
+  const pkg = (require('@oak-observatory/core') as typeof import('@oak-observatory/core')).claudeDesktopPackage();
+  if (pkg) fail(`this runs inside the Claude desktop app (${pkg}), where Windows keeps what an install writes under %APPDATA% in a copy only the app's own sessions see — run \`oak ${verb}\` from a normal terminal (Windows Terminal, or PowerShell from the Start menu)`);
+}
+
 /** True while `emitJson` writes: JSON passes `guardHumanOutput` byte-exact, even from a verb that
  *  answers in JSON without `--json` (`chat-context`). */
 let writingJson = false;
@@ -192,13 +199,14 @@ function getSessionId(args: string[]): string {
 
 // --- init / uninstall: delegate the settings.json merge to the shared core installer ---
 
-function captureCommand(_project: boolean): string {
-  const { HOOK_MARKER } = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
+function captureCommand(project: boolean): string {
+  const { captureHookCommand } = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
   // Portable hook: relies on the globally-installed `oak` bin being on PATH. Survives moving/renaming
   // the repo and works for teammates who `npm i -g`. The trailing shell-comment marker makes the hook
   // recognizable for status/uninstall regardless of where the package lives, and lets a re-run of
-  // `init` migrate a pre-rename `claude-observatory capture` hook to this one in place.
-  return `oak capture #${HOOK_MARKER}`;
+  // `init` migrate a pre-rename `claude-observatory capture` hook to this one in place. A user's hook
+  // is a no-op where `oak` is missing (captureHookCommand says where and why).
+  return captureHookCommand('claude', { project });
 }
 
 function cmdInit(project: boolean, withStatusline = false, repair = false, statuslineForce = false): void {
@@ -208,7 +216,7 @@ function cmdInit(project: boolean, withStatusline = false, repair = false, statu
     // The self-fix for older installs: the upsert install re-run over every file the ledger (plus
     // the user scope) knows, collapsing doubled hooks to one canonical pair per event. Per-file
     // results, because "fixed everywhere" without naming the files is not checkable.
-    const results = core.repairInstall(command);
+    const results = core.repairInstall((scope) => captureCommand(scope === 'project'));
     for (const r of results) {
       const label = `${r.path}${r.scope === 'project' ? c.dim(' (project)') : ''}`;
       if (r.error && r.action !== 'skipped') process.stdout.write(c.red('✗ ') + `${label}: ${r.error}\n`);
@@ -244,6 +252,7 @@ function cmdInit(project: boolean, withStatusline = false, repair = false, statu
   // skipped codex entirely for upgraders ("already installed — nothing to do", which then wasn't
   // true), and cmdStatusline's own process.exit made anything after it unreachable.
   const finishInit = (): void => {
+    if (!project) initAgentSetup();
     void maybeInitCodex().finally(() => {
       if (withStatusline) cmdStatusline(statuslineForce ? ['--force'] : []);
     });
@@ -273,6 +282,22 @@ function cmdInit(project: boolean, withStatusline = false, repair = false, statu
   finishInit();
 }
 
+
+/** `oak init` sets up the user's delegation guidance by default, as `oak update` does on a machine with OAK's hooks.
+ *  `oak agent setup --remove` takes it out and keeps it out. */
+function initAgentSetup(): void {
+  const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
+  try {
+    const plan = core.applyDefaultAgentSetup();
+    if (!plan) return;
+    const edited = plan.items.filter((e) => e.state === 'edited');
+    process.stdout.write(c.green('✓ ') + `set up agent delegation guidance for Claude Code and Codex (${plan.manifest})\n` +
+      (edited.length ? c.yellow(`  left as you edited it: ${edited.map((e) => e.path).join(', ')}\n`) : '') +
+      c.dim('  `oak agent setup --check` lists it; `oak agent setup --remove` takes it out.\n'));
+  } catch (e) {
+    process.stdout.write(c.yellow('⚠ ') + `agent delegation guidance was not set up: ${String((e as Error)?.message || e)}\n`);
+  }
+}
 
 function maybeInitCodex(): Promise<void> {
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
@@ -313,7 +338,7 @@ function maybeInitCodex(): Promise<void> {
 
 function cmdInitCodex(verify: boolean): void {
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
-  const command = `oak capture --agent codex #${core.HOOK_MARKER}`;
+  const command = core.captureHookCommand('codex');
   let res: import('@oak-observatory/core').CodexInstallResult;
   try {
     res = core.installCodexHooks(command, core.isOurCommand);
@@ -419,7 +444,7 @@ function cmdUninstall(args: string[]): void {
   const all = args.includes('--all');
   const target = project ? core.projectSettingsPath(process.cwd()) : core.settingsPath();
   const setups = project ? (core.repoRoot(process.cwd()) ? [core.applyAgentSetup(core.agentSetupPlan({ project: process.cwd(), remove: true }))] : []) : core.refreshAgentSetup(process.cwd(), true);
-  for (const p of setups) for (const e of p.items) process.stdout.write(`${e.path}: ${e.state === 'edited' ? 'user-edited; left unchanged' : 'OAK delegation content removed or absent'}\n`);
+  for (const p of setups) for (const line of new Set(p.items.map((e) => `${e.path}: ${e.state === 'edited' ? 'user-edited; left unchanged' : 'OAK delegation content removed or absent'}`))) process.stdout.write(`${line}\n`);
   if (project) {
     // Explicitly scoped: exactly this repo's settings file, nothing else.
     let res: InstallResult;
@@ -936,8 +961,22 @@ function herdrLoginScopeCheck(): Check {
 function python3Check(report: HerdrReport | null): Check {
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
   // herdr's Windows hooks are PowerShell: the pinned herdr.exe carries no python at all.
-  if (process.platform === 'win32')
+  if (process.platform === 'win32') {
+    if (core.statuslineInstalled()) {
+      const bash = core.bashPath();
+      // Use the status line's shell and its fallback for the Microsoft Store execution alias.
+      const python = bash && core.spawnToolSync(bash, ['-c',
+        'p=$(command -v python3) || exit 42; case "$p" in */WindowsApps/*) python3 -c "" || py -3 -c "" || exit 42;; esac',
+      ], { stdio: 'ignore', direct: true, timeout: 5000 });
+      if (python && python.status === 42)
+        return {
+          id: 'python3', label: 'python3 (bundled status line)', level: 'warn',
+          detail: 'the bundled status line skips its 5h and weekly token estimates without Python 3; percentages still show',
+          fix: 'install Python 3 and make python3 available on Git Bash’s PATH',
+        };
+    }
     return { id: 'python3', label: 'python3 (herdr agent hooks)', level: 'ok', detail: "not needed on Windows, where herdr's agent hooks run in PowerShell" };
+  }
   const present = onPath('python3') === true;
   let hooksInstalled = report !== null && Object.entries(report.integrations)
     .some(([target, state]) => (target === 'claude' || target === 'codex') && (state === 'current' || state === 'installed'));
@@ -1058,11 +1097,15 @@ async function cmdDoctor(args: string[]): Promise<void> {
     binOnPath: onPath('oak'),
     jqPresent: onPath('jq'),
   });
+  const gitBash = core.diagnoseGitBash();
+  if (gitBash) checks.push(gitBash);
   checks.push(loginShellOakCheck());
   checks.push(...await core.diagnoseHerdrPane());
   checks.push(core.diagnoseRemoteTitles());
   const codexQuota = core.diagnoseCodexQuota();
   if (codexQuota) checks.push(codexQuota);
+  const desktopCopy = core.diagnoseDesktopAppCopy();
+  if (desktopCopy) checks.push(desktopCopy);
   const herdr = await herdrCheck(args.includes('--fix'));
   checks.push(herdr.check);
   checks.push(python3Check(herdr.report));
@@ -1248,7 +1291,7 @@ function sshMux(target: string): string[] {
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
   let opts = sshMuxAsked.get(target);
   if (opts) return opts;
-  opts = core.sshMuxOptions(core.spawnToolSync('ssh', ['-G', target], { encoding: 'utf8', timeout: 5000, direct: true, env: core.machineSshEnv() }));
+  opts = core.sshMuxOptions(core.spawnToolSync('ssh', ['-G', target], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'], direct: true, env: core.machineSshEnv() }));
   sshMuxAsked.set(target, opts);
   return opts;
 }
@@ -1380,7 +1423,7 @@ async function forwardToMachine(verb: string, args: string[]): Promise<void> {
   // (`enterSessionWorkspace`). OAK_FORWARDED_MACHINE: the label this side reaches it by, so a repair
   // command the remote prints ("not recorded … --record-only") runs from here. An older build there
   // ignores both.
-  const remote = `env PATH="${core.MACHINE_PATH}" CLAUDE_OBSERVATORY_NO_UPDATE_CHECK=1 OAK_FORWARDED=1 OAK_FORWARDED_MACHINE=${quote(label)} sh -c ${quote(script)} oak ${argv.map(quote).join(' ')}`;
+  const remote = core.remoteShellCommand(`env PATH="${core.MACHINE_PATH}" CLAUDE_OBSERVATORY_NO_UPDATE_CHECK=1 OAK_FORWARDED=1 OAK_FORWARDED_MACHINE=${quote(label)} sh -c ${quote(script)} oak ${argv.map(quote).join(' ')}`);
   const env = core.machineSshEnv();
   const configured = Number(process.env.OAK_MACHINE_TIMEOUT_MS);
   const timeout = Number.isInteger(configured) && configured > 0 && configured <= 2147483647
@@ -1607,7 +1650,7 @@ async function cmdMachine(args: string[]): Promise<void> {
   const env = core.machineSshEnv();
   // windowsHide: false, as forwardToMachine's: on Windows too, ssh asks in this command's console.
   const ssh = (script: string) =>
-    core.spawnToolSync('ssh', [...SSH_OPTS, ...sshMux(target), target, script], { encoding: 'utf8', timeout: 120000, env, windowsHide: false });
+    core.spawnToolSync('ssh', ['-T', ...SSH_OPTS, ...sshMux(target), target, 'sh -s'], { input: script + '\n', encoding: 'utf8', timeout: 120000, direct: true, env, windowsHide: false });
   const why = (r: { stderr: string | Buffer; status: number | null }): string =>
     sshReason(String(r.stderr ?? '')) || `exit ${r.status ?? '?'}`;
 
@@ -1615,15 +1658,32 @@ async function cmdMachine(args: string[]): Promise<void> {
   const un = ssh('uname -s; uname -m');
   if (un.status !== 0) fail(`could not reach ${target}: ${why(un)}`);
   const [sysname = '', machine = ''] = String(un.stdout).trim().split('\n').map((l) => l.trim());
-  const key = core.herdrPlatformKeyFromUname(sysname, machine);
-  // Windows is a herdr release but not an ssh-remote one (its install is a zip + DLLs, and herdr's
-  // remote path is POSIX). Say which machine and why rather than failing three steps later.
-  if (!key) fail(`herdr publishes no ssh-installable binary for ${sysname || '?'}/${machine || '?'} — install it on ${target} yourself`);
-
-  const already = core.parseHerdrVersion(ssh('if [ -x "$HOME/.local/bin/herdr" ]; then "$HOME/.local/bin/herdr" --version; elif command -v herdr >/dev/null 2>&1; then herdr --version; fi').stdout);
+  const windows = /^(MINGW|MSYS|CYGWIN)/i.test(sysname);
+  // This one command deliberately travels on the command line: later commands (including herdr's own)
+  // need a login shell that preserves quoting. The install scripts themselves travel on stdin.
+  const quoting = core.spawnToolSync('ssh', ['-T', '-n', ...SSH_OPTS, ...sshMux(target), target,
+    'x="a b"; [ "$x" = "a b" ] && printf \'oak-shell-ok\\n\''],
+    { encoding: 'utf8', timeout: 120000, stdio: ['ignore', 'pipe', 'pipe'], direct: true, env, windowsHide: false });
+  if (quoting.status !== 0 || String(quoting.stdout).trim() !== 'oak-shell-ok') {
+    fail(`the SSH login shell on ${target} does not preserve shell quoting: ${why(quoting)} — Windows OpenSSH using the WSL launcher as its login shell can cause this; connect to the distro's own sshd instead`);
+  }
+  const probe = ssh('if [ -f "$HOME/.local/bin/herdr/herdr.exe" ]; then "$HOME/.local/bin/herdr/herdr.exe" --version; elif [ -f "$HOME/.local/bin/herdr" ]; then "$HOME/.local/bin/herdr" --version; elif command -v herdr >/dev/null 2>&1; then herdr --version; fi');
+  if (probe.status !== 0) fail(`could not probe herdr on ${target}: ${why(probe)}`);
+  const already = core.parseHerdrVersion(probe.stdout);
+  if (windows) {
+    // An older herdr there is refused below (lock.version), with how to install it on Windows.
+    const minimum = '0.9.2';
+    const local = core.spawnToolSync(bin, ['--version'], { encoding: 'utf8', timeout: 5000 });
+    const localVersion = core.parseHerdrVersion(local.stdout ?? '');
+    if (localVersion && core.compareVersions(localVersion, minimum) < 0)
+      fail(`herdr ${localVersion} on this machine is too old — herdr ${minimum}+ is needed for a Windows host. Run \`oak doctor --fix\` or \`oak update\` here, then retry`);
+  }
   if (already && core.compareVersions(already, lock.version) >= 0) {
     process.stdout.write(c.dim(`${target} already runs herdr ${already}\n`));
   } else {
+    if (windows) fail(`install herdr ${lock.version} or newer on ${target} using the Windows installer, then re-run \`oak machine add <label> ${target}\`; OAK does not install herdr over SSH on Windows`);
+    const key = core.herdrPlatformKeyFromUname(sysname, machine);
+    if (!key) fail(`herdr publishes no ssh-installable binary for ${sysname || '?'}/${machine || '?'} — install it on ${target} yourself`);
     // Same platform and already pinned here? Copy the bytes this machine verified at install time
     // instead of pulling the identical asset down a second time.
     const localProbe = core.probeHerdr({ lock });
@@ -1639,23 +1699,30 @@ async function cmdMachine(args: string[]): Promise<void> {
       const mk = ssh('mkdir -p "$HOME/.local/bin"');
       if (mk.status !== 0) fail(`could not create ~/.local/bin on ${target}: ${why(mk)}`);
       process.stdout.write(c.dim(`copying herdr ${lock.version} to ${target}:~/.local/bin/herdr …\n`));
-      const cp = core.spawnToolSync('scp', [...SSH_OPTS, ...sshMux(target), src, `${target}:.local/bin/herdr.oak-new`], {
+      const pending = `herdr.oak-${require('crypto').randomBytes(8).toString('hex')}`;
+      const clean = () => {
+        const r = ssh(`rm -f "$HOME/.local/bin/${pending}"`);
+        if (r.status !== 0) process.stderr.write(`oak: could not remove ~/.local/bin/${pending} on ${target}: ${why(r)}\n`);
+      };
+      const cp = core.spawnToolSync('scp', [...SSH_OPTS, ...sshMux(target), src, `${target}:.local/bin/${pending}`], {
         encoding: 'utf8',
         timeout: 600000,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        direct: true,
         env,
         windowsHide: false,
       });
-      if (cp.status !== 0) fail(`scp to ${target} failed: ${why(cp)}`);
+      if (cp.status !== 0) { clean(); fail(`scp to ${target} failed: ${why(cp)}`); }
       // Land it with a rename, never a write-in-place: overwriting a herdr that is currently running
       // is ETXTBSY on Linux, while a rename swaps it cleanly under the running process.
-      const land = ssh('chmod 0755 "$HOME/.local/bin/herdr.oak-new" && mv "$HOME/.local/bin/herdr.oak-new" "$HOME/.local/bin/herdr"');
-      if (land.status !== 0) fail(`could not install herdr on ${target}: ${why(land)}`);
-      // macOS refuses to run a quarantined binary with a dialog no ssh session can answer. Stripping
-      // the attribute is best-effort: a file that never carried one makes xattr exit nonzero, which
-      // is not a failure of anything.
-      if (sysname.trim().toLowerCase() === 'darwin') ssh('xattr -d com.apple.quarantine "$HOME/.local/bin/herdr" >/dev/null 2>&1; true');
-      const got = core.parseHerdrVersion(ssh('"$HOME/.local/bin/herdr" --version').stdout);
-      if (got !== lock.version) fail(`installed herdr on ${target}, but it reports ${got ?? 'nothing'} (expected ${lock.version})`);
+      const land = ssh(`f="$HOME/.local/bin/${pending}"; ${sysname.trim().toLowerCase() === 'darwin' ? 'xattr -d com.apple.quarantine "$f" >/dev/null 2>&1 || true; ' : ''}chmod 0755 "$f" && "$f" --version`);
+      const got = core.parseHerdrVersion(land.stdout);
+      if (land.status !== 0 || got !== lock.version) {
+        clean();
+        fail(`could not install herdr on ${target}: ${why(land)}; reports ${got ?? 'nothing'} (expected ${lock.version})`);
+      }
+      const moved = ssh(`mv "$HOME/.local/bin/${pending}" "$HOME/.local/bin/herdr"`);
+      if (moved.status !== 0) { clean(); fail(`could not install herdr on ${target}: ${why(moved)}`); }
       process.stdout.write(c.green('✓ ') + `herdr ${got} installed on ${target}\n`);
     } finally {
       if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -1681,7 +1748,7 @@ async function cmdMachine(args: string[]): Promise<void> {
     if (add.status !== 0) fail(`\`herdr machine add\` failed (exit ${add.status ?? '?'}) — the remote binary is installed; re-run once the reason above is fixed`);
     process.stdout.write(c.green('✓ ') + `machine ${label} → ${target}\n`);
   }
-  await installOakStack(target, __dirname);
+  await installOakStack(target, __dirname, windows);
   // A machine is saved now: sync is offered, until it is set up here.
   const st = core.syncStatus();
   if (!st.setUp && !st.backup && !core.keptPrefs().sync?.setupAt) {
@@ -1698,65 +1765,96 @@ async function cmdMachine(args: string[]): Promise<void> {
  * `distDir` is this bundle's own directory (`__dirname`), which holds the index.js launcher, cli.js
  * (this CLI), capture.js + the sidecar assets.
  */
-async function installOakStack(target: string, distDir: string): Promise<void> {
+async function installOakStack(target: string, distDir: string, windows: boolean): Promise<void> {
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
   const path = require('path');
   const env = core.machineSshEnv();
-  const ssh = (script: string) => core.spawnToolSync('ssh', [...SSH_OPTS, ...sshMux(target), target, script], { encoding: 'utf8', timeout: 120000, env, windowsHide: false });
-  const scp = (args: string[]) => core.spawnToolSync('scp', [...SSH_OPTS, ...sshMux(target), ...args], { encoding: 'utf8', timeout: 600000, env, windowsHide: false });
+  const ssh = (script: string) => core.spawnToolSync('ssh', ['-T', ...SSH_OPTS, ...sshMux(target), target, 'sh -s'], { input: script + '\n', encoding: 'utf8', timeout: 120000, direct: true, env, windowsHide: false });
+  const scp = (args: string[]) => core.spawnToolSync('scp', [...SSH_OPTS, ...sshMux(target), ...args], { encoding: 'utf8', timeout: 600000, stdio: ['ignore', 'pipe', 'pipe'], direct: true, env, windowsHide: false });
   const why = (r: { stderr?: string | Buffer; status: number | null }): string =>
     sshReason(String(r.stderr ?? '')) || `exit ${r.status ?? '?'}`;
 
-  // A Node that runs the local index is OAK's only extra remote runtime need. A stock host often has it user-local in
-  // ~/.local/bin, which a non-interactive ssh does NOT put on PATH — so check that path explicitly too.
-  const nodeV = ssh('command -v node >/dev/null 2>&1 && node --version || { [ -x "$HOME/.local/bin/node" ] && "$HOME/.local/bin/node" --version; } || true');
+  const nodeV = ssh(`PATH="${core.MACHINE_PATH}"; command -v node >/dev/null 2>&1 && node --version || true`);
+  if (nodeV.status !== 0) fail(`could not probe Node on ${target}: ${why(nodeV)}`);
   if (!core.nodeRunsIndex(/v\d+\.\d+\.\d+/.exec(String(nodeV.stdout || ''))?.[0] ?? '')) {
     process.stdout.write(c.yellow('! ') + `oak not installed on ${target}: needs ${core.INDEX_NODES} (found ${String(nodeV.stdout).trim() || 'none'}). herdr is set up; install that Node there and re-run \`oak machine add <label> ${target}\` to enable review + capture.\n`);
     return;
   }
-  process.stdout.write(c.dim(`installing oak + capture hooks on ${target} …\n`));
-  // An `oak` there that is not the launcher below (npm's, or npm's link to a checkout, which npm puts in
-  // ~/.local/bin when its prefix is ~/.local) is left as it is: writing the launcher went through such a link
-  // and replaced the checkout's build. Found as `--machine` finds it, on MACHINE_PATH.
+  // npm's executable or link to a checkout is left alone. On Windows every OAK must be installed there:
+  // the POSIX launcher and standalone bundle below are not a native Windows installation.
   const found = ssh(`PATH="${core.MACHINE_PATH}"; o=$(command -v oak 2>/dev/null) || exit 0; ` +
-    `[ "$o" = "$HOME/.local/bin/oak" ] && [ ! -L "$o" ] && grep -q '/.local/lib/oak/index.js' "$o" 2>/dev/null && exit 0; printf '%s\\n' "$o"`);
-  const other = found.status === 0 ? String(found.stdout ?? '').trim() : '';
-  const mk = ssh(other ? 'mkdir -p "$HOME/.local/bin"' : 'mkdir -p "$HOME/.local/lib/oak/herdr-plugin" "$HOME/.local/bin"');
-  if (mk.status !== 0) fail(`could not create ~/.local on ${target}: ${why(mk)}`);
-  // Put ~/.local/bin on PATH for login (.profile) and interactive (.bashrc) shells — a stock host does
-  // not, so `oak` and the capture hooks would not resolve in the agent's pane. Idempotent; printf is
-  // single-quoted so $HOME/$PATH land literally in the rc, evaluated when a shell starts.
-  // …and .zprofile: zsh (the macOS default) reads neither of the other two.
-  ssh('for rc in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zprofile"; do touch "$rc"; grep -q "oak: user-local bin on PATH" "$rc" || printf \'\\n# oak: user-local bin on PATH\\nexport PATH="$HOME/.local/bin:$PATH"\\n\' >> "$rc"; done');
+    (windows ? '' : `[ "$o" = "$HOME/.local/bin/oak" ] && [ ! -L "$o" ] && grep -q '/.local/lib/oak/index.js' "$o" 2>/dev/null && exit 0; `) + `printf '%s\\n' "$o"`);
+  if (found.status !== 0) fail(`could not find oak on ${target}: ${why(found)}`);
+  const other = String(found.stdout ?? '').trim();
+  if (windows && !other) {
+    process.stdout.write(c.yellow('! ') + `oak not installed on ${target}: install OAK on Windows and put oak on the SSH login shell's PATH, then re-run \`oak machine add <label> ${target}\`. herdr is set up.\n`);
+    return;
+  }
+  process.stdout.write(c.dim(`installing oak + capture hooks on ${target} …\n`));
+  const initScript = `PATH="${core.MACHINE_PATH}"; export PATH; oak init --no-codex </dev/null >/dev/null 2>&1 || true; oak init --codex </dev/null >/dev/null 2>&1 || true; v=$(oak --version </dev/null) || exit $?; case "$v" in oak\\ ?*) printf '%s\\n' "$v" ;; *) echo 'oak returned no version' >&2; exit 1 ;; esac`;
+  let init: ReturnType<typeof ssh>;
   if (other) {
     process.stdout.write(c.dim(`${target} already runs oak from ${other}, which \`oak machine add\` did not put there: left as it is\n`));
+    init = ssh(initScript);
   } else {
-    // The index.js launcher is copied last, after the two bundles it loads, so a failed copy never
-    // leaves it pointing at a cli.js that is not there.
+    // Copy into a directory owned by this run. A failed copy must neither leave a partial install nor
+    // remove an older working one. The final script keeps backups until the new launcher runs.
+    const id = require('crypto').randomBytes(8).toString('hex');
+    const stage = `.local/lib/oak.oak-${id}`;
+    const clean = () => {
+      const r = ssh(`d="$HOME/${stage}"; rm -rf "\${d:?}"`);
+      if (r.status !== 0) process.stderr.write(`oak: could not remove ~/${stage} on ${target}: ${why(r)}\n`);
+    };
+    const mk = ssh(`mkdir -p "$HOME/${stage}/herdr-plugin" "$HOME/.local/bin"`);
+    if (mk.status !== 0) { clean(); fail(`could not create ~/.local on ${target}: ${why(mk)}`); }
     for (const f of ['cli.js', 'capture.js', 'THIRD_PARTY_NOTICES.md', 'index.js']) {
-      const cp = scp([path.join(distDir, f), `${target}:.local/lib/oak/${f}`]);
-      if (cp.status !== 0) fail(`could not copy oak/${f} to ${target}: ${why(cp)}`);
+      const cp = scp([path.join(distDir, f), `${target}:${stage}/${f}`]);
+      if (cp.status !== 0) { clean(); fail(`could not copy oak/${f} to ${target}: ${why(cp)}`); }
     }
-    // The manifest rides beside the bundle so `oak --version` there is the real version (without it
-    // `oak update` on the remote planned an update forever). It is found
-    // where version() looks: ../package.json in an npm install, beside index.js in a bundle that
-    // `oak machine add` itself pushed (a remote adding a machine of its own).
+    // A machine provisioned this way keeps its manifest beside index.js, instead of one directory up.
     const manifest = [path.join(distDir, '..', 'package.json'), path.join(distDir, 'package.json')].find((p) => require('fs').existsSync(p));
-    const cpManifest = scp([manifest ?? path.join(distDir, 'package.json'), `${target}:.local/lib/oak/package.json`]);
-    if (cpManifest.status !== 0) fail(`could not copy package.json to ${target}: ${why(cpManifest)}`);
-    const cpPlugin = scp(['-r', path.join(distDir, 'herdr-plugin') + '/.', `${target}:.local/lib/oak/herdr-plugin/`]);
-    if (cpPlugin.status !== 0) fail(`could not copy the herdr plugin to ${target}: ${why(cpPlugin)}`);
-    // Launcher that resolves node at RUN time — system node if on PATH, else the user-local one — so it
-    // works even from a hook's non-interactive shell. $HOME/$@ stay literal (printf is single-quoted).
-    // Written beside its place and renamed over it: a write to the path itself went through a link there.
-    const launch = ssh('f="$HOME/.local/bin/oak"; rm -f "$f.oak-new" && printf \'#!/bin/sh\\nexec "$(command -v node 2>/dev/null || echo "$HOME/.local/bin/node")" "$HOME/.local/lib/oak/index.js" "$@"\\n\' > "$f.oak-new" && chmod 0755 "$f.oak-new" && mv -f "$f.oak-new" "$f"');
-    if (launch.status !== 0) fail(`could not install the oak launcher on ${target}: ${why(launch)}`);
+    const cpManifest = scp([manifest ?? path.join(distDir, 'package.json'), `${target}:${stage}/package.json`]);
+    if (cpManifest.status !== 0) { clean(); fail(`could not copy package.json to ${target}: ${why(cpManifest)}`); }
+    const cpPlugin = scp(['-r', path.join(distDir, 'herdr-plugin') + '/.', `${target}:${stage}/herdr-plugin/`]);
+    if (cpPlugin.status !== 0) { clean(); fail(`could not copy the herdr plugin to ${target}: ${why(cpPlugin)}`); }
+    init = ssh(`set -e
+stage="$HOME/${stage}"
+d="$HOME/.local/lib/oak"
+f="$HOME/.local/bin/oak"
+backup="$stage-old"
+old="$f.oak-${id}-old"
+new="$f.oak-${id}-new"
+landed=0; launched=0
+finish() {
+  status=$?; trap - 0
+  if [ "$status" -ne 0 ]; then
+    if [ "$launched" = 1 ]; then rm -f "$f"; fi
+    if [ -e "$old" ] || [ -L "$old" ]; then mv "$old" "$f" || exit "$status"; fi
+    if [ "$landed" = 1 ]; then rm -rf "\${d:?}"; fi
+    if [ -e "$backup" ] || [ -L "$backup" ]; then mv "$backup" "$d" || exit "$status"; fi
+  else
+    rm -rf "\${backup:?}"; rm -f "$old"
+  fi
+  rm -rf "\${stage:?}"; rm -f "$new"
+  exit "$status"
+}
+trap finish 0
+trap 'exit 1' 1 2 15
+printf '#!/bin/sh\\nexec "$(command -v node 2>/dev/null || echo "$HOME/.local/bin/node")" "$HOME/.local/lib/oak/index.js" "$@"\\n' > "$new"
+chmod 0755 "$new"
+if [ -e "$d" ] || [ -L "$d" ]; then mv "$d" "$backup"; fi
+mv "$stage" "$d"; landed=1
+if [ -e "$f" ] || [ -L "$f" ]; then mv "$f" "$old"; fi
+mv "$new" "$f"; launched=1
+${initScript}
+`);
+    if (init.status !== 0) { clean(); fail(`could not install the oak launcher on ${target}: ${why(init)}`); }
   }
-  // Capture hooks (claude + codex), then verify oak actually runs. Hooks are best-effort; a dead oak
-  // is a hard failure. `--no-codex` on the plain init: its codex step can also wire a local model, a
-  // config change that must never happen where nobody sees it; `init --codex` installs the hooks.
-  const init = ssh(`PATH="${core.MACHINE_PATH}"; oak init --no-codex >/dev/null 2>&1 || true; oak init --codex >/dev/null 2>&1 || true; oak --version 2>&1`);
-  if (!/oak\s+\S+/.test(String(init.stdout || ''))) fail(`installed oak on ${target}, but it did not run: ${why(init)}`);
+  if (init.status !== 0 || !/oak\s+\S+/.test(String(init.stdout || ''))) fail(`installed oak on ${target}, but it did not run: ${why(init)}`);
+  if (!windows) {
+    // Literal HOME/PATH are evaluated when a login or interactive shell starts, not during this install.
+    ssh('for rc in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zprofile"; do touch "$rc"; grep -q "oak: user-local bin on PATH" "$rc" || printf \'\\n# oak: user-local bin on PATH\\nexport PATH="$HOME/.local/bin:$PATH"\\n\' >> "$rc"; done');
+  }
   process.stdout.write(c.green('\u2713 ') + (other
     ? `oak on ${target} (${String(init.stdout).trim()}) + capture hooks\n`
     : `oak installed on ${target} (${String(init.stdout).trim()}) + capture hooks; ~/.local/bin on PATH\n`));
@@ -2321,6 +2419,8 @@ async function cmdAgent(args: string[]): Promise<void> {
   if (args[0] === 'tell') return cmdAgentTell(args.slice(1));
   if (args[0] === '__tell') return cmdAgentTellPayload();
   if (args[0] === '__after') return cmdAgentAfter(args[1]);
+  // Internal, hidden: started detached by a start that waits on the user, to send the brief once they answer.
+  if (args[0] === '__brief') { if (core.isDelegatedId(args[1])) await core.deliverDelegatedBrief(args[1]); return; }
   if (args[0] === 'list') return cmdAgentList(args.slice(1));
   if (args[0] === 'wait') return cmdAgentWait(args.slice(1));
   if (args[0] === 'close') return cmdAgentClose(args.slice(1));
@@ -2562,7 +2662,11 @@ async function cmdAgentStartBrief(kind: 'claude' | 'codex', args: string[]): Pro
     return fail(String((error as Error).message || error));
   }
   if (args.includes('--json')) emitJson(rec);
-  else process.stdout.write(`Started ${rec.id} (${kind}) in herdr tab "${rec.id}: ${rec.title}", pane ${rec.pane}. Its report: ${rec.report}\n`);
+  else {
+    process.stdout.write(`Started ${rec.id} (${kind}) in herdr tab "${rec.id}: ${rec.title}", pane ${rec.pane}. Its report: ${rec.report}\n`);
+    // Still at its folder-trust prompt, which OAK never answers: the reason says the brief follows the user's answer.
+    if (rec.state === 'blocked') process.stdout.write(c.yellow(`${rec.error}\n`));
+  }
 }
 
 /** `oak agent <argv>` run on a saved machine, as `--machine` runs a session verb there (forwardToMachine, over ssh):
@@ -2596,7 +2700,11 @@ async function cmdAgentStartRemote(label: string, args: string[]): Promise<void>
   const rec: import('@oak-observatory/core').DelegatedAgent = { ...there, id: core.delegatedIdFor(there.id), remoteId: there.id, machine: label, pid: null, herdrName: null, parent: parent ?? there.parent };
   core.writeDelegated(rec);
   if (args.includes('--json')) emitJson(rec);
-  else process.stdout.write(`Started ${rec.id} (${rec.kind}) on ${label} in herdr tab "${there.id}: ${rec.title}", pane ${rec.pane}. Its report there: ${rec.report}\n`);
+  else {
+    process.stdout.write(`Started ${rec.id} (${rec.kind}) on ${label} in herdr tab "${there.id}: ${rec.title}", pane ${rec.pane}. Its report there: ${rec.report}\n`);
+    // Still at its folder-trust prompt there: the brief goes over there once the user answers it.
+    if (there.state === 'blocked') process.stdout.write(c.yellow(`On ${label}: ${there.error}\n`));
+  }
 }
 
 /** When this machine last read each saved machine's agents, so a wait's polls ask a machine at most every
@@ -3799,7 +3907,7 @@ function cmdConversation(args: string[]): void {
   // Provenance only: diagnose a local sync copy without parsing or presenting its conversation.
   if (args.includes('--source-info')) {
     // The raw lookup: session listing and resolution skip sync mirrors, but provenance must find one to report it.
-    const transcript = core.findTranscript(root, session) ?? core.transcriptForSession(session) ?? core.describeSession(session).transcript;
+    const transcript = core.findTranscript(root, session) ?? core.transcriptForSession(session) ?? core.describeSession(session).transcript ?? core.claudeSessionTranscript(session, true);
     return emitJson(transcript ? { ...core.isMirroredTranscript(transcript), syncedAt: require('fs').statSync(transcript).mtimeMs } : { mirrored: false });
   }
   const numberFlag = (name: string, minimum: number): number | undefined => {
@@ -4480,7 +4588,7 @@ function cmdEditorReview(args: string[]): void {
   if (sub === 'connection') {
     const target = flagValue(args, '--target');
     if (!target || target.startsWith('-') || /[\s\0]/.test(target)) fail('Invalid SSH target');
-    const r = core.spawnToolSync('ssh', ['-G', target], { encoding: 'utf8', timeout: 5000, direct: true, env: core.machineSshEnv() });
+    const r = core.spawnToolSync('ssh', ['-G', target], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'], direct: true, env: core.machineSshEnv() });
     if (r.status !== 0) fail('Could not resolve the saved SSH target');
     const values = new Map(String(r.stdout).split('\n').map(l => { const i = l.indexOf(' '); return [l.slice(0, i), l.slice(i + 1).trim()]; }));
     return emitJson({ host: values.get('hostname'), user: values.get('user'), port: Number(values.get('port')) });
@@ -6404,7 +6512,7 @@ function sshUsageBrief(m: { target: string }, how: import('@oak-observatory/core
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
   const quote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
   const verb = how.verb === 'records' ? `__usage-records --json${how.since ? ` --since ${quote(how.since)}` : ''}` : '__usage-brief --json';
-  const remote = `env PATH="${core.MACHINE_PATH}" CLAUDE_OBSERVATORY_NO_UPDATE_CHECK=1 oak ${verb}`;
+  const remote = core.remoteShellCommand(`env PATH="${core.MACHINE_PATH}" CLAUDE_OBSERVATORY_NO_UPDATE_CHECK=1 oak ${verb}`);
   return new Promise((resolve) => {
     let child: ReturnType<typeof core.spawnTool>;
     try {
@@ -6485,7 +6593,7 @@ function cmdUsage(args: string[]): void {
     return;
   }
   if (args.includes('--breakdown')) return cmdUsageBreakdown(args);
-  if (args.includes('--window') || args.some((a) => a.startsWith('--window=')) || args.includes('--by') || args.some((a) => a.startsWith('--by='))) return cmdUsageWindow(args);
+  if (['--window', '--by', '--since', '--until'].some(flag => args.some(a => a === flag || a.startsWith(flag + '=')))) return cmdUsageWindow(args);
   // The detached account pull: one process fetches the account's own usage (pcts + resets +
   // fable) and merges it into the statusline cache — the numbers stay live with NO claude
   // session open. Hidden verb; every poller kicks it via the claim below.
@@ -6548,18 +6656,20 @@ function cmdUsage(args: string[]): void {
     claudeMonthReset: acct.monthReset,
     claudeWeekTokens: acct.weekTokens,
     claudeWeekTotal: acct.weekTotal,
-    // The saved machine(s) the claude* figures came from, every window's; '' for this one.
+    // The saved machine(s) the claude* figures came from, every window's; '' for this one. JSON only: the shares are
+    // the account's, so no readout names a machine.
     claudeMachineNote: acct.machineNote,
-    // …and the same over the windows the JetBrains widget's bar shows (wk, mo), for the bar itself to name.
+    // …and the same over the windows a status bar shows (wk, mo).
     claudeMachineBarNote: acct.machineBarNote,
-    // …and over the windows its tooltip shows (wk, the per-model cap, mo), for the tooltip to name.
+    // …and over the windows its tooltip shows (wk, the per-model cap, mo), which the tooltip's "measured at" keys on.
     claudeMachineTipNote: acct.machineTipNote,
     // …and true when this machine has no Claude Code login to match that machine's account against.
     claudeMachineUnmatched: acct.machineUnmatched,
     // …and when the oldest of those windows was measured there (epoch ms), every window's and the tooltip's.
     claudeMachineAt: acct.machineAt,
     claudeMachineTipAt: acct.machineTipAt,
-    // The saved machines whose own usage the estimates add to this machine's ('' for none), for the widget's tooltip.
+    // The saved machines whose own usage the estimates add to this machine's ('' for none, or for copies no machine
+    // claims), JSON only; the widget's tooltip says only that the estimates include other machines (claudeAccount).
     claudeMeasuredMachines: acct.machineMeasured?.machines ?? '',
     claudeUsageFreshness: acct.usageFreshness ?? '',
     gptFivePct: gpt?.fivePct ?? null,
@@ -6579,7 +6689,10 @@ function cmdUsage(args: string[]): void {
     gptMonthCost: gpt?.monthCost ?? null,
     gptMonthCostTotal: gpt?.monthCostTotal ?? null,
     gptMonthUsd: gpt ? core.monthUsd(gpt) : null,
+    // The machines whose turns GPT's estimates count, JSON only; the readouts say only whether they include another
+    // machine (gptOthersMeasured), since the shares are the account's.
     gptMeasuredMachines: gpt?.measuredMachines ?? null,
+    gptOthersMeasured: gpt?.othersMeasured ?? false,
     gptUsageSource: gpt?.usageSource ?? null,
     gptUsageFreshness: gpt?.usageFreshness ?? '',
     sessionTokens: core.sessionUsage(process.cwd(), sid),
@@ -6644,7 +6757,9 @@ function cmdUsageWindow(args: string[]): void {
     return v >= 1e9 ? `${(v / 1e9).toFixed(1)}B` : v >= 1e6 ? `${(v / 1e6).toFixed(1)}M` : v >= 1e3 ? `${(v / 1e3).toFixed(1)}K` : String(Math.round(v));
   };
   // `--since` places the span itself, in place of the window.
-  process.stdout.write(c.bold(`usage · ${typeof p.since === 'number' ? 'since' : p.window} · by ${p.by}`) + c.dim(`  ${new Date(p.start).toISOString().slice(0, 16)}Z to ${new Date(Math.min(p.end, Date.now())).toISOString().slice(0, 16)}Z\n`));
+  // Without --agent the rows add Claude's and Codex's usage together: the header says so.
+  const agents = flagValue(args, '--agent') ?? 'claude + codex';
+  process.stdout.write(c.bold(`usage · ${typeof p.since === 'number' ? 'since' : p.window} · ${agents} · by ${p.by}`) + c.dim(`  ${new Date(p.start).toISOString().slice(0, 16)}Z to ${new Date(Math.min(p.end, Date.now())).toISOString().slice(0, 16)}Z\n`));
   process.stdout.write(c.dim('tokens are input + output + cache creation; cache reads are counted apart; ~$ is an estimate at today\'s API list prices, not a bill\n'));
   if (p.by === 'session') process.stdout.write(c.dim('a session counts every agent it started; the line under it, `own`, is its own turns\n'));
   process.stdout.write('\n');
@@ -6794,13 +6909,13 @@ function cmdStatusline(args: string[] = []): void {
   }
   // `direct`: bash is a real .exe that libuv resolves unaided, and the hint below is reachable ONLY
   // through res.error — a shell would report a missing bash as exit 127 and kill that branch.
+  // On Windows a bare `bash` is the WSL launcher when WSL is on, so bashPath() names Git Bash.
   // `--force` passes through: the installer REFUSES to replace a statusLine that is not ours
   // (ccusage's, Orca's) unless the caller explicitly said so.
-  const res = core.spawnToolSync('bash', [script, ...(args.includes('--force') ? ['--force'] : [])], { stdio: 'inherit', direct: true });
-  if (res.error) {
-    const winHint = process.platform === 'win32' ? ' — on Windows run this from Git Bash or WSL' : '';
-    fail(`could not run bash: ${res.error.message} (the status line needs bash + jq${winHint})`);
-  }
+  const bash = core.bashPath();
+  if (!bash) fail(`Git Bash not found (the status line is a bash script). ${core.GIT_BASH_FIX}.`);
+  const res = core.spawnToolSync(bash, [script, ...(args.includes('--force') ? ['--force'] : [])], { stdio: 'inherit', direct: true });
+  if (res.error) fail(`could not run bash: ${res.error.message} (the status line needs bash + jq)`);
   process.exit(res.status ?? 1);
 }
 
@@ -6982,6 +7097,27 @@ function npmGlobalPackageDir(): string | null {
   }
 }
 
+/** npm Arborist's retire-path.js puts .<package>-<eight alphanumeric characters> beside the package. */
+function cleanRetiredWindowsPackage(): void {
+  if (process.platform !== 'win32') return;
+  const fs = require('fs') as typeof import('fs');
+  const path = require('path') as typeof import('path');
+  const global = npmGlobalPackageDir();
+  if (!global) return;
+  const dir = path.dirname(global);
+  const removed: string[] = [];
+  try {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !/^\.oak-observatory-[A-Za-z0-9]{8}$/.test(entry.name)) continue;
+      try {
+        fs.rmSync(path.join(dir, entry.name), { recursive: true });
+        removed.push(entry.name);
+      } catch { /* a running terminal may still have a native module open */ }
+    }
+  } catch { /* npm's global directory may be absent or inaccessible */ }
+  if (removed.length) process.stdout.write(c.dim(`removed retired npm folders: ${removed.join(', ')}\n`));
+}
+
 /**
  * The source checkout the CLI that `oak update` would replace belongs to, or null. `npm i -g` of a release
  * over an npm link (`npm link`, `npm i -g ./packages/cli`, ./install.sh) replaces the link with a copy of
@@ -7040,6 +7176,7 @@ async function updateCliBinary(assets: ReleaseAsset[], latest: string, current: 
         `OAK's commands (oak, oak-observatory, claude-observatory): uninstall it or remove the file npm named, then ` +
         `re-run \`oak update\`. Otherwise try: npm i -g ${dest} --allow-scripts=node-pty`
     );
+  cleanRetiredWindowsPackage();
   process.stdout.write(c.green('✓ ') + `updated the CLI ${current} → ${latest}\n`);
 }
 
@@ -7054,7 +7191,7 @@ async function updateCliBinary(assets: ReleaseAsset[], latest: string, current: 
  * to OAK_UPDATE_REPORT), null when it wrote none: it failed, or it is a release older than the report
  * (a switch down to one).
  */
-function finishInInstalledCli(): { ok: boolean; rows: UpdateComponent[] | null } {
+function finishInInstalledCli(): { ok: boolean; timedOut: boolean; rows: UpdateComponent[] | null } {
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
   const fs = require('fs');
   const os = require('os');
@@ -7070,7 +7207,7 @@ function finishInInstalledCli(): { ok: boolean; rows: UpdateComponent[] | null }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-update-'));
   const report = path.join(dir, 'components.json');
   try {
-    const r = entry ? core.spawnToolSync(process.execPath, [entry, '__after-update'], { stdio: 'inherit', env: { ...process.env, OAK_UPDATE_REPORT: report } }) : null;
+    const r = entry ? core.spawnToolSync(process.execPath, [entry, '__after-update'], { stdio: 'inherit', env: { ...process.env, OAK_UPDATE_REPORT: report }, timeout: afterUpdateTimeout() }) : null;
     let rows: UpdateComponent[] | null = null;
     try {
       const parsed = JSON.parse(fs.readFileSync(report, 'utf8'));
@@ -7078,19 +7215,32 @@ function finishInInstalledCli(): { ok: boolean; rows: UpdateComponent[] | null }
     } catch {
       /* no report: handled by the caller */
     }
-    return { ok: r?.status === 0, rows };
+    return { ok: r?.status === 0, timedOut: (r?.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT', rows };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/** How long `update` waits for the installed CLI's setup step before it stops it: generous, since that step installs
+ *  editor extensions. OAK_AFTER_UPDATE_TIMEOUT_MS overrides it. */
+function afterUpdateTimeout(): number {
+  const configured = Number(process.env.OAK_AFTER_UPDATE_TIMEOUT_MS);
+  return Number.isInteger(configured) && configured > 0 && configured <= 2147483647 ? configured : 10 * 60_000;
 }
 
 /** `__after-update`: the half of `oak update` that belongs to the NEW release (see finishInInstalledCli). */
 async function afterUpdate(): Promise<void> {
   const components = await applyComponents(await componentPlan());
   const tui = require('@oak-observatory/tui') as typeof import('@oak-observatory/tui');
-  const pty = await tui.diagnoseNativeSpawn(true);
-  if (pty.level !== 'ok') process.stdout.write(c.yellow('⚠ ') + `${pty.label}: ${pty.detail}\n` + (pty.fix ? c.dim(`  → ${pty.fix}\n`) : ''));
-  else if (pty.detail.startsWith('repaired')) process.stdout.write(c.green('✓ ') + `${pty.detail}\n`);
+  // In a child of its own with a deadline: on Windows a PTY check that never finished held this step open (Windows
+  // report §2), and node-pty's kill() there ends what is on the console of a pid it is handed.
+  const skipped = tui.ptyCheckSkipped();
+  if (skipped) process.stdout.write(c.dim(`- Native terminal PTY spawn: skipped (${skipped}) — \`oak doctor\` in a terminal checks it\n`));
+  else {
+    const pty = await tui.diagnoseNativeSpawn(true, { isolate: true });
+    if (pty.level !== 'ok') process.stdout.write(c.yellow('⚠ ') + `${pty.label}: ${pty.detail}\n` + (pty.fix ? c.dim(`  → ${pty.fix}\n`) : ''));
+    else if (pty.detail.startsWith('repaired')) process.stdout.write(c.green('✓ ') + `${pty.detail}\n`);
+  }
   // A supported Node whose database is still unavailable (built without node:sqlite, or OAK_INDEX=off): say once, in
   // OAK's words, what that leaves out. An update onto an unsupported Node never gets here: the launcher refuses first.
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
@@ -7156,6 +7306,13 @@ function statuslineCurrent(): boolean {
   }
 }
 
+/** Whether OAK's user capture hooks are installed for Claude Code or Codex. */
+function userHooksInstalled(): boolean {
+  const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
+  return core.installStatus().some((f) => f.scope === 'user' && f.exists && f.installed) ||
+    core.codexHooksStatus(core.isOurCommand).installed;
+}
+
 /** What this CLI would change in OAK's own setup here. Reads only. */
 async function componentPlan(): Promise<UpdateComponent[]> {
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
@@ -7163,21 +7320,26 @@ async function componentPlan(): Promise<UpdateComponent[]> {
   const out: UpdateComponent[] = [];
   const setup = core.agentSetupStatus();
   const setupItems = setup.flatMap(p => p.items);
-  if (setup.length) out.push(row('agent-setup', 'Agent delegation guidance')( setupItems.some(e => e.state === 'outdated' || e.state === 'missing') ? 'update' : setupItems.some(e => e.state === 'edited') ? 'manual' : 'current',
-    setupItems.length ? setupItems.map(e => `${e.path}: ${e.state}`).join('; ') : 'not set up — oak agent setup opts in'));
+  // The user's guidance is set up by default wherever OAK installed user capture hooks, unless the user removed it.
+  const byDefault = userHooksInstalled() && core.defaultAgentSetupPending();
+  if (setup.length || byDefault) out.push(row('agent-setup', 'Agent delegation guidance')(byDefault || setupItems.some(e => e.state === 'outdated' || e.state === 'missing') ? 'update' : setupItems.some(e => e.state === 'edited') ? 'manual' : 'current',
+    // Each preference OAK sets is an item in the one prefs.json: name each file and state once.
+    [...(byDefault ? ['not set up — OAK sets it up by default; `oak agent setup --remove` takes it out'] : []), ...new Set(setupItems.map(e => `${e.path}: ${e.state}`))].join('; ')));
   // The user's settings file, the one `oak init` writes. A file the user never installed into is not one
   // an update adds hooks to. A project's own .claude/settings.json is committed and shared, so an update
   // never writes there: each one that needs repair is a row naming the command to run in it.
   const hooks = row('hooks', 'Claude Code capture hooks');
   const installed = core.installStatus().filter((f) => f.exists && f.installed);
   const files = installed.filter((f) => f.scope === 'user');
-  const short = files.filter((f) => f.entries !== core.HEALTHY_HOOK_ENTRIES);
+  // A healthy count with an older command (one an `oak` that is gone fails) is work too.
+  const short = files.filter((f) => !core.hooksCurrent(captureCommand(false), f.path));
   out.push(!files.length ? hooks('absent', 'not installed — `oak init` adds them')
-    : short.length ? hooks('update', short.map((f) => `${f.path}: ${f.entries} of ${core.HEALTHY_HOOK_ENTRIES} events`).join('; '))
+    : short.length ? hooks('update', short.map((f) => `${f.path}: ${f.entries === core.HEALTHY_HOOK_ENTRIES ? 'an older hook command' : `${f.entries} of ${core.HEALTHY_HOOK_ENTRIES} events`}`).join('; '))
     : hooks('current', `all ${core.HEALTHY_HOOK_ENTRIES} events`));
-  for (const f of installed.filter((f) => f.scope === 'project' && f.entries !== core.HEALTHY_HOOK_ENTRIES)) {
+  for (const f of installed.filter((f) => f.scope === 'project' && !core.hooksCurrent(captureCommand(true), f.path))) {
     const missing = core.missingHookEvents(f.path);
-    const what = missing.length ? `is missing ${missing.join(', ')}` : `has ${f.entries} entries for its ${core.HEALTHY_HOOK_ENTRIES} events`;
+    const what = missing.length ? `is missing ${missing.join(', ')}`
+      : f.entries === core.HEALTHY_HOOK_ENTRIES ? 'has an older hook command' : `has ${f.entries} entries for its ${core.HEALTHY_HOOK_ENTRIES} events`;
     out.push(row('project-hooks', 'Claude Code project hooks')('manual', `${f.path} ${what} — run \`oak init --repair\` there`));
   }
   const codex = row('codex-hooks', 'Codex capture hooks');
@@ -7186,6 +7348,7 @@ async function componentPlan(): Promise<UpdateComponent[]> {
   out.push(!cx.installed ? codex('absent', 'not installed — `oak init --codex` adds them')
     : cx.disabled ? codex('current', 'turned off in codex config.toml — left alone')
     : cx.trust !== 'trusted' ? codex('update', `trust is ${cx.trust} — reinstall`)
+    : cx.installedCommand !== core.captureHookCommand('codex') ? codex('update', 'an older hook command — reinstall')
     : cx.userDisabled.length ? codex('current', `${cx.userDisabled.join(', ')} turned off in Codex — left alone`)
     : codex('current', 'installed and trusted'));
   // Only OUR status line, never a foreign one: the installer refuses those without --force, and an
@@ -7223,12 +7386,15 @@ async function applyComponents(plan: UpdateComponent[]): Promise<UpdateComponent
       if (p.id === 'herdr' && p.state !== 'absent') out.push({ ...p, ...(await ensureHerdrPin()) });
       else if (p.state !== 'update') out.push(p);
       else if (p.id === 'agent-setup') {
-        const plans = core.refreshAgentSetup();
+        const refreshed = core.refreshAgentSetup();
+        const added = userHooksInstalled() ? core.applyDefaultAgentSetup() : null;
+        const plans = [...refreshed, ...(added ? [added] : [])];
         const edited = plans.flatMap(p => p.items).filter(e => e.state === 'edited');
-        out.push(set(edited.length ? 'manual' : 'updated', edited.length ? edited.map(e => `${e.path}: user-edited; left unchanged`).join('; ') : 'managed delegation guidance refreshed'));
+        out.push(set(edited.length ? 'manual' : 'updated', edited.length ? edited.map(e => `${e.path}: user-edited; left unchanged`).join('; ')
+          : added ? 'set up by default; `oak agent setup --remove` takes it out' : 'managed delegation guidance refreshed'));
       } else if (p.id === 'hooks') {
         const bad: string[] = [];
-        for (const f of core.installStatus().filter((f) => f.scope === 'user' && f.exists && f.installed && f.entries !== core.HEALTHY_HOOK_ENTRIES)) {
+        for (const f of core.installStatus().filter((f) => f.scope === 'user' && f.exists && f.installed && !core.hooksCurrent(captureCommand(false), f.path))) {
           try {
             core.installHooks(captureCommand(false), f.path);
           } catch (e) {
@@ -7237,12 +7403,14 @@ async function applyComponents(plan: UpdateComponent[]): Promise<UpdateComponent
         }
         out.push(bad.length ? set('failed', bad.join('; ')) : set('updated', `repaired to all ${core.HEALTHY_HOOK_ENTRIES} events`));
       } else if (p.id === 'codex-hooks') {
-        core.installCodexHooks(`oak capture --agent codex #${core.HOOK_MARKER}`, core.isOurCommand);
+        core.installCodexHooks(core.captureHookCommand('codex'), core.isOurCommand);
         const trust = core.codexHooksStatus(core.isOurCommand).trust;
         out.push(trust === 'trusted' ? set('updated', 'reinstalled and trusted') : set('failed', `trust is ${trust} after a reinstall — run \`oak init --codex\``));
       } else if (p.id === 'statusline') {
         // `direct`: bash is a real executable (the same call cmdStatusline makes), never `--force`.
-        const r = core.spawnToolSync('bash', [statuslineInstallerPath()], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', direct: true });
+        const bash = core.bashPath();
+        if (!bash) { out.push(set('failed', `Git Bash not found — ${core.GIT_BASH_FIX}`)); continue; }
+        const r = core.spawnToolSync(bash, [statuslineInstallerPath()], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', direct: true });
         const why = String(r.stderr ?? '').split('\n').find((l) => l.trim()) || r.error?.message || `the installer exited ${r.status ?? '?'}`;
         out.push(r.status === 0 && statuslineCurrent() ? set('updated', 'refreshed to this build') : set('failed', `${why} — run \`oak statusline\``));
       } else if (p.id === 'focus-server') {
@@ -7263,10 +7431,24 @@ async function applyComponents(plan: UpdateComponent[]): Promise<UpdateComponent
  *  is still DETECTED via its dir, so a null means "installed but we can't drive an update", which the
  *  caller must SURFACE, never swallow. Mirrors core.resolveBin (candidates → PATH fallback). */
 function resolveEditorCli(cli: string, app: string, winApp: string): string | null {
-  if (onPath(cli)) return cli; // bare name; the launcher routes it through cmd.exe on Windows
   const fs = require('fs');
   const path = require('path');
   const os = require('os');
+  if (cli === 'cursor' && process.platform !== 'win32') {
+    // Cursor's own command as the terminal app finds it (core.cursorEditorCli): never the agent's shim (isCursorAgentShim)
+    // or a file it cannot run; inside WSL, never Windows' own launcher (isWslInteropCli).
+    const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
+    const dirs = String(process.env.PATH || '').split(':').filter((d) => d && !isWslInteropCli(path.join(d, cli)));
+    return core.cursorEditorCli(dirs.join(':'), core.cursorInstalls().filter((p) => !isWslInteropCli(p)));
+  }
+  if (onPath(cli)) {
+    // A bare name: the launcher routes it through cmd.exe on Windows.
+    if (process.platform === 'win32' || !isWslInteropCli(cli)) return cli;
+    // Inside WSL, the editor's own command is the first on PATH that is not Windows' own launcher (see isWslInteropCli).
+    const editor = String(process.env.PATH || '').split(':').filter(Boolean).map((d) => path.join(d, cli))
+      .find((p) => { try { fs.accessSync(p, fs.constants.X_OK); return fs.statSync(p).isFile() && !isWslInteropCli(p); } catch { return false; } });
+    if (editor) return editor;
+  }
   const home = os.homedir();
   const cands: string[] = [];
   if (process.platform === 'darwin') {
@@ -7289,9 +7471,26 @@ function resolveEditorCli(cli: string, app: string, winApp: string): string | nu
     cands.push(`/usr/share/${cli}/bin/${cli}`, `/usr/bin/${cli}`, `/snap/bin/${cli}`, path.join(home, '.local', 'bin', cli));
   }
   for (const p of cands) {
-    try { if (fs.existsSync(p)) return p; } catch { /* ignore */ }
+    try { if (fs.existsSync(p) && !isCursorAgentShim(p) && !isWslInteropCli(p)) return p; } catch { /* ignore */ }
   }
   return null;
+}
+
+const isCursorAgentShim = (file: string): boolean => (require('@oak-observatory/core') as typeof import('@oak-observatory/core')).isCursorAgentShim(file);
+
+/** Inside WSL, the `code` (or `cursor`, …) on PATH can be the Windows editor's own launcher, reached through interop:
+ *  the sh script its Windows install keeps in bin\ beside `<name>.cmd`. It drives Windows' editor, which cannot read
+ *  this distro's paths, so its `--install-extension` failed; and a window connected to WSL loads the extension
+ *  (extensionKind workspace) from this distro's server, not from Windows. WSL is detected as the TUI does. A link to
+ *  the launcher is the launcher: `<name>.cmd` is looked for beside the file it leads to. */
+function isWslInteropCli(cli: string): boolean {
+  if (process.platform !== 'linux' || !(process.env.WSL_DISTRO_NAME || process.env.WSLENV)) return false;
+  const fs = require('fs');
+  const path = require('path');
+  const file = path.isAbsolute(cli) ? cli : String(process.env.PATH || '').split(':').filter(Boolean).map((d: string) => path.join(d, cli))
+    .find((p: string) => { try { fs.accessSync(p, fs.constants.X_OK); return fs.statSync(p).isFile(); } catch { return false; } });
+  if (!file) return false;
+  try { return fs.existsSync(`${fs.realpathSync(file)}.cmd`); } catch { return false; }
 }
 
 /**
@@ -7364,6 +7563,8 @@ type EditorRow = {
   gallery: boolean;
   /** A Remote-SSH server dir, driven by the server binary it holds rather than a desktop CLI. */
   server: boolean;
+  /** Inside WSL, its CLI is Windows' own editor, reached through interop (see isWslInteropCli); `cli` is then null. */
+  interop?: boolean;
 };
 
 function vscodeEditors(): EditorRow[] {
@@ -7403,7 +7604,9 @@ function vscodeEditors(): EditorRow[] {
       }
     }
     const cli = ed.server ? serverCli(path.join(home, ed.server), ed.cli) : resolveEditorCli(ed.cli, ed.app, ed.winApp);
-    out.push({ label: ed.label, extDirs: ed.extDirs, extRoots, cli, cliName: ed.cli, version: best, hasOld, gallery, server: Boolean(ed.server) });
+    // resolveEditorCli passes over Windows' launcher; found and nothing else, it is said to be Windows'.
+    const interop = !ed.server && cli === null && isWslInteropCli(ed.cli);
+    out.push({ label: ed.label, extDirs: ed.extDirs, extRoots, cli, cliName: ed.cli, version: best, hasOld, gallery, server: Boolean(ed.server), ...(interop ? { interop } : {}) });
   }
   return out;
 }
@@ -7441,6 +7644,8 @@ function serverCli(serverDir: string, name: string): string | null {
  *  command to install: its binary arrives when the editor next connects. */
 function noCliFix(e: EditorRow | undefined): string {
   if (e?.server) return `connect to this machine from ${e.label.slice(0, -' server'.length)} once, so it installs its server (${e.cliName})`;
+  if (e?.interop)
+    return `install OAK on Windows (install.ps1) for Windows' own ${e.label}; a ${e.label} window connected to WSL runs it from this distro's ${e.label} server, which \`oak install-extensions\` installs into once ${e.label} has connected here`;
   const label = e?.label ?? 'VS Code';
   return `in ${label}, ⇧⌘P → "Shell Command: Install '${e?.cliName || 'code'}' command in PATH"`;
 }
@@ -7487,6 +7692,12 @@ function installedSurfaces(): InstalledSurface[] {
 /** Install `vsixPath` into each target with `--install-extension --force`, handle the 0.8.6 publisher
  *  cleanup, and report per editor. Returns how many succeeded. Shared by `update` (refresh what is
  *  there) and `install-extensions` (put it where it is missing) so the two cannot drift. */
+/** How to fully quit an editor on this platform: ⌘Q on macOS; File → Exit on Windows and Linux, in VS Code and the
+ *  JetBrains IDEs alike. */
+function quitHint(): string {
+  return process.platform === 'darwin' ? '⌘Q' : 'File → Exit';
+}
+
 function applyVsix(targets: EditorRow[], vsixPath: string, version: string): EditorRow[] {
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
   const installed: EditorRow[] = [];
@@ -7509,7 +7720,7 @@ function applyVsix(targets: EditorRow[], vsixPath: string, version: string): Edi
       process.stdout.write(c.yellow(`  ⚠ ${h.label} --install-extension failed — install the .vsix manually from the release\n`));
     }
   }
-  if (installed.length) process.stdout.write(c.dim('  fully quit the editor (⌘Q) once so the activity-bar icon refreshes.\n'));
+  if (installed.length) process.stdout.write(c.dim(`  fully quit the editor (${quitHint()}) once so the activity-bar icon refreshes.\n`));
   return installed;
 }
 
@@ -7624,13 +7835,15 @@ function extractZip(zip: string, destDir: string): boolean {
     // quotes of its own, which cmd.exe cannot round-trip.
     const r = core.spawnToolSync(
       'powershell.exe',
-      ['-NoProfile', '-Command', 'Expand-Archive -LiteralPath $env:CO_ZIP -DestinationPath $env:CO_DEST -Force'],
+      ['-NoProfile', '-Command', 'Expand-Archive -LiteralPath $env:CO_ZIP -DestinationPath $env:CO_DEST -Force -ErrorAction Stop'],
       { stdio: 'ignore', direct: true, env: { ...process.env, CO_ZIP: zip, CO_DEST: destDir } }
     );
     return r.status === 0;
   }
   return core.spawnToolSync('unzip', ['-qo', zip, '-d', destDir], { stdio: 'ignore', direct: true }).status === 0;
 }
+
+const JB_VERSION_JAR = /^oak-observatory-jetbrains-(\d+\.\d+\.\d+(?:[-.+][0-9A-Za-z.-]+)?)\.jar$/;
 
 /** The installed JetBrains plugin version, read from its own jar (`lib/oak-observatory-jetbrains-
  *  <version>.jar`, laid down by every install method — `install-jetbrains.sh`, the IDE's "Install Plugin
@@ -7643,7 +7856,7 @@ function jbInstalledVersion(pluginDir: string): string | null {
   try {
     for (const f of fs.readdirSync(path.join(pluginDir, 'lib'))) {
       if (f.includes('searchableOptions')) continue; // the -searchableOptions.jar carries the version too
-      const m = /^oak-observatory-jetbrains-(\d+\.\d+\.\d+(?:[-.+][0-9A-Za-z.-]+)?)\.jar$/.exec(f);
+      const m = JB_VERSION_JAR.exec(f);
       if (m) return m[1];
     }
   } catch {
@@ -7655,6 +7868,8 @@ function jbInstalledVersion(pluginDir: string): string | null {
     return null;
   }
 }
+
+const JB_WINDOWS_RETRY = 'quit the IDE and run `oak update` again';
 
 /** One-time setup line that turns a side-loaded JetBrains plugin into an auto-updating one: once
  *  JB_PLUGIN_REPO_URL is registered as a custom plugin repository, the IDE polls it for new releases. */
@@ -7684,7 +7899,7 @@ async function refreshJetbrainsPlugin(assets: ReleaseAsset[], plan: UpdatePlan, 
   for (const s of stale)
     results.set(s, done.includes(s.ref as string)
       ? { state: 'updated', detail: `${s.from} → ${plan.target}; restart the IDE to load it` }
-      : { state: 'failed', detail: `could not unzip into ${s.ref as string}` });
+      : { state: 'failed', detail: `could not install into ${s.ref as string}${process.platform === 'win32' ? ' — ' + JB_WINDOWS_RETRY : ''}` });
 }
 
 /** The precondition for unzipping into a plugin dir. Windows uses PowerShell's Expand-Archive, so only
@@ -7695,27 +7910,70 @@ function zipToolReady(): boolean {
   return false;
 }
 
+/** Stage outside the IDE's plugins directory on the same volume, then publish by rename. */
+function installWindowsJetbrainsZip(dir: string, zip: string, version: string, jarVersion: string | null = version): void {
+  const fs = require('fs') as typeof import('fs');
+  const path = require('path') as typeof import('path');
+  const stage = fs.mkdtempSync(path.join(path.dirname(dir), '.oak-plugin-'));
+  const stagedPlugin = path.join(stage, JB_PLUGIN_DIRNAME);
+  const moved: [string, string][] = [];
+  let keepStage = false;
+  try {
+    if (!extractZip(zip, stage)) throw new Error('extract failed');
+    const jars = fs.readdirSync(path.join(stagedPlugin, 'lib'), { withFileTypes: true })
+      .filter((entry) => !entry.name.includes('searchableOptions') && JB_VERSION_JAR.test(entry.name));
+    // A local artifact (--jetbrains-zip) installs at the CLI's own version whatever its jar's (jarVersion null): it still
+    // holds exactly one plugin jar.
+    if (jars.length !== 1 || !jars[0].isFile() || (jarVersion !== null && jars[0].name !== `${JB_PLUGIN_DIRNAME}-${jarVersion}.jar`))
+      throw new Error(`archive did not contain exactly ${jarVersion === null ? 'one plugin jar' : `the expected plugin jar for ${jarVersion}`}`);
+    fs.writeFileSync(path.join(stagedPlugin, JB_VERSION_SENTINEL), version);
+    for (const name of [JB_PLUGIN_DIRNAME, JB_PLUGIN_DIRNAME_OLD]) {
+      const live = path.join(dir, name);
+      if (!fs.existsSync(live)) continue;
+      const backup = path.join(stage, 'old-' + name);
+      fs.renameSync(live, backup);
+      moved.push([live, backup]);
+    }
+    fs.renameSync(stagedPlugin, path.join(dir, JB_PLUGIN_DIRNAME));
+  } catch (e) {
+    for (const [live, backup] of moved.reverse()) {
+      try { fs.renameSync(backup, live); }
+      catch { keepStage = true; }
+    }
+    if (keepStage) throw new Error(`${e} — previous plugin files saved in ${stage}`);
+    throw e;
+  } finally {
+    if (!keepStage) {
+      try { fs.rmSync(stage, { recursive: true, force: true }); }
+      catch { /* a running IDE may still hold a jar that was moved aside */ }
+    }
+  }
+}
+
 /** Unzip `zipPath` into each IDE plugin dir, stamp the version sentinel, report per dir. Returns how
  *  many succeeded. Shared by `update` and `install-extensions`. */
-function applyJetbrainsZip(dirs: string[], zipPath: string, version: string): string[] {
+function applyJetbrainsZip(dirs: string[], zipPath: string, version: string, retry = JB_WINDOWS_RETRY, jarVersion: string | null = version): string[] {
   const fs = require('fs');
   const path = require('path');
   const installed: string[] = [];
   for (const d of dirs) {
     const pluginDir = path.join(d, JB_PLUGIN_DIRNAME);
     try {
-      fs.rmSync(pluginDir, { recursive: true, force: true }); // drop files gone from the new build
-      fs.rmSync(path.join(d, JB_PLUGIN_DIRNAME_OLD), { recursive: true, force: true }); // remove the pre-rename plugin so a migrated IDE has one, not two
-      if (!extractZip(zipPath, d)) throw new Error('extract failed');
-      fs.writeFileSync(path.join(pluginDir, JB_VERSION_SENTINEL), version);
+      if (process.platform === 'win32') installWindowsJetbrainsZip(d, zipPath, version, jarVersion);
+      else {
+        fs.rmSync(pluginDir, { recursive: true, force: true }); // drop files gone from the new build
+        fs.rmSync(path.join(d, JB_PLUGIN_DIRNAME_OLD), { recursive: true, force: true }); // remove the pre-rename plugin so a migrated IDE has one, not two
+        if (!extractZip(zipPath, d)) throw new Error('extract failed');
+        fs.writeFileSync(path.join(pluginDir, JB_VERSION_SENTINEL), version);
+      }
       process.stdout.write(c.green('✓ ') + `JetBrains plugin → ${version} (${d})\n`);
       installed.push(d);
     } catch (e: any) {
-      process.stdout.write(c.yellow(`  ⚠ could not install the JetBrains plugin into ${d}: ${e?.message || e}\n`));
+      process.stdout.write(c.yellow(`  ⚠ could not install the JetBrains plugin into ${d}: ${e?.message || e}${process.platform === 'win32' ? ' — ' + retry : ''}\n`));
     }
   }
   if (installed.length) {
-    process.stdout.write(c.dim('  fully restart the IDE (⌘Q → reopen) — a running JVM can’t hot-swap plugin classes.\n'));
+    process.stdout.write(c.dim(`  fully restart the IDE (${quitHint()}, then reopen) — a running JVM can’t hot-swap plugin classes.\n`));
     process.stdout.write(jetbrainsAutoUpdateHint());
   }
   return installed;
@@ -7779,9 +8037,11 @@ async function cmdInstallExtensions(args: string[]): Promise<void> {
   if (chI >= 0 && !chRaw) fail('`install-extensions --channel <stable|dev>` requires a value');
   const requested = chRaw ? core.normalizeChannel(chRaw) : null;
   if (chRaw && !requested) fail(`unknown channel "${chRaw}" — use stable or dev (pre-release)`);
+  if (!checkOnly) refuseInsideDesktopApp('install-extensions');
   const channel = requested ?? core.getUpdateChannel();
 
-  const editors = vscodeEditors().filter(editorPresent);
+  const allEditors = vscodeEditors();
+  const editors = allEditors.filter(editorPresent);
   const jbDirs = jetbrainsPluginDirs();
   const local = vsixArg !== null || zipArg !== null;
   // In LOCAL mode no release is fetched, so a family with no artifact has nothing to install FROM.
@@ -7870,7 +8130,10 @@ async function cmdInstallExtensions(args: string[]): Promise<void> {
     // next connection. Said, not counted as a failure, as when the dirs belonged to the desktop row.
     for (const e of editors.filter((e) => !e.cli && e.server))
       process.stdout.write(c.dim(`${e.label}: no server binary found — skipped; ${noCliFix(e)} to install into it.\n`));
-    const noCli = editors.filter((e) => !e.cli && !e.server);
+    // Inside WSL, Windows' own editor: said, and not counted as a failure, as above.
+    for (const e of allEditors.filter((e) => e.interop))
+      process.stdout.write(c.dim(`${e.label}: the \`${e.cliName}\` on PATH is Windows' own, reached through WSL interop — skipped.\n    ${noCliFix(e)}.\n`));
+    const noCli = editors.filter((e) => !e.cli && !e.server && !e.interop);
     for (const e of noCli) {
       // Never a silent skip: the editor is here, we just cannot drive it.
       process.stdout.write(
@@ -7884,9 +8147,11 @@ async function cmdInstallExtensions(args: string[]): Promise<void> {
     // Guard on whether an editor EXISTS, not on whether there is work: everything-already-current is
     // the common case on a re-run (which is how the docs say to update), and it was reporting
     // "no editor detected" — while the truthful line was reachable only on runs that also failed.
-    if (!editors.length) process.stdout.write(c.dim('VS Code family: no editor detected — skipped.\n'));
-    else if (!actionable.length && !noCli.length) process.stdout.write(c.green('✓ ') + `VS Code family already at ${target}\n`);
-    else {
+    if (!editors.length && !allEditors.some((e) => e.interop)) process.stdout.write(c.dim('VS Code family: no editor detected — skipped.\n'));
+    else if (!actionable.length && !noCli.length) {
+      // Only an editor OAK can install into is at a version: Windows' own inside WSL, or a server with no binary, is not.
+      if (editors.some((e) => e.cli)) process.stdout.write(c.green('✓ ') + `VS Code family already at ${target}\n`);
+    } else {
       let src = vsixArg;
       if (src === null) {
         const vsix = assets.find((a) => /\.vsix$/i.test(a.name));
@@ -7918,7 +8183,7 @@ async function cmdInstallExtensions(args: string[]): Promise<void> {
           if (!zip) fail(`release v${target} has no JetBrains .zip asset to install.`);
           src = await downloadAsset(zip!);
         }
-        const n = applyJetbrainsZip(targets, src, target).length;
+        const n = applyJetbrainsZip(targets, src, target, 'quit the IDE and retry `oak install-extensions`', zipArg !== null ? null : target).length;
         did += n;
         blocked += targets.length - n;
       }
@@ -8084,7 +8349,7 @@ function sshUpdate(m: import('@oak-observatory/core').HerdrMachine, body: string
     `if [ -L "$g" ] && t=$(cd "$g" 2>/dev/null && pwd -P); then case "$t" in */packages/cli) [ -e "\${t%/packages/cli}/.git" ] && t="\${t%/packages/cli}" ;; esac; ` +
     `printf '\\n${marker}linked %s\\n' "$t" >&2; exit 78; fi; fi; ` +
     `${body}; oak_status=$?; printf '\\n${marker}%s\\n' "$oak_status" >&2; exit "$oak_status"`;
-  const remote = `env PATH="${core.MACHINE_PATH}" CLAUDE_OBSERVATORY_NO_UPDATE_CHECK=1 sh -c ${quote(script)} oak`;
+  const remote = core.remoteShellCommand(`env PATH="${core.MACHINE_PATH}" CLAUDE_OBSERVATORY_NO_UPDATE_CHECK=1 sh -c ${quote(script)} oak`);
   return new Promise((resolve) => {
     let child: ReturnType<typeof core.spawnTool>;
     try {
@@ -8153,7 +8418,7 @@ function machineRow(m: import('@oak-observatory/core').HerdrMachine, r: Awaited<
   const row = (state: MachineState, detail: string, plan?: any): MachineUpdate => ({ label: m.label, target: m.target, state, detail, ...(plan ? { plan } : {}) });
   const reason = sshReason(r.stderr);
   switch (r.state) {
-    case 'no-oak': return row('no-oak', `OAK is not installed there — \`oak machine add ${m.label} ${m.target}\` installs it`);
+    case 'no-oak': return row('no-oak', `OAK is not installed there — on Windows, install OAK there and put oak on the SSH login shell's PATH. On Unix, run \`oak machine add ${m.label} ${m.target}\``);
     case 'old-oak': return row('old-oak', `its OAK predates \`oak update --here\` — run \`oak update\` there once`);
     case 'linked': return row('linked', `its CLI is ${linkedText(r.linked ?? '')}; its OAK there predates leaving such a CLI alone, so nothing ran there`);
     case 'provisioned': return row('provisioned', `its OAK is a copy \`oak machine add\` pushed, from a release whose \`oak update\` installs a CLI that nothing there runs, so nothing ran there; \`oak machine add ${m.label} ${m.target}\` updates it`);
@@ -8329,6 +8594,8 @@ async function cmdUpdate(args: string[]): Promise<void> {
   const channel = requested ?? core.getUpdateChannel();
   // What every saved machine is asked to do: the same channel and the same --force.
   const passArgs = [...(requested ? ['--channel', requested] : []), ...(force ? ['--force'] : [])];
+  // --check and --json only read.
+  if (!checkOnly && !json) refuseInsideDesktopApp('update');
 
   const releases = await fetchReleases();
   // ONE decision for every surface, in core: a surface is acted on when its installed version
@@ -8425,7 +8692,9 @@ async function cmdUpdate(args: string[]): Promise<void> {
       if (preVer)
         process.stdout.write(c.dim(`pre-release channel: ${preVer} — switch with \`oak update --channel dev\`\n`));
     }
-    process.stdout.write(
+    if (!switching && hereUpToDate && machinesUpToDate)
+      process.stdout.write(c.green('✓ ') + `everything is up to date (${latest}${channel === 'dev' ? ', pre-release channel' : ''})\n`);
+    else process.stdout.write(
       c.dim(switching ? `run \`oak update --channel ${requested}\` to apply.\n` : 'run `oak update` to apply.\n')
     );
     return;
@@ -8433,6 +8702,7 @@ async function cmdUpdate(args: string[]): Promise<void> {
 
   const results = new Map<UpdateAction, RowResult>();
   if (cliStale) await updateCliBinary(assets, latest, current);
+  else cleanRetiredWindowsPackage();
   if (!cliOnly) {
     await refreshVscodeExtension(assets, plan, results);
     await refreshJetbrainsPlugin(assets, plan, results);
@@ -8447,7 +8717,9 @@ async function cmdUpdate(args: string[]): Promise<void> {
     const finished = finishInInstalledCli();
     // A setup step that failed, or that could not be found to run, may have set up nothing.
     if (!finished.ok)
-      componentResults = [...(finished.rows ?? []), { id: 'setup', label: 'OAK setup', state: 'failed', detail: 'the installed CLI’s setup step failed — run `oak doctor --fix`' }];
+      componentResults = [...(finished.rows ?? []), { id: 'setup', label: 'OAK setup', state: 'failed', detail: finished.timedOut
+        ? `the installed CLI’s setup step did not finish within ${afterUpdateTimeout() / 1000} s and was stopped — run \`oak doctor --fix\``
+        : 'the installed CLI’s setup step failed — run `oak doctor --fix`' }];
     else if (finished.rows) componentResults = finished.rows;
     else {
       // A release older than the per-component report set itself up without saying how.
@@ -8592,13 +8864,18 @@ function usage(): void {
       `                       install capture hooks (--project = repo ./.claude/settings.json;\n` +
       `                       --with-statusline also installs the bundled status line; --repair\n` +
       `                       re-canonicalizes every recorded install — the fix for doubled hooks\n` +
-      `                       left by older versions)\n` +
+      `                       left by older versions). --no-codex skips Codex capture only.\n` +
+      `                       User installs also set up delegation guidance (oak-delegate skill,\n` +
+      `                       oak-builder agent, Codex instructions and Bash(oak agent:*) allow rule).\n` +
+      `                       oak agent setup --remove takes it out and keeps it out.\n` +
       `  init --codex [--no-verify]\n` +
       `                       install capture hooks for codex (~/.codex/hooks.json + trust state;\n` +
       `                       foreign entries preserved); checks hooks.json + trust locally, no model\n` +
-      `                       run — codex skips untrusted hooks silently, so status re-checks them\n` +
-      `  statusline [--force] install/refresh the bundled claude-statusline (usage bars; needs bash+jq);\n` +
-      `                       refuses to replace another tool's statusLine unless --force\n` +
+      `                       run — codex skips untrusted hooks silently, so status re-checks them;\n` +
+      `                       also sets up the delegation guidance above for the user\n` +
+      `  statusline [--force] install/refresh the bundled claude-statusline (usage bars; needs bash+jq,\n` +
+      `                       on Windows Git Bash); refuses to replace another tool's statusLine\n` +
+      `                       unless --force\n` +
       `  uninstall [--project] [--all] [--purge-store]\n` +
       `                       remove the capture hooks from every install-ledger location (--project =\n` +
       `                       only this repo's file; --all also reverts the bundled status line, a\n` +
@@ -8609,7 +8886,8 @@ function usage(): void {
       `  integrity [--session <id>] [--json]  inspect capture gaps and unsafe history; read-only\n` +
       `  doctor [--json] [--fix]\n` +
       `                       diagnose setup (hooks, PATH, the \`oak\` a login shell runs, config dir,\n` +
-      `                       session, status line, herdr, the herdr server's environment) with fixes;\n` +
+      `                       session, status line and, on Windows, the Git Bash it runs with, herdr,\n` +
+      `                       the herdr server's environment) with fixes;\n` +
       `                       --markdown (--md) emits the report as Markdown; --fix installs the pinned\n` +
       `                       herdr, its claude + codex integrations and OAK's plugin, sets missing\n` +
       `                       sidebar widths and theme defaults (gruvbox), starts its server, repairs\n` +
@@ -8623,7 +8901,8 @@ function usage(): void {
       `  install-extensions [--check] [--json] [--force] [--channel stable|dev]\n` +
       `                       install the editor extensions into whatever editors are on this machine\n` +
       `                       (VS Code family + JetBrains); --vsix/--jetbrains-zip use local build\n` +
-      `                       outputs instead of the release; --check reports without installing\n` +
+      `                       outputs instead of the release; --check reports without installing;\n` +
+      `                       inside WSL, Windows' own editor on PATH (through interop) is skipped\n` +
       `  update [--here] [--check] [--json] [--cli-only] [--force] [--channel stable|dev]\n` +
       `                       update everything OAK installed from the followed release channel: the\n` +
       `                       CLI; the extension in each VS Code-family editor and Remote-SSH server\n` +
@@ -8730,6 +9009,7 @@ function usage(): void {
       `  machine add <label> <ssh-target> | machine list [--json]\n` +
       `                       the machines herdr runs agents on: add installs the version pinned in herdr.lock\n` +
       `                       over ssh (checksum-verified) and saves it non-interactively; a newer local herdr is left alone.\n` +
+      `                       Windows SSH shells (Git Bash, MSYS2, Cygwin) need herdr and oak installed there first.\n` +
       `                       list is herdr's own machine list\n` +
       `  sync now [--machine <label>]… [--json] [--quiet]\n` +
       `                       pull from each enabled saved machine what this machine keeps: memory, plans, skills,\n` +
@@ -8931,12 +9211,14 @@ function usage(): void {
       `                       [--agent claude|codex|both] [--weeks N]; --bill-day N anchors Claude month\n` +
       `                       figures to your bill cycle, --gpt-bill-day N does the same for GPT (0 clears).\n` +
       `                       A Claude window with no current share here shows a saved machine's reading\n` +
-      `                       of the same account, named (with no Claude Code login here, of the one account\n` +
+      `                       of the same account (with no Claude Code login here, of the one account\n` +
       `                       the saved machines name; "machineUsage": false in prefs.json turns that off);\n` +
       `                       --window 5h|week|bill|month|day|all [--by machine|model|session|day|agent|account]\n` +
       `                       [--agent claude|codex] [--json] breaks a window down from the local database, each\n` +
       `                       message once across the machines whose usage it holds, as the token and dollar\n` +
-      `                       estimates count it; --brief prints the shares and the usage this machine measured\n` +
+      `                       estimates count it; --since <time> [--until <time>] (an ISO date, or 12h, 7d back)\n` +
+      `                       in place of --window gives any span; without --agent the rows add Claude's and\n` +
+      `                       Codex's usage together; --brief prints the shares and the usage this machine measured\n` +
       `                       itself, as an earlier pre-release reads them from a machine that saved this one\n` +
       `  titles [--json] [--refresh] [--off | --on]\n` +
       `                       Remote Control titles read from claude.ai, so sessions carry the names the\n` +
@@ -9264,6 +9546,7 @@ function main(): void {
     case 'init':
       if (rest.includes('--codex')) {
         cmdInitCodex(!rest.includes('--no-verify'));
+        if (!rest.includes('--project')) initAgentSetup();
         break;
       }
       cmdInit(rest.includes('--project'), rest.includes('--with-statusline'), rest.includes('--repair'), rest.includes('--force'));
@@ -9567,7 +9850,8 @@ function main(): void {
       break;
     case '__after-update':
       // Internal, hidden: `oak update` runs this in the CLI it just installed (finishInInstalledCli).
-      afterUpdate().catch((e) => fail(String(e?.message || e)));
+      // It ends once its report is written: a handle left open (ConPTY's, on Windows) kept it running.
+      afterUpdate().then(() => process.stdout.write('', () => process.exit()), (e) => fail(String(e?.message || e)));
       break;
     case '__tab-sync':
       // Internal, hidden: started detached by the capture hooks and the status line (core kickTabSync).

@@ -24,8 +24,9 @@ import { utf8 } from './ingest';
 import { WORKERS_NONE } from './schema';
 
 /** The listing facts of the sessions whose files are on this machine, as the index holds them: its own, and those oak
- *  sync pulled here (which the index files under the machine they came from, and the listing shows as it always has);
- *  and what it read of each one's store and workers when it caught up (`ListingLive`). */
+ *  sync pulled here (which the index files under the machine they came from, and the listing shows as it always has),
+ *  never a copy a file sync brought of a session this machine did not run (`ran` 0, schema 12); and what it read of each
+ *  one's store and workers when it caught up (`ListingLive`). */
 export function indexedListing(db: DatabaseSync): { facts: Map<string, SessionListingFacts | null>; live: ListingLive } {
   const facts = new Map<string, SessionListingFacts | null>();
   const hands = new Map<string, ReturnType<ListingLive['attention']>>();
@@ -36,7 +37,7 @@ export function indexedListing(db: DatabaseSync): { facts: Map<string, SessionLi
   for (const row of db.prepare(`SELECT s.session_id, s.listed, s.facts, l.tab, l.workers, a.kind, a.message, a.ts FROM sessions s
     LEFT JOIN session_live l ON l.machine_id = s.machine_id AND l.session_id = s.session_id
     LEFT JOIN attention a ON a.machine_id = s.machine_id AND a.session_id = s.session_id AND a.synced_ms IS NULL
-    WHERE s.origin IN ('local', 'pulled') AND s.archived_ms IS NULL`).all() as {
+    WHERE s.origin IN ('local', 'pulled') AND s.ran = 1 AND s.archived_ms IS NULL`).all() as {
       session_id: string; listed: number; facts: string | null; tab: string | null; workers: string | null; kind: string | null; message: string | null; ts: number | null }[]) {
     let f: SessionListingFacts | null = null;
     if (row.listed && row.facts) {
@@ -120,15 +121,15 @@ interface SyncedSessionRow {
 }
 
 /** Another machine's sessions as its own listing shows them, from its records: none in which nothing happened (no edit,
- *  no tokens, no reply), no archived one and no Auto-review thread, grouped by workspace (the workspace with the latest
- *  session first), each newest first. `pulled`: with its sessions oak sync brought here, which this machine's own
- *  listing shows as well. `reviewing`: one of them listed whatever it is, as that machine lists the one `--session`
- *  names. */
+ *  no tokens, no reply), no archived one, no Auto-review thread and no copy it holds of a session it did not run (`ran` 0),
+ *  grouped by workspace (the workspace with the latest session first), each newest first. `pulled`: with its sessions oak
+ *  sync brought here, which this machine's own listing shows as well. `reviewing`: one of them listed whatever it is, as
+ *  that machine lists the one `--session` names. */
 export function syncedSessionRows(db: DatabaseSync, host: string, pulled = false, reviewing: string | null = null): SyncedSessionRow[] {
   const rows = db.prepare(`SELECT s.session_id, s.agent, s.title, s.workspace, s.last_active_ms, s.last_turn_ms, s.capture_ms, s.tokens, s.cached, s.duration_ms, s.model,
     s.effort, s.edits, s.pending, s.files, s.added, s.removed, s.last_edit_id, s.store_bytes, a.kind AS hand_kind, a.message AS hand_message, a.ts AS hand_ts FROM sessions s
     LEFT JOIN attention a ON a.machine_id = s.machine_id AND a.session_id = s.session_id AND a.synced_ms IS NOT NULL
-    WHERE s.machine_id = ? AND s.origin IN ('synced', ?) AND s.archived_ms IS NULL
+    WHERE s.machine_id = ? AND s.origin IN ('synced', ?) AND s.ran = 1 AND s.archived_ms IS NULL
     AND (s.review = 0 OR s.session_id = ?) ORDER BY s.last_active_ms DESC, s.session_id`).all(host, pulled ? 'pulled' : 'synced', reviewing) as unknown as SyncedSessionRow[];
   // A model's reply names its model.
   const shown = rows.filter((r) => r.edits > 0 || r.tokens > 0 || r.cached > 0 || r.model !== '' || r.session_id === reviewing);
@@ -196,7 +197,7 @@ export function indexedMachineListings(db: DatabaseSync, status: { at: number; m
  *  records hold, and those oak sync brought here (none archived, no Auto-review thread), newest first, and their asks and
  *  answers. */
 export function indexedMachineSearch(db: DatabaseSync, host: string, query: string, opts: { limit?: number; sinceMs?: number; perSession?: boolean } = {}): SearchResult {
-  const candidates = (db.prepare(`SELECT session_id, title, workspace, agent, last_active_ms FROM sessions WHERE machine_id = ? AND origin IN ('synced', 'pulled') AND archived_ms IS NULL
+  const candidates = (db.prepare(`SELECT session_id, title, workspace, agent, last_active_ms FROM sessions WHERE machine_id = ? AND origin IN ('synced', 'pulled') AND ran = 1 AND archived_ms IS NULL
     AND review = 0 ORDER BY last_active_ms DESC, session_id`).all(host) as { session_id: string; title: string | null; workspace: string; agent: string; last_active_ms: number }[])
     .map((r): SearchCandidate => ({ id: r.session_id, transcript: null, workspace: r.workspace, title: r.title, agent: r.agent, lastMs: r.last_active_ms }));
   const docs = new Map<string, SearchDoc[]>();

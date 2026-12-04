@@ -14,7 +14,7 @@ import { lineDelta, plainTitle } from './format';
 import { spawnToolSync } from './spawn';
 import { graphemeHead } from './graphemes';
 import { contentGet, contentNote, flushPairDeltas, pairDelta, pairKeyOf, derivedInventory } from './derived';
-import { projectDir, resolveSessionId, listWorkspaces, isBridgePointer, isMirroredTranscript, workspaceLabel, SESSION_BUSY_MS } from './session';
+import { projectDir, resolveSessionId, listWorkspaces, claudeSessionTranscript, isBridgePointer, isMirroredTranscript, workspaceLabel, SESSION_BUSY_MS } from './session';
 import { readAttention, readTabLink, captureMutex } from './capture';
 import { claudeConfigDir, canonPath } from './paths';
 import { agentPhaseDetail } from './actions';
@@ -33,6 +33,8 @@ import { codexSessionSources, type CodexSessionSource } from './codex';
 import { codexTranscriptFile, codexPromptText, isCodexTranscriptFile, codexDerivedTurnOpen } from './codex-events';
 import { remoteSessionTitle } from './remote-titles';
 import { pidAlive } from './daemon';
+import { claudeRanHere, oakSyncOrigin } from './ran-here';
+import { readManifest, type SyncManifest } from './sync-state';
 
 /** Locate the Claude Code transcript jsonl for a session, walking up from cwd (like resolveSessionId). */
 export function findTranscript(cwd: string, sessionId: string): string | null {
@@ -43,7 +45,7 @@ function findTranscriptInInventory(cwd: string, sessionId: string): string | nul
   let dir = path.resolve(cwd);
   for (;;) {
     const p = path.join(projectDir(dir), `${sessionId}.jsonl`);
-    if (fs.existsSync(p) && !isMirroredTranscript(p).mirrored && !isBridgePointer(p)) return p;
+    if (fs.existsSync(p) && !isMirroredTranscript(p, false).mirrored && !isBridgePointer(p)) return claudeSessionTranscript(sessionId);
     const parent = path.dirname(dir);
     if (parent === dir) { const source = findCodexRollout(sessionId); return source && !isMirroredTranscript(source).mirrored ? codexTranscriptFile(source) : null; }
     dir = parent;
@@ -832,6 +834,7 @@ export interface ListingTranscript {
   id: string;
   file: string;
   label: string;
+  mtimeMs?: number;
 }
 
 /** Where a session's conversation was found: its transcript (a Codex session's derived one), the workspace and working
@@ -878,18 +881,23 @@ export function listingTranscripts(): ListingTranscript[] {
  * Which conversation each session id names. Every workspace's transcripts are indexed by id, so a row can name where it
  * came from: the listing used to gate on `findTranscript`, which WALKS UP the tree, so sessions belonging to `~` and
  * other ancestors were offered as if they were this repo's, 13 of 63 on the repo that found this, with nothing on the
- * row to say otherwise. The first project folder (by label) whose copy is neither mirrored nor a bridge pointer wins; an
+ * row to say otherwise. The newest copy that is neither mirrored nor a bridge pointer wins (path breaks mtime ties); an
  * id whose every copy is one is excluded. Codex's rollouts follow, newest first, so an archived copy loses.
  */
 export function discoverListing(transcripts: Iterable<ListingTranscript>, codex: Iterable<CodexSessionSource>, probe: ListingProbe = LIVE_LISTING_PROBE): ListingDiscovery {
   const byId = new Map<string, ListingFound>();
   const excluded = new Set<string>();
+  const mtimes = new Map<string, number>();
   for (const t of transcripts) {
-    if (byId.has(t.id)) continue;
+    let ms: number;
+    try { ms = t.mtimeMs ?? fs.statSync(t.file).mtimeMs; } catch { continue; }
+    const previous = byId.get(t.id);
+    if (previous && (ms < mtimes.get(t.id)! || (ms === mtimes.get(t.id)! && t.file >= previous.file))) continue;
     const provenance = probe.mirrored(t.file);
     if (provenance.mirrored || probe.bridge(t.file)) { excluded.add(t.id); continue; }
     const sessionCwd = provenance.recordedCwd;
     byId.set(t.id, { file: t.file, workspace: sessionCwd ? workspaceLabel(sessionCwd) : t.label, cwd: sessionCwd });
+    mtimes.set(t.id, ms);
   }
   const codexIds = new Set<string>();
   for (const source of codex) {
@@ -1151,12 +1159,23 @@ export function listingFacts(id: string, disc: ListingDiscovery, cwd: string = o
  */
 export function sessionMeta(cwd: string, reviewing?: string | null, opts: { includeEmpty?: boolean; includeReviews?: boolean } = {}): SessionMeta {
   const disc = discoverListing(listingTranscripts(), codexSessionSources());
+  const stores = allStoreSessionIds();
+  const stored = new Set(stores);
+  let manifest: SyncManifest | null = null;
+  // A copy a file sync brought of a Claude session this machine did not run (no store here, nothing Claude Code keeps of
+  // a session it ran) and oak sync did not pull: no machine's session to list here, as the index lists none
+  // (sessions.ran, schema 12) and usage counts its messages toward no machine.
+  const copied = (f: SessionListingFacts): boolean => f.agent === 'claude' && !f.rollout && !!f.transcript && !stored.has(f.id) && !claudeRanHere(f.id)
+    && !oakSyncOrigin(f.transcript, (manifest ??= readManifest()));
   // The store first, then every session with a TRANSCRIPT here. A store directory appears the first time the capture
   // hook fires, so a conversation that only asked, read and ran things has none — and listing the store alone hid it
   // completely. This used to be patched for exactly two ids, the active one and the pinned one, which is the same hole
   // with two exceptions cut in it. An Auto-review thread that will not be listed costs nothing to leave out.
-  return composeSessionMeta(cwd, reviewing, opts, [...allStoreSessionIds(), ...disc.byId.keys()], (id) =>
-    disc.byId.get(id)?.review && !opts.includeReviews && id !== reviewing ? null : listingFacts(id, disc, cwd));
+  return composeSessionMeta(cwd, reviewing, opts, [...stores, ...disc.byId.keys()], (id) => {
+    if (disc.byId.get(id)?.review && !opts.includeReviews && id !== reviewing) return null;
+    const f = listingFacts(id, disc, cwd);
+    return f && copied(f) ? null : f;
+  });
 }
 
 /**
@@ -2476,20 +2495,21 @@ export interface UsageLine {
    *  {label:"+50%", dates:"5/13-9/13"}. The budgets shown already INCLUDE its extra tokens. */
   promo: { label: string; dates: string } | null;
   /** The saved machine whose reading of the same Claude account a window shows (machine-usage.ts), by its
-   *  herdr label; null when the window is this machine's own reading. */
+   *  herdr label; null when the window is this machine's own reading. The shares are the account's, so no readout
+   *  names the machine: the status line reads these as "this window is a saved machine's reading". */
   fiveMachine: string | null;
   weekMachine: string | null;
   fableMachine: string | null;
   monthMachine: string | null;
-  /** What the readouts print to name them: '' when every window shown is this machine's own, the machine's
-   *  label when every one came from it, else each machine with its windows (`build-box: 5h wk`). The Stats
-   *  panels print this one: they show every window. */
+  /** Which machines the windows shown came from, for `oak usage --json` (no readout prints it): '' when every
+   *  window shown is this machine's own, the machine's label when every one came from it, else each machine with
+   *  its windows (`build-box: 5h wk`). The Stats panels key their "measured at" time on it: they show every window. */
   machineNote: string;
   /** machineNote over the windows the status bars show (wk, mo), which leave the per-model cap to their
-   *  tooltips: a bar names no window it does not show, so a cap alone from a saved machine names none there. */
+   *  tooltips. */
   machineBarNote: string;
   /** machineNote over the windows the status bars' tooltips show (wk, the per-model cap, mo): no bar shows the
-   *  5-hour window, in its text or its tooltip. */
+   *  5-hour window, in its text or its tooltip. The tooltips key their "measured at" time on it. */
   machineTipNote: string;
   /** True when a saved machine's reading is shown although this machine has no Claude Code login to match its
    *  account against: it stands for the one account the saved machines name, and the tooltips say so. */
@@ -2497,7 +2517,7 @@ export interface UsageLine {
   /** When the oldest window shown from a saved machine was measured there (epoch ms, read by this machine's
    *  clock: that machine's stamp less its clock's difference from this one); null when every window shown is
    *  this machine's own. A machine that stops answering keeps its last reading, so this, not this machine's
-   *  cache time, says how old a reading named by machineNote is. */
+   *  cache time, says how old a saved machine's reading is. */
   machineAt: number | null;
   /** machineAt over the windows machineTipNote names. */
   machineTipAt: number | null;
@@ -2508,8 +2528,9 @@ export interface UsageLine {
    * own few turns. Per window: the tokens, cache reads and spend of each machine whose figures count (the same account,
    * this machine's window, fresh; the week with the per-model cap's family), that window (`reset`, epoch ms; the month
    * by its bill cycle, `start` to `reset`), and which machines it holds (`hosts`, their sorted host hashes: the status
-   * line starts its smoothing over when they number more than any calibration held). `machines` names them for the
-   * readouts (`build-box, lab-box`). Null when none counts.
+   * line starts its smoothing over when they number more than any calibration held). `machines` lists their names for
+   * `oak usage --json` (`build-box, lab-box`), without the copies no machine claims; the readouts print no name and
+   * only say that the estimates include the account's usage on other machines. Null when none counts.
    */
   machineMeasured: {
     five: { tok: number; reads: number; cost: number; reset: number; hosts: string } | null;
@@ -3330,10 +3351,9 @@ export interface BriefWindow {
   usd?: string | null;
 }
 export interface UsageBrief {
-  /** `machine` names the saved machine(s) these windows came from, as UsageLine.machineBarNote; '' for this one. */
-  claude: { five: BriefWindow; week: BriefWindow; month: BriefWindow; machine: string; usageFreshness?: string };
+  claude: { five: BriefWindow; week: BriefWindow; month: BriefWindow; usageFreshness?: string };
   /** Absent when this machine has no codex/gpt usage at all. */
-  gpt: { five: BriefWindow; week: BriefWindow; month: BriefWindow; measuredMachines?: string; usageSource?: string; usageFreshness?: string } | null;
+  gpt: { five: BriefWindow; week: BriefWindow; month: BriefWindow; othersMeasured?: boolean; usageSource?: string; usageFreshness?: string } | null;
 }
 
 /** BOTH providers' 5h / week / month windows at once, for the terminal app's status readout (which
@@ -3358,13 +3378,13 @@ export function usageBrief(cwd: string): UsageBrief {
       five: { pct: u.fiveHourPct, resetMs: u.fiveReset },
       week: { pct: u.weekPct, resetMs: u.weekReset },
       month: { pct: claudeMonthPct, resetMs: u.monthReset ?? null, tok: u.monthTokens ?? null, usd: monthUsd(u) },
-      machine: u.machineBarNote, usageFreshness: u.usageFreshness,
+      usageFreshness: u.usageFreshness,
     },
     gpt: g ? {
       five: { pct: g.fivePct, resetMs: g.fiveReset },
       week: { pct: g.weekPct, resetMs: g.weekReset },
       month: { pct: gptMonthPct, resetMs: g.monthReset ?? null, tok: g.monthTok, usd: monthUsd(g) },
-      measuredMachines: g.measuredMachines, usageSource: g.usageSource, usageFreshness: g.usageFreshness,
+      othersMeasured: g.othersMeasured, usageSource: g.usageSource, usageFreshness: g.usageFreshness,
     } : null,
   };
 }

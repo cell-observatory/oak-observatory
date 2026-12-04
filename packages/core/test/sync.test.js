@@ -136,6 +136,22 @@ function inv(host, home, sessions, extra = {}) {
 }
 const node = (label, inventory, local = false) => ({ label, local, status: 'ok', inventory });
 
+test('sync plan extends the newest local transcript when a session moved between project folders', () => {
+  const here = inv('aaaaaaaaaaaa', '/home/u', [
+    ['/home/u/a-new', 'home:a-new', [['moved', 120]], NOW - DAY],
+    ['/home/u/z-old', 'home:z-old', [['moved', 100]], NOW - 2 * DAY],
+  ]);
+  const peer = inv('bbbbbbbbbbbb', '/home/u', [['/home/u/z-old', 'home:z-old', [['moved', 160]]]],
+    { families: { 'session-files': [{ name: `${folderOf('/home/u/z-old')}/moved/subagents/agent-one.jsonl`, size: 20, mtime: NOW - DAY }] } });
+  const planned = () => core.planSync([node('here', here, true), node('peer', peer)], NOW).machines[0].pulls;
+  for (const files of [here.families.transcripts, [...here.families.transcripts].reverse()]) {
+    here.families.transcripts = files;
+    const pulls = planned();
+    assert.equal(pulls.find(p => p.family === 'transcripts')?.to, `${folderOf('/home/u/a-new')}/moved.jsonl`);
+    assert.equal(pulls.find(p => p.family === 'session-files')?.to, `${folderOf('/home/u/a-new')}/moved/subagents/agent-one.jsonl`);
+  }
+});
+
 test('sync plan: same paths map to the same folder; a Mac\'s clone, home and share map by identity', () => {
   const app = (h) => `${h}/Github/app`;
   const a = inv('aaaaaaaaaaaa', '/home/u', [[app('/home/u'), 'git:github.com/Org/App', [['s1', 100]], NOW - DAY, app('/home/u')], ['/home/u/notes', 'home:notes', [['s2', 50]]]],
@@ -397,6 +413,50 @@ test('sync settings: a save between upkeep comparison and rename is serialized',
     assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((n) => n.startsWith('prefs.json.tmp-')), []);
   });
 });
+
+// A save that takes no lock (OAK 0.10, which renames a new file over prefs.json; an editor, which writes into it) landing
+// after the upkeep read the file once more, before its rename: the upkeep's last look, right before the rename, finds the
+// file changed and leaves it to the save (2026-12-02).
+for (const how of ['renamed over it', 'written into it']) {
+  test(`sync settings: an unlocked save just after the upkeep reads prefs.json again is kept (${how})`, async (t) => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-sync-unlocked-'));
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    await as(home, () => {
+      core.clearRootMemo();
+      core.writePrefs({ sort: 'name', sync: { auto: false } });
+      const file = core.prefsPath();
+      rewriteAsOak010(file);
+      const read = fs.readFileSync;
+      // Renamed over it, the same size: only the file's identity tells them apart.
+      const edit = how === 'renamed over it' ? { sort: 'time' } : { billDay: 9 };
+      const save = () => {
+        const text = JSON.stringify({ ...JSON.parse(read.call(fs, file, 'utf8')), ...edit }, null, 2) + '\n';
+        if (how === 'written into it') return fs.writeFileSync(file, text);
+        assert.equal(text.length, read.call(fs, file, 'utf8').length, 'control: the same size');
+        fs.writeFileSync(`${file}.tmp-oak010`, text);
+        fs.renameSync(`${file}.tmp-oak010`, file);
+      };
+      // The upkeep's last read of prefs.json is the one made once its replacement is written.
+      let saved = 0;
+      fs.readFileSync = function (p, ...args) {
+        const out = read.call(this, p, ...args);
+        if (!saved && (p === file || typeof p === 'number') && fs.existsSync(`${file}.tmp-${process.pid}`)) {
+          saved++;
+          save();
+        }
+        return out;
+      };
+      try { core.keptPrefs(true); } finally { fs.readFileSync = read; }
+      assert.equal(saved, 1, 'control: the save landed after the upkeep read the file again');
+      const [key, value] = Object.entries(edit)[0];
+      assert.equal(JSON.parse(fs.readFileSync(file, 'utf8'))[key], value, 'the upkeep must not overwrite the save');
+      core.keptPrefs(true);
+      const after = JSON.parse(fs.readFileSync(file, 'utf8'));
+      assert.deepEqual([after[key], after.sync], [value, { auto: false }], 'the next upkeep writes the settings back over it');
+      assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((n) => n.startsWith('prefs.json.tmp-')), []);
+    });
+  });
+}
 
 test('sync settings: a store move over a prefs.json an older OAK rewrote keeps oak sync\'s settings, wherever the store goes', async (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-sync-kept-move-'));

@@ -27,7 +27,9 @@ function fixture(t) {
   fs.mkdirSync(work, { recursive: true });
   const mangle = (cwd) => cwd.replace(/[^a-zA-Z0-9]/g, '-');
   const lines = (records) => records.map((r) => JSON.stringify(r)).join('\n') + '\n';
+  // A session this machine ran: Claude Code keeps a folder of its environment beside its transcript.
   const claude = (id, cwd, records, folder = cwd) => {
+    fs.mkdirSync(path.join(env.CLAUDE_CONFIG_DIR, 'session-env', id), { recursive: true });
     const file = path.join(env.CLAUDE_CONFIG_DIR, 'projects', mangle(folder), `${id}.jsonl`);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, lines(records.map((r) => ({ cwd, sessionId: id, ...r }))));
@@ -499,7 +501,7 @@ test('oak demo --clean forgets the demo in the local index, its usage with it, a
   const word = x.read('SELECT text FROM prompts WHERE session_id = ? ORDER BY idx LIMIT 1', demo[0])[0].text.match(/[A-Za-z]{6,}/)[0];
   const hits = () => x.read('SELECT count(*) AS n FROM prompts_fts WHERE prompts_fts MATCH ?', word)[0].n;
   assert.ok(hits() > 0, `control: "${word}" is searchable while it runs`);
-  assert.ok(x.read("SELECT count(*) AS n FROM usage_messages WHERE session_id LIKE 'demo-%'")[0].n > 0, 'control: its usage is counted while it runs');
+  assert.equal(x.read("SELECT count(*) AS n FROM usage_messages WHERE session_id LIKE 'demo-%'")[0].n, 0, 'its usage counts nowhere, even while it runs (0.12.0)');
   x.compactNext();
   assert.equal(f.json(['sessions', '--json']).status, 0);
   assert.ok(x.segments().some((s) => s.endsWith('-base.jsonl')) && x.log().includes('fixture-real'), 'control: a base was written, this machine\'s session in it');
@@ -591,7 +593,7 @@ test('oak uninstall --purge-store forgets what it purges in the local index and 
   const x = indexAndLog(f);
   assert.equal(f.json(['query', 'edits']).out.rows.filter((r) => r.session.startsWith('fixture-')).length, 2, 'control: their edits are indexed');
   assert.ok(x.log().includes('fixture-purged') && x.log().includes('fixture-also'), 'control: and published');
-  assert.ok(x.read("SELECT count(*) AS n FROM usage_messages WHERE session_id LIKE 'demo-%'")[0].n > 0, 'control: the demo\'s usage is counted while it runs');
+  assert.equal(x.read("SELECT count(*) AS n FROM usage_messages WHERE session_id LIKE 'demo-%'")[0].n, 0, 'the demo\'s usage counts nowhere, even while it runs (0.12.0)');
   // An index file of the store before a move, kept until `oak clean` removes it: the purge reaches it too.
   const superseded = path.join(f.env.CLAUDE_CONFIG_DIR, 'claude-observatory-index', 'index-v1-0000000000000000.sqlite');
   x.write('VACUUM INTO ?', superseded);
@@ -753,10 +755,10 @@ test('oak usage --window: a window\'s tokens by model, session or day from the i
   fs.writeFileSync(sub, JSON.stringify({ isSidechain: true, ...turn('k1', 3_200_000, 'claude-opus-4-8', { input_tokens: 20, output_tokens: 10 }) }) + '\n');
   const text = f.cli(['usage', '--window', 'week', '--by', 'session']);
   assert.equal(text.status, 0, text.stderr);
-  assert.match(text.stdout, /^usage · week · by session/);
+  assert.match(text.stdout, /^usage · week · claude \+ codex · by session/);
   assert.match(text.stdout, /cache reads are counted apart; ~\$ is an estimate at today's API list prices, not a bill/);
   assert.match(text.stdout, /^\s+700\s+↺5\.0K\s+~\$0\.01\s+Count the tokens · with 1 agent\n\s+670\s+↺5\.0K\s+~\$0\.01\s+own$/m);
-  assert.match(f.cli(['usage', '--since', '3d', '--by', 'model']).stdout, /^usage · since · by model/, 'a span --since places is no window');
+  assert.match(f.cli(['usage', '--since', '3d', '--by', 'model']).stdout, /^usage · since · claude \+ codex · by model/, 'a span --since places is no window');
   r = f.json(['usage', '--window', 'fortnight', '--json']);
   assert.deepEqual([r.status, r.out.error.code], [2, 'bad_param']);
   r = f.json(['usage', '--window', 'week', '--by', 'colour', '--json']);

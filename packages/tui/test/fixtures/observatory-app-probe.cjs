@@ -123,7 +123,7 @@ native.nativeAvailable = () => true;
 native.spawnNative = (...args) => {
   // `update` repaints as herdr drawing would; `clipboard` copies as herdr does through OSC 52.
   const client = { ended: false, label: 'herdr', pid: 123, resize() {}, grid: () => ['fake native herdr'],
-    write: b => bytes.push(b.toString('hex')), close() { this.ended = true; }, onUpdate(fn) { this.update = fn; },
+    write: b => bytes.push(b.toString('hex')), paste(text) { (this.pasted ??= []).push(text); }, close() { this.ended = true; }, onUpdate(fn) { this.update = fn; },
     onClipboard(fn) { this.clipboard = fn; }, onExit(fn) { this.exit = fn; } };
   spawns.push({ args, client }); return client;
 };
@@ -881,8 +881,11 @@ const masterCols = Math.floor(140 * 0.3); // the Observatory master's width at 1
     } else if (check === 'sync-inbox') {
       // sync's status is read through the CLI as the app starts, and its last run shows under this machine.
       assert.ok(cliRuns.some(a => a.join(' ') === 'sync status --json'), 'the app read sync\'s status');
-      const master = lastFrame.map(l => l.slice(1, masterCols).trim()).join(' ');
-      assert.match(master, /workstation sync · last run [^(]+ \(partial\) · 1 conflict in the inbox · 1 warning in the options backup · \/mnt\/share\/oak-backup · key a11b-f2dc-f733-a548 · failed: the backup folder holds a record/);
+      const master = () => lastFrame.map(l => l.slice(1, masterCols).trim()).join(' ');
+      const syncSummary = /workstation sync · last run [^(]+ \(partial\) · 1 conflict in the inbox · 1 warning in the options backup · \/mnt\/share\/oak-backup · key a11b-f2dc-f733-a548 · failed: the backup folder holds a record/;
+      for (const deadline = Date.now() + 10000; Date.now() < deadline && !syncSummary.test(master());) await wait();
+      const summary = master();
+      assert.match(summary, syncSummary, `the workstation's sync summary did not paint:\n${summary}`);
       // The open conflict follows the hands in the inbox, said as `oak inbox` says it.
       await key('i');
       assert.match(state.overlay.title, /^needs you — \d+ waiting · 1 sync conflict · /);
@@ -1590,6 +1593,116 @@ const masterCols = Math.floor(140 * 0.3); // the Observatory master's width at 1
       clipTools[pasteTool] = pasting('café');
       await key('\x16');
       assert.equal(state.status, 'pasted 4 chars');
+    } else if (check === 'copy-paste-key' || check === 'copy-remote-paste-key') {
+      // VS Code's and Cursor's terminal with sendKeybindingsToShell send their paste key as a kitty key while herdr has the
+      // protocol on, and paste nothing: cmd+V on macOS, ctrl+shift+V elsewhere, the bytes Cursor sent (2026-12-02).
+      const pasteKey = macClipboard ? '\x1b[118;9u' : '\x1b[118:86;6u', released = macClipboard ? '\x1b[118;9:3u' : '\x1b[118:86;6:3u';
+      const otherKey = macClipboard ? '\x1b[118:86;6u' : '\x1b[118;9u';
+      const sent = () => Buffer.from(bytes.join(''), 'hex').toString();
+      const reading = (text, code = 0) => () => {
+        const { EventEmitter } = require('events'), child = new EventEmitter();
+        child.stdout = new EventEmitter(); runs.push({ name: 'paste' });
+        queueMicrotask(() => { if (text) child.stdout.emit('data', Buffer.from(text)); child.emit('exit', code); });
+        return child;
+      };
+      delete process.env.TMUX;
+      await key('\x1b1');
+      const client = spawns[0].client;
+      if (check === 'copy-remote-paste-key') {
+        // Over ssh this machine's tools would read the remote clipboard: none runs. The terminal holds the clipboard meant,
+        // so it is asked for it (OSC 52), and what it answers is pasted (Cursor over ssh, 2026-12-02). cmd+V comes from the
+        // terminal's Mac whatever this machine is.
+        const ask = '\x1b]52;c;?\x07', asked = () => written.join('').split(ask).length - 1;
+        const answer = (text) => `\x1b]52;c;${Buffer.from(text).toString('base64')}\x07`;
+        for (const [press, release] of [[pasteKey, released], ['\x1b[118;9u', '\x1b[118;9:3u']]) {
+          runs.length = 0; bytes.length = 0;
+          const before = asked(), pastes = client.pasted?.length ?? 0;
+          await key(press); await key(release);
+          assert.deepEqual(runs, [], 'no tool reads the remote machine\'s clipboard');
+          assert.equal(asked(), before + 1, 'the terminal is asked for its clipboard, once for the press');
+          await key(answer('from the Mac\nline two'));
+          assert.deepEqual(client.pasted.slice(pastes), ['from the Mac\nline two'], 'the terminal\'s answer is pasted into herdr');
+          assert.equal(sent(), '', 'neither the key nor the answer reaches herdr as bytes');
+        }
+        // An answer no one asked for goes on to herdr, as every other reply.
+        bytes.length = 0;
+        await key(answer('stray'));
+        assert.equal(sent(), answer('stray'));
+        // A terminal that does not answer: after two seconds the key is said to have come, and herdr gets nothing.
+        const pastes = client.pasted.length;
+        bytes.length = 0;
+        await key(pasteKey);
+        await new Promise((resolve) => setTimeout(resolve, 2200));
+        await key(answer('too late'));
+        assert.equal(client.pasted.length, pastes, 'a late answer is not pasted');
+        assert.equal(sent(), answer('too late'), 'it goes on to herdr as a reply no one asked for');
+        assert.match(state.status, /came as a key, not a paste, and the clipboard is on the other machine — paste from the terminal's menu/);
+        // Inside tmux no tool runs, tmux's included: its buffer holds what was last copied in tmux. Nor is the terminal
+        // asked: tmux answers the question itself, with that buffer (`set-clipboard on`) or not at all (tmux 3.6,
+        // 2026-12-03). The key is said to have come at once.
+        process.env.TMUX = '/fixture/tmux,1,0';
+        clipTools.tmux = reading('stale tmux buffer');
+        runs.length = 0; bytes.length = 0; state.status = '';
+        const asks = asked();
+        await key(pasteKey); await key(released);
+        assert.deepEqual(runs, [], 'inside tmux no tool reads a clipboard');
+        assert.equal(asked(), asks, 'inside tmux the terminal is not asked');
+        assert.equal(client.pasted.length, pastes, 'and nothing is pasted');
+        assert.equal(sent(), '');
+        assert.match(state.status, /came as a key, not a paste, and the clipboard is on the other machine — paste from the terminal's menu/);
+        // ^V inside tmux still pastes tmux's buffer, which OAK's own copies fill there.
+        await key('\x02'); await key('m'); await key('/');
+        await key('\x16');
+        assert.equal(state.filter, 'stale tmux buffer');
+      } else {
+        Object.assign(clipTools, { xclip: reading('', 1), pbpaste: reading('', 1) }, { [pasteTool]: reading('from the clipboard\nline two') });
+        bytes.length = 0;
+        await key(pasteKey);
+        assert.deepEqual(client.pasted, ['from the clipboard\nline two'], 'the clipboard is pasted into herdr');
+        await key(released);
+        assert.equal(client.pasted.length, 1, 'its release pastes nothing');
+        assert.equal(sent(), '', 'neither the key nor its release reaches herdr');
+        // ctrl+shift+V is a key like any other on macOS, and so is ctrl+v everywhere: herdr gets them. cmd+V pastes off
+        // macOS too: over ssh it comes from the terminal's Mac.
+        if (macClipboard) {
+          await key(otherKey); await key('\x1b[118;5u');
+          assert.equal(sent(), otherKey + '\x1b[118;5u');
+          assert.equal(client.pasted.length, 1);
+        } else {
+          await key(otherKey);
+          assert.equal(client.pasted.length, 2, 'cmd+V pastes on Linux');
+          client.pasted.pop();
+          await key('\x1b[118;5u');
+          assert.equal(sent(), '\x1b[118;5u');
+          assert.equal(client.pasted.length, 1);
+        }
+        // A terminal's own paste goes on to herdr byte for byte, as ever.
+        bytes.length = 0;
+        await key('\x1b[200~typed\x1b[201~');
+        assert.equal(sent(), '\x1b[200~typed\x1b[201~');
+        // Nothing read: said, and herdr gets nothing.
+        Object.assign(clipTools, { [pasteTool]: reading('', 1) });
+        bytes.length = 0;
+        await key(pasteKey);
+        assert.equal(client.pasted.length, 1);
+        assert.equal(sent(), '');
+        assert.equal(state.status, `the paste key came as a key, not a paste, and ${macClipboard ? 'pbpaste' : 'wl-paste, xclip, pbpaste'} read nothing — paste from the terminal's menu`);
+        // Inside tmux too the key pastes the clipboard: tmux's buffer holds what was last copied in tmux, not what the
+        // terminal's paste key means (2026-12-03).
+        process.env.TMUX = '/fixture/tmux,1,0';
+        Object.assign(clipTools, { tmux: reading('stale tmux buffer'), [pasteTool]: reading('from the clipboard') });
+        await key(pasteKey); await key(released);
+        assert.deepEqual(client.pasted.slice(1), ['from the clipboard'], 'inside tmux the clipboard is pasted, not tmux\'s buffer');
+        // On OAK's own tab the key pastes where ^V does: the filter.
+        clipTools[pasteTool] = reading('needle');
+        await key('\x02'); await key('m'); await key('/');
+        assert.equal(active(), 'observatory');
+        await key(pasteKey); await key(released);
+        assert.equal(state.filter, 'needle', 'the filter takes the paste once');
+        // ^V inside tmux still pastes tmux's buffer, which OAK's own copies fill there.
+        await key('\x16');
+        assert.equal(state.filter, 'needlestale tmux buffer');
+      }
     } else if (check === 'copy-remote') {
       // Over ssh the system's tools would copy to the remote machine's clipboard: herdr's copy too large for OSC 52 is
       // said to be so, and nobody is told to select less, which they did not select.

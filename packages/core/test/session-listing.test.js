@@ -12,7 +12,8 @@ function fixture(t) {
   const work = path.join(dir, 'work'); fs.mkdirSync(work);
   t.after(() => { for (const k of Object.keys(process.env)) if (!(k in old)) delete process.env[k]; Object.assign(process.env, old); core.clearFsCache(); fs.rmSync(dir,{recursive:true,force:true}); });
   const write = (file, records) => { fs.mkdirSync(path.dirname(file),{recursive:true}); fs.writeFileSync(file,records.map(x=>JSON.stringify(x)).join('\n')+'\n'); return file; };
-  const claude = (id,cwd,records,folder=cwd) => write(path.join(core.projectDir(folder),id+'.jsonl'),records.map(r=>({cwd,sessionId:id,...r})));
+  // A session this machine ran: Claude Code keeps a folder of its environment beside its transcript.
+  const claude = (id,cwd,records,folder=cwd) => { fs.mkdirSync(path.join(process.env.CLAUDE_CONFIG_DIR,'session-env',id),{recursive:true}); return write(path.join(core.projectDir(folder),id+'.jsonl'),records.map(r=>({cwd,sessionId:id,...r}))); };
   const rollout = (id,records,extra={}) => write(path.join(process.env.CODEX_HOME,'sessions',id+'.jsonl'),[
     {type:'session_meta',timestamp:'2026-01-01T00:00:00Z',payload:{id,cwd:work,...extra}},...records]);
   return {dir,work,write,claude,rollout};
@@ -20,6 +21,154 @@ function fixture(t) {
 const user = text => ({type:'user',message:{role:'user',content:text}});
 const answer = {type:'assistant',message:{id:'fixture-answer',role:'assistant',model:'claude-opus-4-1',content:[],usage:{input_tokens:100,output_tokens:20}}};
 const cxUser = text => ({type:'response_item',timestamp:'2026-01-01T00:00:01Z',payload:{type:'message',role:'user',content:[{type:'input_text',text}]}});
+test('a session resumed in another project folder uses the newest transcript and cwd on every read',t=>{
+ const f=fixture(t),id='fixture-moved',old=path.join(f.dir,'a-old'),current=path.join(f.dir,'z-new');
+ fs.mkdirSync(path.join(old,'.git','objects'),{recursive:true}); fs.mkdirSync(path.join(old,'.git','refs'));
+ fs.writeFileSync(path.join(old,'.git','HEAD'),'ref: refs/heads/main\n');
+ const stamp=Date.now()-60_000;
+ const original=f.claude(id,old,[{...user('Before the move'),timestamp:new Date(stamp-1000).toISOString(),uuid:'before'},{...answer,timestamp:new Date(stamp).toISOString()}]);
+ fs.utimesSync(original,stamp/1000,stamp/1000);
+ assert.equal(core.transcriptForSession(id),original); // warm the old ID-only path cache
+ assert.equal(core.describeSession(id).cwd,old);
+ assert.equal(core.sessionMeta(old).sessions.find(r=>r.id===id).workspace,old); // warm the local index too
+ assert.equal(core.listRepoSiblings(old)[0]?.worktree,old);
+ fs.renameSync(old,current); fs.symlinkSync(current,old,process.platform==='win32'?'junction':'dir');
+ const moved=f.claude(id,current,[]);
+ fs.copyFileSync(original,moved); // copied lines keep their OLD cwd
+ assert.equal(core.transcriptForSession(id),original,'a copied prefix alone has not yet resumed here');
+ const append=(file,cwd,text,ms)=>{
+   fs.appendFileSync(file,JSON.stringify({cwd,sessionId:id,...user(text),timestamp:new Date(ms).toISOString(),uuid:text})+'\n'+
+     JSON.stringify({cwd,sessionId:id,...answer,timestamp:new Date(ms+1).toISOString(),message:{...answer.message,id:text}})+'\n');
+   fs.utimesSync(file,ms/1000,ms/1000);
+ };
+ append(moved,current,'Kestrel continuation',stamp+1000);
+ core.writeAttention(id,{kind:'permission',message:'Bash',ts:Date.now()});
+ const check=(file,cwd)=>{
+   assert.equal(core.isMirroredTranscript(file).mirrored,false);
+   assert.equal(core.transcriptForSession(id),file);
+   assert.equal(core.findTranscript(old,id),file);
+   assert.equal(core.findTranscript(current,id),file);
+   assert.equal(core.describeSession(id).transcript,file);
+   assert.equal(core.sessionWorkspace(id),cwd);
+   assert.equal(core.resolveSessionContinuation(id).cwd,cwd);
+   // A sibling of the project folder it was resumed in, and of no other (the listing's workspace).
+   assert.equal(core.listSiblings(cwd).find(r=>r.id===id)?.worktree,cwd);
+   assert.equal(core.listSiblings(cwd===old?current:old).find(r=>r.id===id),undefined);
+   assert.equal(core.listRepoSiblings(current).find(r=>r.id===id)?.worktree,cwd);
+   const rows=core.sessionMeta(current).sessions.filter(r=>r.id===id);
+   assert.equal(rows.length,1); assert.equal(rows[0].workspace,cwd);
+   assert.equal(core.attentionInbox(current).hands.find(r=>r.id===id)?.workspace,cwd);
+   assert.equal(core.searchConversations(current,'Kestrel continuation').hits[0]?.workspace,cwd);
+ };
+ check(moved,current);
+ assert.equal(core.sessionPrompts(old,id).length,2);
+ assert.equal(core.computeStats(id).windows.session.tokens,240,'session stats count the chosen copy once');
+ const mode=process.env.OAK_INDEX; process.env.OAK_INDEX='off';
+ try {
+   const stats=core.computeStats(id);
+   assert.equal(stats.windows.session.tokens,240);
+   assert.equal(stats.windows.month.tokens,240,'the local aggregate also counts the chosen copy once');
+ } finally { if(mode===undefined)delete process.env.OAK_INDEX;else process.env.OAK_INDEX=mode; }
+ assert.equal(core.resolveSessionId(current),id);
+ assert.equal(core.newestSessionGlobal(),id);
+ // A later write in the alphabetically first folder must take over too, in the same process.
+ fs.copyFileSync(moved,original); append(original,old,'Back at the old path',stamp+2000);
+ check(original,old);
+ // A newer assistant-less session remains demoted, independently of duplicate-copy selection.
+ const stub=f.claude('fixture-stub',old,[user('<command-name>/effort</command-name>')]);
+ fs.utimesSync(stub,(stamp+3000)/1000,(stamp+3000)/1000);
+ assert.equal(core.resolveSessionId(old),id);
+ assert.equal(core.newestSessionGlobal(),id);
+});
+const gitRepo=dir=>{fs.mkdirSync(path.join(dir,'.git','objects'),{recursive:true});fs.mkdirSync(path.join(dir,'.git','refs'));fs.writeFileSync(path.join(dir,'.git','HEAD'),'ref: refs/heads/main\n');return dir;};
+const ids=rows=>rows.map(r=>r.id).sort();
+test('oak siblings leaves out a copy a file sync brought of a session at the same path, as the session listing does',t=>{
+ const f=fixture(t); gitRepo(f.work);
+ // Run here: Claude Code's session-env folder (f.claude), or only OAK's store.
+ f.claude('fixture-local',f.work,[user('Local work'),answer]);
+ f.write(path.join(core.projectDir(f.work),'fixture-stored.jsonl'),[{cwd:f.work,sessionId:'fixture-stored',...user('Captured here')},{cwd:f.work,sessionId:'fixture-stored',...answer}]);
+ fs.mkdirSync(core.storeDir('fixture-stored'),{recursive:true});
+ // An rsync or iCloud copy of another machine's session with the same path: its transcript alone.
+ f.write(path.join(core.projectDir(f.work),'fixture-copy.jsonl'),[{cwd:f.work,sessionId:'fixture-copy',...user('Work done elsewhere')},{cwd:f.work,sessionId:'fixture-copy',...answer}]);
+ assert.deepEqual(ids(core.sessionMeta(f.work).sessions),['fixture-local','fixture-stored'],'control: the session listing leaves the copy out');
+ assert.deepEqual(ids(core.listSiblings(f.work)),['fixture-local','fixture-stored']);
+ assert.deepEqual(ids(core.listRepoSiblings(f.work)),['fixture-local','fixture-stored']);
+});
+test('a session resumed in another project folder is a sibling of that folder only',t=>{
+ const f=fixture(t),id='fixture-resumed',before=gitRepo(path.join(f.dir,'before')),after=gitRepo(path.join(f.dir,'after'));
+ const stamp=Date.now()-60_000;
+ const turn=(cwd,text,ms)=>[{cwd,sessionId:id,...user(text),timestamp:new Date(ms).toISOString(),uuid:text},{cwd,sessionId:id,...answer,timestamp:new Date(ms+1).toISOString(),message:{...answer.message,id:text}}];
+ const first=f.claude(id,before,turn(before,'Before',stamp)); fs.utimesSync(first,stamp/1000,stamp/1000);
+ f.claude('fixture-stays',before,[user('Stays here'),answer]);
+ const resumed=f.claude(id,after,[...turn(before,'Before',stamp),...turn(after,'After',stamp+1000)]); fs.utimesSync(resumed,(stamp+1000)/1000,(stamp+1000)/1000);
+ assert.equal(core.sessionMeta(before).sessions.find(r=>r.id===id)?.workspace,after,'control: the listing files it under the folder it was resumed in');
+ assert.deepEqual(ids(core.listSiblings(before)),['fixture-stays']);
+ assert.deepEqual(core.listSiblings(after).map(r=>[r.id,r.worktree]),[[id,after]]);
+ assert.deepEqual(ids(core.listRepoSiblings(before)),['fixture-stays']);
+ assert.deepEqual(core.listRepoSiblings(after).map(r=>[r.id,r.worktree]),[[id,after]]);
+});
+test('oak siblings from another spelling of the project folder Claude Code made still lists its sessions',t=>{
+ // Where the file system ignores case, a cwd spelled differently (a drive letter's case on Windows) names the same
+ // project folder by another name. A folder link stands in for that here.
+ const f=fixture(t), other=path.join(f.dir,'other-spelling');
+ f.claude('fixture-spelled',f.work,[user('Local work'),answer]);
+ fs.symlinkSync(core.projectDir(f.work),core.projectDir(other),process.platform==='win32'?'junction':'dir');
+ assert.deepEqual(ids(core.listSiblings(other)),['fixture-spelled']);
+});
+test('oak siblings --repo reads the projects folder once a call, not once for each candidate',t=>{
+ // Each candidate asked claudeSessionTranscript, which reads the projects folder and stats its file in every project
+ // folder: across the repo-wide call, sessions x folders. Sessions outside the repository add no read of the projects
+ // folder now, and the stats grow with them linearly.
+ const f=fixture(t),N=5; gitRepo(f.work);
+ for(let i=0;i<N;i++) f.claude('fixture-here'+i,f.work,[user('Ask '+i),answer]);
+ const others=(from,to)=>{for(let i=from;i<to;i++){const d=path.join(f.dir,'w','p'+i);fs.mkdirSync(d,{recursive:true});for(let j=0;j<N;j++)f.claude(`fixture-p${i}-${j}`,d,[user('Ask'),answer]);}};
+ const root=path.join(process.env.CLAUDE_CONFIG_DIR,'projects'), n={root:0,stats:0};
+ const {readdirSync,statSync}=fs;
+ const count=fn=>{
+   core.clearFsCache();n.root=0;n.stats=0;
+   fs.readdirSync=function(p,...a){if(path.resolve(String(p))===root)n.root++;return readdirSync.call(this,p,...a);};
+   fs.statSync=function(p,...a){if(String(p).startsWith(root)&&String(p).endsWith('.jsonl'))n.stats++;return statSync.call(this,p,...a);};
+   try{return {rows:fn().length,...n};}finally{fs.readdirSync=readdirSync;fs.statSync=statSync;}
+ };
+ others(0,20); const small=count(()=>core.listRepoSiblings(f.work));
+ others(20,40); const large=count(()=>core.listRepoSiblings(f.work));
+ assert.deepEqual([small.rows,large.rows],[N,N]);
+ assert.equal(large.root,small.root,`twice the sessions elsewhere, no more reads of the projects folder: ${JSON.stringify({small,large})}`);
+ assert.ok(large.stats<=2.5*small.stats,`twice the sessions, about twice the stats, not four times: ${JSON.stringify({small,large})}`);
+});
+test('latest transcript cwd crosses chunk boundaries and ignores metadata, pasted cwd and a torn tail',t=>{
+ // Filed under the folder of the cwd appended last (a session resumed there after a move), so that cwd is the session's.
+ const f=fixture(t),cwd=path.join(f.work,'caf\u00e9'),file=f.claude('fixture-tail',f.work,[user('Before'),answer],cwd);
+ const original=fs.readFileSync(file);
+ fs.appendFileSync(file,JSON.stringify({cwd,sessionId:'fixture-tail',...user('x'.repeat(160_000))})+'\n'+
+   JSON.stringify({type:'user',message:{content:'{"cwd":"/pasted"}'}})+'\n'+
+   JSON.stringify({type:'queue-operation',content:'x'.repeat(160_000)})+'\n{"cwd":');
+ assert.equal(core.latestCwdLine(file).cwd,cwd);
+ assert.equal(core.isMirroredTranscript(file).recordedCwd,cwd);
+ fs.writeFileSync(file,original);
+ assert.equal(core.isMirroredTranscript(file).recordedCwd,f.work,'a truncated transcript invalidates the cached cwd');
+});
+test('a session that changes directory stays under the folder it was launched in',t=>{
+ const f=fixture(t),stamp=Date.now()-60_000;
+ const turn=(id,cwd,text,ms)=>[{cwd,sessionId:id,...user(text),timestamp:new Date(ms).toISOString(),uuid:text},
+   {cwd,sessionId:id,...answer,timestamp:new Date(ms+1).toISOString(),message:{...answer.message,id:text}}].map(r=>JSON.stringify(r)).join('\n')+'\n';
+ // Launched in work, then the agent ran `cd sub`: Claude Code keeps the transcript in work's folder.
+ const id='fixture-cd',sub=path.join(f.work,'sub');fs.mkdirSync(sub);
+ const file=f.claude(id,f.work,[]);fs.writeFileSync(file,turn(id,f.work,'Start in work',stamp)+turn(id,sub,'Continue in sub',stamp+1000));
+ assert.equal(core.latestCwdLine(file).cwd,sub,'the fixture changed directory');
+ assert.deepEqual(core.isMirroredTranscript(file),{mirrored:false,recordedCwd:f.work});
+ assert.equal(core.describeSession(id).cwd,f.work);
+ assert.equal(core.resolveSessionContinuation(id).cwd,f.work,'resume runs where Claude Code filed the transcript');
+ assert.equal(core.listSiblings(f.work).find(r=>r.id===id)?.worktree,f.work);
+ assert.equal(core.sessionMeta(f.work).sessions.find(r=>r.id===id)?.workspace,f.work);
+ // Resumed after a move (a copied prefix keeps the old cwd), then changed directory: the new folder's, and still local.
+ const moved='fixture-moved-cd',old=path.join(f.dir,'old'),current=path.join(f.dir,'current');
+ const copy=f.claude(moved,old,[],current);
+ fs.writeFileSync(copy,turn(moved,old,'Before the move',stamp)+turn(moved,current,'After the move',stamp+1000)+
+   turn(moved,path.join(current,'sub'),'Then in sub',stamp+2000)+JSON.stringify({type:'queue-operation',content:'x'.repeat(160_000)})+'\n');
+ assert.deepEqual(core.isMirroredTranscript(copy),{mirrored:false,recordedCwd:current});
+ assert.equal(core.sessionMeta(current).sessions.find(r=>r.id===moved)?.workspace,current);
+});
 test('local transcript stays; mirrored copies and bridge pointers cannot list or resolve',t=>{
   const f=fixture(t);
   const local=f.claude('fixture-local',f.work,[user('Local work'),answer]);
@@ -510,8 +659,12 @@ test('a listing reads the Codex tree once, not once for every session it looks u
   for (let i = 0; i < 40; i++) core.ensureStore(`fixture-store-${i}`); // no transcript, no rollout: each one is looked up
   const readdir = fs.readdirSync; let reads = 0;
   fs.readdirSync = function (p, ...args) { if (String(p).startsWith(process.env.CODEX_HOME)) reads++; return readdir.call(this, p, ...args); };
+  // One listing is one burst of lookups, inside the walk's 1 s window. The clock stands still for it: on a loaded Windows
+  // runner the listing took 7 s, and the window ended mid-listing, so the tree was read again (CI, 2026-12-03).
+  const now = Date.now, frozen = now();
+  Date.now = () => frozen;
   let rows;
-  try { rows = core.sessionMeta(f.work).sessions; } finally { fs.readdirSync = readdir; }
+  try { rows = core.sessionMeta(f.work).sessions; } finally { fs.readdirSync = readdir; Date.now = now; }
   assert.equal(rows.length, 3);
   assert.ok(reads < 40, `${reads} Codex directory reads to list 40 store sessions`);
 });
@@ -574,8 +727,8 @@ test('a session in a directory whose project name Claude Code shortens is local,
   const deep = path.join(f.work, ...Array.from({ length: 12 }, (_, i) => `fixture-nested-directory-${i}`));
   fs.mkdirSync(deep, { recursive: true });
   assert.ok(deep.length > 200);
-  const transcript = (id, cwd, folder) => f.write(path.join(process.env.CLAUDE_CONFIG_DIR, 'projects', folder, `${id}.jsonl`),
-    [user('Work deep in the tree'), answer].map((r) => ({ cwd, sessionId: id, ...r })));
+  const transcript = (id, cwd, folder) => (fs.mkdirSync(path.join(process.env.CLAUDE_CONFIG_DIR, 'session-env', id), { recursive: true }),
+    f.write(path.join(process.env.CLAUDE_CONFIG_DIR, 'projects', folder, `${id}.jsonl`), [user('Work deep in the tree'), answer].map((r) => ({ cwd, sessionId: id, ...r }))));
   const file = transcript('fixture-deep', deep, claudeCodeFolder(deep));
   assert.equal(core.isMirroredTranscript(file).mirrored, false);
   assert.equal(core.projectDir(deep), path.dirname(file), 'resolved from its own directory, too');

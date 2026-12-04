@@ -76,7 +76,7 @@ export interface DelegatedAgent {
   afterAny?: boolean;
   queuedMs?: number;
   /** Saved until the detached start has run. Paths on a saved machine stay that machine's paths. */
-  launch?: Omit<DelegatedStartOptions, 'herdr' | 'sleep' | 'patience' | 'log'>;
+  launch?: Omit<DelegatedStartOptions, 'herdr' | 'sleep' | 'patience' | 'log' | 'handOff'>;
   lastMessageMs?: number | null;
   messages?: { id: string; from: string; at: number; text: string }[];
   /** For an agent started from here on a saved machine (`machine`): its id there, and what was last read of it there
@@ -201,7 +201,8 @@ export function deriveDelegatedState(rec: Pick<DelegatedAgent, 'state' | 'since'
   if (e.alive === false) return keep('gone');
   if (e.hand && HAND_BLOCKS.has(e.hand.kind)) return keep('blocked', e.hand.ts);
   if (e.turnError) return { ...keep('errored', e.turnError.ts), error: e.turnError.message };
-  if (!e.session) return keep('starting', rec.startedMs);
+  // No session yet: starting, or blocked at its folder-trust prompt (startDelegatedAgent), until one links.
+  if (!e.session) return keep(rec.state === 'blocked' ? 'blocked' : 'starting', rec.startedMs);
   if (e.native === 'busy') return keep('working');
   // The Stop hook's hand: the turn ended, whatever a transcript tail still shows.
   if (e.hand?.kind === 'idle-done') return keep('waiting', e.hand.ts);
@@ -209,15 +210,16 @@ export function deriveDelegatedState(rec: Pick<DelegatedAgent, 'state' | 'since'
   return keep('working');
 }
 
-/** The process herdr shows in a pane's foreground that is the agent: its CLI by name or argument. */
+/** The process herdr shows in a pane's foreground that is the agent: its CLI by name or argument, the foreground group's
+ *  leader (the job the shell started) first. None while the shell holds the terminal: a process of the shell's own that
+ *  names the CLI as it starts it is not the agent (2026-12-02: one recorded so ended at once, and the row read gone while
+ *  Claude Code waited at its folder-trust prompt). */
 export function agentPid(info: PaneProcessInfo | null | undefined, kind: DelegatedKind): number | null {
-  const shell = info?.shell_pid;
-  for (const p of info?.foreground_processes ?? []) {
-    if (p.pid === shell) continue;
-    const words = [p.name, p.argv0 ?? '', ...(p.argv ?? [])].map((w) => path.basename(String(w)));
-    if (words.some((w) => w === kind || w.startsWith(`${kind}-`) || w === `${kind}.js`)) return p.pid;
-  }
-  return null;
+  const shell = info?.shell_pid, group = info?.foreground_process_group_id;
+  if (process.platform !== 'win32' && group != null && group === shell) return null; // POSIX job control; Windows not checked
+  const cli = (info?.foreground_processes ?? []).filter((p) => p.pid !== shell &&
+    [p.name, p.argv0 ?? '', ...(p.argv ?? [])].map((w) => path.basename(String(w))).some((w) => w === kind || w.startsWith(`${kind}-`) || w === `${kind}.js`));
+  return (cli.find((p) => p.pid === group) ?? cli[0])?.pid ?? null;
 }
 
 /** Whether a recorded pid still runs the agent: alive, and on Linux its command line still names the agent's CLI (a
@@ -438,7 +440,7 @@ export function refreshDelegated(opts: DelegatedRefreshOptions = {}): DelegatedA
     const next = deriveDelegatedState(rec, e, now);
     if (next.state !== rec.state || next.since !== rec.since || (next.state === 'errored' && next.error !== rec.error)) {
       if (next.state === 'errored') rec.error = next.error;
-      else if (rec.state === 'errored') delete rec.error;
+      else if (rec.state === 'errored' || rec.state === 'blocked') delete rec.error;
       rec.state = next.state;
       rec.since = next.since;
       if (TERMINAL.has(next.state)) rec.endedMs = next.since;
@@ -480,8 +482,10 @@ export function delegatedArgs(kind: DelegatedKind, o: { model?: string | null; e
 }
 
 /** Words on a pane's screen. */
-const TRUST = /Is this a project you created or one you trust|trust the (?:files|contents) (?:in|of) this|allow Codex to work in this folder/i;
-const READY: Record<DelegatedKind, RegExp> = { claude: /for shortcuts/, codex: /Ask Codex|\? for shortcuts/ };
+const TRUST = /Is this a project you created or one you trust|trust the (?:files|contents) (?:in|of) this|allow Codex to work in this folder|Trust this folder\?\s+Codex can/i; // the last: Codex 0.166
+// Claude Code's composer: its "? for shortcuts" footer, or its prompt line framed by two rules (Claude Code 2.1.329, with
+// auto mode on, drew no such footer). A numbered choice between rules is a menu.
+const READY: Record<DelegatedKind, RegExp> = { claude: /for shortcuts|^─{8,}.*\n[❯>](?:[ \u00a0](?!\s*\d+\.).*)?\n─{8,}/m, codex: /Ask Codex|\? for shortcuts/ };
 const WORKING = /esc to interrupt/;
 
 export interface DelegatedStartOptions {
@@ -508,6 +512,8 @@ export interface DelegatedStartOptions {
   /** Scales every wait (tests pass a small one). */
   patience?: number;
   log?: (line: string) => void;
+  /** Continues a start that waits on the user, apart from the start (tests pass their own): `oak agent __brief`. */
+  handOff?: (id: string, o: DelegatedStartOptions) => Promise<void> | void;
 }
 
 function prepareDelegatedAgent(o: DelegatedStartOptions, machine: string | null = null): DelegatedAgent {
@@ -560,10 +566,22 @@ export function delegatedDependencies(rec: DelegatedAgent, records: readonly Del
   return { ready: (rec.after ?? []).every(id => records.some(r => r.id === id && (r.state === 'done' || (rec.afterAny && r.state === 'gone')))) };
 }
 
-/** Shared by the initial brief and follow-up messages: herdr pastes text, then submits the composer. */
+/** Shared by the initial brief and follow-up messages: herdr pastes text, then submits the composer. herdr names an agent
+ *  once its hooks report it, which can come after its composer shows (Claude Code 2.1.329): an agent herdr does not
+ *  name yet is asked again, for up to 30 s. */
 async function sendDelegatedPrompt(target: string, text: string, opts: HerdrOptions, sleep: (ms: number) => Promise<void>): Promise<void> {
   const herdr = require('./herdr') as typeof import('./herdr');
-  await herdr.herdrRequest('agent.prompt', { target, text }, opts);
+  for (let i = 0; ; i++) {
+    try { await herdr.herdrRequest('agent.prompt', { target, text }, opts); break; }
+    catch (error) {
+      const why = String((error as Error).message || error);
+      // herdr refuses the text while it sees the agent at a prompt of its own (Codex 0.166 at its folder-trust prompt):
+      // nothing was typed.
+      if (/is blocked and requires interactive input/i.test(why)) throw Object.assign(new Error(why), { held: true });
+      if (i >= 60 || !/not an active named agent/i.test(why)) throw error;
+      await sleep(500);
+    }
+  }
   await sleep(1000);
   await herdr.herdrRequest('agent.send_keys', { target, keys: ['Enter'] }, opts);
 }
@@ -573,7 +591,8 @@ export function validateDelegatedMessage(text: string): void {
   if (/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(text)) throw new Error('agent tell: control characters are not allowed (only tabs and newlines)');
 }
 
-/** Check every recipient before touching a composer. A shell, a trust prompt or a question is never a chatbox. */
+/** Check every recipient before touching a composer. A shell, a trust prompt or a question is never a chatbox. A blocked
+ *  row (a raised hand, or a folder-trust prompt it waited at) takes a message once its screen shows the composer. */
 export async function checkDelegatedTell(ids: readonly string[], opts: HerdrOptions = {}): Promise<DelegatedAgent[]> {
   const records = ids.map(id => {
     const rec = readDelegated(id);
@@ -593,9 +612,15 @@ export async function checkDelegatedTell(ids: readonly string[], opts: HerdrOpti
     const info = await herdr.herdrRequest('pane.process_info', { pane_id: rec.pane }, opts);
     if (agentPid(info.process_info, rec.kind) === null) throw new Error(`${rec.id} is gone; ${rec.kind} no longer runs in its pane`);
     const screen = (await herdr.herdrRequest('pane.read', { pane_id: rec.pane, source: 'visible', format: 'text', strip_ansi: true }, opts)).read.text;
-    if (pane.agent_status === 'blocked' || rec.state === 'blocked' || TRUST.test(screen) || !(READY[rec.kind].test(screen) || WORKING.test(screen))) {
-      throw new Error(`${rec.id}: ${rec.kind}'s composer is not available; open its herdr tab`);
-    }
+    // A working agent takes the message: its composer stays on screen, and Claude Code queues what is typed there. The
+    // text would answer a prompt, or be lost, only where something else holds the screen. A blocked row alone does not
+    // refuse: the hand behind it can outlast its prompt (a question's, answered, stays up until the next tool call), so
+    // the composer must show, where a working agent's hint alone would do.
+    const why = TRUST.test(screen) ? 'its folder-trust prompt is up, which is yours to answer'
+      : pane.agent_status === 'blocked' ? 'herdr reports it waiting on a prompt (a permission or a question)'
+      : !READY[rec.kind].test(screen) && (rec.state === 'blocked' || !WORKING.test(screen)) ? 'no composer on its screen (a permission prompt, a question or a menu holds it)'
+      : null;
+    if (why) throw new Error(`${rec.id}: ${rec.kind}'s composer is not available: ${why}; open its herdr tab`);
   }
   return records;
 }
@@ -613,6 +638,8 @@ export async function tellDelegatedAgent(id: string, text: string, from: string,
   const at = Date.now();
   latest.messages = [...(latest.messages ?? []), { id: randomBytes(12).toString('hex'), from, at, text }];
   latest.lastMessageMs = at;
+  // The brief, sent after the user answered the folder-trust prompt: the wait for them is over.
+  if (latest.state === 'blocked' && !latest.session) { Object.assign(latest, { state: 'starting', since: at }); delete latest.error; }
   try { writeDelegated(latest); }
   catch (e) { throw new Error(`${id}: message sent, but its record could not be saved: ${String((e as Error).message || e)}`); }
   return latest;
@@ -624,9 +651,11 @@ export async function tellDelegatedAgent(id: string, text: string, from: string,
  *    and `OAK_DELEGATED=<id>` (the hooks' link to its session), opened without focus.
  * 2. Once its shell holds the pane idle, herdr starts the CLI. herdr's start can time out while the agent has in fact
  *    started, so a failure is checked against the pane's own processes before it is believed.
- * 3. Until the CLI's composer shows, a folder-trust prompt (Claude Code's, Codex's) is answered with Enter, which takes
- *    its first choice, to trust the folder the agent was started in.
- * 4. The brief is handed over, and an Enter follows (the prompt sat in the composer until one was sent).
+ * 3. The CLI's composer. OAK never answers a folder-trust prompt (Claude Code's, Codex's): when one shows, no key is
+ *    sent, the row is blocked, waiting for the user, with a reason naming the prompt, and the start returns. The brief
+ *    then waits for the user in a job of its own (deliverDelegatedBrief), which sends it once they have answered.
+ * 4. The brief is handed over, and an Enter follows (the prompt sat in the composer until one was sent). A brief herdr
+ *    refuses because it sees the agent at a prompt waits for the user the same way.
  */
 export async function startDelegatedAgent(o: DelegatedStartOptions, queued?: DelegatedAgent): Promise<DelegatedAgent> {
   const herdr = require('./herdr') as typeof import('./herdr');
@@ -681,20 +710,36 @@ export async function startDelegatedAgent(o: DelegatedStartOptions, queued?: Del
     log(`herdr's start said "${String((error as Error).message || error)}", but ${o.kind} runs in the pane`);
   }
   rec.pid = agentPid(await info(), o.kind);
-  // 3. The composer, past a folder-trust prompt.
+  // 3. The composer. A prompt the user answers is theirs: OAK sends it nothing, and the brief waits for them apart from
+  //    this command, which returns (the parent that ran it may have a deadline of its own, and asks the user meanwhile).
+  const cli = o.kind === 'claude' ? 'Claude Code' : 'Codex';
+  const trustPrompt = `${cli}'s folder-trust prompt in herdr tab "${id}: ${title}"`;
+  const awaitUser = async (where: string): Promise<DelegatedAgent> => {
+    Object.assign(rec, { state: 'blocked', since: Date.now(), error: `Waiting for you: answer ${where}. OAK never answers it, and sends the brief once you have.` });
+    writeDelegated(rec);
+    log(`${id}: waiting for you — answer ${where}; OAK never answers it, and sends the brief once you have`);
+    await (o.handOff ?? handOffBrief)(id, o);
+    return readDelegated(id) ?? rec;
+  };
   let ready = false;
   for (let i = 0; i < 240 * patience && !ready; i++) {
+    // herdr can answer agent.start before the CLI is in the pane's foreground (launch_pending): its pid comes later.
+    if (rec.pid === null) rec.pid = agentPid(await info(), o.kind);
     const s = await screen();
-    if (TRUST.test(s)) {
-      log('answered the folder-trust prompt');
-      await req('pane.send_keys', { pane_id: pane, keys: ['Enter'] });
-    } else if (READY[o.kind].test(s)) ready = true;
+    if (TRUST.test(s)) return awaitUser(trustPrompt);
+    ready = READY[o.kind].test(s);
     if (!ready) await sleep(500);
   }
   if (!ready) giveUp(`${o.kind}'s composer never appeared`);
   if (cancelled()) throw new Error(`${id}: queued start cancelled`);
-  // 4. The brief.
-  await sendDelegatedPrompt(rec.herdrName!, delegatedPrompt(rec), o.herdr ?? {}, sleep);
+  // 4. The brief. herdr refuses it while it sees the agent at a prompt (2026-12-02: Codex 0.166 at its folder-trust
+  //    prompt, after OAK had read a screen it took for the composer); nothing was typed, and it waits for the user.
+  try {
+    await sendDelegatedPrompt(rec.herdrName!, delegatedPrompt(rec), o.herdr ?? {}, sleep);
+  } catch (error) {
+    if (!(error as { held?: boolean }).held) throw error;
+    return awaitUser(TRUST.test(await screen()) ? trustPrompt : `the prompt ${cli} shows in herdr tab "${id}: ${title}"`);
+  }
   let working = false;
   for (let i = 0; i < 60 * patience && !working; i++) { working = WORKING.test(await screen()); if (!working) await sleep(1000); }
   if (!working) log(`${o.kind} has not shown a turn at work yet; \`oak agent list\` follows it`);
@@ -702,6 +747,102 @@ export async function startDelegatedAgent(o: DelegatedStartOptions, queued?: Del
   if (cancelled()) return readDelegated(id)!;
   writeDelegated(rec);
   return rec;
+}
+
+/** Continue a start's wait on the user in a job that outlives the command (`oak agent __brief <id>`, detached as the
+ *  queued start's `__after` is); in this process where it is not the oak CLI, or the job could not start. */
+async function handOffBrief(id: string, o: DelegatedStartOptions): Promise<void> {
+  const cli = (require('./cli-entry') as typeof import('./cli-entry')).oakCliEntry();
+  if (cli) {
+    try {
+      const child = (require('./spawn') as typeof import('./spawn')).spawnTool(process.execPath, [cli, 'agent', '__brief', id], { detached: true, stdio: 'ignore', windowsHide: true });
+      await new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
+      child.unref();
+      return;
+    } catch { /* waited for here */ }
+  }
+  await deliverDelegatedBrief(id, { herdr: o.herdr, sleep: o.sleep });
+}
+
+/** Whether a live job holds a brief's lock: the pid it names is running, or it names none yet and was taken a moment ago. */
+function briefLockHeld(lock: string): boolean {
+  try {
+    const pid = Number(fs.readFileSync(lock, 'utf8').trim());
+    if (pid > 0) return (require('./daemon') as typeof import('./daemon')).pidAlive(pid, { reaped: true });
+    return Date.now() - fs.statSync(lock).mtimeMs < 5000;
+  } catch {
+    return false; // gone meanwhile
+  }
+}
+
+/**
+ * The brief of a start that waits on the user (startDelegatedAgent, step 3). OAK sends the prompt nothing; once the user
+ * has answered it and the composer shows, the brief goes over, and an Enter follows. One job a row (`<id>.brief-lock`),
+ * and it sends the brief once. It ends without sending when the CLI exits at the prompt (the row gone, saying why),
+ * when the row is closed or has ended, and when herdr no longer answers for the pane. A failed send it cannot retry
+ * blindly leaves the brief in `<out>/brief-prompt.md`, and the row's reason says how to send it.
+ */
+export async function deliverDelegatedBrief(id: string, o: { herdr?: HerdrOptions; sleep?: (ms: number) => Promise<void> } = {}): Promise<DelegatedAgent | null> {
+  const herdr = require('./herdr') as typeof import('./herdr');
+  const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const opts = o.herdr ?? {};
+  const first = readDelegated(id);
+  if (!first?.pane || !first.herdrName || first.machine) return first;
+  const lock = path.join(delegatedDir(), `${id}.brief-lock`);
+  let fd: number | undefined;
+  for (let tries = 0; fd === undefined; tries++) {
+    try {
+      fd = fs.openSync(lock, 'wx', 0o600);
+      fs.writeSync(fd, String(process.pid));
+    } catch {
+      // Another job waits for it, unless the job that took it was killed (a logout, a reboot): with no job left, the brief
+      // was never sent, and every later job left at the lock. The lock names its job's pid; one with none is just taken.
+      if (tries > 0 || briefLockHeld(lock)) return first;
+      try { fs.unlinkSync(lock); } catch { /* taken over already */ }
+    }
+  }
+  try {
+    for (let unanswered = 0; ;) {
+      const rec = readDelegated(id);
+      if (!rec || rec.closedMs != null || isTerminalDelegated(rec.state)) return rec;
+      const info = await herdr.herdrRequest('pane.process_info', { pane_id: rec.pane! }, opts).then((r) => r.process_info, () => null);
+      // Its pane closed, or herdr stopped: the list derives what became of it.
+      if (!info) { if (++unanswered >= 20) return rec; await sleep(1000); continue; }
+      unanswered = 0;
+      // Declined, or ended: the pane is a shell again, and the prompt's text may still be on its screen.
+      if (agentPid(info, rec.kind) === null) {
+        Object.assign(rec, { state: 'gone', since: Date.now(), endedMs: Date.now(), error: `${rec.kind} exited at the prompt it waited at (declined, or the CLI ended); OAK sent it no keys and no brief` });
+        writeDelegated(rec);
+        return rec;
+      }
+      const screen = await herdr.herdrRequest('pane.read', { pane_id: rec.pane!, source: 'visible', format: 'text', strip_ansi: true }, opts).then((r) => r.read.text, () => '');
+      if (!TRUST.test(screen) && READY[rec.kind].test(screen)) {
+        try {
+          await sendDelegatedPrompt(rec.herdrName!, delegatedPrompt(rec), opts, sleep);
+        } catch (error) {
+          if (!(error as { held?: boolean }).held) {
+            const file = path.join(rec.out, 'brief-prompt.md');
+            fs.mkdirSync(rec.out, { recursive: true });
+            fs.writeFileSync(file, delegatedPrompt(rec));
+            const latest = readDelegated(id) ?? rec;
+            latest.error = `The brief may not have been sent (${String((error as Error).message || error)}): check herdr tab "${id}: ${rec.title}", then send it with: oak agent tell ${id} --file ${file}`;
+            writeDelegated(latest);
+            return latest;
+          }
+          await sleep(1000); // herdr still sees a prompt: nothing was typed
+          continue;
+        }
+        const latest = readDelegated(id) ?? rec;
+        if (latest.state === 'blocked') { Object.assign(latest, { state: 'starting', since: Date.now() }); delete latest.error; }
+        writeDelegated(latest);
+        return latest;
+      }
+      await sleep(1000);
+    }
+  } finally {
+    fs.closeSync(fd);
+    try { fs.unlinkSync(lock); } catch { /* removed already */ }
+  }
 }
 
 /** Close an agent's herdr tab and keep its row, marked closed (its state then follows: done with its report, else gone). */

@@ -19,7 +19,13 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 1
 fi
 command -v git >/dev/null 2>&1 || echo "NOTE: 'git' not found — branch segment is just skipped (harmless)." >&2
-command -v python3 >/dev/null 2>&1 || echo "NOTE: 'python3' not found — the ~token estimate on the 5h/wk bars is skipped (percentages still show)." >&2
+# Under Git Bash or Cygwin with no Python installed, the python3 in WindowsApps is the Store's stub (an App Execution
+# Alias): it runs no code and only says "Python was not found". The Python launcher (py -3) stands in when it runs, as
+# it does in the status line. A Python from the Store is an alias there too, and it runs. (Local fix.)
+PY3=""; _py3="not found"; command -v python3 >/dev/null 2>&1 && PY3=python3
+case "${OSTYPE:-}" in msys*|cygwin*) case "$(command -v python3 2>/dev/null)" in */WindowsApps/*)
+  python3 -c '' >/dev/null 2>&1 || { PY3=""; _py3="is only the Microsoft Store's stub"; py -3 -c '' >/dev/null 2>&1 && PY3="py -3"; } ;; esac ;; esac
+[ -n "$PY3" ] || echo "NOTE: 'python3' $_py3 — the ~token estimate on the 5h/wk bars is skipped (percentages still show)." >&2
 if ! locale charmap 2>/dev/null | grep -qi utf && ! locale -a 2>/dev/null | grep -qiE 'utf-?8'; then
   echo "NOTE: no UTF-8 locale found — the bar glyphs may not render, but everything else works." >&2
 fi
@@ -44,11 +50,19 @@ fi
 # Scalar-tolerant read: a plain-string statusLine (e.g. "ccusage statusline") used to error jq
 # inside the substitution and kill the whole script under set -e — exit 5, no message. Any shape
 # that is not our object lands in the foreign branch below and gets the honest REFUSED instead.
+# Under Git Bash or Cygwin the command names bash.exe and the script by their Windows paths (the merge below says why),
+# and the guard knows that form as ours too. (Local fix.)
+SL_WIN=""; GB=""
+case "${OSTYPE:-}" in msys*|cygwin*)
+  SL_WIN="$(cygpath -m "$CLAUDE_DIR/statusline.sh" 2>/dev/null || true)"
+  GB="$(cygpath -m / 2>/dev/null || true)"; GB="${GB%/}/bin/bash.exe" ;;
+esac
 EXISTING=""
 [ -f "$SETTINGS" ] && EXISTING="$(settings_json | jq -r '.statusLine | if . == null then "" elif type == "object" then (.command // "unrecognized-statusLine-object") else tostring end' 2>/dev/null || echo "unreadable-statusLine")"
 case "$EXISTING" in
   "" ) : ;;                                   # nothing there — free to install
   *"$CLAUDE_DIR/statusline.sh"* ) : ;;        # ours (as this script spells it) — a refresh
+  *"${SL_WIN:-$CLAUDE_DIR/statusline.sh}"* ) : ;;  # ours, as it is written on Windows (Local fix.)
   * )
     if [ "${1:-}" != "--force" ]; then
       echo "REFUSED: $SETTINGS already has a statusLine that is not ours:" >&2
@@ -74,7 +88,7 @@ cat > "$CLAUDE_DIR/statusline.sh" <<'STATUSLINE_EOF'
 #   Line 2: ctx bar | model · effort · think · style · ↑input ↓output ↺cached session tokens · ◷duration
 #           (effort/think/style/tokens/duration shown only when present)
 #   Line 3: the quota bars — 5h | week | per-model week | month, each `label <bar> pct% · resets`,
-#           after a dim `(machine)` when one is a saved machine's reading (A SAVED MACHINE'S READING)
+#           a saved machine's reading of the account drawn like this machine's own (A SAVED MACHINE'S READING)
 #
 # THE BARS ARE PROGRESS BARS THAT HOLD THEIR FIGURES (painted again, 2026-10-14): each one's
 # used/total and +cached↺ print inside a painted box whose first pct% is a very dim tint of the usage
@@ -111,7 +125,14 @@ unset _utf8
 # loses the \r.
 case "${OSTYPE:-}" in msys*|cygwin*)
   jq() { command jq "$@" | tr -d '\r'; return "${PIPESTATUS[0]}"; }
-  if command -v python3 >/dev/null 2>&1; then python3() { command python3 "$@" | tr -d '\r'; return "${PIPESTATUS[0]}"; }; fi ;;
+  # With no Python installed, the python3 in WindowsApps is the Store's stub (an App Execution Alias): it runs no code
+  # and only says "Python was not found". The Python launcher (py -3) stands in when it runs; with neither, python3 here
+  # fails at once and prints nothing, so the ~estimate is skipped. A Python from the Store is an alias there too, and it
+  # runs. (Local fix.)
+  _py3=python3
+  case "$(command -v python3 2>/dev/null)" in */WindowsApps/*)
+    command python3 -c '' >/dev/null 2>&1 || { _py3=false; command py -3 -c '' >/dev/null 2>&1 && _py3="py -3"; } ;; esac
+  if command -v python3 >/dev/null 2>&1; then python3() { command $_py3 "$@" | tr -d '\r'; return "${PIPESTATUS[0]}"; }; fi ;;
 esac
 
 input=$(cat)
@@ -402,7 +423,8 @@ emit " $DIM|$R " " " "${l1[@]}"
 # ships with — the same split its Stats panel shows. Omitted (never zeroed) when the CLI is absent
 # or the session has no usage yet, matching the shown-only-when-present rule of the other segments.
 # The same read carries the account's windows as OAK's own readouts show them (`claudeAccount`, core usageLine). For
-# each window core took from a saved machine of the same account (fillFromMachines), it names that machine; this jq
+# each window core took from a saved machine of the same account (fillFromMachines), it gives that machine's name, which
+# only marks the window as a saved machine's reading (no readout names a machine: the shares are the account's); this jq
 # takes the name, the share, its reset (epoch seconds), and the estimate and budget beside it, and for the month the
 # figures it came with; and whether the account has a five-hour limit by core's reading of its answers (no_five: 1 for
 # none, 0 for one, '' from an oak that does not say). One field per line, each present ('' for none) so the reads stay
@@ -809,10 +831,16 @@ def ep(s):
 # sync between this account s machines, so the same file can hold turns run on a Linux box
 # (/home/<u>/...) and a Mac (/Users/<u>/...) — and a scan that counts every line makes each machine
 # report the OTHER machines work as its own, which double-counts the moment the per-machine numbers
-# are added up. Per LINE, not per file: one session resumed across machines splits correctly. A cwd
-# under no recognizable home (or an unreadable one) counts as ours — under-claiming a foreign line
-# is a smaller lie than dropping a local one. Two machines with the SAME home spelling (two Linux
-# boxes, one username) cannot be told apart this way; their overlap still double-counts.
+# are added up. Per LINE, not per file: one session resumed across machines splits correctly. The
+# home cannot place the rest: a cwd under no recognizable home (a shared folder such as a network
+# mount), or a session another machine with the SAME home spelling ran (two Linux boxes, one
+# username). So a line under this home or under none is ours only when its session ran here, as
+# OAKs database decides (core ranHere): Claude Code keeps its environment and its edit history in
+# folders beside the transcripts, and a line of history.jsonl for each prompt typed here, none of
+# which a sync copies, and OAKs capture keeps its store here. A session with none of them is a
+# copy (an oak sync replica, or a transcript an rsync or iCloud copied), counted by the machine that
+# ran it; counting it here as well counted it twice. A line with no usable session id is placed by
+# its home alone: ours unless another home holds it.
 _HOMES = (re.compile(r'^(/(?:home|Users)/[^/]+)(?:/|$)'), re.compile(r'^([A-Za-z]:[\\/]Users[\\/][^\\/]+)(?:[\\/]|$)'))
 def homeroot(p):
     for rx in _HOMES:
@@ -820,9 +848,31 @@ def homeroot(p):
         if m: return m.group(1).replace('\\', '/')
     return ''
 MYROOT = homeroot(os.path.expanduser('~'))
-def own(cwd):
+_CFG = os.path.dirname(os.path.abspath(proj))
+_RAN = {}
+_TYPED = None
+def typed_here():
+    # The sessions history.jsonl names (core ran-here.ts): one JSON line per prompt typed here, its session in sessionId.
+    # Read once a scan, only for a session no folder places; a key inside a quoted prompt is escaped, and never matches.
+    global _TYPED
+    if _TYPED is None:
+        _TYPED = set()
+        try:
+            with open(os.path.join(_CFG, 'history.jsonl'), 'rb') as h:
+                _TYPED = {m.decode('latin-1') for m in re.findall(rb'"sessionId":\s*"([^"\\]+)"', h.read())}
+        except Exception: pass
+    return _TYPED
+def ran_here(sid):
+    v = _RAN.get(sid)
+    if v is None:
+        v = _RAN[sid] = any(os.path.isdir(os.path.join(_CFG, d, sid)) for d in ('session-env', 'file-history', 'claude-observatory')) or sid in typed_here()
+    return v
+def own(cwd, sid=''):
     r = homeroot(cwd)
-    return (not r) or (not MYROOT) or (r == MYROOT)
+    if not MYROOT: return True
+    if r and r != MYROOT: return False
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,199}', sid or ''): return True
+    return ran_here(sid)
 # API list prices per 1M tokens and the rules that pick one: a mirror of packages/core/src/pricing.ts modelRate and
 # priceUsage; keep the two in sync (a test runs the same ids through both). A rate is (input, output, 5-minute write,
 # 1-hour write, read, long tier, fast, US-only 1.1x, approx): the long tier (over, input, output, 5m write, 1h write,
@@ -982,7 +1032,7 @@ def scan(path, since, gids=None):
             _cc = u.get('cache_creation')
             _cw1 = _cc.get('ephemeral_1h_input_tokens') if isinstance(_cc, dict) else None
             t = _i + _o + _cw
-            w = 1 if own(o.get('cwd') or '') else 0
+            w = 1 if own(o.get('cwd') or '', o.get('sessionId') or '') else 0
             mid = m.get('id') or (path + '#' + str(n))
             prev = ids.get(mid)
             if prev is None or t > prev[0] or (t == prev[0] and e < prev[2]):
@@ -1019,10 +1069,23 @@ def _anchored(w, r, per):
     return (not r and not rs) or (bool(r) and bool(rs) and abs(rs - r) < per / 2)
 TOT = _totals()
 if TOT and not (_anchored(TOT['five'], r5, W5) and _anchored(TOT['week'], r7, W7)): TOT = None
+# THE BILL CYCLE OAK PLACES (2026-12-02). OAK's month comes from the bill day as the account's machines share it (`oak
+# usage --bill-day` on any of them), which prefs.json and .claude.json here may not hold: those were read in its place
+# whenever the totals above were not used, and a cycle that moved was drawn only from the next scan. The cycle OAK's read
+# names, when this render falls in it, is the one counted, totals or not, and a cycle other than the last scan's scans now.
+def _oakcycle():
+    try:
+        v = json.loads(sys.argv[10]) if len(sys.argv) > 10 and sys.argv[10] else None
+        m = v.get('month') if isinstance(v, dict) else None
+        s, e = (int(fts(m.get('start'))), int(fts(m.get('end')))) if isinstance(m, dict) else (0, 0)
+        return (s, e) if 0 < s <= now < e else None
+    except Exception: return None
+OAKMO = _oakcycle()
 # `r5 or r7` used to be required here too. Without a reset time the windows simply anchor at now
 # (see ws5/ws7 below), which is exactly right for a plan that has no reset to anchor to.
 _scanned = False
 _due = (now - last) >= THR or not st or (r5 and s5 is not None and abs(r5 - s5) > 60)
+if OAKMO and (OAKMO[0] != int(st.get('mo_start') or 0) or OAKMO[1] != int(st.get('mo_end') or 0)): _due = True
 _hadfc = bool(fc)
 if _due or (TOT and _hadfc):
     # BaseException, NOT Exception: nearly all scan wall-time is inside scan(), whose broad
@@ -1088,7 +1151,8 @@ if _due or (TOT and _hadfc):
             return int(datetime.datetime(y, mo, min(_bd, _cal.monthrange(y, mo)[1]), tzinfo=datetime.timezone.utc).timestamp())
         _g = datetime.datetime.fromtimestamp(now, datetime.timezone.utc)
         _cand = _cyc(_g.year, _g.month)
-        if now >= _cand:
+        if OAKMO: wsMO, mo_end = OAKMO
+        elif now >= _cand:
             wsMO = _cand
             _ny, _nm = (_g.year + 1, 1) if _g.month == 12 else (_g.year, _g.month + 1)
             mo_end = _cyc(_ny, _nm)
@@ -1112,6 +1176,8 @@ if _due or (TOT and _hadfc):
         # interval decides, and nothing is read now.
         if not TOT and not _due: raise _Wait()
         for path in ([] if TOT else glob.glob(os.path.join(proj, '**', '*.jsonl'), recursive=True)):
+            # The demo simulator's sessions (`oak demo`), their transcripts and their folders, are no one's usage.
+            if re.fullmatch(r'demo-[0-9a-f]{8}(\.jsonl)?', (os.path.relpath(path, proj).split(os.sep) + [''])[1]): continue
             try: m = os.path.getmtime(path)
             except Exception: continue
             if m < ws30: continue
@@ -1119,11 +1185,13 @@ if _due or (TOT and _hadfc):
                 ids = scan(path, ws30)
             else:                                          # colder: id map cached by (mtime, horizon)
                 c = fc.get(path)
-                if c and c.get('mtime') == m and c.get('k') == ws30 and c.get('ev') == 10 and 'ids' in c:
+                # ev 13: a line under this home is this machine's only when its session ran here; a map kept before is
+                # read again.
+                if c and c.get('mtime') == m and c.get('k') == ws30 and c.get('ev') == 13 and 'ids' in c:
                     ids = c['ids']
                 else:
                     ids = scan(path, ws30)  # horizon holds all month, so the key is month-stable
-            nfc[path] = {'mtime': m, 'k': ws30, 'ev': 10, 'ids': ids}
+            nfc[path] = {'mtime': m, 'k': ws30, 'ev': 13, 'ids': ids}
             gmerge(g, ids)
         nL5 = nL7 = nU5 = nU7 = nL30 = nU30 = nR30 = nR7 = nR5 = 0.0
         nRO5 = nRO7 = nRO30 = 0.0  # OWN reads — what this machine exports (additive across machines)
@@ -1606,8 +1674,8 @@ _we5=${est5:-}; _wt5=${tot5:-}; _we7=${est7:-}; _wt7=${tot7:-}
 _unlock
 
 # A SAVED MACHINE'S READING (2026-10-22). Where this machine has no current share of a window, OAK's own readouts show a
-# saved machine's reading of the same account and name that machine (core fillFromMachines), and this line drew its own
-# ended or out-of-date share beside them (`5h 0%`, `wk —`). A window core names a machine for is drawn as they draw it,
+# saved machine's reading of the same account (core fillFromMachines), and this line drew its own ended or out-of-date
+# share beside them (`5h 0%`, `wk —`). A window core took from a saved machine is drawn as they draw it,
 # from the `oak usage` read above: its share, countdown, estimate and budget, beside the cache reads this line measured,
 # which core keeps as well; the month, which comes with the week, comes whole. Drawn only: the cache is written above,
 # so statusline-last.json, and the brief this machine gives the others, hold its own measurements alone, and the
@@ -1615,18 +1683,17 @@ _unlock
 # this render's pull, which core read the cache too early to see) stands, as core keeps this machine's live share, by
 # core's rule: a 5h window that has ended (_x5), or whose share is 0 with no reset known, has none, and a later week (a
 # reset half a week or more after this one's) replaces this machine's share, live or not. No saved machine's 5h share is
-# drawn while the account has no five-hour limit (no_five).
-_sm5=""; _sm7=""; _smf=""; _smm=""
+# drawn while the account has no five-hour limit (no_five). No machine is named: the shares are the account's.
 _live() { [ -n "$1" ] && case "$_carried" in *"$2"*) false ;; esac; }
 if [ -n "$_m5" ] && [ -n "$_m5p" ] && [ -z "$_n5" ] && ! { [ -z "$_x5" ] && { [ -n "$five_reset" ] || _gt "$five_pct" 0; } && _live "$five_pct" 5; }; then
-  five_pct=$_m5p; five_reset=$_m5r; est5=$_m5e; tot5=$_m5t; _sm5=$_m5
+  five_pct=$_m5p; five_reset=$_m5r; est5=$_m5e; tot5=$_m5t
 fi
 if [ -n "$_m7" ] && [ -n "$_m7p" ] && { ! _live "$week_pct" 7 || { [ -n "$_m7r" ] && [ -n "$week_reset" ] && [ $(( _m7r - week_reset )) -ge 302400 ]; }; }; then
-  week_pct=$_m7p; week_reset=$_m7r; est7=$_m7e; tot7=$_m7t; _sm7=$_m7
-  if [ -n "$_mm" ] && [ -n "$_mmt" ]; then tok30=$_mmt; tokt30=$_mmT; moreset=$_mmr; reads30=$_mmR; cost30=$_mmc; costt30=$_mmC; _smm=$_mm; fi
+  week_pct=$_m7p; week_reset=$_m7r; est7=$_m7e; tot7=$_m7t
+  if [ -n "$_mm" ] && [ -n "$_mmt" ]; then tok30=$_mmt; tokt30=$_mmT; moreset=$_mmr; reads30=$_mmR; cost30=$_mmc; costt30=$_mmC; fi
 fi
 if [ -n "$_mf" ] && [ -n "$_mfp" ] && [ -z "${fable_pct:-}" ]; then
-  fable_pct=$_mfp; fable_reset=$_mfr; fable_label=$_mfl; estf=$_mfe; totf=$_mft; _smf=$_mf
+  fable_pct=$_mfp; fable_reset=$_mfr; fable_label=$_mfl; estf=$_mfe; totf=$_mft
 fi
 
 # Line 3 — the usage bars
@@ -1734,24 +1801,6 @@ fi
 # segment when there is not.
 if [ "${_mohead:-0}" = 1 ]; then _motail="${_mo:+ ${DIM}·${R} $_mo}"
 else _motail=""; [ -n "$_mo" ] && parts+=("$_mo"); fi
-# The saved machine a window drawn came from, named as OAK's readouts name it (core machineNote, in its order): the
-# machine alone when every window drawn came from it, else each machine with its windows (`build-box: wk mo`). One dim
-# segment ahead of the windows, where OAK's bars put `(build-box)` after `claude`: it is read before the figures it
-# names, and as a segment of its own it wraps whole, heading the rows on a pane too narrow for it beside a window.
-_nw=0; _nb=0; _nms=(); _nls=()
-_name() { _nw=$(( _nw + 1 )); [ -n "$2" ] || return 0; local k=0
-  while [ "$k" -lt "${#_nms[@]}" ] && [ "${_nms[$k]}" != "$2" ]; do k=$(( k + 1 )); done
-  _nb=$(( _nb + 1 )); _nms[$k]=$2; _nls[$k]="${_nls[$k]:+${_nls[$k]} }$1"; }
-[ -n "$five_pct" ] && _name 5h "$_sm5"
-[ -n "$week_pct" ] && _name wk "$_sm7"
-[ -n "$_fbp" ] && _name "$_fname" "$_smf"
-{ [ "${_mohead:-0}" = 1 ] || [ "${_t30:-0}" != 0 ]; } && _name mo "$_smm"
-if [ "$_nb" -gt 0 ]; then
-  if [ "${#_nms[@]}" = 1 ] && [ "$_nb" = "$_nw" ]; then _from=${_nms[0]}
-  else _from=""; for (( _k = 0; _k < ${#_nms[@]}; _k++ )); do _from="${_from:+$_from; }${_nms[$_k]}: ${_nls[$_k]}"; done; fi
-  parts=("${DIM}(${_from})${R}" ${parts[@]+"${parts[@]}"})
-fi
-
 # PASS 2 — one width for every bar: the widest figures in the render, the ctx gauge on line 2
 # included, so the two lines carry bars of the same length. +2 for a cell of air each side of the
 # centred figures; a floor of 10 keeps an all-uncalibrated row from drawing slivers.
@@ -1809,6 +1858,13 @@ chmod +x "$CLAUDE_DIR/statusline.sh"
 # cell-observatory/claude-statusline carries the unquoted form, and scripts/sync-statusline.sh
 # overwrites this file wholesale — a test in packages/core/test/core.test.js fails if a sync drops it.)
 CMD="bash \"$CLAUDE_DIR/statusline.sh\""
+# On Windows Claude Code runs this command with Git Bash (bash -c) when it finds Git Bash, and with PowerShell when it
+# does not or when statusLine.shell says so. There, and in a shell whose PATH puts System32 first, a bare `bash` is the
+# WSL launcher once WSL is on: Linux, which reads neither /c/ nor C:\ paths. So under Git Bash or Cygwin the command
+# names this bash.exe and the script by their Windows paths. PowerShell runs no command that starts with a quoted path,
+# so the drive letter stays outside the quotes: C:"/Program Files/Git/bin/bash.exe" "C:/Users/me/.claude/statusline.sh"
+# is the same two words to bash and to PowerShell, and both pass the JSON on stdin. (Local fix.)
+if [ -n "$SL_WIN" ] && [ -f "$GB" ]; then case "$GB" in [A-Za-z]:/*) CMD="${GB%%/*}\"/${GB#*/}\" \"$SL_WIN\"" ;; esac; fi
 [ -f "$SETTINGS" ] || echo '{}' > "$SETTINGS"
 tmp="$(mktemp)"
 { if [ -n "$SBOM" ]; then printf '\357\273\277'; fi; settings_json | jq --arg cmd "$CMD" '.statusLine = {type:"command", command:$cmd, refreshInterval:60}'; } > "$tmp"
@@ -1828,8 +1884,8 @@ echo "  Open a fresh 'claude' session here; usage appears after the first reply.
 # bare [tui] table when there is one; a new [tui] table is appended only when none exists
 # (a [tui.sub] table does not count — TOML allows defining the super-table later).
 CODEX_DIR="${CODEX_HOME:-$HOME/.codex}"  # honor CODEX_HOME like every other codex path (core codexHome())
-if [ -d "$CODEX_DIR" ] && command -v python3 >/dev/null 2>&1; then
-  python3 - "$CODEX_DIR/config.toml" <<'PYEOF2'
+if [ -d "$CODEX_DIR" ] && [ -n "$PY3" ]; then
+  $PY3 - "$CODEX_DIR/config.toml" <<'PYEOF2'
 import re, sys
 cfg = sys.argv[1]
 ITEMS = 'status_line = ["model-with-reasoning", "git-branch", "current-dir", "context-used", "five-hour-limit", "weekly-limit", "used-tokens", "estimated-thread-cost"]  # oak-statusline'

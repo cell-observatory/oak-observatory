@@ -16,7 +16,7 @@ import * as path from 'path';
 import type { DatabaseSync } from 'node:sqlite';
 import { getMeta } from './db';
 import { fileProjectIdentity, readMountTable } from '../sync-identity';
-import { namedWindow, usageBreakdownSql, countedAccount, codexAccountOf, selfIds, USAGE_WINDOWS, USAGE_GROUPS } from './usage';
+import { namedWindow, usageBreakdownSql, countedAccount, codexAccountOf, selfIds, USAGE_WINDOWS, USAGE_GROUPS, UNKNOWN_MACHINE, UNKNOWN_LABEL } from './usage';
 
 export const QUERY_CONTRACT_VERSION = 1;
 
@@ -81,6 +81,19 @@ const SINCE: ParamSpec = { type: 'time', description: 'only since this time: epo
 /** The label this machine knows a row's machine by, after the row's own columns: the label it saved that machine under (the
  *  one `--machine` takes), else the name the machine gives itself, else its id; `this machine` for this one. */
 const MACHINE_LABEL = (col: string): string => `(SELECT coalesce(ml.saved_label, ml.label, ${col}) FROM machines ml WHERE ml.machine_id = ${col}) AS machine_label`;
+
+/** A session-bound row's machine and its label (its session `s`), as usage names a message's: the machine its session is
+ *  filed under where that machine ran it, else no machine (`sessions.ran` 0: a copy of its transcript a file sync brought
+ *  there). */
+const SESSION_MACHINE = (col: string): string => `CASE WHEN s.ran = 1 THEN ${col} ELSE '${UNKNOWN_MACHINE}' END AS machine`;
+const SESSION_MACHINE_LABEL = (col: string): string =>
+  `CASE WHEN s.ran = 1 THEN (SELECT coalesce(ml.saved_label, ml.label, ${col}) FROM machines ml WHERE ml.machine_id = ${col}) ELSE '${UNKNOWN_LABEL}' END AS machine_label`;
+
+/** `--machine` of a session-bound row: as machineClause, of a session its machine ran. */
+function sessionMachineClause(col: string, p: Record<string, unknown>, args: (string | number | null)[]): string {
+  const clause = machineClause(col, p, args);
+  return clause && `${clause} AND s.ran = 1`;
+}
 
 /** The archive columns every session-bound row carries. */
 const ARCHIVE_COLS = `CASE WHEN s.archived_ms IS NULL THEN 0 ELSE 1 END AS archived, s.archived_ms, s.archived_reason`;
@@ -184,7 +197,7 @@ export const NAMED_QUERIES: Record<string, NamedQuery> = {
       let where = "s.origin != 'replica'";
       if (!keepArchived(p)) where += ' AND s.archived_ms IS NULL';
       if (p.all !== true) where += ' AND s.review = 0';
-      where += machineClause('s.machine_id', p, args);
+      where += sessionMachineClause('s.machine_id', p, args);
       if (typeof p.workspace === 'string') { where += ' AND s.workspace = ?'; args.push(p.workspace); }
       if (typeof p.project === 'string') { where += ' AND s.project_key = ?'; args.push(p.project); }
       if (typeof p.id === 'string') { where += ' AND s.session_id = ?'; args.push(p.id); }
@@ -193,9 +206,9 @@ export const NAMED_QUERIES: Record<string, NamedQuery> = {
       if (typeof p.text === 'string') { where += ' AND s.rowid IN (SELECT rowid FROM sessions_fts WHERE sessions_fts MATCH ?)'; args.push(ftsQuery(p.text)); }
       args.push(Number(p.limit) + 1);
       return {
-        sql: `SELECT s.machine_id AS machine, s.session_id AS id, s.agent, s.origin, s.workspace, s.project_key, s.title, s.last_active_ms, s.last_turn_ms,
+        sql: `SELECT ${SESSION_MACHINE('s.machine_id')}, s.session_id AS id, s.agent, s.origin, s.workspace, s.project_key, s.title, s.last_active_ms, s.last_turn_ms,
           s.model, s.effort, s.edits, s.pending, s.files, s.added, s.removed, s.tokens, s.cached, s.duration_ms, s.store_bytes, s.listed, ${ARCHIVE_COLS}, s.cwd,
-          ${MACHINE_LABEL('s.machine_id')}
+          ${SESSION_MACHINE_LABEL('s.machine_id')}
           FROM sessions s WHERE ${where} ORDER BY s.last_active_ms DESC, s.session_id LIMIT ?`,
         args,
       };
@@ -287,16 +300,16 @@ export const NAMED_QUERIES: Record<string, NamedQuery> = {
       const args: (string | number | null)[] = [];
       let where = '1 = 1';
       if (!keepArchived(p)) where += ' AND s.archived_ms IS NULL';
-      where += machineClause('p.machine_id', p, args);
+      where += sessionMachineClause('p.machine_id', p, args);
       if (typeof p.session === 'string') { where += ' AND p.session_id = ?'; args.push(p.session); }
       if (typeof p.since === 'number') { where += ' AND p.ts >= ?'; args.push(p.since); }
       args.push(Number(p.limit) + 1);
       // An edit belongs to the ask whose window its time falls in, the temporal rule the prompt views apply first.
       return {
-        sql: `SELECT p.machine_id AS machine, p.session_id AS session, p.idx, p.prompt_id AS id, p.ts, p.end_ts, p.text,
+        sql: `SELECT ${SESSION_MACHINE('p.machine_id')}, p.session_id AS session, p.idx, p.prompt_id AS id, p.ts, p.end_ts, p.text,
           (SELECT count(*) FROM edits e WHERE e.machine_id = p.machine_id AND e.session_id = p.session_id AND e.ts >= p.ts AND (p.end_ts = 0 OR e.ts < p.end_ts)) AS edits,
           (SELECT count(*) FROM edits e WHERE e.machine_id = p.machine_id AND e.session_id = p.session_id AND e.ts >= p.ts AND (p.end_ts = 0 OR e.ts < p.end_ts) AND e.status = 'pending' AND e.cleared_ms IS NULL) AS pending,
-          ${ARCHIVE_COLS}, ${MACHINE_LABEL('p.machine_id')}
+          ${ARCHIVE_COLS}, ${SESSION_MACHINE_LABEL('p.machine_id')}
           FROM prompts p JOIN sessions s ON s.machine_id = p.machine_id AND s.session_id = p.session_id
           WHERE ${where} ORDER BY ${typeof p.session === 'string' ? 'p.idx' : 'p.ts DESC, p.machine_id, p.session_id, p.idx'} LIMIT ?`,
         args,
@@ -312,12 +325,12 @@ export const NAMED_QUERIES: Record<string, NamedQuery> = {
       let where = 'prompts_fts MATCH ?';
       if (!keepArchived(p)) where += ' AND s.archived_ms IS NULL';
       if (p.all !== true) where += ' AND s.review = 0';
-      where += machineClause('p.machine_id', p, args);
+      where += sessionMachineClause('p.machine_id', p, args);
       if (typeof p.since === 'number') { where += ' AND p.ts >= ?'; args.push(p.since); }
       args.push(Number(p.limit) + 1);
       return {
-        sql: `SELECT p.machine_id AS machine, p.session_id AS session, s.title, s.workspace, s.agent, p.idx, p.ts, p.text AS prompt,
-          snippet(prompts_fts, -1, '[', ']', '…', 16) AS snippet, bm25(prompts_fts, 3.0, 1.0) AS score, ${ARCHIVE_COLS}, ${MACHINE_LABEL('p.machine_id')}
+        sql: `SELECT ${SESSION_MACHINE('p.machine_id')}, p.session_id AS session, s.title, s.workspace, s.agent, p.idx, p.ts, p.text AS prompt,
+          snippet(prompts_fts, -1, '[', ']', '…', 16) AS snippet, bm25(prompts_fts, 3.0, 1.0) AS score, ${ARCHIVE_COLS}, ${SESSION_MACHINE_LABEL('p.machine_id')}
           FROM prompts_fts JOIN prompts p ON p.rowid = prompts_fts.rowid
           JOIN sessions s ON s.machine_id = p.machine_id AND s.session_id = p.session_id
           WHERE ${where} ORDER BY score, p.ts DESC LIMIT ?`,
@@ -332,13 +345,13 @@ export const NAMED_QUERIES: Record<string, NamedQuery> = {
       const args: (string | number | null)[] = [];
       let where = '1 = 1';
       if (!keepArchived(p)) where += ' AND s.archived_ms IS NULL';
-      where += machineClause('a.machine_id', p, args);
+      where += sessionMachineClause('a.machine_id', p, args);
       if (typeof p.session === 'string') { where += ' AND a.session_id = ?'; args.push(p.session); }
       if (typeof p.since === 'number') { where += ' AND coalesce(a.last_ts, a.first_ts, 0) >= ?'; args.push(p.since); }
       args.push(Number(p.limit) + 1);
       return {
-        sql: `SELECT a.machine_id AS machine, a.session_id AS session, a.agent_id, a.kind, a.run_id, a.agent_type, a.label, a.status, a.first_ts, a.last_ts,
-          a.tokens, a.actions, a.edits, ph.phase AS session_phase, s.title AS session_title, ${ARCHIVE_COLS}, ${MACHINE_LABEL('a.machine_id')}
+        sql: `SELECT ${SESSION_MACHINE('a.machine_id')}, a.session_id AS session, a.agent_id, a.kind, a.run_id, a.agent_type, a.label, a.status, a.first_ts, a.last_ts,
+          a.tokens, a.actions, a.edits, ph.phase AS session_phase, s.title AS session_title, ${ARCHIVE_COLS}, ${SESSION_MACHINE_LABEL('a.machine_id')}
           FROM agents a JOIN sessions s ON s.machine_id = a.machine_id AND s.session_id = a.session_id
           LEFT JOIN session_phase ph ON ph.machine_id = a.machine_id AND ph.session_id = a.session_id
           WHERE ${where} ORDER BY coalesce(a.last_ts, a.first_ts, 0) DESC, a.agent_id LIMIT ?`,

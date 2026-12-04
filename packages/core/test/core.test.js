@@ -19,6 +19,8 @@ const core = require('../dist/index.js');
 const tui = require('../../tui/dist/index.js');
 const CAPTURE = path.resolve(__dirname, '../../cli/dist/capture.js');
 const CLI = path.resolve(__dirname, '../../cli/dist/index.js');
+// Preloaded into the CLI by the tests of which editor launcher it finds: this machine's own editors are not found.
+const HIDE_HOST_EDITORS = path.join(__dirname, 'fixtures', 'hide-host-editors.cjs');
 
 // Every temp dir the helpers below make is removed when this file ends. `npm test` removes its whole
 // temp root anyway, but a direct `node --test` of this file left each one behind in the system's.
@@ -37,6 +39,11 @@ function freshHome() {
 }
 function tmpWork() {
   return tmpDir('cc-work-');
+}
+/** Sessions this machine ran: Claude Code keeps a folder of each one's environment beside its transcripts, which a copy
+ *  of the transcripts brings none of (a transcript with no such sign is a copy, and is listed as no machine's). */
+function ranHere(...ids) {
+  for (const id of ids) fs.mkdirSync(path.join(core.claudeConfigDir(), 'session-env', id), { recursive: true });
 }
 /** The built CLI laid out as an install, outside any checkout: `oak update` leaves a CLI that runs from a
  *  checkout alone, as the one built here does, so a test of the update itself runs this copy. `version`
@@ -3441,7 +3448,8 @@ test('observe: a window this machine has no current share of shows a saved machi
   assert.equal(u.machineNote, 'build-box');
   assert.equal(u.rollingLimits, true);
   const brief = core.usageBrief(h.cwd);
-  assert.deepStrictEqual([brief.claude.five.pct, brief.claude.week.pct, brief.claude.month.pct, brief.claude.machine], [1, 22, 2, 'build-box'], 'the terminal app\'s readout carries it too');
+  assert.deepStrictEqual([brief.claude.five.pct, brief.claude.week.pct, brief.claude.month.pct], [1, 22, 2], 'the terminal app\'s readout carries it too');
+  assert.doesNotMatch(JSON.stringify(brief), /build-box/, 'and names no machine: the shares are the account\'s');
   // Another account's reading is never this account's.
   h.store(h.machine('build-box', {}, 'acct-2'));
   assert.deepStrictEqual([core.usageLine(h.cwd, 'nosession').fiveHourPct, core.usageLine(h.cwd, 'nosession').machineNote], [0, '']);
@@ -4092,14 +4100,12 @@ test('observe: the status bars name only the windows they show, so a per-model c
   assert.equal(u.machineNote, 'build-box: fable', 'the Stats panels, which show the cap, name it');
   assert.equal(u.machineTipNote, 'build-box: fable', 'and so do the bars\' tooltips');
   assert.equal(u.machineBarNote, '', 'the bars, which do not, name no machine');
-  assert.equal(core.usageBrief(h.cwd).claude.machine, '', 'nor does the terminal app\'s bar');
   // Every window a bar shows from the machine and the cap this machine's own: the bars name the machine alone.
   h.local({ fable_pct: 4, fable_at: h.nowS - 30, fable_reset: h.nowS + 86400, fable_label: 'Fable' });
   h.store(h.machine('build-box', { fable: cap }));
   const bars = core.usageLine(h.cwd, 'nosession');
   assert.deepStrictEqual([bars.fiveMachine, bars.weekMachine, bars.monthMachine, bars.fablePct, bars.fableMachine], ['build-box', 'build-box', 'build-box', 4, null], 'control: the cap is this machine\'s');
-  assert.deepStrictEqual([bars.machineNote, bars.machineBarNote, bars.machineTipNote, core.usageBrief(h.cwd).claude.machine],
-    ['build-box: 5h wk mo', 'build-box', 'build-box: wk mo', 'build-box']);
+  assert.deepStrictEqual([bars.machineNote, bars.machineBarNote, bars.machineTipNote], ['build-box: 5h wk mo', 'build-box', 'build-box: wk mo']);
 });
 
 test('machine usage: a refresh records how each machine answered, keeping one sanitized line at most, and oak doctor says why one gave no reading', async () => {
@@ -4561,7 +4567,7 @@ test('machine usage: a machine\'s label shows without its control, bidirectional
   const hidden = `\u001b\u0007\t${HIDDEN_ALL}`;
   assert.equal(core.plainLabel(`build${hidden}-box`), 'build-box', 'each of them dropped');
   assert.equal(core.plainLabel('gpu été 中 \u{1f680}'), 'gpu été 中 \u{1f680}', 'control: what a person reads stays');
-  assert.equal(new RegExp(core.PLAIN_LABEL_SOURCE, 'gu')[Symbol.replace](`a${hidden}b`, ''), 'ab', 'the class VS Code\'s webviews take is the same');
+  assert.equal(new RegExp(core.PLAIN_LABEL_SOURCE, 'gu')[Symbol.replace](`a${hidden}b`, ''), 'ab', 'the class PLAIN_LABEL_SOURCE exports is the same');
   for (const text of HIDDEN_KEPT) assert.equal(new RegExp(core.PLAIN_LABEL_SOURCE, 'gu')[Symbol.replace](text, ''), text, `…and keeps ${JSON.stringify(text)}`);
   // The zero-width joiner stays: an emoji family or an Indic letter is built with it, and it reorders nothing.
   const family = 'lab \u{1F9D1}\u200d\u{1F4BB} \u{1F468}\u200d\u{1F469}\u200d\u{1F467}';
@@ -4569,8 +4575,8 @@ test('machine usage: a machine\'s label shows without its control, bidirectional
   const label = 'build\u202excod\u202c-\u200bbox\u2066\u2069';
   h.store({ ...h.machine('x'), label });
   const u = core.usageLine(h.cwd, 'nosession');
-  assert.deepStrictEqual([u.fiveMachine, u.weekMachine, u.monthMachine, u.machineNote, u.machineBarNote, core.usageBrief(h.cwd).claude.machine],
-    ['buildxcod-box', 'buildxcod-box', 'buildxcod-box', 'buildxcod-box', 'buildxcod-box', 'buildxcod-box']);
+  assert.deepStrictEqual([u.fiveMachine, u.weekMachine, u.monthMachine, u.machineNote, u.machineBarNote],
+    ['buildxcod-box', 'buildxcod-box', 'buildxcod-box', 'buildxcod-box', 'buildxcod-box']);
   h.store({ ...h.machine('x'), label: family });
   assert.equal(core.usageLine(h.cwd, 'nosession').machineNote, family, 'a label with an emoji family is named whole');
   // A label with nothing left to show is named by its target, cleaned the same way.
@@ -4682,6 +4688,7 @@ test('sessions: a conversation that edited nothing is still a session', () => {
     const other = core.projectDir(path.resolve('/Users/x/elsewhere'));
     fs.mkdirSync(other, { recursive: true });
     fs.writeFileSync(path.join(other, 'foreign.jsonl'), '{}\n');
+    ranHere('noedits', 'foreign');
     // Only the first gets a store: `capture` creates it, and nothing here captured for the second.
     const store = path.join(core.rootDir(), 'withedits');
     fs.mkdirSync(store, { recursive: true });
@@ -4732,6 +4739,7 @@ test('sessions: every workspace is listed, each row saying which one, and bridge
       const d = core.projectDir(cwd);
       fs.mkdirSync(d, { recursive: true });
       fs.writeFileSync(path.join(d, `${id}.jsonl`), '{"type":"user"}\n');
+      ranHere(id);
     }
     // A bridge POINTER: one line, no conversation. Claude Code writes these for sessions whose
     // content lives on its bridge — they are not empty local sessions, and saying "no edits" about
@@ -5109,6 +5117,55 @@ test('install: hooks merged non-destructively, idempotent, and reversible', () =
   assert.ok(core.uninstallHooks().changed);
   assert.equal(core.hooksInstalled(), false);
   assert.deepEqual(JSON.parse(fs.readFileSync(sp, 'utf8')).permissions.allow, ['WebSearch']);
+});
+
+test('install: a capture hook whose `oak` is missing exits 0, and one whose `oak` fails still fails (Windows report §8)', (t) => {
+  // A session that outlived OAK's removal, or started before its install, ran a hook that exited 127 on every tool call.
+  const M = `#${core.HOOK_MARKER}`;
+  const cmds = { claude: core.captureHookCommand('claude', { platform: 'linux' }), codex: core.captureHookCommand('codex', { platform: 'darwin' }) };
+  assert.deepEqual(
+    [core.captureHookCommand('claude', { platform: 'win32' }), core.captureHookCommand('codex', { platform: 'win32' }), core.captureHookCommand('claude', { project: true, platform: 'linux' })],
+    [`oak capture ${M}`, `oak capture --agent codex ${M}`, `oak capture ${M}`],
+    'Windows and a shared project file keep the command every shell runs'
+  );
+  assert.ok(cmds.claude.endsWith(` ${M}`) && cmds.codex.startsWith(`sh -c '`) && Object.values(cmds).every(core.isOurCommand));
+  if (process.platform === 'win32') return t.skip('the guard is the POSIX shells\'');
+  // Only `sh` on PATH (the Codex command starts one), then also an `oak` that fails as a broken capture would.
+  const bin = tmpDir('cc-hookbin-'), withOak = tmpDir('cc-hookoak-');
+  fs.symlinkSync('/bin/sh', path.join(bin, 'sh'));
+  fs.writeFileSync(path.join(withOak, 'oak'), '#!/bin/sh\n/bin/cat\necho "$*" >&2\nexit 1\n', { mode: 0o755 });
+  const run = (shell, cmd, dirs) => cp.spawnSync(shell, ['-c', cmd], { input: '{"hook":"payload"}', encoding: 'utf8', env: { PATH: dirs.join(path.delimiter), HOME: bin } });
+  const shells = ['/bin/sh', '/bin/dash', '/bin/bash', '/bin/zsh', '/usr/bin/zsh'].filter((s) => fs.existsSync(s));
+  const plain = run('/bin/sh', `oak capture ${M}`, [bin]);
+  assert.equal(plain.status, 127, 'control: the plain command fails where `oak` is missing');
+  for (const shell of shells) {
+    for (const [agent, cmd] of Object.entries(cmds)) {
+      const missing = run(shell, cmd, [bin]);
+      assert.deepEqual([missing.status, missing.stdout, missing.stderr], [0, '', ''], `${agent} in ${shell}, no oak`);
+      const failing = run(shell, cmd, [bin, withOak]);
+      assert.deepEqual([failing.status, failing.stdout, failing.stderr.trim()], [1, '{"hook":"payload"}', agent === 'codex' ? 'capture --agent codex' : 'capture'], `${agent} in ${shell}, a failing oak`);
+    }
+  }
+});
+
+test('install: every entry says onFailure "continue", and an install written without it is rewritten (Windows report §8)', () => {
+  // Claude Code on Windows without Git Bash blocks a PreToolUse or PermissionRequest tool call on any exit but 0 and 2
+  // from a hook that does not say "continue", so a missing `oak` stopped every edit there.
+  const home = freshHome();
+  delete process.env.CLAUDE_CONFIG_DIR;
+  const sp = path.join(home, '.claude', 'settings.json');
+  const cmd = core.captureHookCommand('claude');
+  fs.mkdirSync(path.dirname(sp), { recursive: true });
+  const older = Object.fromEntries(core.CAPTURE_HOOK_EVENTS.map((e) => [e, [{ matcher: core.matcherFor(e), hooks: [{ type: 'command', command: cmd }] }]]));
+  fs.writeFileSync(sp, JSON.stringify({ hooks: older }));
+  assert.equal(core.installStatus().find((f) => f.path === sp).entries, core.HEALTHY_HOOK_ENTRIES, 'a healthy count');
+  assert.equal(core.hooksCurrent(cmd, sp), false, 'but not the entries this OAK writes');
+  assert.equal(core.installHooks(cmd, sp).changed, true);
+  const d = JSON.parse(fs.readFileSync(sp, 'utf8'));
+  assert.deepEqual(core.CAPTURE_HOOK_EVENTS.map((e) => d.hooks[e]), core.CAPTURE_HOOK_EVENTS.map((e) => [{ matcher: core.matcherFor(e), hooks: [{ type: 'command', command: cmd, onFailure: 'continue' }] }]));
+  assert.equal(core.hooksCurrent(cmd, sp), true);
+  assert.equal(core.installHooks(cmd, sp).changed, false, 'and a re-init is a no-op');
+  assert.equal(core.hooksCurrent(`node "/opt/old/capture.js" #${core.HOOK_MARKER}`, sp), false, 'another command is not current');
 });
 
 test('install: a settings.json that begins with a byte order mark is read past it, and every write keeps it first (2026-10-07)', (t) => {
@@ -5892,7 +5949,7 @@ test('install: an install from before PostToolUseFailure is reported partial, an
   const r = core.installHooks(cmd, sp);
   assert.ok(r.changed && r.backupPath, 'init has work to do, and backs the file up first');
   const d = JSON.parse(fs.readFileSync(sp, 'utf8'));
-  assert.deepEqual(d.hooks.PostToolUseFailure, [mine, { matcher: core.MATCHER, hooks: [{ type: 'command', command: cmd }] }],
+  assert.deepEqual(d.hooks.PostToolUseFailure, [mine, { matcher: core.MATCHER, hooks: [{ type: 'command', command: cmd, onFailure: 'continue' }] }],
     'ours is added in its own group with the capture matcher; the user\'s hook is untouched');
   assert.deepEqual(d.permissions, { allow: ['Bash(ls:*)'] }, 'nothing outside hooks is disturbed');
   assert.equal(row().entries, core.HEALTHY_HOOK_ENTRIES, 'healthy after');
@@ -8279,6 +8336,54 @@ test('diagnose: flags missing hooks and CLI-off-PATH, clears once installed', ()
   assert.equal(byId(broken, 'settings-json').level, 'fail', 'invalid settings.json flagged');
 });
 
+// Windows report §3. No Windows runs here, so the package's file system virtualization is played by an fs that sends a
+// new file under %APPDATA% to the package's LocalCache\Roaming, as Windows does for what the desktop app starts.
+test('diagnose: an install inside the Claude desktop app\'s package is told apart from one in a terminal (Windows report §3)', () => {
+  const root = tmpDir('oak-msix-');
+  const env = { APPDATA: path.join(root, 'Roaming'), LOCALAPPDATA: path.join(root, 'Local') };
+  const pkg = 'Claude_pzs8sxrjxfjjc';
+  const privateCopy = path.join(env.LOCALAPPDATA, 'Packages', pkg, 'LocalCache', 'Roaming');
+  // The app is installed in both cases, beside another package: the folder alone says nothing.
+  for (const d of [env.APPDATA, privateCopy, path.join(env.LOCALAPPDATA, 'Packages', 'Microsoft.WindowsTerminal_8wekyb3d8bbwe', 'LocalCache', 'Roaming')]) fs.mkdirSync(d, { recursive: true });
+  const writes = [];
+  const redirect = (p) => p.startsWith(env.APPDATA + path.sep) ? path.join(privateCopy, path.relative(env.APPDATA, p)) : p;
+  const contained = { ...fs, writeFileSync: (p, d) => { writes.push(p); fs.writeFileSync(redirect(p), d); }, rmSync: (p, o) => fs.rmSync(redirect(p), o) };
+  const left = () => [...fs.readdirSync(env.APPDATA), ...fs.readdirSync(privateCopy)];
+
+  assert.equal(core.claudeDesktopPackage({ platform: 'win32', env, io: contained }), pkg);
+  assert.equal(writes.length, 1);
+  assert.deepEqual(left(), [], 'the probe is removed');
+  // A terminal, with or without a Claude Code session in it (which sets CLAUDECODE as the app's sessions do).
+  for (const e of [env, { ...env, CLAUDECODE: '1' }]) assert.equal(core.claudeDesktopPackage({ platform: 'win32', env: e }), null);
+  assert.deepEqual(left(), [], 'the probe is removed');
+  // Off Windows, without the folders it needs, or when the probe cannot be written, it is no reason to refuse.
+  assert.equal(core.claudeDesktopPackage({ platform: 'linux', env, io: contained }), null);
+  assert.equal(core.claudeDesktopPackage({ platform: 'darwin', env, io: contained }), null);
+  assert.equal(core.claudeDesktopPackage({ platform: 'win32', env: { APPDATA: env.APPDATA }, io: contained }), null);
+  assert.equal(writes.length, 1, 'nothing is written where no check runs');
+  assert.equal(core.claudeDesktopPackage({ platform: 'win32', env, io: { ...contained, writeFileSync: () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); } } }), null);
+});
+
+test('diagnose: doctor warns about a copy of OAK installed inside the Claude desktop app (Windows report §3)', () => {
+  const root = tmpDir('oak-msix-');
+  const env = { LOCALAPPDATA: path.join(root, 'Local') };
+  const npm = path.join(env.LOCALAPPDATA, 'Packages', 'Claude_pzs8sxrjxfjjc', 'LocalCache', 'Roaming', 'npm');
+  fs.mkdirSync(path.join(npm, 'node_modules', 'other-tool'), { recursive: true });
+  assert.equal(core.diagnoseDesktopAppCopy({ platform: 'win32', env }), null, 'the app, with nothing of OAK in it');
+  assert.equal(core.diagnoseDesktopAppCopy({ platform: 'win32', env: {} }), null);
+  const copy = path.join(npm, 'node_modules', 'oak-observatory');
+  fs.mkdirSync(copy);
+  fs.writeFileSync(path.join(copy, 'package.json'), JSON.stringify({ name: 'oak-observatory', version: '0.10.0' }));
+  const row = core.diagnoseDesktopAppCopy({ platform: 'win32', env });
+  assert.equal(row?.id, 'desktop-app-copy');
+  assert.equal(row.level, 'warn');
+  assert.ok(row.detail.startsWith(`${copy} (0.10.0): `), row.detail);
+  assert.match(row.fix, /From a normal terminal, delete that oak-observatory folder and the oak, oak\.cmd and oak\.ps1 files/);
+  assert.equal(core.diagnoseDesktopAppCopy({ platform: 'linux', env }), null);
+  // It reaches doctor's Markdown as any row does.
+  assert.ok(core.diagnoseMarkdown([row]).includes('no copy of OAK inside the Claude desktop app'));
+});
+
 test('diagnose: a status line installed a moment ago is not told to install itself', () => {
   freshHome();
   const prev = process.env.CLAUDE_CONFIG_DIR;
@@ -9290,6 +9395,7 @@ test('fleet: listSiblings lists project sessions with status/pending/files/risk 
   const proj = core.projectDir(cwd);
   fs.mkdirSync(proj, { recursive: true });
   const SELF = 'self1', SIB = 'sib1';
+  ranHere(SELF); // the sibling has a store (seedEdit below)
   fs.writeFileSync(path.join(proj, SELF + '.jsonl'), JSON.stringify({ message: { role: 'assistant', content: [] } }));
   // sibling ran a destructive Bash command (for the risk flag) — lives in its transcript, not the store.
   fs.writeFileSync(
@@ -9812,6 +9918,7 @@ test('fleet: listRepoSiblings unions two worktree dirs of one repo (excludes an 
     const dir = core.projectDir(cwd);
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, id + '.jsonl'), JSON.stringify({ type: 'user', cwd, sessionId: id, gitBranch: branch }) + '\n');
+    ranHere(id);
   };
   seedSession(main, MAIN, 'main');
   seedSession(wtA, WTA, 'feat/x');
@@ -10170,6 +10277,7 @@ test('fleet: listSiblings wires each session\'s live phase via agentPhase (S4)',
   const proj = core.projectDir(cwd);
   fs.mkdirSync(proj, { recursive: true });
   const WORK = 'wk1', WAIT = 'wt1';
+  ranHere(WORK, WAIT);
   fs.writeFileSync(path.join(proj, WORK + '.jsonl'), JSON.stringify({ message: { role: 'assistant', content: [{ type: 'tool_use', id: 'b1', name: 'Bash', input: { command: 'ls' } }] } }));
   fs.writeFileSync(path.join(proj, WAIT + '.jsonl'), JSON.stringify({ message: { role: 'assistant', content: [{ type: 'tool_use', id: 'q1', name: 'AskUserQuestion', input: { questions: [{ question: 'go?' }] } }] } }));
   const list = core.listSiblings(cwd, WORK);
@@ -10965,6 +11073,7 @@ test('subagents/fleet: phase CONFIDENCE is propagated — heuristic staleness ne
   const cwd = tmpWork();
   const proj = core.projectDir(cwd);
   const S = 'conf';
+  ranHere(S);
   fs.mkdirSync(path.join(proj, S, 'subagents'), { recursive: true });
   fs.writeFileSync(path.join(proj, S + '.jsonl'), JSON.stringify(asstToolUse('m1', 'Read', { file_path: '/x.ts' })) + '\n');
   // A subagent with a pending tool_use gone stale >10s → awaiting-permission, but only as a HEURISTIC.
@@ -13318,6 +13427,7 @@ test('titles: rename > claude.ai title > ai-title > first prompt on every surfac
   const P = 'bridgePrefixed';
   const reply = rec({ timestamp: new Date(2000).toISOString(), type: 'assistant', sessionId: P, message: { role: 'assistant', content: [{ type: 'text', text: 'Fixed.' }] } });
   fs.writeFileSync(path.join(proj, P + '.jsonl'), [bridge(P, 'cse_fixtureDelta'), prompt(P), reply].join('\n') + '\n');
+  ranHere(P);
   assert.equal(core.sessionMeta(cwd).sessions.find((r) => r.id === P)?.title, 'Docs pass', 'a bridge-prefixed conversation carries its claude.ai title');
 
   // No Remote Control id, or an id claude.ai does not know: the local order stands.
@@ -13341,6 +13451,7 @@ test('titles: `oak titles` reads claude.ai with the saved login, reports, and sw
     { type: 'user', sessionId: 'bridgedFixture', message: { role: 'user', content: 'Update the docs index' } },
     { type: 'assistant', sessionId: 'bridgedFixture', message: { role: 'assistant', content: [{ type: 'text', text: 'Done.' }] } },
   ].map((r) => JSON.stringify(r)).join('\n') + '\n');
+  fs.mkdirSync(path.join(cfg, 'session-env', 'bridgedFixture'), { recursive: true }); // a session this machine ran (ranHere), in this test's own config
   const http = require('http');
   const seen = [];
   const srv = http.createServer((req, res) => {
@@ -13415,6 +13526,7 @@ test('sessions: an untitled row reads its agent\'s placeholder, which realSessio
   // A real conversation with no rename, no title and no prompt text yet: the row still reads something.
   const S = 'untitledFixture';
   fs.writeFileSync(path.join(proj, S + '.jsonl'), JSON.stringify({ type: 'assistant', sessionId: S, message: { role: 'assistant', content: [{ type: 'text', text: 'Ready.' }] } }) + '\n');
+  ranHere(S);
   const row = core.sessionMeta(cwd).sessions.find((r) => r.id === S);
   assert.equal(row.title, core.UNTITLED_SESSION_TITLES.claude, 'the listing shows the placeholder');
   assert.equal(core.realSessionTitle(row.title), null, 'the placeholder the listing produces is recognised as no name');
@@ -13645,6 +13757,80 @@ process.exitCode = r.status ?? 1;
   assert.match(rows[1], /^Fable 5 .*1k\/200k 10%/, 'row 2 is its own row, with the context figures');
   assert.match(rows[2], /5h[^|]*\b5% ·\d/, 'row 3 carries the 5h countdown');
   assert.match(rows[2], /wk[^|]*\b29% ·\d/, '…and the weekly one');
+});
+
+test('statusline: under Git Bash the statusLine command names bash.exe and the script by Windows paths, which bash and PowerShell both run (section 1)', { skip: process.platform === 'win32' && 'drives a stand-in cygpath and a C: symlink' }, (t) => {
+  if (cp.spawnSync('jq', ['--version']).error) return t.skip('jq is not installed');
+  // Claude Code on Windows runs statusLine.command with Git Bash (bash -c) when it finds Git Bash, and with PowerShell when
+  // it does not, where a bare `bash` is the WSL launcher once WSL is on. Off Windows, OSTYPE names Git Bash, a stand-in
+  // cygpath maps <home>/P to C:/P (and / to C:/Git), as Git Bash maps /c/Users/me/P to C:/Users/me/P, and a symlink
+  // C: -> <home> in the working directory resolves those paths.
+  const home = freshHome();
+  const cdir = path.join(home, '.claude');
+  fs.mkdirSync(cdir, { recursive: true });
+  const bin = path.join(home, 'bin');
+  fs.mkdirSync(bin);
+  fs.mkdirSync(path.join(home, 'Git', 'bin'), { recursive: true });
+  fs.symlinkSync(cp.execFileSync('bash', ['-c', 'command -v bash'], { encoding: 'utf8' }).trim(), path.join(home, 'Git', 'bin', 'bash.exe'));
+  fs.writeFileSync(path.join(bin, 'cygpath'), `#!/bin/sh\n[ "$1" = -m ] || exit 1\ncase "$2" in /) echo C:/Git ;; "${home}"/*) echo "C:/\${2#"${home}"/}" ;; *) exit 1 ;; esac\n`, { mode: 0o755 });
+  const cwd = path.join(home, 'win');
+  fs.mkdirSync(cwd);
+  fs.symlinkSync(home, path.join(cwd, 'C:'));
+  const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: cdir, PATH: statuslinePath(bin), OSTYPE: 'msys' };
+  const install = () => cp.spawnSync('bash', [path.resolve(__dirname, '../../cli/statusline/install-statusline.sh')], { env, cwd, encoding: 'utf8' });
+  let r = install();
+  assert.equal(r.status, 0, `installer runs — ${(r.stderr || '').trim()}`);
+  const cmd = JSON.parse(fs.readFileSync(path.join(cdir, 'settings.json'), 'utf8')).statusLine.command;
+  assert.equal(cmd, 'C:"/Git/bin/bash.exe" "C:/.claude/statusline.sh"', 'bash.exe by its path, the drive letter outside the quotes');
+  // Git Bash runs it as Claude Code does, [bash.exe, -c, command], with the JSON on stdin. (PowerShell parses the same
+  // string as one command of two words: evidence in the Windows round's report, from pwsh 7.4.)
+  r = cp.spawnSync('bash', ['-c', cmd], { env, cwd, encoding: 'utf8', input: JSON.stringify({ session_id: 's', model: { display_name: 'Fable 5' }, cwd: home }) });
+  assert.equal(r.status, 0, (r.stderr || '').trim());
+  assert.match(r.stdout, /Fable 5/, 'the status line rendered');
+  r = install();
+  assert.equal(r.status, 0, `a second install knows the command as ours, not REFUSED — ${(r.stderr || '').trim()}`);
+  // OAK's own check of whether the status line is ours (update, uninstall) reads this form too.
+  assert.ok(core.referencesOurStatusline('C:"/Program Files/Git/bin/bash.exe" "C:/Users/me/.claude/statusline.sh"', 'C:\\Users\\me\\.claude', 'win32'));
+  assert.ok(!core.referencesOurStatusline('C:"/Program Files/Git/bin/bash.exe" "C:/Users/me/other.sh"', 'C:\\Users\\me\\.claude', 'win32'), 'control');
+});
+
+test('statusline: under Git Bash the Store\'s python3 stub is passed over, for py -3 or quietly (section 8)', { skip: process.platform === 'win32' && 'stand-in stubs are sh scripts' }, (t) => {
+  if (cp.spawnSync('jq', ['--version']).error) return t.skip('jq is not installed');
+  if (!fs.existsSync('/usr/bin/python3')) return t.skip('no /usr/bin/python3 for the py stand-in');
+  // With no Python installed, Windows puts the Store's stub first as WindowsApps\python3.exe: it runs no code, prints
+  // "Python was not found…" and fails. Off Windows a stand-in in a WindowsApps folder does that and records its
+  // arguments, and a stand-in `py` (the Python launcher) runs the real python3.
+  const run = (withPy) => {
+    const home = freshHome();
+    const cdir = path.join(home, '.claude');
+    const codex = path.join(home, '.codex');
+    const apps = path.join(home, 'AppData', 'Local', 'Microsoft', 'WindowsApps');
+    const bin = path.join(home, 'bin');
+    for (const d of [cdir, codex, apps, bin]) fs.mkdirSync(d, { recursive: true });
+    const log = path.join(home, 'calls');
+    fs.writeFileSync(path.join(apps, 'python3'), `#!/bin/sh\necho "stub $*" >> "${log}"\necho 'Python was not found; run without arguments to install from the Microsoft Store, or disable this shortcut from Settings > Manage App Execution Aliases.'\nexit 49\n`, { mode: 0o755 });
+    if (withPy) fs.writeFileSync(path.join(bin, 'py'), `#!/bin/sh\necho "py $*" >> "${log}"\n[ "$1" = -3 ] || exit 2\nshift\nexec /usr/bin/python3 "$@"\n`, { mode: 0o755 });
+    const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: cdir, CODEX_HOME: codex, PATH: statuslinePath(bin, apps), OSTYPE: 'msys' };
+    const inst = cp.spawnSync('bash', [path.resolve(__dirname, '../../cli/statusline/install-statusline.sh')], { env, encoding: 'utf8' });
+    const now = Math.floor(Date.now() / 1000);
+    const r = cp.spawnSync('bash', [path.join(cdir, 'statusline.sh')], { env, encoding: 'utf8', input: JSON.stringify({ session_id: 's', model: { display_name: 'Fable 5' }, cwd: home,
+      rate_limits: { five_hour: { used_percentage: 5, resets_at: now + 3600 }, seven_day: { used_percentage: 29, resets_at: now + 86400 } } }) });
+    const toml = path.join(codex, 'config.toml');
+    return { inst, r, calls: fs.readFileSync(log, 'utf8').split('\n').filter(Boolean), toml: fs.existsSync(toml) ? fs.readFileSync(toml, 'utf8') : null, usage: path.join(cdir, 'statusline-usage.json') };
+  };
+  const a = run(true);
+  assert.equal(a.inst.status, 0, `installer runs — ${(a.inst.stderr || '').trim()}`);
+  assert.match(a.toml || '', /status_line = .*# oak-statusline/, 'py -3 wrote the codex status line');
+  assert.equal(a.r.status, 0, (a.r.stderr || '').trim());
+  assert.ok(a.calls.some((c) => c.startsWith(`py -3 - ${a.usage} `)), `py -3 ran the estimate: ${JSON.stringify(a.calls)}`);
+  const b = run(false);
+  assert.equal(b.inst.status, 0, `installer runs — ${(b.inst.stderr || '').trim()}`);
+  assert.match(b.inst.stderr, /NOTE: 'python3' is only the Microsoft Store's stub — the ~token estimate/);
+  assert.equal(b.toml, null, 'no codex status line without a Python');
+  assert.equal(b.r.status, 0, (b.r.stderr || '').trim());
+  assert.match(b.r.stdout, /Fable 5/, 'the status line rendered');
+  assert.doesNotMatch(b.r.stdout + b.r.stderr, /Python was not found/);
+  assert.deepEqual([...new Set(b.calls)], ['stub -c '], 'the stub only ever ran for the check that it runs no code');
 });
 
 test('prompts: the ask that WORKS a task is credited, not the one that planned it (0.8.8)', () => {
@@ -16947,7 +17133,9 @@ test('spawn: a launched command delivers the argv a bare spawn would, spaces and
       process.execPath,
       [
         '-e',
-        `const r = require('child_process').spawnSync(${JSON.stringify(process.execPath)}, ` +
+        // node's own path is quoted, so the shell can start it even from C:\Program Files; only the spaced --root
+        // value is left for the shell form to split.
+        `const r = require('child_process').spawnSync(${JSON.stringify(`"${process.execPath}"`)}, ` +
           `${JSON.stringify([probe, ...args])}, { shell: true, encoding: 'utf8' }); ` +
           `process.stdout.write(r.stdout || '')`,
       ],
@@ -17069,6 +17257,77 @@ test('spawn: every child is asked to start with no console window on Windows (wi
     // execFileTool keeps execFile for a detached child on Windows, where one detached gets a console of its own.
     ['execFile', false, true], process.platform === 'win32' ? ['execFile', false, true] : ['spawn', true, true], ['execFile', false, false],
   ]);
+});
+
+// A Windows machine with the WSL feature on and Git for Windows installed with its defaults: System32 (holding the WSL
+// launcher, bash.exe) comes first on PATH, and Git adds only its cmd folder.
+const WIN_GIT = 'C:\\Program Files\\Git\\bin\\bash.exe';
+const WIN_WSL = 'C:\\Windows\\System32\\bash.exe';
+const winBox = (files, env = {}) => ({
+  platform: 'win32',
+  env: { SystemRoot: 'C:\\Windows', ProgramFiles: 'C:\\Program Files', 'ProgramFiles(x86)': 'C:\\Program Files (x86)',
+    PATH: 'C:\\Windows\\system32;C:\\Windows;"C:\\Program Files\\Git\\cmd";C:\\Users\\u\\AppData\\Roaming\\npm', ...env },
+  exists: (f) => files.some((x) => x.toLowerCase() === f.toLowerCase()),
+});
+
+test('spawn: bashPath runs Git Bash on Windows, found the way Claude Code finds it, and never the WSL launcher', () => {
+  const git = 'C:\\Program Files\\Git\\cmd\\git.exe';
+  assert.equal(core.bashPath({ platform: 'linux' }), 'bash', 'elsewhere the bare name, as before');
+  assert.ok(core.isWslLauncher(core.winOnPath('bash.exe', winBox([WIN_WSL, git, WIN_GIT])), { SystemRoot: 'C:\\Windows' }), 'control: the bare name is the WSL launcher here');
+  assert.equal(core.bashPath(winBox([WIN_WSL, git, WIN_GIT])), WIN_GIT, 'Git for Windows\' default folder');
+  assert.equal(core.bashPath(winBox([WIN_WSL])), null, 'no Git Bash: none, never the WSL launcher');
+  // CLAUDE_CODE_GIT_BASH_PATH first, when it names a bash or sh that is there and is not the WSL launcher.
+  const mine = 'D:\\tools\\PortableGit\\bin\\bash.exe';
+  assert.equal(core.bashPath(winBox([WIN_GIT, mine], { CLAUDE_CODE_GIT_BASH_PATH: mine })), mine);
+  assert.equal(core.bashPath(winBox([WIN_GIT, WIN_WSL], { CLAUDE_CODE_GIT_BASH_PATH: 'c:\\windows\\SYSTEM32\\Bash.exe' })), WIN_GIT, 'the WSL launcher named there is passed over');
+  assert.equal(core.bashPath(winBox([WIN_GIT, 'D:\\tools\\git.exe'], { CLAUDE_CODE_GIT_BASH_PATH: 'D:\\tools\\git.exe' })), WIN_GIT, 'so is a file that is not a bash');
+  // Then a 32-bit Git, then the Git whose git.exe is on PATH, wherever it was installed.
+  const x86 = 'C:\\Program Files (x86)\\Git\\bin\\bash.exe';
+  assert.equal(core.bashPath(winBox([WIN_WSL, x86])), x86);
+  assert.equal(core.bashPath(winBox([WIN_WSL, 'E:\\Apps\\Git\\cmd\\git.exe', 'E:\\Apps\\Git\\bin\\bash.exe'],
+    { PATH: 'C:\\Windows\\system32;E:\\Apps\\Git\\cmd' })), 'E:\\Apps\\Git\\bin\\bash.exe');
+  assert.equal(core.bashPath(winBox([WIN_WSL, 'E:\\Apps\\Git\\bin\\bash.exe'], { ProgramFiles: 'E:\\Apps' })), 'E:\\Apps\\Git\\bin\\bash.exe', '%ProgramFiles% is read, not assumed');
+  assert.equal(core.isWslLauncher('D:\\Windows\\System32\\bash.exe', { SystemRoot: 'D:\\Windows' }), true, 'wherever Windows is');
+});
+
+test('doctor: on Windows a Git Bash row says when the bash on PATH is the WSL launcher, and how to fix it', () => {
+  assert.equal(core.diagnoseGitBash({ platform: 'linux' }), null, 'no row elsewhere');
+  const wsl = core.diagnoseGitBash(winBox([WIN_WSL, WIN_GIT]));
+  assert.equal(wsl.level, 'warn');
+  assert.match(wsl.detail, /WSL launcher \(C:\\Windows\\system32\\bash\.exe\)/);
+  assert.match(wsl.fix, /`oak statusline`/);
+  assert.match(wsl.fix, /put C:\\Program Files\\Git\\bin before C:\\Windows\\system32/);
+  const none = core.diagnoseGitBash(winBox([WIN_WSL]));
+  assert.equal(none.level, 'warn');
+  assert.match(none.detail, /^not found; the `bash` on PATH is the WSL launcher/);
+  assert.ok(none.fix.startsWith(core.GIT_BASH_FIX), none.fix);
+  const first = core.diagnoseGitBash(winBox([WIN_WSL, WIN_GIT], { PATH: 'C:\\Program Files\\Git\\bin;C:\\Windows\\system32' }));
+  assert.deepEqual([first.level, first.detail], ['ok', WIN_GIT], 'Git Bash first on PATH: ok');
+  assert.equal(core.diagnoseGitBash(winBox([WIN_GIT])).level, 'ok', 'no WSL: ok');
+});
+
+test('usage: on Windows the month refresh runs Git Bash through a detached launcher, which starts it hidden and waits (section 7)', () => {
+  assert.deepEqual(core.monthRefreshSpawn('/h/.claude/statusline.sh', { platform: 'linux' }), { file: 'bash', args: ['/h/.claude/statusline.sh'] });
+  assert.equal(core.monthRefreshSpawn('C:\\h\\statusline.sh', winBox([WIN_WSL])), null, 'no Git Bash: no refresh, never the WSL launcher');
+  const win = core.monthRefreshSpawn('C:\\h\\statusline.sh', winBox([WIN_WSL, WIN_GIT]));
+  assert.equal(win.file, process.execPath);
+  assert.deepEqual([win.args[0], win.args[2], win.args[3]], ['-e', WIN_GIT, 'C:\\h\\statusline.sh']);
+  assert.equal(win.env.ELECTRON_RUN_AS_NODE, '1', 'an editor\'s Electron runs it as node');
+  // The launcher itself, run here: it starts its child not detached and hidden (CREATE_NO_WINDOW on Windows), hands
+  // it the payload on stdin, and ends only once it has.
+  const dir = tmpDir('cc-launch-');
+  const out = path.join(dir, 'out');
+  const stub = path.join(dir, 'bash.js'); // stands in for Git Bash: `node bash.js <script>`
+  fs.writeFileSync(stub, `let s = ''; process.stdin.on('data', (d) => { s += d; }).on('end', () => setTimeout(() =>
+    require('fs').writeFileSync(${JSON.stringify(out)}, process.argv[2] + '\\n' + s), 300));`);
+  const log = path.join(dir, 'spawns.jsonl');
+  const r = cp.spawnSync(process.execPath, ['--require', path.resolve(__dirname, '../../tui/test/fixtures/spawn-recorder.cjs'),
+    ...win.args.slice(0, 2), process.execPath, stub, 'C:\\h\\statusline.sh'],
+  { input: '{"cwd":"/w"}', env: { ...process.env, OAK_SPAWN_LOG: log }, encoding: 'utf8', timeout: 30000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(fs.readFileSync(out, 'utf8'), 'C:\\h\\statusline.sh\n{"cwd":"/w"}', 'the script and the payload, before the launcher ended');
+  const spawns = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(spawns.map((e) => [e.file, e.args, e.detached, e.windowsHide]), [[process.execPath, [stub, 'C:\\h\\statusline.sh'], false, true]]);
 });
 
 test('spawn: on Windows a detached child starts at home, never in the caller\'s cwd, unless it is given one (0.10.0)', async () => {
@@ -17421,6 +17680,10 @@ test('statusline: the vendored installer keeps the fixes a sync would silently d
   const sh = fs.readFileSync(path.resolve(__dirname, '../../cli/statusline/install-statusline.sh'), 'utf8');
   assert.match(sh, /CMD="bash \\"\$CLAUDE_DIR\/statusline\.sh\\""/, 'the statusLine command must be QUOTED');
   assert.doesNotMatch(sh, /CMD="bash \$CLAUDE_DIR\/statusline\.sh"/, 'the unquoted upstream form must not come back');
+  assert.match(sh, /CMD="\$\{GB%%\/\*\}\\"\/\$\{GB#\*\/\}\\" \\"\$SL_WIN\\""/, 'under Git Bash the command names bash.exe by its Windows path');
+  assert.match(sh, /\*"\$\{SL_WIN:-\$CLAUDE_DIR\/statusline\.sh\}"\* \) : ;;/, 'and the guard knows that form as ours');
+  assert.match(sh, /_py3=false; command py -3 -c ''/, 'the Store\'s python3 stub is passed over in the line');
+  assert.match(sh, /\$PY3 - "\$CODEX_DIR\/config\.toml"/, 'and in the installer');
   assert.match(sh, /winget install jqlang\.jq/, 'the jq error must name a Windows route');
   // The foreign-statusLine guard: scalar-tolerant read — a plain-string
   // statusLine used to kill the script with a SILENT exit 5 — plus the refusal and its escape.
@@ -17516,6 +17779,10 @@ test('statusline: the vendored installer keeps the fixes a sync would silently d
     'checking before each try, which a reader with the cache open on Windows makes fail for a moment (2026-11-08)');
   // A new 5h window scans at once: the last scan's 5h reads were its own window's. Upstream waits for THR.
   assert.match(sh, /^_due = \(now - last\) >= THR or not st or \(r5 and s5 is not None and abs\(r5 - s5\) > 60\)$/m, 'a new 5h window must still scan at once after a sync');
+  // The bill cycle OAK names is the one counted, and a cycle that moved is drawn at once (2026-12-02). Upstream reads
+  // prefs.json and .claude.json alone.
+  assert.match(sh, /^if OAKMO and \(OAKMO\[0\] != int\(st\.get\('mo_start'\) or 0\) or OAKMO\[1\] != int\(st\.get\('mo_end'\) or 0\)\): _due = True$/m, 'a moved bill cycle must still scan at once after a sync');
+  assert.match(sh, /^        if OAKMO: wsMO, mo_end = OAKMO$/m, "and OAK's cycle must still be the one counted");
   assert.match(sh, /^if _due or \(TOT and _hadfc\):$/m, 'and the totals are taken at the scan cadence, and by the render that drops a scan\'s file map');
   assert.match(sh, /^        if not TOT and not _due: raise _Wait\(\)$/m, 'and a render between two scans never scans');
   assert.match(sh, /\[ -z "\$\{_lt:-\}" \] \|\| _unlock/, 'released by the EXIT trap when a render ends holding it');
@@ -17562,6 +17829,142 @@ test('statusline: the embedded scan dedups message lines and counts only THIS ma
   assert.equal(st.v, 2, 'the state file is stamped v2, so pre-dedup state can never be restored');
   assert.equal(st.U5, 556, 'the union (own + synced-in, deduped) is kept for calibration');
   assert.equal(st.tpp5, 55.6, 'tokens-per-percent calibrates on the UNION — the account-wide-est figure this box can see');
+});
+
+test('statusline: a turn in a shared folder counts as this machine’s only when this machine ran its session (2026-11-20)', () => {
+  // A session run on another machine in a shared folder (a network mount, under no home) reached this machine as a
+  // transcript copy oak sync placed. The scan counted it as this machine's own, and the saved machine that ran it
+  // counted it too, so the account's month on this machine read $1,094 where OAK's database read $750.
+  const sh = fs.readFileSync(path.resolve(__dirname, '../../cli/statusline/install-statusline.sh'), 'utf8');
+  const lines = sh.split('\n');
+  const from = lines.findIndex((l) => l.includes("<<'PYEOF'"));
+  const py = lines.slice(from + 1, lines.indexOf('PYEOF', from + 1)).join('\n');
+  const cfg = freshHome();
+  const projects = path.join(cfg, 'projects');
+  const proj = path.join(projects, '-groups-lab-share');
+  fs.mkdirSync(proj, { recursive: true });
+  const ts = new Date().toISOString();
+  const L = (cwd, sessionId, id, tokens) =>
+    JSON.stringify({ timestamp: ts, cwd, sessionId, message: { id, usage: { input_tokens: tokens, output_tokens: 0, cache_creation_input_tokens: 0 } } }) + '\n';
+  // Ran here, each as OAK's database would know it: Claude Code's session-env or file-history folder, or OAK's store.
+  for (const [dir, sid] of [['session-env', 'sess-env'], ['file-history', 'sess-hist'], ['claude-observatory', 'sess-store']])
+    fs.mkdirSync(path.join(cfg, dir, sid), { recursive: true });
+  fs.writeFileSync(path.join(proj, 'sess-env.jsonl'), L('/groups/lab/share', 'sess-env', 'm1', 100));
+  fs.writeFileSync(path.join(proj, 'sess-hist.jsonl'), L('/groups/lab/share', 'sess-hist', 'm2', 20));
+  fs.writeFileSync(path.join(proj, 'sess-store.jsonl'), L('/groups/lab/share', 'sess-store', 'm3', 3));
+  // A copy: no folder of its session here.
+  fs.writeFileSync(path.join(proj, 'sess-copy.jsonl'), L('/groups/lab/share', 'sess-copy', 'm4', 5000));
+  // Under this machine's home and run here (its session-env folder), and with no session id: ours, with no folder needed.
+  fs.mkdirSync(path.join(cfg, 'session-env', 'sess-home'), { recursive: true });
+  fs.writeFileSync(path.join(proj, 'home.jsonl'), L('/home/tester/proj', 'sess-home', 'm5', 400) + L('/groups/lab/share', '', 'm6', 7000));
+  // Under the same home spelling, run by another Linux machine: only its transcript here, so it is a copy.
+  fs.writeFileSync(path.join(proj, 'sess-other.jsonl'), L('/home/tester/proj', 'sess-other', 'm7', 900));
+  const state = path.join(cfg, 'usage-state.json');
+  const r = require('child_process').spawnSync('python3', ['-', state, projects, '10', '0', '20', '0'], {
+    input: py, encoding: 'utf8', env: { ...process.env, HOME: '/home/tester', USERPROFILE: '/home/tester', STATUSLINE_SCAN_ALARM: '30' },
+  });
+  if (r.error && r.error.code === 'ENOENT') return; // no python3 on this runner
+  assert.equal(r.status, 0, `the embedded scan must run — python said: ${(r.stderr || '').trim()}`);
+  const out = (r.stdout || '').trim().split(/\s+/);
+  assert.deepEqual([out[4], out[5]], ['7523', '7523'], `own: 100 + 20 + 3 + 400 + 7000, never the copies' 5000 and 900 (got: ${r.stdout})`);
+  assert.equal(JSON.parse(fs.readFileSync(state, 'utf8')).U5, 13423, 'the union keeps the copies');
+});
+
+test('statusline: a session whose only sign that this machine ran it is a line of Claude Code\'s history.jsonl counts as this machine\'s, in a file the last scan kept too', () => {
+  const sh = fs.readFileSync(path.resolve(__dirname, '../../cli/statusline/install-statusline.sh'), 'utf8');
+  const lines = sh.split('\n');
+  const from = lines.findIndex((l) => l.includes("<<'PYEOF'"));
+  const py = lines.slice(from + 1, lines.indexOf('PYEOF', from + 1)).join('\n');
+  const cfg = freshHome();
+  const projects = path.join(cfg, 'projects');
+  const proj = path.join(projects, '-groups-lab-share');
+  fs.mkdirSync(proj, { recursive: true });
+  const L = (ts, sessionId, id, tokens) =>
+    JSON.stringify({ timestamp: new Date(ts).toISOString(), cwd: '/groups/lab/share', sessionId, message: { id, usage: { input_tokens: tokens, output_tokens: 0, cache_creation_input_tokens: 0 } } }) + '\n';
+  const now = Date.now();
+  // A session typed here (its history line) and a copy, each in the 5 hours; and an older one typed here, in the week,
+  // whose file is old enough that a scan keeps its count for the next.
+  fs.writeFileSync(path.join(proj, 'sess-typed.jsonl'), L(now - 60_000, 'sess-typed', 'm1', 50));
+  fs.writeFileSync(path.join(proj, 'sess-copy.jsonl'), L(now - 60_000, 'sess-copy', 'm2', 5000));
+  const old = path.join(proj, 'sess-old.jsonl');
+  fs.writeFileSync(old, L(now - 6 * 3600_000, 'sess-old', 'm3', 700));
+  fs.utimesSync(old, new Date(now - 6 * 3600_000), new Date(now - 6 * 3600_000));
+  const state = path.join(cfg, 'usage-state.json');
+  const scan = () => {
+    const r = require('child_process').spawnSync('python3', ['-', state, projects, '10', '0', '20', '0'], {
+      input: py, encoding: 'utf8', env: { ...process.env, HOME: '/home/tester', USERPROFILE: '/home/tester', STATUSLINE_SCAN_ALARM: '30' },
+    });
+    if (r.error && r.error.code === 'ENOENT') return null; // no python3 on this runner
+    assert.equal(r.status, 0, `the embedded scan must run — python said: ${(r.stderr || '').trim()}`);
+    return (r.stdout || '').trim().split(/\s+/).slice(4, 6).map(Number);
+  };
+  // Before any history line, as an earlier status line kept its scan: the old file's count, none of it this machine's.
+  const before = scan();
+  if (!before) return;
+  assert.deepEqual(before, [0, 0], 'control: no history.jsonl, nothing is this machine\'s');
+  const st = JSON.parse(fs.readFileSync(state, 'utf8'));
+  const kept = st.fc[old];
+  assert.ok(kept && kept.ids.m3[1] === 0, 'control: the scan kept the old file\'s count, as a copy\'s');
+  kept.ev = 11; // as the status line before history.jsonl kept it
+  st.last_scan = 0;
+  fs.writeFileSync(state, JSON.stringify(st));
+  // Claude Code's history: one line per prompt typed here. A line with no session id, one that is not JSON and a last
+  // line cut short say nothing.
+  fs.writeFileSync(path.join(cfg, 'history.jsonl'), [
+    JSON.stringify({ display: 'typed', pastedContents: {}, timestamp: now - 60_000, project: '/groups/lab/share', sessionId: 'sess-typed' }),
+    JSON.stringify({ display: 'typed long ago', pastedContents: {}, timestamp: now - 6 * 3600_000, project: '/groups/lab/share', sessionId: 'sess-old' }),
+    JSON.stringify({ display: 'no session', pastedContents: {}, timestamp: 1, project: '/x' }),
+    'not json',
+    '{"display":"cut","pastedContents":{},"sessionId":"sess-copy',
+  ].join('\n'));
+  assert.deepEqual(scan(), [50, 750], 'this machine: 50 in the 5 hours, 50 + 700 in the week; never the copy\'s 5000');
+});
+
+test('statusline: a transcript a file sync copied from a machine with the same home spelling is not this machine\'s, in a file the last scan kept too', () => {
+  // Two Linux machines, one username: a sync outside OAK copied only the transcript, so nothing here says this machine ran
+  // it (no session-env or file-history folder, no store, no history line, no OAK replica). OAK's database calls it a copy
+  // (index ranHere); the scan counted it as this machine's because its cwd sat under this home.
+  const sh = fs.readFileSync(path.resolve(__dirname, '../../cli/statusline/install-statusline.sh'), 'utf8');
+  const lines = sh.split('\n');
+  const from = lines.findIndex((l) => l.includes("<<'PYEOF'"));
+  const py = lines.slice(from + 1, lines.indexOf('PYEOF', from + 1)).join('\n');
+  const cfg = freshHome();
+  const projects = path.join(cfg, 'projects');
+  const proj = path.join(projects, '-home-tester-proj');
+  fs.mkdirSync(proj, { recursive: true });
+  const L = (ts, sessionId, id, tokens) =>
+    JSON.stringify({ timestamp: new Date(ts).toISOString(), cwd: '/home/tester/proj', sessionId, message: { id, usage: { input_tokens: tokens, output_tokens: 0, cache_creation_input_tokens: 0 } } }) + '\n';
+  const now = Date.now();
+  // In the 5 hours: a session this machine ran (its session-env folder) and a copy.
+  fs.mkdirSync(path.join(cfg, 'session-env', 'sess-local'), { recursive: true });
+  fs.writeFileSync(path.join(proj, 'sess-local.jsonl'), L(now - 60_000, 'sess-local', 'm1', 20));
+  fs.writeFileSync(path.join(proj, 'sess-copy.jsonl'), L(now - 60_000, 'sess-copy', 'm2', 500));
+  // In the week, old enough that a scan keeps its count for the next: another copy.
+  const old = path.join(proj, 'sess-oldcopy.jsonl');
+  fs.writeFileSync(old, L(now - 6 * 3600_000, 'sess-oldcopy', 'm3', 7000));
+  fs.utimesSync(old, new Date(now - 6 * 3600_000), new Date(now - 6 * 3600_000));
+  const state = path.join(cfg, 'usage-state.json');
+  const scan = () => {
+    const r = require('child_process').spawnSync('python3', ['-', state, projects, '10', '0', '20', '0'], {
+      input: py, encoding: 'utf8', env: { ...process.env, HOME: '/home/tester', USERPROFILE: '/home/tester', STATUSLINE_SCAN_ALARM: '30' },
+    });
+    if (r.error && r.error.code === 'ENOENT') return null; // no python3 on this runner
+    assert.equal(r.status, 0, `the embedded scan must run — python said: ${(r.stderr || '').trim()}`);
+    return (r.stdout || '').trim().split(/\s+/).map(Number);
+  };
+  const first = scan();
+  if (!first) return;
+  assert.deepEqual(first.slice(4, 6), [20, 20], `this machine's: only the session it ran, never the copies' 500 and 7000 (got: ${first})`);
+  const st = JSON.parse(fs.readFileSync(state, 'utf8'));
+  assert.equal(st.U7, 7520, 'the union keeps the copies');
+  // A map an earlier status line kept counted the old copy as this machine's: it is read again, not reused.
+  const kept = st.fc[old];
+  assert.ok(kept && kept.ids.m3, 'control: the scan kept the old file\'s map');
+  kept.ids.m3[1] = 1;
+  kept.ev = 12; // the scan cache epoch before this rule
+  st.last_scan = 0;
+  fs.writeFileSync(state, JSON.stringify(st));
+  assert.deepEqual(scan().slice(4, 6), [20, 20], 'a map kept before the rule changed is read again');
 });
 
 test('pricing + breakdown: models are priced by rate card, buckets follow the account week (0.10.0)', () => {
@@ -19363,6 +19766,45 @@ test('statusline: the month segment follows the BILL CYCLE, clamped like card bi
   assert.ok(stI.U7 >= 777, '…while the weekly window still holds it (the instrument works)');
 });
 
+test('statusline: the bill cycle OAK names is counted, and a cycle that moved is drawn at once (2026-12-02)', () => {
+  // The bill day the account's machines share (`oak usage --bill-day` on any one of them) lives in OAK's database; this
+  // machine's prefs.json and .claude.json may say another day. OAK's read names the cycle (usageTotals.month, argv[10]).
+  const sh = fs.readFileSync(path.resolve(__dirname, '../../cli/statusline/install-statusline.sh'), 'utf8');
+  const lines = sh.split('\n');
+  const from = lines.findIndex((l) => l.includes("<<'PYEOF'"));
+  const py = lines.slice(from + 1, lines.indexOf('PYEOF', from + 1)).join('\n');
+  const home = freshHome();
+  fs.mkdirSync(path.join(home, 'projects'), { recursive: true });
+  fs.mkdirSync(path.join(home, 'claude-observatory'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'claude-observatory', 'prefs.json'), JSON.stringify({ billDay: 14 }));
+  const state = path.join(home, 'state.json');
+  const win = (start, end) => ({ tokens: 0, cacheRead: 0, cost: 0, start: start * 1000, end: end * 1000 });
+  const totals = (moStart, moEnd, caughtUp = true) => JSON.stringify({ caughtUp, five: win(now - 3600, now + 3600), week: win(now - 86400, now + 86400), month: win(moStart, moEnd) });
+  const run = (at, arg) => {
+    const r = require('child_process').spawnSync('python3', ['-', state, path.join(home, 'projects'), '10', '0', '20', '0', '0', '', '', arg], {
+      input: py, encoding: 'utf8',
+      env: { ...process.env, HOME: home, USERPROFILE: home, STATUSLINE_SCAN_ALARM: '30', STATUSLINE_NOW: String(at) },
+    });
+    if (r.error && r.error.code === 'ENOENT') return null;
+    assert.equal(r.status, 0, `the line must render — ${(r.stderr || '').trim()}`);
+    return JSON.parse(fs.readFileSync(state, 'utf8'));
+  };
+  const now = Date.UTC(2026, 11, 2, 22) / 1000; // Dec 2, between the 26th's cycle and the 14th's
+  const nov14 = Date.UTC(2026, 10, 14) / 1000, dec14 = Date.UTC(2026, 11, 14) / 1000;
+  const nov26 = Date.UTC(2026, 10, 26) / 1000, dec26 = Date.UTC(2026, 11, 26) / 1000;
+  // An index still catching up: its totals are not counted, but the cycle it names is.
+  const st1 = run(now, totals(nov26, dec26, false));
+  if (st1 === null) return; // no python3 on this runner
+  assert.deepEqual([st1.mo_start, st1.mo_end], [nov26, dec26], "OAK's cycle (the 26th), not prefs.json's 14th");
+  assert.deepEqual(run(now + 60, '').mo_end, dec26, 'control: a render between scans keeps the last cycle');
+  // Settled on the 14th, then the bill day moves to the 26th: the next render draws it, not the next scan (600 s on).
+  fs.unlinkSync(state);
+  assert.deepEqual(run(now, totals(nov14, dec14)).mo_end, dec14, 'the 14th first');
+  const st2 = run(now + 60, totals(nov26, dec26));
+  assert.deepEqual([st2.mo_start, st2.mo_end], [nov26, dec26], 'a minute later, the moved cycle');
+  assert.deepEqual(run(now + 120, totals(nov26, dec26)).mo_end, dec26, '…and it stays');
+});
+
 // What CLAUDE_CONFIG_DIR held when the test below began, for the test after it.
 let rollForwardConfigDir;
 test('statusline: a PAST cached reset rolls FORWARD — Claude Code 2.1.263 dropped resets_at (0.10.0)', async (t) => {
@@ -19721,6 +20163,114 @@ test('install-extensions: detects an editor that does NOT yet have our extension
   }
 });
 
+test('install-extensions: Cursor\'s agent shim is not the editor (2026-11-09)', { skip: process.platform === 'win32' && 'the shim is a POSIX script' }, () => {
+  // Cursor's agent CLI puts a `cursor` script in ~/.local/bin that runs the next `cursor` on PATH and, with none,
+  // exits 1. Taken for the editor, `--install-extension` failed through it on a machine with no Cursor app on PATH.
+  const home = freshHome();
+  const shimDir = path.join(home, '.local', 'bin');
+  const ideDir = path.join(home, 'cursor-app', 'bin');
+  fs.mkdirSync(shimDir, { recursive: true });
+  fs.mkdirSync(ideDir, { recursive: true });
+  fs.mkdirSync(path.join(home, '.cursor', 'extensions'), { recursive: true }); // Cursor has run here, so its row is listed
+  const shim = path.join(shimDir, 'cursor');
+  fs.writeFileSync(shim, '#!/bin/sh\n# A stand-in for the agent CLI\'s shim, with its message.\n' +
+    'echo "Error: No Cursor IDE installation found. Use \'cursor agent\' or \'agent\' to run the agent." >&2\nexit 1\n', { mode: 0o755 });
+  const ide = path.join(ideDir, 'cursor');
+  const cursorRow = (PATH) => {
+    const env = { ...process.env, HOME: home, USERPROFILE: home, PATH, CLAUDE_OBSERVATORY_RELEASES_API: 'http://127.0.0.1:1/offline', CLAUDE_OBSERVATORY_NO_UPDATE_CHECK: '1' };
+    delete env.CLAUDE_CONFIG_DIR;
+    const out = cp.execFileSync(process.execPath, [CLI, 'install-extensions', '--check', '--json', '--vscode-only'], { env, encoding: 'utf8' });
+    return JSON.parse(out).vscode.find((r) => r.label === 'Cursor');
+  };
+  const sys = '/usr/bin:/bin';
+  // The shim alone. A Cursor this machine has in /usr/bin or /Applications is its own command, never the shim.
+  const alone = cursorRow(`${shimDir}:${sys}`);
+  assert.ok(alone, 'an editor that has run is listed');
+  assert.notEqual(alone.cli, 'cursor', 'the bare name runs the shim');
+  assert.notEqual(alone.cli, shim, 'and so does its path, where a Linux install is also looked for');
+  // The editor's own command later on PATH is the one OAK drives, not the shim ahead of it.
+  fs.writeFileSync(ide, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  assert.equal(cursorRow(`${shimDir}:${ideDir}:${sys}`).cli, ide);
+  // With the editor's command first: that command, by its path, as the terminal app finds it (core.cursorEditorCli).
+  assert.equal(cursorRow(`${ideDir}:${shimDir}:${sys}`).cli, ide);
+});
+
+test('install-extensions: inside WSL, Windows\' own VS Code on PATH is skipped with a note, not failed (section 8)', { skip: process.platform !== 'linux' && 'WSL is Linux' }, () => {
+  // Through interop, the `code` on PATH is the sh script Windows' VS Code keeps in bin\ beside code.cmd. It drives
+  // Windows' editor, which cannot read this distro's paths: bootstrap.sh's install failed through it.
+  const home = freshHome();
+  const winBin = path.join(home, 'mnt', 'c', 'Microsoft VS Code', 'bin');
+  fs.mkdirSync(winBin, { recursive: true });
+  const ran = path.join(home, 'code-ran');
+  fs.writeFileSync(path.join(winBin, 'code'), `#!/bin/sh\necho "$*" >> '${ran}'\nexit 1\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(winBin, 'code.cmd'), '@echo off\r\n');
+  const vsix = path.join(home, 'oak.vsix');
+  fs.writeFileSync(vsix, 'not a real vsix');
+  const run = (wsl) => {
+    const env = { ...process.env, HOME: home, USERPROFILE: home, PATH: `${winBin}:/usr/bin:/bin`, CLAUDE_OBSERVATORY_RELEASES_API: 'http://127.0.0.1:1/offline', CLAUDE_OBSERVATORY_NO_UPDATE_CHECK: '1' };
+    delete env.CLAUDE_CONFIG_DIR; delete env.WSL_DISTRO_NAME; delete env.WSLENV;
+    if (wsl) env.WSL_DISTRO_NAME = 'Ubuntu';
+    // Unscoped, as bootstrap.sh runs it; --vsix keeps the run offline. This machine's own VS Code is hidden: the search
+    // goes on past Windows' launcher to the places a Linux one is installed.
+    return cp.spawnSync(process.execPath, ['--require', HIDE_HOST_EDITORS, CLI, 'install-extensions', '--vsix', vsix], { env, encoding: 'utf8' });
+  };
+  let r = run(true);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /VS Code: the `code` on PATH is Windows' own, reached through WSL interop — skipped\./);
+  assert.match(r.stdout, /install OAK on Windows \(install\.ps1\)[^\n]*connected to WSL runs it from this distro's VS Code server/);
+  assert.doesNotMatch(r.stdout, /VS Code family: no editor detected/, 'not contradicted by the line after it');
+  assert.ok(!fs.existsSync(ran), 'Windows\' code is not run');
+  // Control: outside WSL the same `code` is an editor's CLI, run and failed.
+  r = run(false);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /VS Code --install-extension failed/);
+  assert.equal(fs.readFileSync(ran, 'utf8'), `--install-extension ${vsix} --force\n`);
+});
+
+test('install-extensions: inside WSL, Windows\' own VS Code is skipped through a symlink and ahead of a Linux one (2026-12-03)', { skip: process.platform !== 'linux' && 'WSL is Linux' }, () => {
+  // A symlink to Windows' launcher was taken for a Linux editor, whose `code.cmd` was looked for beside the link: Windows'
+  // editor was run. Windows' launcher first on PATH nulled the row, and the Linux one after it was never tried; the run
+  // then said both "already at" and "no VS Code-family editor found".
+  const home = freshHome();
+  const winBin = path.join(home, 'mnt', 'c', 'Microsoft VS Code', 'bin');
+  const linuxBin = path.join(home, 'linux', 'bin');
+  const linkBin = path.join(home, 'link', 'bin');
+  for (const d of [winBin, linuxBin, linkBin]) fs.mkdirSync(d, { recursive: true });
+  const ranWin = path.join(home, 'windows-code-ran'), ranLinux = path.join(home, 'linux-code-ran');
+  fs.writeFileSync(path.join(winBin, 'code'), `#!/bin/sh\necho "$*" >> '${ranWin}'\nexit 1\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(winBin, 'code.cmd'), '@echo off\r\n');
+  fs.writeFileSync(path.join(linuxBin, 'code'), `#!/bin/sh\necho "$*" >> '${ranLinux}'\nexit 0\n`, { mode: 0o755 });
+  fs.symlinkSync(path.join(winBin, 'code'), path.join(linkBin, 'code'));
+  const vsix = path.join(home, 'oak.vsix');
+  fs.writeFileSync(vsix, 'not a real vsix');
+  const run = (dirs) => {
+    for (const f of [ranWin, ranLinux]) fs.rmSync(f, { force: true });
+    const env = { ...process.env, HOME: home, USERPROFILE: home, PATH: [...dirs, '/usr/bin', '/bin'].join(':'), WSL_DISTRO_NAME: 'Fixture',
+      CLAUDE_OBSERVATORY_RELEASES_API: 'http://127.0.0.1:1/offline', CLAUDE_OBSERVATORY_NO_UPDATE_CHECK: '1' };
+    delete env.CLAUDE_CONFIG_DIR; delete env.WSLENV;
+    const r = cp.spawnSync(process.execPath, ['--require', HIDE_HOST_EDITORS, CLI, 'install-extensions', '--vscode-only', '--vsix', vsix], { env, encoding: 'utf8' });
+    return { ...r, out: r.stdout + r.stderr, win: fs.existsSync(ranWin) && fs.readFileSync(ranWin, 'utf8'), linux: fs.existsSync(ranLinux) && fs.readFileSync(ranLinux, 'utf8') };
+  };
+  // Through a symlink, Windows' launcher is still Windows': not run, and said to be skipped. No usable editor is not
+  // "already at" anything.
+  let r = run([linkBin]);
+  assert.equal(r.win, false, 'Windows\' code is not run through a link to it');
+  assert.match(r.out, /VS Code: the `code` on PATH is Windows' own, reached through WSL interop — skipped\./);
+  assert.doesNotMatch(r.out, /already at/);
+  assert.match(r.out, /no VS Code-family editor found on this machine/);
+  assert.equal(r.status, 1, r.out);
+  // Windows' launcher ahead of a Linux one: the Linux one installs, and nothing is said about Windows'.
+  r = run([winBin, linuxBin]);
+  assert.equal(r.win, false, 'Windows\' code is not run');
+  assert.equal(r.linux, `--install-extension ${vsix} --force\n`, 'the Linux code after it installs');
+  assert.doesNotMatch(r.out, /WSL interop|no VS Code-family editor found|already at/);
+  assert.equal(r.status, 0, r.out);
+  // Control: the Linux one alone installs as well.
+  r = run([linuxBin]);
+  assert.equal(r.linux, `--install-extension ${vsix} --force\n`);
+  assert.equal(r.status, 0, r.out);
+});
+
 test('install-extensions: installs a LOCAL artifact into a bare JetBrains IDE (0.10.0)', () => {
   // The from-source path install.sh uses: --jetbrains-zip, no network, and it must install even though
   // nothing of ours is there yet. Exercises zipToolReady + applyJetbrainsZip + the version sentinel.
@@ -19817,6 +20367,97 @@ test('installers: install.ps1 parses as PowerShell', { skip: !hasPwsh() }, () =>
     "', [ref]$null, [ref]$e); if ($e -and $e.Count -gt 0) { $e | ForEach-Object { Write-Output $_.Message }; exit 1 }";
   const r = cp.spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8' });
   assert.equal(r.status, 0, `install.ps1 has PowerShell syntax errors:\n${r.stdout}${r.stderr}`);
+});
+
+test('installers: install.ps1\'s dev channel installs the newer of the pre-release and the latest release', { skip: !hasPwsh() }, () => {
+  // Its own block, run with the release API stubbed: bootstrap.sh's run against fake releases is in gates.test.js.
+  const ps1 = fs.readFileSync(path.resolve(__dirname, '../../../install.ps1'), 'utf8');
+  const start = ps1.indexOf("    if ($Channel -eq 'dev') {", ps1.indexOf('The dev channel serves the newest build'));
+  const block = ps1.slice(start, ps1.indexOf('\n    }\n', start) + 6);
+  assert.match(block, /Invoke-RestMethod[\s\S]*\$rel = \$stable/, 'the block that compares the two releases');
+  const pick = (pre, latest) => {
+    const script = [
+      "function Say($m) { Write-Output \"say: $m\" }",
+      latest ? `function Invoke-RestMethod { param($Uri, $Headers, [switch]$UseBasicParsing) if ($Uri -notlike '*/releases/latest') { throw 'unexpected' }; [pscustomobject]@{ tag_name = '${latest}' } }`
+        : "function Invoke-RestMethod { throw 'offline' }",
+      "$Channel = 'dev'; $Repo = 'owner/repo'",
+      `$rel = [pscustomobject]@{ tag_name = 'dev-latest'; name = 'Pre-release ${pre} (rolling, from dev)' }`,
+      block,
+      'Write-Output "picked: $($rel.tag_name)"',
+    ].join('\n');
+    const r = cp.spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    return r.stdout;
+  };
+  // Right after a release, before the next push to dev: 9.9.9 outranks 9.9.9-dev.4.
+  assert.match(pick('9.9.9-dev.4', 'v9.9.9'), /say: The latest release is newer than the pre-release[\s\S]*picked: v9\.9\.9/);
+  assert.match(pick('9.10.0-dev.1', 'v9.9.9'), /picked: dev-latest/, 'a pre-release ahead of the release');
+  assert.match(pick('9.9.9-dev.4', null), /picked: dev-latest/, 'no release to compare with');
+});
+
+test('installers: install.ps1 installs the status line with Git Bash, and says "Git Bash not found" rather than take the WSL launcher (section 1)', { skip: !hasPwsh() }, () => {
+  // Find-GitBash and the status-line block, run with stand-in files for System32\bash.exe (the WSL
+  // launcher), Git in Program Files and git on PATH, with `oak` stubbed. The environment is set inside the
+  // script so pwsh itself starts with the real one.
+  const ps1 = fs.readFileSync(path.resolve(__dirname, '../../../install.ps1'), 'utf8');
+  const fnAt = ps1.indexOf('function Find-GitBash {');
+  const fn = ps1.slice(fnAt, ps1.indexOf('\n}\n', fnAt) + 3);
+  const blockAt = ps1.indexOf('    # --- status line');
+  const block = ps1.slice(blockAt, ps1.indexOf('    # --- capture hooks', blockAt));
+  assert.ok(fnAt > 0 && blockAt > 0, 'the function and the status-line block');
+  const t = tmpWork();
+  const file = (rel, exec) => {
+    const f = path.join(t, ...rel.split('/'));
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, exec ? '#!/bin/sh\nexit 0\n' : '');
+    if (exec) fs.chmodSync(f, 0o755);
+    return f;
+  };
+  // The launcher answers to `bash` on PATH, as System32\bash.exe does on Windows.
+  const wsl = file('Windows/System32/bash.exe'); file('Windows/System32/bash', true);
+  const pfBash = path.join(t, 'PF', 'Git', 'bin', 'bash.exe');
+  const appsBash = path.join(t, 'Apps', 'Git', 'bin', 'bash.exe');
+  const q = (s) => `'${s.replace(/'/g, "''")}'`;
+  const run = ({ setBash, pathDirs }) => {
+    const script = [
+      "function Say($m) { Write-Output \"say: $m\" }", "function Warn($m) { Write-Output \"warn: $m\" }",
+      "function Ok($m) { Write-Output \"ok: $m\" }", "function Dim($m) { Write-Output \"dim: $m\" }",
+      "function oak { $global:oakRan = \"$args\"; $global:LASTEXITCODE = 0 }", 'function jq { }',
+      `$env:SystemRoot = ${q(path.join(t, 'Windows'))}; $env:ProgramFiles = ${q(path.join(t, 'PF'))}`,
+      "Remove-Item -LiteralPath 'Env:ProgramFiles(x86)' -ErrorAction SilentlyContinue",
+      `$env:CLAUDE_CODE_GIT_BASH_PATH = ${setBash ? q(setBash) : '$null'}`,
+      `$env:PATH = ${q(pathDirs.map((d) => path.join(t, ...d.split('/'))).join(path.delimiter))}`,
+      fn, block,
+      'Write-Output "found: $(Find-GitBash)"; Write-Output "oak ran: $global:oakRan"',
+    ].join('\n');
+    const r = cp.spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    return r.stdout.replace(/\r\n/g, '\n');
+  };
+  const sys32 = ['Windows/System32'];
+  // The file Find-GitBash names, compared as a file: .NET's GetFullPath expands an 8.3 short name (the RUNNER~1 temp
+  // folder on Windows CI), which path.join keeps.
+  const names = (out, f) => { const m = /^found: (.+)$/m.exec(out); try { return !!m && fs.realpathSync.native(m[1]) === fs.realpathSync.native(f); } catch { return false; } };
+  let out = run({ pathDirs: sys32 });
+  assert.match(out, /warn: Skipped the bundled status line: Git Bash not found\./, 'only the WSL launcher: no Git Bash');
+  assert.match(out, /dim: winget install Git\.Git/);
+  assert.match(out, /^found: $/m);
+  assert.match(out, /^oak ran: $/m, 'and `oak statusline` is not run');
+  out = run({ setBash: wsl, pathDirs: sys32 });
+  assert.match(out, /^found: $/m, 'CLAUDE_CODE_GIT_BASH_PATH naming the WSL launcher is passed over too');
+
+  file('PF/Git/bin/bash.exe');
+  out = run({ pathDirs: sys32 });
+  assert.ok(names(out, pfBash), out);
+  assert.match(out, /ok: Status line installed/);
+  assert.match(out, /^oak ran: statusline$/m);
+  const custom = file('Tools/bash.exe');
+  assert.ok(names(run({ setBash: custom, pathDirs: sys32 }), custom), 'CLAUDE_CODE_GIT_BASH_PATH comes first');
+  assert.ok(names(run({ setBash: path.join(t, 'Tools', 'git.exe'), pathDirs: sys32 }), pfBash), 'unless it names no bash');
+
+  fs.rmSync(path.join(t, 'PF'), { recursive: true });
+  file('Apps/Git/cmd/git', true); file('Apps/Git/cmd/git.exe'); file('Apps/Git/bin/bash.exe');
+  assert.ok(names(run({ pathDirs: [...sys32, 'Apps/Git/cmd'] }), appsBash), 'the bin\\bash.exe beside the git on PATH');
 });
 
 function hasPwsh() {
@@ -24658,7 +25299,7 @@ test('statusline: an account with no five-hour limit draws no 5h segment, on the
   const mixed = rigAccount(rig, none);
   assert.deepStrictEqual([mixed.fiveHourPct, mixed.fiveMachine, mixed.fiveNoneAt], [1, 'build-box', null], 'control: core takes the saved machine\'s newer answer');
   const shown = rig.render(state, idle, none, oakStandIn(rig, { sessionTokens: null, claudeAccount: mixed }).env);
-  assert.match(vis(shown.line), /^\(build-box: 5h\) {2}5h +~12k\/1\.2M +1% ·3h 0m {2}wk /, `core's reading draws that machine's share — got ${JSON.stringify(vis(shown.line))}`);
+  assert.match(vis(shown.line), /^5h +~12k\/1\.2M +1% ·3h 0m {2}wk /, `core's reading draws that machine's share — got ${JSON.stringify(vis(shown.line))}`);
   assert.equal(rig.port(), shown.line, 'the terminal app draws the same line');
   assert.match(vis(rig.render(state, idle, none).line), /^wk /, 'control: with no oak, none');
   const older = { ...mixed };
@@ -24841,7 +25482,7 @@ function staleLaptopCache(nowS) {
 /** A cache as two renders wrote it, without what differs between any two: when each wrote, and the ledger's times. */
 const cacheFields = (c) => ({ ...c, ts: 0, costs: Object.fromEntries(Object.entries(c.costs || {}).map(([k, v]) => [k, { ...v, at: 0 }])) });
 
-test('statusline: a window this machine has no current share of draws the saved machine\'s reading OAK shows, named, and records none of it (2026-10-22)', (t) => {
+test('statusline: a window this machine has no current share of draws the saved machine\'s reading OAK shows, names no machine, and records none of it (2026-10-22)', (t) => {
   // The user's laptop: its sessions idle (no rate_limits), its own account pull unable to read a login, its cached
   // shares sixteen days old. OAK's readouts there showed the account's 5h, weekly and Fable shares from a saved machine
   // of the same account, and named it, while this line drew `5h 0%` and `wk —`, although the `oak usage` call it makes
@@ -24863,12 +25504,13 @@ test('statusline: a window this machine has no current share of draws the saved 
   // No oak: this machine's own readings, as before.
   const own = rig.render(state, idle, cache);
   assert.match(vis(own.line), /^5h +~0\/6M +0% {2}wk — {2}mo +~0\/128\.5M +0% ·20d 0h$/, `no oak — got ${JSON.stringify(vis(own.line))}`);
-  // With oak: what core shows, from the one call the line already makes, under one dim name ahead of the windows.
+  // With oak: what core shows, from the one call the line already makes. No machine is named: the shares are the account's.
   const oak = oakStandIn(rig, { sessionTokens: { input: 0, output: 0, cacheRead: 0, total: 0 }, claudeAccount: account, claudeMachineNote: account.machineNote });
   const lent = rig.render(state, idle, cache, oak.env);
-  assert.match(vis(lent.line), /^\(build-box\) {2}5h +~12k\/1\.2M +1% ·3h 0m {2}fable +~400k\/10M +4% ·2d 0h {2}wk +~30M\/100M \+90M↺ +30% ·2d 0h {2}mo +~2M\/100M \+5M↺ +2% ·9d 0h$/,
+  assert.match(vis(lent.line), /^5h +~12k\/1\.2M +1% ·3h 0m {2}fable +~400k\/10M +4% ·2d 0h {2}wk +~30M\/100M \+90M↺ +30% ·2d 0h {2}mo +~2M\/100M \+5M↺ +2% ·9d 0h$/,
     `the saved machine's shares, countdowns and figures, beside this machine's own cache reads as core keeps them — got ${JSON.stringify(vis(lent.line))}`);
-  assert.ok(lent.line.startsWith('\x1b[2m(build-box)\x1b[0m  '), `the name is dim, as on OAK's bars — got ${JSON.stringify(lent.line.slice(0, 30))}`);
+  assert.doesNotMatch(vis(lent.line), /build-box|\(/, `no machine is named, as on OAK's bars — got ${JSON.stringify(vis(lent.line))}`);
+  assert.equal(rig.port(), lent.line, 'the terminal app draws the same line, naming no machine');
   assert.deepEqual(oak.calls(), ['usage --session s'], 'one oak process: the call each render already made');
   // Recorded: none of it. The cache is the one the line writes with no oak, and its shares, stamps and resets are this
   // machine's as they were, so the brief it gives the other machines reports its own measurements alone.
@@ -24907,7 +25549,7 @@ test('statusline: a saved machine\'s reading never calibrates the estimate (2026
   assert.deepStrictEqual(without.slice(0, 5), [60000, 300000, 60000, 300000, 100000], 'control: with no oak, nothing calibrates');
   const lent = rig.render(state, idle, staleLaptopCache(nowS), oakStandIn(rig, { sessionTokens: null, claudeAccount: account }).env);
   // eslint-disable-next-line no-control-regex
-  assert.match(lent.line.replace(/\x1b\[[0-9;]*m/g, ''), /^\(build-box\) {2}5h .* 1% .*fable .* 4% .*wk .* 30% /, 'control: the render drew the saved machine\'s shares');
+  assert.match(lent.line.replace(/\x1b\[[0-9;]*m/g, ''), /^5h .* 1% .*fable .* 4% .*wk .* 30% /, 'control: the render drew the saved machine\'s shares');
   assert.deepStrictEqual(cal(), without, 'and calibrated exactly what it calibrates with no oak');
 });
 
@@ -25026,7 +25668,7 @@ test('statusline: a narrow pane compacts the line before it wraps it, never cuts
   assert.equal(vis(alone.rows[1]), 'Opus 5 · high · think · Explanatory · ↑1.2M ↓84k ↺41M · ◷1h02m · 84k/200k 42%', 'and its tokens unlabelled');
 });
 
-test('statusline: a saved machine named for the week lends the week and its month, named with them, and the line keeps its own ended 5h window (2026-10-22)', (t) => {
+test('statusline: a saved machine named for the week lends the week and its month, drawn with them, and the line keeps its own ended 5h window (2026-10-22)', (t) => {
   const rig = quotaLineRig();
   if (!rig) return t.skip('python3 or jq is not installed');
   const nowS = Math.floor(Date.now() / 1000);
@@ -25044,8 +25686,8 @@ test('statusline: a saved machine named for the week lends the week and its mont
   const r = rig.render(state, idle, cache, oak.env);
   // eslint-disable-next-line no-control-regex
   const vis = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
-  assert.match(vis(r.line), /^\(build-box: wk mo\) {2}5h +~0\/6M +0% {2}wk +~30M\/100M \+90M↺ +30% ·2d 0h {2}mo +~2M\/100M \+5M↺ +2% ·9d 0h$/,
-    `the 5h window ended here (0%, no countdown), the week and month from the saved machine, named — got ${JSON.stringify(vis(r.line))}`);
+  assert.match(vis(r.line), /^5h +~0\/6M +0% {2}wk +~30M\/100M \+90M↺ +30% ·2d 0h {2}mo +~2M\/100M \+5M↺ +2% ·9d 0h$/,
+    `the 5h window ended here (0%, no countdown), the week and month from the saved machine — got ${JSON.stringify(vis(r.line))}`);
   assert.deepStrictEqual([r.after.five_pct, r.after.five_at, r.after.week_pct, r.after.week_at, r.after.week_tok], [95, nowS - 3 * 3600, 70, nowS - 16 * 86400, 0],
     'the cache keeps this machine\'s own');
   assert.equal(rig.port(), r.line, 'the terminal app draws the same line, byte for byte');
@@ -25054,26 +25696,29 @@ test('statusline: a saved machine named for the week lends the week and its mont
     assert.match(cp.spawnSync(b32, ['-c', 'printf %s "$BASH_VERSION"'], { encoding: 'utf8' }).stdout, /^3\.2\./, 'control: the shell below is bash 3.2');
     assert.equal(rig.render(state, idle, cache, oak.env, b32).line, r.line, 'bash 3.2 draws the same line');
   }
-  // Two saved machines, one window each: each machine named with its windows, on the line and in the terminal app.
+  // Two saved machines, one window each: each window drawn from its machine, and neither named, on the line and in the
+  // terminal app.
   seedMachines(rig, savedMachine('box-a', { week: null, fable: null, month: null }), savedMachine('box-b', { five: null, fable: null }));
   const two = rigAccount(rig, cache);
   assert.equal(two.machineNote, 'box-a: 5h; box-b: wk mo', 'control: core names both');
   const r2 = rig.render(state, idle, cache, oakStandIn(rig, { sessionTokens: null, claudeAccount: two }).env);
-  assert.match(vis(r2.line), /^\(box-a: 5h; box-b: wk mo\) {2}5h +~12k\/1\.2M +1% ·3h 0m {2}wk /, `got ${JSON.stringify(vis(r2.line))}`);
-  assert.equal(rig.port(), r2.line, 'the terminal app names them the same way');
-  // A name is drawn without control characters, which would break the line's read or reach the terminal: core drops
-  // them from a machine's label, and the line does not rely on it.
+  assert.match(vis(r2.line), /^5h +~12k\/1\.2M +1% ·3h 0m {2}wk /, `got ${JSON.stringify(vis(r2.line))}`);
+  assert.doesNotMatch(vis(r2.line), /box-a|box-b/, `got ${JSON.stringify(vis(r2.line))}`);
+  assert.equal(rig.port(), r2.line, 'the terminal app draws them the same way');
+  // A name with control characters in it breaks neither the line's read nor the terminal: core drops them from a
+  // machine's label, and the line, which draws no name, does not rely on it.
   const r3 = rig.render(state, idle, cache, oakStandIn(rig, { sessionTokens: null, claudeAccount: { ...two, fiveMachine: 'box\n\u001b[2J-a\u0007' } }).env);
   // eslint-disable-next-line no-control-regex
   assert.doesNotMatch(r3.line.replace(/\x1b\[[0-9;]*m/g, ''), /[\x00-\x1f\x7f]/, `no control character reaches the line — got ${JSON.stringify(r3.line)}`);
-  assert.match(vis(r3.line), /^\(box\[2J-a: 5h; box-b: wk mo\) {2}5h +~12k\/1\.2M +1% ·3h 0m {2}wk +~30M\/100M /, 'and every field after the name is read where it was');
+  assert.match(vis(r3.line), /^5h +~12k\/1\.2M +1% ·3h 0m {2}wk +~30M\/100M /, 'and every field after the name is read where it was');
+  assert.doesNotMatch(vis(r3.line), /box/, `got ${JSON.stringify(vis(r3.line))}`);
 });
 
 test('statusline: a share this render measured within five minutes stands over a saved machine\'s that core named before it was recorded (2026-10-22)', (t) => {
   // core reads the cache before this render writes it: on the first render after this machine's session replies, it
   // still names the saved machine for windows this render has just measured. Core keeps this machine's share while it
   // is under five minutes old, and so does the line; the month goes with the week. The per-model cap this render did
-  // not measure is the saved machine's, named alone, and once this render's shares are recorded the terminal app
+  // not measure is the saved machine's, drawn from it, and once this render's shares are recorded the terminal app
   // draws the same line.
   const rig = quotaLineRig();
   if (!rig) return t.skip('python3 or jq is not installed');
@@ -25088,7 +25733,7 @@ test('statusline: a share this render measured within five minutes stands over a
   const r = rig.render(state, active, staleLaptopCache(nowS), oakStandIn(rig, { sessionTokens: null, claudeAccount: account }).env);
   // eslint-disable-next-line no-control-regex
   const vis = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
-  assert.match(vis(r.line), /^\(build-box: fable\) {2}5h +~420k\/6M +7% ·4h 0m {2}fable +~400k\/10M +4% ·2d 0h {2}wk +~9\.9M\/30M \+90M↺ +33% ·2d 0h {2}mo +~0\/128\.5M +0% ·20d 0h$/,
+  assert.match(vis(r.line), /^5h +~420k\/6M +7% ·4h 0m {2}fable +~400k\/10M +4% ·2d 0h {2}wk +~9\.9M\/30M \+90M↺ +33% ·2d 0h {2}mo +~0\/128\.5M +0% ·20d 0h$/,
     `this render's 5h and week, its own month, the saved machine's cap — got ${JSON.stringify(vis(r.line))}`);
   assert.deepStrictEqual([r.after.five_pct, r.after.five_at, r.after.week_pct, r.after.week_at], [7, nowS - 20, 33, nowS - 20], 'recorded as this machine\'s, dated by the reply');
   assert.equal(rig.port(), r.line, 'the terminal app, reading what this render recorded, draws the same line');
@@ -25114,8 +25759,8 @@ test('statusline: a share this machine measured hours ago inside its window give
   const r = rig.render(state, idle, cache, oakStandIn(rig, { sessionTokens: null, claudeAccount: account }).env);
   // eslint-disable-next-line no-control-regex
   const vis = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
-  assert.match(vis(r.line), /^\(build-box: wk mo\) {2}5h +~720k\/6M +12% ·4h 0m {2}wk +~30M\/100M \+90M↺ +30% ·2d 0h {2}mo +~2M\/100M \+5M↺ +2% ·9d 0h$/,
-    `this machine's live 5h, the saved machine's week and month, named — got ${JSON.stringify(vis(r.line))}`);
+  assert.match(vis(r.line), /^5h +~720k\/6M +12% ·4h 0m {2}wk +~30M\/100M \+90M↺ +30% ·2d 0h {2}mo +~2M\/100M \+5M↺ +2% ·9d 0h$/,
+    `this machine's live 5h, the saved machine's week and month — got ${JSON.stringify(vis(r.line))}`);
   assert.deepStrictEqual([r.after.week_pct, r.after.week_at], [22, nowS - 3 * 3600], 'the cache keeps this machine\'s own week');
   assert.equal(rig.port(), r.line, 'the terminal app draws the same line, byte for byte');
 });
@@ -25140,7 +25785,7 @@ test('statusline: a saved machine\'s later week replaces this machine\'s live sh
     rate_limits: { seven_day: { used_percentage: 81, resets_at: nowS + 2 * 86400 + 30 } } };
   const r = rig.render(state, active, cache, oakStandIn(rig, { sessionTokens: null, claudeAccount: rigAccount(rig, cache) }).env);
   assert.equal(rig.port(), r.line, `the later week, as the terminal app draws it after this render — got ${JSON.stringify(vis(r.line))}`);
-  assert.match(vis(r.line), /^\(build-box: wk\) {2}5h — {2}wk +~2M\/100M \+90M↺ +2% ·6d 23h /, `got ${JSON.stringify(vis(r.line))}`);
+  assert.match(vis(r.line), /^5h — {2}wk +~2M\/100M \+90M↺ +2% ·6d 23h /, `got ${JSON.stringify(vis(r.line))}`);
   assert.deepStrictEqual([r.after.week_pct, r.after.week_at], [81, nowS - 20], 'the cache keeps this machine\'s own share, dated by the reply');
   // A 5h share of 0 with no reset known, measured a minute ago.
   seedMachines(rig, savedMachine('build-box', { week: null, fable: null, month: null }));
@@ -25150,7 +25795,7 @@ test('statusline: a saved machine\'s later week replaces this machine\'s live sh
   assert.deepStrictEqual([account.fiveHourPct, account.fiveMachine], [1, 'build-box'], 'control: core shows the saved machine\'s running 5h window');
   const r2 = rig.render(state, idle, none, oakStandIn(rig, { sessionTokens: null, claudeAccount: account }).env);
   assert.equal(rig.port(), r2.line, `the saved machine's running window, as the terminal app draws it — got ${JSON.stringify(vis(r2.line))}`);
-  assert.match(vis(r2.line), /^\(build-box: 5h\) {2}5h +~12k\/1\.2M +1% ·3h 0m /, `got ${JSON.stringify(vis(r2.line))}`);
+  assert.match(vis(r2.line), /^5h +~12k\/1\.2M +1% ·3h 0m /, `got ${JSON.stringify(vis(r2.line))}`);
 });
 
 /** The two machines of the case the user hit, on one Claude account, each a status line rig with its own transcripts,
@@ -25280,7 +25925,7 @@ test('statusline: two machines on one account calibrate their estimates against 
   const coreSays = (m) => two.as(m, () => { const u = core.usageLine(m.rig.home, ''); return [u.fiveTotal, u.weekTotal, u.monthTokens, u.monthTokensTotal, u.monthCost, u.monthCostTotal]; });
   assert.deepStrictEqual(coreSays(lap), coreSays(big), 'core reads the same figures on both');
   assert.deepStrictEqual([two.as(lap, () => core.usageLine(lap.rig.home, '').machineMeasured.machines), two.as(big, () => core.usageLine(big.rig.home, '').machineMeasured.machines)],
-    ['build-box', 'laptop'], 'and names the machine whose usage they include');
+    ['build-box', 'laptop'], 'and the JSON lists the machine whose usage they include');
   assert.equal(two.as(lap, () => lap.rig.port()), l2.line, 'the terminal app draws the line the shell drew');
   const b32 = bash32();
   if (b32) {
@@ -25313,7 +25958,9 @@ test('statusline: a saved machine adds to the estimates only for the same accoun
   const alone = next(null);
   assert.ok(monthPct(alone) > 100, 'control: with no saved machine, the laptop calibrates on its own turns, as before');
   const summed = next(bb);
-  assert.ok(monthPct(summed) < 19, 'control: the build machine\'s own figures are added');
+  // The month's budget is the week's times the bill cycle's days over seven, and the rig bills twenty days ago, so the
+  // calendar makes the cycle 28 to 31 days long: the month reads 19.8% at 28 days and 17.9% at 31.
+  assert.ok(monthPct(summed) < 21, `control: the build machine's own figures are added — ${monthPct(summed)}%`);
   // Each machine counts its own turns alone, so a transcript synced from the build machine is counted once: the laptop
   // holding a copy of its 5h turn adds the build machine's own figures, not the copy as well. Where this machine holds
   // more than the sum (turns synced in from a machine OAK does not read), its own count stands.
@@ -25988,6 +26635,7 @@ test('sessionMeta costs each session from ITS OWN transcript, not the caller cwd
       [JSON.stringify({ type: 'user', cwd: ws, timestamp: '2026-01-01T00:00:00.000Z', message: { role: 'user', content: 'name me' } }),
        JSON.stringify({ type: 'assistant', timestamp: '2026-01-01T00:10:00.000Z',
          message: { role: 'assistant', model: 'claude-opus-4-5-20251101', usage: { input_tokens: 700, output_tokens: 300, cache_creation_input_tokens: 0, cache_read_input_tokens: 9000000 } } })].join('\n') + '\n');
+    ranHere(id);
     const row = core.sessionMeta(elsewhere).sessions.find((r) => r.id === id);
     assert.ok(row, 'the session was not listed at all from a foreign cwd');
     // input+output only. cacheRead is 9M here precisely so a regression that folds it back in is loud.
@@ -27905,6 +28553,27 @@ test('ignore: a file with no negations at all reports nothing dead', () => {
   fs.writeFileSync(path.join(root, '.observatoryignore'), 'dist/\n!dist/keep.js\n');
   assert.equal(core.deadRules(core.ignoreContextFor([path.join(root, 'x')], { home: null })).length, 1,
     'positive control: the same probe DOES fire when a dead rule exists');
+});
+
+test("Cursor's agent shim is not the Cursor editor: detection skips it, and the editor's own command is found past it", { skip: process.platform === 'win32' && 'the shim is a POSIX script' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-cursor-shim-'));
+  try {
+    const shimDir = path.join(dir, 'shim'), ideDir = path.join(dir, 'ide'), app = path.join(dir, 'Cursor.app', 'cursor');
+    for (const d of [shimDir, ideDir, path.dirname(app)]) fs.mkdirSync(d, { recursive: true });
+    // What Cursor's agent installs (2026.08): it runs the next `cursor` on PATH, and with none says this and exits 1.
+    fs.writeFileSync(path.join(shimDir, 'cursor'), `#!/bin/sh\necho "Error: No Cursor IDE installation found. Use 'cursor agent' or 'agent' to run the agent." 1>&2\nexit 1\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(ideDir, 'cursor'), '#!/bin/sh\n', { mode: 0o755 });
+    fs.writeFileSync(app, '#!/bin/sh\n', { mode: 0o755 });
+    assert.equal(core.isCursorAgentShim(path.join(shimDir, 'cursor')), true);
+    assert.equal(core.isCursorAgentShim(path.join(ideDir, 'cursor')), false);
+    assert.deepEqual(core.detectEditors({ path: shimDir, win: false }).map((e) => e.command), [], 'only the agent: no Cursor to offer');
+    assert.deepEqual(core.detectEditors({ path: `${shimDir}:${ideDir}`, win: false }).map((e) => e.command), ['cursor'], 'the editor past the shim');
+    assert.equal(core.cursorEditorCli(`${shimDir}:${ideDir}`, []), path.join(ideDir, 'cursor'), "the editor's own command past the shim on PATH");
+    assert.equal(core.cursorEditorCli(shimDir, [app]), app, 'an installed Cursor whose command is not on PATH');
+    assert.equal(core.cursorEditorCli(shimDir, []), null, 'only the agent');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('options: the editor row offers what this machine HAS, and steps through exactly that', () => {
@@ -30493,6 +31162,7 @@ test('session listing: a Codex row carries its turn clock, which a reattach neve
       { type: 'assistant', cwd: work, sessionId: 'buried-session', timestamp: ago(59), message: { role: 'assistant', content: [{ type: 'text', text: 'Started.' }] } },
       ...Array.from({ length: 9000 }, (_, i) => ({ type: 'system', sessionId: 'buried-session', timestamp: ago(30), note: `${i} ${'x'.repeat(1000)}` })),
     ].map((r) => JSON.stringify(r)).join('\n') + '\n');
+    ranHere('buried-session');
     const buried = core.sessionMeta(home).sessions.find((r) => r.id === 'buried-session');
     assert.ok(buried, 'control: the session is listed');
     assert.ok(!('lastTurnMs' in buried), JSON.stringify(buried.lastTurnMs));
@@ -30647,4 +31317,22 @@ test('machineSshEnv: an ssh to a saved machine carries none of this machine\'s s
   assert.deepEqual(core.machineSshEnv({ ...keep, ...drop }), { ...keep, SSH_ASKPASS_REQUIRE: 'never' });
   // Whatever the caller asked for: `force` or `prefer` would open the dialog even with a terminal to ask on.
   for (const asked of ['force', 'prefer']) assert.equal(core.machineSshEnv({ ...keep, SSH_ASKPASS_REQUIRE: asked }).SSH_ASKPASS_REQUIRE, 'never', asked);
+});
+
+test('month refresh: a refresh claimed a moment ago is seen before Git Bash is looked for on the PATH (Windows; 0.12.0 review)', { skip: process.platform !== 'win32' && 'Windows only: elsewhere the runner is bash by name' }, (t) => {
+  const cfg = core.claudeConfigDir();
+  fs.mkdirSync(cfg, { recursive: true });
+  fs.writeFileSync(path.join(cfg, 'statusline.sh'), '#!/bin/bash\n');
+  fs.writeFileSync(path.join(cfg, 'statusline-last.json.month-refresh'), String(process.pid)); // claimed just now
+  // Every usage read, each editor poll and the terminal app kick it; finding Git Bash stats each PATH entry for git.exe.
+  const dirs = Array.from({ length: 20 }, (_, i) => path.join(os.tmpdir(), `oak-fixture-path-${i}`));
+  const was = { PATH: process.env.PATH, background: process.env.OAK_NO_BACKGROUND };
+  const stat = fs.statSync; let probed = 0;
+  t.after(() => { fs.statSync = stat; process.env.PATH = was.PATH; if (was.background === undefined) delete process.env.OAK_NO_BACKGROUND; else process.env.OAK_NO_BACKGROUND = was.background; });
+  process.env.PATH = dirs.join(';');
+  delete process.env.OAK_NO_BACKGROUND;
+  fs.statSync = function (p, ...rest) { if (dirs.some((d) => String(p).startsWith(d))) probed++; return stat.call(this, p, ...rest); };
+  core.kickMonthRefresh(process.cwd());
+  fs.statSync = stat;
+  assert.equal(probed, 0, 'no PATH entry is looked at while a refresh is claimed');
 });

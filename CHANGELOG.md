@@ -8,6 +8,226 @@ the release notes.
 
 ## [Unreleased]
 
+## [0.12.0] — 2026-12-03
+
+### Changed
+
+- On Windows, `oak doctor` warns when the bundled status line skips its token estimates because Python 3
+  is missing. The usage percentages still show.
+
+- Agents learn to delegate in OAK by default. `oak init` and `oak init --codex` set up the delegation guidance for your
+  user (the `oak-delegate` skill, the `oak-builder` agent, the Codex instructions block and the `Bash(oak agent:*)`
+  permission), with the model and effort each CLI already uses, and `oak update` does the same on a machine with OAK's
+  capture hooks for Claude Code or Codex. `oak agent setup --remove` takes it out and keeps it out of later updates;
+  `oak agent setup` adds it back. A repository's own setup (`--project`) is still made only on request.
+- OAK installs herdr 0.9.5 (was 0.9.1). `oak update` and `oak doctor --fix` install it where the installed herdr is
+  older, and keep a newer one. A herdr server that is already running keeps the old binary until it restarts, as
+  OAK's warning after the install says; until then OAK reports that server incompatible instead of reading its
+  panes. A saved machine needs herdr 0.9.5 or newer as well (`oak doctor --fix` there installs it). herdr 0.9.2 and
+  later can add a Windows machine as a saved machine.
+- `oak usage --window` and `--since` say in their header which agents the rows count: `claude + codex` unless
+  `--agent` narrows them. Without `--agent` the rows add Claude's and Codex's usage together, which overstates the
+  usage that counts toward Claude's limits. `oak help` now lists `--since` and `--until`.
+- The Claude and GPT usage readouts no longer name machines. An account's shares belong to the account, whichever
+  machine read them, so the status line, the terminal app and the VS Code and JetBrains status bars, tooltips and
+  Stats panels show a saved machine's Claude reading without its name; the tooltips and Stats panels still say when it
+  was measured. When Claude's or GPT's estimates include the account's usage on other machines, the tooltips, the
+  Stats panels and the terminal app's usage bar on hover say so without listing them, and GPT's no longer read
+  "estimates include usage measured on this machine alone" when they do not. The "Usage received" line still names the
+  machines whose usage arrived. `oak usage --json` keeps its machine fields and adds `gptOthersMeasured`; its list of
+  the machines Claude's estimates include (`claudeMeasuredMachines`) leaves out copies that no machine claims, and
+  `gptMeasuredMachines` is unchanged.
+
+### Fixed
+
+- The VS Code extension runs its background CLI commands, the cache warm-up, sync and the saved machines' usage pull,
+  with the machine's Node when the editor's own runtime is older than Node 24, which the CLI needs. On such an editor,
+  VS Code 1.85 for one, they failed without a word.
+- `oak usage --since` and `--until` without `--window` or `--by` show the breakdown by machine over that span, as
+  `oak help` says. They printed the usage snapshot, as if neither had been given.
+- The Claude Code status line's month follows the bill day the account's machines share. A bill day set with
+  `oak usage --bill-day` on another machine reached `oak usage` and the editors, but the status line took prefs.json's or
+  the subscription's day whenever it counted the month itself, and drew a changed bill day only after its next scan, up
+  to ten minutes later. It now takes the cycle OAK names and draws a new one at the next render.
+- A bill day set with `oak usage --bill-day` keeps its rank once oak sync brings in another machine's records. A machine
+  gave another machine's bill day the time it read the record instead of the time it was set, so that bill day, even one
+  only taken from the subscription, outranked one set earlier on any machine, and the month started on the wrong day.
+  After the update, OAK reads the bill days of the other machines' record logs again, once, to put those rows right.
+
+- `oak siblings --repo` keeps a Claude Code session with the repository it was launched in after it changes directory.
+- Claude Code sessions without a recorded working directory show home project labels such as `~/Github`.
+- Sync can identify the project folder of a Claude Code session that changed directory after resuming in a new workspace.
+
+- Cmd+V pastes into the herdr tab in Cursor's and VS Code's terminal. With `terminal.integrated.sendKeybindingsToShell`
+  on, those terminals send Cmd+V as a key while herdr has the kitty keyboard protocol on, and paste nothing. The
+  terminal app now reads the clipboard and pastes it, as the terminal would have; the same holds for Ctrl+Shift+V on
+  Linux. Over ssh, where the clipboard is on the other machine, it asks the terminal for its clipboard (OSC 52), which
+  VS Code's and Cursor's terminal answer, and pastes the answer; Cmd+V counts as the paste key on Linux too, since it
+  comes from the terminal's Mac. A terminal that does not answer within two seconds gets the hint to paste from its
+  menu. Windows is unchanged: the terminal app has no way to read its clipboard there. Inside tmux the key pastes the
+  clipboard, not tmux's paste buffer, and over ssh it gives the hint at once, since tmux answers the clipboard question
+  with its own buffer; Ctrl+V on OAK's own tabs still pastes tmux's buffer.
+- `oak machine add` names an old herdr on either end that prevents adding a Windows host, and says where to update it.
+- On Windows, `oak update` clears npm's retired OAK package folders once they are unlocked.
+- On Windows, `oak update` verifies the JetBrains plugin jar before replacing the installed plugin. If the update
+  fails, it says to quit the IDE and run `oak update` again.
+
+- `oak agent start --brief` never answers a folder-trust prompt. It used to press Enter at Claude Code's or Codex's
+  prompt every half second, and when Enter chose "No, exit", it went on pressing Enter in the shell. While a prompt
+  shows, OAK now sends no keys: the agent's row is blocked, its reason names the prompt and the herdr tab, and the
+  brief goes over once you trust the folder. If the CLI exits at the prompt, the row is gone, saying why.
+  `oak agent list`, the terminal app's Observatory and the Workers views in VS Code and JetBrains show the reason.
+- `oak agent start --brief` sends the brief once you answer a folder-trust prompt, however long it stays open. The start
+  returns while the prompt is up, and a job it leaves running sends the brief once the composer shows; if that job is
+  stopped (a logout or a reboot), the next one sends it. A prompt open for more than two minutes used to leave the brief
+  unsent. Codex 0.166's prompt ("Trust this folder?") was not recognized, and when herdr refused the brief because Codex
+  sat at that prompt, the start failed and the row stayed "starting". A Claude Code agent waiting at its prompt showed
+  as gone: OAK had recorded the pid of another process in the pane, which had already ended.
+- `oak agent tell` delivers to a working agent, which queues the message as it does what you type. It refused with
+  "composer is not available" after a permission prompt OAK had seen was answered. It still refuses at a folder-trust
+  prompt, a permission prompt or a question, and now says which.
+- The diff of an agent started with `--cwd` in an existing worktree counts only the agent's own work. It started at the
+  merge-base with the repository's checked-out branch, so a tree on another branch showed that branch's earlier
+  commits as the agent's. It now starts at the commit the tree was at when the agent started.
+- `oak agent start --worktree` and `--cwd` wait up to 10 s for each Git command they run, where they waited 1 s. On a
+  loaded Windows machine one command took longer, and the agent did not start.
+- `oak agent start --brief` and `oak agent tell` recognize Claude Code's composer as 2.1.329 draws it with auto mode
+  on, without the "? for shortcuts" footer. The start gave up with "claude's composer never appeared" and marked the
+  row gone, and `oak agent tell` refused, while Claude Code waited at its composer. A start that gives up waiting for
+  the composer now records the agent's pid. The brief and later messages wait up to 30 s for herdr to name the agent,
+  which can happen after its composer shows; the start failed with "is not an active named agent".
+- `oak usage --by machine` credits each message to the machine that ran its session, so every machine shows the
+  same split. When a file sync copied transcripts between machines, each message counted toward whichever machine
+  read its copy first. A machine now claims a session when Claude Code's `session-env` or `file-history` folder for
+  it, or OAK's store of it, is on that machine, and the claim travels in the record log and the usage pull. A copy
+  that no machine claims shows as `unknown machine (copies)` in `oak usage` and `oak query usage`.
+  Totals do not change. The database moves to schema 10 and reads every session's usage once more.
+- `oak usage` no longer reports its totals as incomplete for good after a session failed to read once. A session
+  whose transcript changed while OAK read it was listed as failed, and the listing could stay after a later catch-up
+  read the session whole: a catch-up reads again only the sessions whose files changed, so nothing took it off until
+  the session was written to again. Meanwhile the Claude status line set OAK's totals aside for its own transcript
+  scan. A catch-up now takes the sessions it finds up to date off the list.
+- A catch-up that stalls past its lease while another process takes the catch-up over writes nothing more when it
+  resumes. It went on writing, so a session it had failed to read could be listed as failed after the catch-up that
+  took over had read it whole, and `oak usage` reported its totals as incomplete until the next catch-up.
+- `oak usage` no longer drops a message on a machine that reads another machine's record log when that machine
+  compacts its log. A machine that counted a message from its copy of a transcript leaves the message out of its
+  compacted log once the machine that ran the session claims it, and a machine that had the message from that log lost
+  it until it read the claim. The message now stays counted, as the copy's, until then.
+- A session deleted on purpose keeps its usage in every database file OAK keeps, as it does in the current one. The
+  other files (one an earlier format left until `oak clean` removes it, or the file of the same store reached by
+  another path) deleted the session's usage, so their usage figures came out lower than the current file's.
+- Writing oak sync's settings back into a `prefs.json` that OAK 0.10 rewrote looks at the file once more right before
+  it replaces it, and leaves it to a save that OAK 0.10 or an editor made meanwhile. A save landing after the earlier
+  check was replaced. Neither takes the lock later OAKs share, so a save landing in the last few tens of microseconds
+  before the replacement is still replaced.
+- The demo simulator's sessions (`oak demo`) count in no usage figure. Their turns, which no one spent, counted in
+  `oak usage`, `oak stats`, the status line and the editors' usage readouts, on the machine that ran the demo and on
+  any that held a copy of its transcripts. The database moves to schema 11, which removes the simulator's usage an
+  earlier OAK stored. The demo's sessions still list, replay and clean as before.
+- The Claude status line no longer counts another machine's sessions as this machine's when it reads the
+  transcripts itself, as it does while OAK's usage totals are catching up. A copy of another machine's transcript in a
+  folder outside any home, or under the same home folder as this machine's, counted on both machines, so the account's
+  usage counted it twice. A session now counts on the machine that ran it, as in OAK's database.
+- A Claude Code transcript that a file sync such as rsync or iCloud copied from another machine is no longer listed as
+  this machine's session. `oak sessions`, `oak siblings`, the pickers and Sessions views in the terminal app, VS Code
+  and JetBrains, another machine's `oak sessions --synced` and `oak siblings --repo` leave it out, as `oak usage`
+  already left its turns out of this machine's. `oak query sessions`, `prompts`, `search` and `workers` name its
+  machine `unknown` (`unknown machine (copies)`). A session this machine ran, and one oak sync pulled, are listed as
+  before. The database moves to schema 12 and derives each Claude session's facts once more.
+- Claude Code's `history.jsonl` now counts as a sign that a session ran on this machine, alongside its `session-env`
+  and `file-history` folders and OAK's store. A session whose only sign was a line of `history.jsonl` counted as a
+  copy in `oak usage --by machine` and the status line's split, and is now this machine's there and in the session
+  lists. Schema 12 reads each session's usage once more to record it.
+- On Windows, `oak update` and `oak doctor --fix` upgrade herdr while its server is running. Windows does not let a
+  running herdr.exe be replaced, so the old one stayed in place and the update still reported it as installed. OAK
+  now moves the old herdr.exe aside and deletes it on a later run, once nothing runs it. An install that still leaves
+  an older herdr reports a failure. The warning to add herdr's folder to PATH now appears only when it is missing.
+- When `oak update` or `oak doctor --fix` reinstalls herdr's Codex integration, Codex keeps trusting the hooks it
+  trusted before. herdr 0.9.5 moves its own hook to the end of the list, and Codex records trust by position, so
+  the hooks that moved, OAK's capture hook among them, read as modified and stopped running. A hook that was not
+  trusted before is still not trusted.
+- `oak machine add` accepts Windows remotes running Git Bash, MSYS2 or Cygwin when herdr and OAK are already
+  installed. It checks for herdr before rejecting an unsupported install platform, recognizes the Windows
+  `herdr/herdr.exe` layout, and uses the installed OAK without copying a POSIX launcher.
+- Remote installation scripts travel on stdin, and forwarded commands, updates, usage reads and sync commands
+  are encoded so an SSH login shell cannot strip their quoted assignments. Machine add diagnoses a shell that
+  mangles quotes before installing, with advice to use the WSL distro's own sshd. Failed installs remove their
+  temporary copies and restore an earlier OAK bundle and launcher; SSH calls that need no input receive none.
+- A Claude Code session resumed after its workspace moved now uses its most recently written transcript and the
+  workspace its new project folder names, even when that folder starts with a copy of the old history. Session lists,
+  `--session`, the inbox, search and sync follow that copy instead of the frozen one. A session that changes directory
+  with `cd` stays under the workspace it was started in.
+- `oak install-extensions` and `oak update` no longer take the `cursor` script that Cursor's agent CLI installs in
+  `~/.local/bin` for the editor. With no Cursor app command on the PATH, that script exits with "No Cursor IDE
+  installation found", and the extension install failed. They now use the next `cursor` on the PATH that can run, or
+  Cursor's install location, and report the editor's command as not found when there is neither.
+- Commands OAK runs on a saved machine over ssh find programs in `~/bin`, as a Debian or Ubuntu login shell does.
+  An update from another machine missed the Cursor command kept there.
+- `bootstrap.sh --channel dev` and `install.ps1 -Channel dev` install the latest release when it is newer than the
+  rolling pre-release, as `oak update` and `oak install-extensions` already did. Right after a release, they installed
+  the older pre-release CLI beside the release's editor extensions. The check for the release takes 10 seconds at most;
+  when it fails, the pre-release installs.
+- `oak doctor` and `oak agent close --remove-worktree` wait up to 10 s for Git to list a repository's worktrees.
+  With 1 s, a listing that took longer on a slow machine read as no worktrees at all: doctor reported no orphaned
+  agent worktrees, and the close found no orphaned worktree by that name.
+- `oak doctor` and `oak agent close --remove-worktree` say when Git could not list a repository's worktrees, with Git's
+  reason. Any failure other than a removed repository read as no worktrees, so doctor reported none orphaned.
+- On Windows, `oak doctor` no longer calls a running agent's worktree orphaned, and so no longer suggests removing it.
+  Git for Windows lists worktrees as `C:/…`, which never matched the `C:\…` path OAK records for an agent.
+- `W` never runs the `cursor` script that Cursor's agent CLI installs. Auto no longer counts it as Cursor, and with
+  Cursor as the GUI editor, `W` runs Cursor's own command, from the PATH or Cursor's install location. When only the
+  agent's script is installed, `W` says so.
+- On Windows, OAK runs its bash scripts with Git Bash, found as Claude Code finds it: `CLAUDE_CODE_GIT_BASH_PATH`,
+  Git for Windows' install folder, then the `bin\bash.exe` beside the `git` on the PATH. Once WSL is on, the `bash`
+  on the PATH is `System32\bash.exe`, the WSL launcher, which runs Linux and cannot read a Windows path: `oak
+  statusline` and `oak update` failed to install the status line, and the month refresh behind the usage bars did not
+  run. With no Git Bash, they say so.
+- On Windows, the status line command OAK writes into Claude Code's settings names Git Bash and the script by their
+  Windows paths, in a form that Git Bash and PowerShell both run. Claude Code runs it with PowerShell when it finds
+  no Git Bash, and there the bare `bash` of the command before was the WSL launcher.
+- `install.ps1` installs the status line with Git Bash, found the same way, and says "Git Bash not found" when there
+  is none. It ran the first `bash` on the PATH, which was the WSL launcher once WSL is on.
+- `oak doctor` on Windows has a Git Bash row. It warns when there is no Git Bash, and when the `bash` on the PATH is
+  the WSL launcher, and says how to fix each.
+- On Windows, the month refresh behind the usage bars and the VS Code extension's background build of recent
+  sessions' change maps no longer open a console window while they run. Both still outlive the editor or command that
+  started them.
+- On Windows with no Python installed, the status line skips its token estimates quietly, or runs them with `py -3`
+  when the Python launcher is there. The `python3` there is the Microsoft Store's stub, which runs nothing, and
+  installing the status line stopped at it before setting up Codex's status line.
+- Inside WSL, `oak install-extensions` skips the Windows editor whose command it reaches through interop, says why, and
+  does not count it as a failure. Its install failed there, so `bootstrap.sh` ended with a warning. It knows that
+  launcher through a link to it too, uses a Linux editor's command that comes later on the PATH, and says no editor is
+  at the release when none it can install into is.
+- On Windows, `oak update` no longer waits indefinitely for the setup step of the CLI it installed. That step checked
+  the terminal's PTY in its own process, where a check that never finished kept the update running, and a check that
+  timed out stopped its ConPTY with node-pty's `kill()`, which ends every process on the console it lists. The check now
+  runs in a short-lived process of its own. After 15 s, that process and the processes it started are ended, and nothing
+  else. Over ssh, or without an interactive console, the check is skipped and the update says so; `oak doctor` runs it
+  from a terminal. The setup step exits once it has written its report, and `oak update` stops it after 10 minutes and
+  reports that it did not finish, where it reported a failure.
+- `oak update`, `oak install-extensions` and `install.ps1` refuse to run inside the Claude desktop app on Windows and
+  ask for a normal terminal. The app runs its sessions in its own MSIX package, where Windows keeps what an install
+  writes under `%APPDATA%` in a copy that only the app's sessions see: an `oak` installed or updated there was not the
+  one a terminal or an editor ran. `oak doctor` warns about a copy left under
+  `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\npm` and says how to remove it. `oak update --check`,
+  `oak update --json` and `oak install-extensions --check` (with or without `--json`) still run there.
+- A capture hook no longer fails the tool call it runs around when `oak` is not on the PATH. On macOS and Linux, the
+  hook in a user's Claude Code and Codex settings does nothing when it finds no `oak`; when `oak` is there, its exit
+  status is the hook's, as before. On Windows, and in a project's shared settings, the command is unchanged, and each
+  Claude Code entry carries `onFailure: "continue"`. Without Git Bash, Claude Code otherwise treats a PreToolUse hook
+  that cannot find `oak` as a block. `oak init`, `oak init --repair` and `oak update` rewrite hooks that an older OAK
+  wrote.
+- The "Agent delegation guidance" row of `oak update`, the matching `oak doctor` check and `oak uninstall` name
+  `prefs.json` once. They listed it once for each delegation preference OAK keeps there.
+- `oak update --check` says that everything is up to date when nothing needs updating, instead of
+  "run `oak update` to apply."
+- OAK's herdr plugin names herdr 0.9.5, the pinned version, as the oldest it runs on. Its manifest still said 0.9.1
+  after the pin moved.
+- After installing the editor extensions, `oak install-extensions` and `oak update` say to quit the editor with
+  File → Exit on Windows and Linux. They named macOS's ⌘Q on every platform.
+
 ## [0.11.0] — 2026-11-07
 
 ### Upgrading from 0.10.0

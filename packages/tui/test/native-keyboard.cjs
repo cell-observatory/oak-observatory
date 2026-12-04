@@ -163,3 +163,40 @@ test('native input adapter preserves legacy Alt+Tab, Alt+Enter and Alt+Backspace
     assert.deepEqual(parts.flatMap(p => p.events), createDecoder().push(raw), JSON.stringify(raw));
   }
 });
+
+// Cursor's terminal (sendKeybindingsToShell, kitty keyboard on) sent its paste key as a key and pasted nothing: these are
+// its bytes (2026-12-02). Only the platform's own paste key, pressed alone with it, is the paste key.
+test('native keyboard: the paste key a terminal sent as a key is cmd+V anywhere and ctrl+shift+V on Linux', () => {
+  const { isPasteKey } = require('../dist/frame');
+  const is = (raw, platform) => isPasteKey(decodeNativeKey(raw), platform);
+  assert.equal(is('\x1b[118;9u', 'darwin'), true, 'cmd+V');
+  assert.equal(is('\x1b[118;9:3u', 'darwin'), true, 'its release is the same key (the caller drops it)');
+  assert.equal(is('\x1b[118:86;6u', 'linux'), true, 'ctrl+shift+V, with its shifted key');
+  assert.equal(is('\x1b[118;6u', 'linux'), true, 'ctrl+shift+V without it');
+  assert.equal(is('\x1b[118;6u', 'win32'), false, 'not on Windows, where OAK has no tool to read the clipboard');
+  for (const platform of ['darwin', 'linux']) {
+    for (const raw of ['\x1b[118;5u', '\x1b[118u', '\x1b[118;13u', '\x1b[118;3u', '\x1b[118:86;10u', '\x1b[119;9u', '\x1b[118;41u'])
+      assert.equal(is(raw, platform), false, `${JSON.stringify(raw)} on ${platform}`);
+  }
+  assert.equal(is('\x1b[118:86;6u', 'darwin'), false, 'ctrl+shift+V is not macOS\'s paste key');
+  // Over ssh the key comes from the terminal's machine: cmd+V from a Mac reaches this app on Linux (2026-12-02).
+  assert.equal(is('\x1b[118;9u', 'linux'), true, 'cmd+V reaching Linux over ssh');
+  assert.equal(is('\x1b[118;9:3u', 'linux'), true, 'and its release');
+  // ^V in its legacy form is the program's key (Claude Code pastes an image with it).
+  const legacy = createNativeInput().push(Buffer.from('\x16'))[0].events[0];
+  assert.equal(isPasteKey(legacy, 'linux'), false);
+});
+
+// The paste OAK makes for that key is a terminal's: CR line breaks, bracketed when the program asked, and no marker inside
+// the text that could end it early and run the rest as keys.
+test('native keyboard: a paste OAK makes goes in as a terminal pastes', async t => {
+  const f = fixture(t);
+  f.session.paste('one\ntwo\r\nthree');
+  assert.equal(f.input.at(-1), 'one\rtwo\rthree', 'plain while the program has not asked for bracketed paste');
+  await f.emit('\x1b[?2004h');
+  f.session.paste('a\nb\x1b[201~\x03c');
+  assert.equal(f.input.at(-1), '\x1b[200~a\rb\x03c\x1b[201~', 'bracketed once it asked, its own markers dropped');
+  await f.emit('\x1b[?2004l');
+  f.session.paste('x');
+  assert.equal(f.input.at(-1), 'x', 'plain again once it turned the mode off');
+});

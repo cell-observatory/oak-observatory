@@ -29,6 +29,7 @@ if (process.argv[2] === 'child') {
         fs.mkdirSync(work, { recursive: true });
         if (mode === 'claude') {
           fs.mkdirSync(path.dirname(claude), { recursive: true });
+          fs.mkdirSync(path.join(process.env.CLAUDE_CONFIG_DIR, 'session-env', parent), { recursive: true }); // a session this machine ran
           fs.writeFileSync(claude, line({ type: 'system', cwd: work, sessionId: parent }) + claudePrompt.slice(0, -16));
           process.send({ ok: true });
           return;

@@ -346,7 +346,7 @@ test('A file\'s hidden characters show as marks in the review bubble, the Feed\'
 
 // More characters a webview draws as nothing or as a blank (the soft hyphen, the Hangul fillers) and the tag characters,
 // which spell out text no one sees unless they finish a flag: each shows as its mark in the bubble, the deletion ghost and
-// the Feed, a tag's with five digits, and the usage view drops each from a machine's label. A flag and Hangul stay.
+// the Feed, a tag's with five digits. A flag and Hangul stay.
 test('The soft hyphen, the Hangul fillers and stray tag characters show as marks, and the flags and Hangul stay', () => {
   const core = require('../../core/dist');
   const consts = {};
@@ -376,18 +376,34 @@ test('The soft hyphen, the Hangul fillers and stray tag characters show as marks
   const feed = view.el('tl-feed').innerHTML;
   for (const mark of marks) assert.ok(feed.includes(`<span class="tlf-hid">${mark}</span>`), `${mark} shows, dimmed, in the Feed: ${feed}`);
   assert.ok(feed.includes(scotland), 'and the flag stays');
-  // The usage view's machine label: core's class, which needs the u flag.
-  const decl = /function plainLabel\(s\)\{ return String\(s\)\.replace\(\/\$\{core\.PLAIN_LABEL_SOURCE\}\/(\w*),''\); \}/.exec(source);
-  assert.ok(decl, 'the usage view cleans a machine\'s label with core\'s class');
-  const label = vm.runInNewContext(`(function plainLabel(s){ return String(s).replace(/${core.PLAIN_LABEL_SOURCE}/${decl[1]},''); })`);
-  assert.equal(label(`build${hidden.join('')}-box`), 'build-box');
-  assert.equal(label(`box ${scotland} \ud55c\uad6d`), `box ${scotland} \ud55c\uad6d`);
 });
 
 test('Windows plugin PATH includes the herdr executable directory', () => {
   const ps = fs.readFileSync(path.join(__dirname, '../../herdr-plugin/open-in-oak.ps1'), 'utf8');
   const extra = ps.match(/\$extra = @\(([\s\S]*?)\n    \)/)[1];
   assert.ok(extra.includes('"$userDir\\.local\\bin\\herdr"'));
+});
+
+test('A detached CLI run goes through the editor\'s own runtime only when the CLI can run on it (2026-12-03)', () => {
+  // The CLI refuses a Node older than 24, and VS Code 1.85, the oldest this extension supports, runs Node 18: every
+  // refresh and warm-up run on the editor's runtime failed, unseen. There the CLI runs as itself, on the machine's node.
+  const runs = (node, bin) => {
+    const spawned = [];
+    const sandbox = { fs, path, os, shimScript: () => null, resolveObservatoryBin: () => bin,
+      process: { execPath: '/fixture/editor', versions: { node }, env: { HOME: '/fixture-home' } },
+      core: { spawnTool: (file, args, opts) => { spawned.push([file, [...args], opts.env?.ELECTRON_RUN_AS_NODE, opts.detached]); return { on() {}, unref() {} }; } } };
+    vm.runInNewContext(ts.transpile(`${functions.get('spawnOakDetached')}\nglobalThis.run = spawnOakDetached;`), sandbox);
+    sandbox.run(['warm', '--root', '/workspace', '--since', '24h'], '/workspace');
+    return spawned;
+  };
+  const args = ['warm', '--root', '/workspace', '--since', '24h'];
+  const js = '/fixture/oak/dist/index.js';
+  for (const node of ['18.18.2', '22.20.0', '23.11.1'])
+    assert.deepEqual(runs(node, js), [[js, args, undefined, true]], `Node ${node}: the CLI runs as itself`);
+  for (const node of ['24.0.0', '25.1.0'])
+    assert.deepEqual(runs(node, js), [['/fixture/editor', [js, ...args], '1', true]], `Node ${node}: the CLI runs on the editor's own runtime`);
+  // Control: a CLI that is no script node runs is spawned as itself whatever the editor's runtime.
+  assert.deepEqual(runs('24.0.0', '/fixture/oak/bin/oak-binary'), [['/fixture/oak/bin/oak-binary', args, undefined, true]]);
 });
 
 test('usage refresh tooltips describe local account usage', () => {

@@ -11,6 +11,7 @@ const { reconcileHerdrTabs, ensureHerdrTabs, paneForeground, BTOP_LABEL, MONITOR
 // The driver's transport: core's own, pointed at the scripted server below by `herdrOptions`.
 const transport = require('../dist/herdr');
 const { fakeHerdr, processInfo, scripted } = require('./fake-herdr');
+const { HERDR_LOCK } = require('../dist/herdr-lock');
 
 // A snapshot with one workspace, its tabs, panes and joined agents.
 const snap = (tabs, panes = [], agents = [], workspaces) => ({ tabs, panes, agents, ...(workspaces ? { workspaces } : {}) });
@@ -445,7 +446,7 @@ test('herdr tabs driver: two OAKs reconciling one server at once make one btop t
   let made = 0;
   const herdr = await fakeHerdr(t, {
     // The server as it is NOW: a tab one OAK made is there when the other asks.
-    'session.snapshot': () => ({ type: 'session_snapshot', snapshot: { version: '0.9.1', protocol: 22, ...homeSnap(tabs, [pane(1, 1)]) } }),
+    'session.snapshot': () => ({ type: 'session_snapshot', snapshot: { version: HERDR_LOCK.version, protocol: 22, ...homeSnap(tabs, [pane(1, 1)]) } }),
     'tab.create': () => {
       made++;
       tabs.push(tab(8 + made, BTOP_LABEL));
@@ -501,7 +502,7 @@ test('herdr tabs driver: a store that cannot take the create lock still makes th
   const tabs = [tab(1, '1')];
   let made = 0;
   const herdr = await fakeHerdr(t, {
-    'session.snapshot': () => ({ type: 'session_snapshot', snapshot: { version: '0.9.1', protocol: 22, ...homeSnap(tabs, [pane(1, 1)]) } }),
+    'session.snapshot': () => ({ type: 'session_snapshot', snapshot: { version: HERDR_LOCK.version, protocol: 22, ...homeSnap(tabs, [pane(1, 1)]) } }),
     'tab.create': () => {
       made++;
       tabs.push(tab(9, BTOP_LABEL));
@@ -528,7 +529,7 @@ test('herdr tabs driver: a create lock that is being written, or cannot be remov
   const tabs = [tab(1, '1')];
   let made = 0;
   const herdr = await fakeHerdr(t, {
-    'session.snapshot': () => ({ type: 'session_snapshot', snapshot: { version: '0.9.1', protocol: 22, ...homeSnap(tabs, [pane(1, 1)]) } }),
+    'session.snapshot': () => ({ type: 'session_snapshot', snapshot: { version: HERDR_LOCK.version, protocol: 22, ...homeSnap(tabs, [pane(1, 1)]) } }),
     'tab.create': () => {
       made++;
       tabs.push(tab(9, BTOP_LABEL));
@@ -830,7 +831,7 @@ test('herdr tab sync: the capture bundle itself starts the sync and returns at o
     'session.snapshot': async () => {
       // A sync holding capture's output open cannot finish: its answer waits for the pipe to close.
       await hookClosed.promise;
-      return { type: 'session_snapshot', snapshot: { version: '0.9.1', protocol: 22, ...herdr.snapshot } };
+      return { type: 'session_snapshot', snapshot: { version: HERDR_LOCK.version, protocol: 22, ...herdr.snapshot } };
     },
     'tab.rename': ok,
   });
@@ -892,7 +893,7 @@ test('herdr tab sync: the capture bundle itself starts the sync and returns at o
 async function identityHerdr(t, tabs, panes) {
   const held = {}, sequenced = {};
   const herdr = await fakeHerdr(t, {
-    'session.snapshot': () => ({ type: 'session_snapshot', snapshot: { version: '0.9.1', protocol: 22, workspaces: [workspace('w1', 'work')], tabs,
+    'session.snapshot': () => ({ type: 'session_snapshot', snapshot: { version: HERDR_LOCK.version, protocol: 22, workspaces: [workspace('w1', 'work')], tabs,
       panes: panes.map(p => ({ ...p, agent_session: held[p.pane_id] ? { value: held[p.pane_id] } : null })),
       agents: Object.entries(held).map(([pane_id, value]) => ({ pane_id, agent: 'codex', agent_session: { value } })) } }),
     'pane.report_agent_session': ({ pane_id, agent_session_id, session_start_source, seq }) => {
@@ -1067,9 +1068,18 @@ test('herdr tabs: the terminal app\'s pass never names a tab after the memory th
 // ~/.local/bin), on a sandboxed server kept off the network. Verified 2026-10-06 on herdr 0.9.1 and 0.9.3.
 test('herdr tab sync: a real herdr gives the root thread back the pane its memory thread\'s report took (live sandbox)', { timeout: 30000 }, async t => {
   const bin = process.env.HERDR_BIN || require('../dist/herdr-install').findHerdrBin();
-  const sleeper = ['/bin/sleep', '/usr/bin/sleep'].find(f => fs.existsSync(f));
-  if (!bin || !sleeper || process.platform === 'win32') {
-    const why = `SKIP LIVE HEAL: ${!bin ? 'no herdr binary' : 'no POSIX sleep to stand in for codex'}; the heal is verified against the scripted herdr only.`;
+  // A program that runs under the name `codex`: sleep, else a shell that waits on its terminal. uutils' sleep (Ubuntu
+  // 26.04) is one binary for every tool, which refuses to run under a name that is not one of them (2026-11-13).
+  const standIn = process.platform === 'win32' ? null : [['/bin/sleep', ['60']], ['/usr/bin/sleep', ['60']], ['/bin/sh', ['-c', 'read x']]]
+    .filter(([f]) => fs.existsSync(f)).map(([f, args]) => [fs.realpathSync(f), args]).find(([f, args]) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-codex-stand-in-')), copy = path.join(dir, 'codex');
+      try {
+        fs.copyFileSync(f, copy); fs.chmodSync(copy, 0o755);
+        return require('node:child_process').spawnSync(copy, args[0] === '60' ? ['0'] : ['-c', 'exit 0'], { stdio: 'ignore', timeout: 5000 }).status === 0;
+      } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    });
+  if (!bin || !standIn || process.platform === 'win32') {
+    const why = `SKIP LIVE HEAL: ${!bin ? 'no herdr binary' : 'no program that runs as codex'}; the heal is verified against the scripted herdr only.`;
     console.error(why); t.skip(why); return;
   }
   const cp = require('node:child_process');
@@ -1095,9 +1105,9 @@ test('herdr tab sync: a real herdr gives the root thread back the pane its memor
   const paneId = (await transport.herdrRequest('workspace.create', { cwd: box, label: 'heal', focus: true }, opts)).root_pane.pane_id;
   // herdr lists a pane among its agents, where a session's pane is looked up, only while an agent runs there.
   fs.mkdirSync(path.join(box, 'bin'));
-  fs.copyFileSync(sleeper, path.join(box, 'bin', 'codex'));
+  fs.copyFileSync(standIn[0], path.join(box, 'bin', 'codex'));
   fs.chmodSync(path.join(box, 'bin', 'codex'), 0o755);
-  await transport.herdrRequest('pane.send_text', { pane_id: paneId, text: `exec ${path.join(box, 'bin', 'codex')} 60\n` }, opts);
+  await transport.herdrRequest('pane.send_text', { pane_id: paneId, text: `exec ${path.join(box, 'bin', 'codex')} ${standIn[1].map(a => `'${a}'`).join(' ')}\n` }, opts);
   let snapshot;
   const held = async () => (snapshot = await transport.herdrSnapshot(opts)).agents.find(a => a.pane_id === paneId);
   for (const end = Date.now() + 10000; (await held())?.agent !== 'codex' && Date.now() < end;) await new Promise(r => setTimeout(r, 100));

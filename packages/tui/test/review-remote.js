@@ -1,3 +1,4 @@
+const { decodeRemoteCommand, decodeRemoteLog } = require('../../../test/fixtures/remote-command.cjs');
 /**
  * The Review tab on a session that lives on another machine: its reads and verbs go to THAT machine
  * through the CLI's own `--machine <label>`, and a session on this machine is served exactly as before.
@@ -1421,7 +1422,7 @@ test('app: choosing what Review shows closes the launch rule; so does a key, pas
       const launched = () => /^(opened |GUI editor ).* — ran /.test(status());
       for (const until = Date.now() + 20000; Date.now() < until && (/^opening /.test(status()) || (launched() && !read(fx.edLog).length));) { await new Promise((r) => setTimeout(r, 50)); await flush(); }
       return { fx, status: status(), after: raw.slice(at), editor: read(fx.edLog).map((l) => JSON.parse(l)),
-        ssh: read(fx.execLog).join('\n').split(/^ssh$/m).slice(1).map((s) => s.slice(1, s.indexOf('\n.\n')).split('\n'))
+        ssh: read(fx.execLog).join('\n').split(/^ssh$/m).slice(1).map((s) => s.slice(1, s.indexOf('\n.\n')).split('\n').map(decodeRemoteCommand))
           // The review's own reads go over ssh -T; an editor's session is the one with a terminal.
           .filter((argv) => argv[0] === '-t') };
     } finally {
@@ -1430,6 +1431,11 @@ test('app: choosing what Review shows closes the launch rule; so does a key, pas
       setTimeout(() => fs.rmSync(fx.dir, { recursive: true, force: true }), 200).unref();
     }
   }
+
+  // ↓ Enter F7 picks the session's one edit and focuses the Diff, which reads that edit over ssh after the keys. e and W
+  // there open the edit the Diff shows, so they wait until it shows one. On a macOS runner e opened nothing (2026-11-19);
+  // with each ssh slowed by half a second, e reaches the Diff before its edit and the app answers "select an edit first".
+  const DIFF = [K.down, K.enter, K.f7, (screen) => /✦ #1 /.test(screen)];
 
   describe('workspace window on a saved machine, in a real PTY', { skip }, () => {
     // The fixture's session is done, so it is listed in build-box's done fold: ↓ picks the fold, → opens it and ↓ picks
@@ -1478,7 +1484,7 @@ process.stdout.write(out); process.exit(r.status ?? 1);
     it('W runs one Remote-SSH folder command, with no new-window flag', async () => {
       const r = await drive('cursor', [...DONE, ...W], null, fx => { fx.env.DISPLAY = ':synthetic'; }, 'observatory');
       assert.deepEqual(r.editor, [['cursor', '--remote', 'ssh-remote+' + TARGET, path.dirname(r.fx.file) + '/']]);
-      assert.match(r.status, /ran cursor --remote/);
+      assert.match(r.status, /ran \S*\/cursor --remote/);
     });
     it('W opens JetBrains Gateway with the resolved SSH connection', async () => {
       const r = await drive('idea', [...DONE, ...W], null, fx => {
@@ -1529,17 +1535,17 @@ exec "${process.execPath}" "${CLI}" "$@"
     it('W on Review opens the edit at its line there through Remote-SSH, and e runs the terminal editor there', async () => {
       const r = await drive('nvim', ['e'], async ({ press, status }) => {
         for (const until = Date.now() + 10000; Date.now() < until && !/^back from nvim/.test(status());) await new Promise((resolve) => setTimeout(resolve, 50));
-        await press(K.down, K.enter, K.f7, 'W');
+        await press(...DIFF, 'W');
       }, (fx) => {
         fs.writeFileSync(path.join(fx.home, '.claude/claude-observatory/prefs.json'), JSON.stringify({ editor: 'nvim', guiEditor: 'cursor' }));
         fx.env.DISPLAY = ':synthetic';
       });
       assert.deepEqual(r.editor, [['remote nvim', r.fx.file], ['cursor', '--remote', 'ssh-remote+' + TARGET, '--goto', `${r.fx.file}:2`]]);
       assert.equal(r.ssh.length, 1, 'only e went over ssh -t; cursor connects itself');
-      assert.match(r.status, /^GUI editor cursor, from the GUI editor setting — ran cursor --remote ssh-remote\+builder@build-box\.example --goto /);
+      assert.match(r.status, /^GUI editor cursor, from the GUI editor setting — ran \S*\/cursor --remote ssh-remote\+builder@build-box\.example --goto /);
     });
     it('W on Review opens a JetBrains GUI editor\'s project there through Gateway', async () => {
-      const r = await drive('idea', [K.down, K.enter, K.f7, ...W], null, fx => {
+      const r = await drive('idea', [...DIFF, ...W], null, fx => {
         const ide = path.join(fx.remote, '.cache/JetBrains/RemoteDev/dist/synthetic');
         fs.mkdirSync(path.join(ide, 'bin'), { recursive: true });
         fs.writeFileSync(path.join(ide, 'product-info.json'), JSON.stringify({ productCode: 'IC' }));
@@ -1609,7 +1615,7 @@ exec "${process.execPath}" "${CLI}" "$@"
       for (let i = 0; i < 30; i++) {
         const id = `local-${String(i).padStart(2, '0')}`, cwd = path.join(fx.home, `w${i}`);
         const dir = path.join(fx.home, '.claude/projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'));
-        for (const d of [dir, cwd]) fs.mkdirSync(d, { recursive: true });
+        for (const d of [dir, cwd, path.join(fx.home, '.claude/session-env', id)]) fs.mkdirSync(d, { recursive: true }); // run here
         fs.writeFileSync(path.join(dir, `${id}.jsonl`), JSON.stringify({ type: 'user', sessionId: id, cwd,
           timestamp: new Date().toISOString(), message: { role: 'user', content: `Local filler ${i}` } }) + '\n');
       }
@@ -1674,7 +1680,7 @@ exec "${process.execPath}" "${CLI}" "$@"
       const say = (home, id, ask, answer) => {
         const cwd = path.join(home, `w-${id}`);
         const dir = path.join(home, '.claude/projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'));
-        for (const d of [dir, cwd]) fs.mkdirSync(d, { recursive: true });
+        for (const d of [dir, cwd, path.join(home, '.claude/session-env', id)]) fs.mkdirSync(d, { recursive: true }); // run here
         fs.appendFileSync(path.join(dir, `${id}.jsonl`), [
           { type: 'user', sessionId: id, cwd, timestamp: new Date().toISOString(), message: { role: 'user', content: ask } },
           { type: 'assistant', sessionId: id, cwd, timestamp: new Date().toISOString(), message: { id: `a-${id}`, role: 'assistant', content: [{ type: 'text', text: answer }] } },
@@ -1692,7 +1698,7 @@ exec "${process.execPath}" "${CLI}" "$@"
       const rows = all.slice(at + 2);
       return { title: all[at], box: all[at + 1], rows: rows.slice(0, Math.max(0, rows.findIndex((l) => !l.trim()))) }; };
     const until = async (lines, re, ms = 15000) => { for (const end = Date.now() + ms; Date.now() < end && !re.test(lines().join('\n'));) await new Promise((r) => setTimeout(r, 100)); };
-    const searches = (fx) => (fs.existsSync(fx.execLog) ? fs.readFileSync(fx.execLog, 'utf8').match(/oak 'search' '--json' '--query=[^']*'/g) ?? [] : []);
+    const searches = (fx) => (fs.existsSync(fx.execLog) ? decodeRemoteLog(fs.readFileSync(fx.execLog, 'utf8')).match(/oak 'search' '--json' '--query=[^']*'/g) ?? [] : []);
     const open = async (press, lines) => { await press('b'); await until(lines, /Local filler 11/); };
     for (const tab of ['review', 'observatory']) {
       it(`${tab}: the search box shows as the picker opens, and typing narrows the rows by name`, async () => {
@@ -1755,8 +1761,10 @@ exec "${process.execPath}" "${CLI}" "$@"
         fs.writeFileSync(path.join(fx.remote, '.local/bin/oak'), `#!/bin/sh\n[ "$1" = search ] && { echo 'oak: unknown command "search"' >&2; exit 1; }\nexec "${process.execPath}" "${CLI}" "$@"\n`, { mode: 0o755 });
         await press(...'zebrafish');
         await until(lines, /could not search build-box/);
+        const rows = () => picker(lines)?.rows ?? [];
+        await until(rows, /Tidy the parser/);
         assert.match(lines().join('\n'), /! could not search build-box's conversations — unknown command "search"/, lines().join('\n'));
-        assert.match(picker(lines).rows.join('\n'), /Tidy the parser/, "this machine's answer still shows");
+        assert.match(rows().join('\n'), /Tidy the parser/, `this machine's answer did not paint:\n${lines().join('\n')}`);
       }, talk);
     });
     it('a machine with more matches than its answer held says so in the search box', async () => {
@@ -1793,7 +1801,9 @@ exec "${process.execPath}" "${CLI}" "$@"
           pids = path.join(fx.dir, 'search-ssh.pids');
           fs.mkdirSync(path.join(fx.dir, 'real'));
           fs.renameSync(path.join(fx.dir, 'bin', 'ssh'), path.join(fx.dir, 'real', 'ssh'));
-          fs.writeFileSync(path.join(fx.dir, 'bin', 'ssh'), `#!/bin/sh\ncase "$*" in *"'search'"*) echo "$$ $PPID" > '${pids}'; exec sleep 30 ;; esac\nexec '${path.join(fx.dir, 'real', 'ssh')}' "$@"\n`, { mode: 0o755 });
+          fs.writeFileSync(path.join(fx.dir, 'bin', 'ssh'), `#!/bin/sh\nfor a in "$@"; do last="$a"; done
+case "$last" in '{ { printf %s '*) payload=\${last#*%s }; payload=\${payload%% *}; last=$(printf %s "$payload" | base64 -d) ;; esac
+case "$last" in *"'search'"*) echo "$$ $PPID" > '${pids}'; exec sleep 30 ;; esac\nexec '${path.join(fx.dir, 'real', 'ssh')}' "$@"\n`, { mode: 0o755 });
         }, 'review', true);
       });
     }
@@ -1857,9 +1867,14 @@ exec "${process.execPath}" "${CLI}" "$@"
     });
   });
 
+  // e runs the terminal editor over ssh -t after the app's own ssh calls, so the keys settle before it has run when ssh
+  // is slow: the tests wait until the app says the editor came back (with each ssh slowed by 1.5 s it had not yet run).
+  const BACK = (screen, status) => /^back from nvim/.test(status);
+  const ran = (fx) => (fs.existsSync(fx.edLog) ? fs.readFileSync(fx.edLog, 'utf8').trim().split('\n').filter(Boolean).length : 0);
+
   describe('e on a session reviewed on a saved machine, in a real PTY', { skip, concurrency: 3 }, () => {
     it('a terminal editor runs there over ssh -t, the path one argument, and the terminal comes back', async () => {
-      const r = await drive('nvim', ['e']); // Traces opens on the file's header
+      const r = await drive('nvim', ['e', BACK]); // Traces opens on the file's header
       assert.deepEqual(r.editor, [['remote nvim', r.fx.file]], 'the remote editor got the whole path; the local one never ran');
       assert.equal(r.ssh.length, 1);
       assert.deepEqual(r.ssh[0].slice(0, 2), ['-t', TARGET], 'the ssh target is herdr’s saved machine');
@@ -1870,12 +1885,11 @@ exec "${process.execPath}" "${CLI}" "$@"
       // herdr answers the machine list slowly while `slow` exists, so the second e lands while the first
       // is still waiting for it, as a double press or key autorepeat does.
       let slow;
-      const r = await drive('nvim', [], async ({ press }) => {
+      const r = await drive('nvim', [], async ({ press, fx }) => {
         fs.writeFileSync(slow, '');
-        await press('e', 'e');
-        await new Promise((resolve) => setTimeout(resolve, 2500));
+        await press('e', 'e', BACK);
         fs.rmSync(slow);
-        await press('e');
+        await press('e', () => ran(fx) === 2, BACK);
       }, (fx) => {
         const bin = path.join(fx.dir, 'bin'), real = path.join(fx.dir, 'real');
         slow = path.join(fx.dir, 'slow');
@@ -1906,7 +1920,7 @@ exec "${process.execPath}" "${CLI}" "$@"
     });
     it('ssh -t carries none of this machine\'s store or agent identity, and asks nothing in a dialog', async () => {
       // SSH_ASKPASS_REQUIRE=force in the environment the app was started with: every ssh it runs is told never.
-      const r = await drive('nvim', ['e'], null, (fx) => Object.assign(fx.env, { MACHINE_EXEC_ENV: path.join(fx.dir, 'ssh-env-keys'),
+      const r = await drive('nvim', ['e', BACK], null, (fx) => Object.assign(fx.env, { MACHINE_EXEC_ENV: path.join(fx.dir, 'ssh-env-keys'),
         CLAUDE_CODE_FIXTURE: 'x', CLAUDECODE: '1', CLAUDE_OBSERVATORY_SESSION: SESSION,
         SSH_ASKPASS_REQUIRE: 'force', SSH_ASKPASS_LOG: path.join(fx.dir, 'ssh-askpass.log') }));
       assert.equal(r.ssh.length, 1);
@@ -1923,7 +1937,7 @@ exec "${process.execPath}" "${CLI}" "$@"
       assert.match(r.status, /^opened it's my file\.txt on build-box in code — ran code --remote ssh-remote\+builder@build-box\.example --goto /);
     });
     it('cursor opens it the same way, from the Diff pane', async () => {
-      const r = await drive('cursor', [K.down, K.enter, K.f7, 'e']);
+      const r = await drive('cursor', [...DIFF, 'e']);
       assert.deepEqual(r.editor, [['cursor', '--remote', `ssh-remote+${TARGET}`, '--goto', r.fx.file]]);
       assert.match(r.status, /^opened it's my file\.txt on build-box in cursor/);
     });
@@ -1934,7 +1948,7 @@ exec "${process.execPath}" "${CLI}" "$@"
       assert.match(r.status, /^zed cannot open a file on build-box — a terminal editor such as nvim, vim or hx runs there over ssh, and code or cursor open it through Remote-SSH/);
     });
     it('the answer shows on a zoomed Diff, whose edit bar stood on the status row, and the bar returns after', async () => {
-      await drive('zed', [K.down, K.enter, K.f7, K.f7], async ({ press, status }) => {
+      await drive('zed', [...DIFF, K.f7], async ({ press, status }) => {
         assert.match(status(), /^Diff full screen — esc back/, 'zooming says so; the edit bar stands on the row once that is read');
         await press('e');
         assert.match(status(), /^zed cannot open a file on build-box/, 'the answer is on screen, not under the bar');

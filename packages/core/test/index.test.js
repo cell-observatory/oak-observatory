@@ -282,6 +282,36 @@ test('index: the upgrade to schema 6 keeps the usage rows and days, priced by no
   db.close();
 });
 
+// Schema version 10 says of each message whether the machine it is filed under ran its session. The upgrade marks every
+// Claude message a copy's until its machine reads it again (Codex's are read only where Codex ran), keeps each day apart by
+// it, and reads every usage file again, once; nothing else is read again.
+test('index: the upgrade to schema 10 marks Claude\'s messages unclaimed and Codex\'s claimed, keeps the days apart by it, and reads the usage files again (0.11.0)', { skip }, () => {
+  const { DatabaseSync } = require('node:sqlite');
+  const { MIGRATIONS } = require(path.join(DIST, 'index', 'schema.js'));
+  const db = new DatabaseSync(':memory:');
+  for (let v = 0; v < 9; v++) db.exec(MIGRATIONS[v]);
+  const msg = db.prepare(`INSERT INTO usage_messages (message_id, agent, machine_id, session_id, model, ts, input, output, cache_create, cache_read, cost)
+    VALUES (?, ?, 'aaaaaaaaaaaa', 's1', 'claude-opus-4-8', 1767225600000, ?, 0, 0, 0, 0.5)`);
+  msg.run('m1', 'claude', 10);
+  msg.run('m2', 'claude', 20);
+  msg.run('m3', 'codex', 40);
+  const state = db.prepare("INSERT INTO ingest_state (source, kind, machine_id, session_id, state, updated_ms) VALUES (?, ?, ?, ?, 'done', 1)");
+  state.run('unit:usage:aaaaaaaaaaaa:s1', 'unit', 'aaaaaaaaaaaa', 's1');
+  state.run('unit:deleted-usage:aaaaaaaaaaaa:s3', 'unit', 'aaaaaaaaaaaa', 's3');
+  state.run('unit:work:aaaaaaaaaaaa:s1', 'unit', 'aaaaaaaaaaaa', 's1');
+  db.exec(MIGRATIONS[9]);
+  assert.deepEqual(db.prepare('SELECT message_id, ran FROM usage_messages ORDER BY message_id').all().map((r) => [r.message_id, r.ran]), [['m1', 0], ['m2', 0], ['m3', 1]]);
+  const days = () => db.prepare('SELECT agent, ran, messages, input, cost FROM usage_daily ORDER BY agent, ran').all().map((r) => [r.agent, r.ran, r.messages, r.input, r.cost]);
+  assert.deepEqual(days(), [['claude', 0, 2, 30, 1], ['codex', 1, 1, 40, 0.5]]);
+  // The days follow a message its machine claims.
+  db.exec("UPDATE usage_messages SET ran = 1 WHERE message_id = 'm1'");
+  assert.deepEqual(days(), [['claude', 0, 1, 20, 0.5], ['claude', 1, 1, 10, 0.5], ['codex', 1, 1, 40, 0.5]]);
+  db.exec('DELETE FROM usage_messages');
+  assert.equal(db.prepare('SELECT count(*) AS n FROM usage_daily').get().n, 0);
+  assert.deepEqual(db.prepare('SELECT source FROM ingest_state ORDER BY source').all().map((r) => r.source), ['unit:work:aaaaaaaaaaaa:s1']);
+  db.close();
+});
+
 // A background build takes another pass when a kick claimed one after it began (a hook that moved a hand, whose own build
 // found this one holding the lease); a claim dated ahead, a backoff, is no such kick.
 test('index: a build takes another pass for a kick claimed after it began, never for a backoff', { skip }, (t) => {
@@ -600,6 +630,132 @@ test('index: a catch-up with nothing changed derives nothing again', { skip }, (
   assert.equal(third.catchUp.updated, 1, 'positive control: the one that changed');
   third.close();
 });
+
+// A session listed as failed ("changed while reading its listing") stayed listed after a later catch-up had read it
+// whole. A catch-up reads again only the sessions whose files changed, so none took it off, and `oak usage` called its
+// totals incomplete until the session was written to again (2026-11-22).
+test('index: a catch-up takes the sessions it finds up to date off the failed list', { skip }, (t) => {
+  const f = indexFixture(t, core);
+  f.claude('fixture-failed-claude', f.work, [ask('A transcript'), reply('f1', [text('x')])]);
+  f.rollout('fixture-failed-codex', f.work, [cxUser('A rollout')]);
+  caughtUp().close();
+  const o = core.openIndex();
+  assert.ok(o.ok, o.reason);
+  try {
+    const listed = ['fixture-failed-claude', 'fixture-failed-codex'];
+    o.db.prepare("INSERT INTO meta (key, value) VALUES ('failed_sessions', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .run(JSON.stringify(listed.map((id) => ({ id, problem: 'Session transcript changed while reading its listing', at: Date.now() - 60_000 }))));
+    assert.deepEqual(core.failedSessions(o.db).map((x) => x.id), listed, 'positive control: the list reads back');
+    // The Claude session changes, and a catch-up out of time from the start reads it no more than before: it stays listed.
+    fs.appendFileSync(path.join(core.projectDir(f.work), 'fixture-failed-claude.jsonl'), JSON.stringify({ cwd: f.work, sessionId: 'fixture-failed-claude', ...ask('More') }) + '\n');
+    const cut = core.catchUp(o.db, { budgetMs: -1 });
+    assert.equal(cut.updated, 0);
+    assert.deepEqual(core.failedSessions(o.db).map((x) => x.id), ['fixture-failed-claude'], 'the unchanged rollout is off the list');
+    assert.equal(cut.caughtUp, false);
+    const whole = core.catchUp(o.db);
+    assert.equal(whole.updated, 1, 'the changed session is read again');
+    assert.deepEqual(core.failedSessions(o.db), []);
+    assert.equal(whole.caughtUp, true);
+  } finally {
+    o.close();
+  }
+});
+
+test('index: a copy listed as failed comes off the list once a catch-up finds it as it was', { skip }, (t) => {
+  const f = indexFixture(t, core);
+  f.claude('fixture-own', f.work, [ask('Own work here'), reply('o1', [text('ok')])]);
+  const file = f.claude('fixture-copy', path.join(f.dir, 'there', 'src', 'app'), [ask('Work done on the other machine'), reply('c1', [text('Done there.')])], f.work, false);
+  fs.mkdirSync(core.syncDir(), { recursive: true });
+  const st = fs.statSync(file);
+  fs.writeFileSync(path.join(core.syncDir(), 'manifest.jsonl'), JSON.stringify({ family: 'transcripts', name: `${path.basename(path.dirname(file))}/fixture-copy.jsonl`,
+    size: st.size, mtime: Math.floor(st.mtimeMs), sha256: require('crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex'), origin: 'peer00000001' }) + '\n');
+  const o = core.openIndex();
+  assert.ok(o.ok, o.reason);
+  try {
+    assert.equal(core.catchUp(o.db).caughtUp, true);
+    assert.ok(o.db.prepare("SELECT state FROM ingest_state WHERE source = 'copy:fixture-copy'").get(), 'control: kept as a copy');
+    o.db.prepare("INSERT INTO meta (key, value) VALUES ('failed_sessions', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .run(JSON.stringify([{ id: 'fixture-copy', problem: 'Session transcript changed while reading its listing', at: Date.now() - 60_000 }]));
+    assert.deepEqual(core.failedSessions(o.db).map((x) => x.id), ['fixture-copy'], 'control: listed');
+    const again = core.catchUp(o.db);
+    assert.deepEqual(core.failedSessions(o.db), [], 'the copy, found as it was, is off the failed list');
+    assert.equal(again.caughtUp, true);
+  } finally { o.close(); }
+});
+
+// A catch-up that stalled past its lease, while another process took the catch-up over, went on writing when it resumed:
+// a session it had failed stayed listed as failed after the catch-up that took over had read it whole (2026-12-02). It
+// may resume anywhere: before its next session's write, or before its last write, the failures'.
+for (const when of ['after its last session', 'as it records its failures']) {
+  test(`index: a catch-up whose lease another process took over writes nothing more, its failures included (taken ${when})`, { skip }, (t) => {
+    const f = indexFixture(t, core);
+    const ids = ['fixture-lease-first', 'fixture-lease-fail', 'fixture-lease-last'];
+    const files = {};
+    const now = Date.now() / 1000;
+    ids.forEach((id, i) => {
+      files[id] = f.claude(id, f.work, [ask(`Session ${i}`), reply(`lease-${i}`, [text('ok')])]);
+      fs.utimesSync(files[id], now - 100 * i, now - 100 * i); // newest first, the order a catch-up takes them in
+    });
+    const o = core.openIndex();
+    const reader = core.openIndex();
+    assert.ok(o.ok && reader.ok);
+    let version = null;
+    // It stalls past its lease, and another process takes the catch-up over and reads every session whole.
+    const takeOver = () => {
+      reader.db.prepare('UPDATE lease SET until_ms = ? WHERE id = 1').run(Date.now() - 1);
+      const other = cp.spawnSync(process.execPath, ['-e', `const core = require(${JSON.stringify(path.join(DIST, 'index.js'))}); const o = core.openIndex();
+const r = core.catchUp(o.db); o.close(); console.log(JSON.stringify({ ran: r.ran, caughtUp: r.caughtUp, problems: r.problems }));`], { env: process.env, encoding: 'utf8' });
+      assert.equal(other.status, 0, other.stderr);
+      assert.deepEqual(JSON.parse(other.stdout), { ran: true, caughtUp: true, problems: [] }, 'control: the other process caught up');
+      assert.deepEqual(core.failedSessions(reader.db), [], 'control: and lists no failure');
+      version = one(reader.db, 'PRAGMA data_version').data_version;
+    };
+    // The failures are read, then written, after every other write of the catch-up.
+    let armed = false;
+    const db = new Proxy(o.db, {
+      get(target, prop) {
+        if (prop === 'prepare') return (sql) => {
+          const stmt = target.prepare(sql);
+          if (sql !== 'SELECT value FROM meta WHERE key = ?') return stmt;
+          return new Proxy(stmt, {
+            get(statement, method) {
+              if (method === 'get') return (...args) => {
+                if (armed && args[0] === 'failed_sessions') {
+                  armed = false;
+                  takeOver();
+                }
+                return statement.get(...args);
+              };
+              const v = statement[method];
+              return typeof v === 'function' ? v.bind(statement) : v;
+            },
+          });
+        };
+        const v = target[prop];
+        return typeof v === 'function' ? v.bind(target) : v;
+      },
+    });
+    try {
+      const r = core.catchUp(db, { afterUnit: (id) => {
+        // The next session is written to after this catch-up looked at it: it fails it ("changed while reading").
+        if (id === ids[0]) fs.appendFileSync(files[ids[1]], JSON.stringify({ cwd: f.work, sessionId: ids[1], ...ask('More') }) + '\n');
+        else if (when === 'after its last session') takeOver();
+        else armed = true;
+      } });
+      assert.notEqual(version, null, 'control: the other process took over');
+      assert.match(r.problems.join('\n'), /fixture-lease-fail: Session transcript changed while reading its listing/, 'control: this catch-up failed the session');
+      assert.equal(r.caughtUp, false);
+      // Losing the lease is the catch-up left to the other process, not a problem of its own to report.
+      assert.ok(!r.problems.some((p) => /took the catch-up over/.test(p)), r.problems.join('\n'));
+      assert.ok(r.left > 0, 'it says it left work');
+      assert.deepEqual(core.failedSessions(reader.db), [], 'its failure is not listed');
+      assert.equal(one(reader.db, 'PRAGMA data_version').data_version, version, 'nor anything else written');
+    } finally {
+      reader.close();
+      o.close();
+    }
+  });
+}
 
 // A catch-up that found nothing to do still took the lease and wrote its time, so every reader's PRAGMA data_version
 // moved on every catch-up by any process, and could not say that the index had changed.
@@ -995,7 +1151,8 @@ test('index: another machine\'s log kept under sync/replicas is indexed under th
 
 test('index: a transcript oak sync pulled is filed under the machine it came from, and listed as before', { skip }, (t) => {
   const f = indexFixture(t, core);
-  const file = f.claude('fixture-pulled', f.work, [ask('Work done on the other machine'), reply('p1', [text('Done there.')])]);
+  // A copy: nothing of the session is kept here but its transcript, which oak sync's manifest names.
+  const file = f.claude('fixture-pulled', f.work, [ask('Work done on the other machine'), reply('p1', [text('Done there.')])], f.work, false);
   fs.mkdirSync(core.syncDir(), { recursive: true });
   const name = `${path.basename(path.dirname(file))}/fixture-pulled.jsonl`;
   const st = fs.statSync(file);
@@ -1015,7 +1172,7 @@ test('index: a transcript oak sync pulled is filed under the machine it came fro
   // session is its machine's again, as that machine's records describe it, and never archived here.
   assert.deepEqual(core.queryIndex('sessions', { archived: true }).rows.map((r) => [r.id, r.machine, r.origin, r.archived]), [['fixture-pulled', 'peer00000001', 'synced', 0]]);
   // A copy older than the retention went with Claude Code's sweep here: archived, as a session of this machine's would be.
-  const old = f.claude('fixture-old', f.work, [ask('Work done long ago on the other machine'), reply('p3', [text('Done there.')])]);
+  const old = f.claude('fixture-old', f.work, [ask('Work done long ago on the other machine'), reply('p3', [text('Done there.')])], f.work, false);
   const then = new Date(Date.now() - 100 * 86_400_000);
   fs.utimesSync(old, then, then);
   const ost = fs.statSync(old);
@@ -1032,7 +1189,7 @@ test('index: a transcript oak sync pulled is filed under the machine it came fro
 test('index: a copy from a machine that names its directory differently is filed nowhere here, and one filed here before goes', { skip }, (t) => {
   const f = indexFixture(t, core);
   f.claude('fixture-own', f.work, [ask('Own work here'), reply('o1', [text('ok')])]);
-  const file = f.claude('fixture-copy', path.join(f.dir, 'there', 'src', 'app'), [ask('Work done on the other machine'), reply('c1', [text('Done there.')])], f.work);
+  const file = f.claude('fixture-copy', path.join(f.dir, 'there', 'src', 'app'), [ask('Work done on the other machine'), reply('c1', [text('Done there.')])], f.work, false);
   fs.mkdirSync(core.syncDir(), { recursive: true });
   const st = fs.statSync(file);
   // As oak sync records a file it landed: its size, time and hash then (sync-engine.ts).
@@ -1096,7 +1253,7 @@ test('index: another machine read from its records: its pulled sessions with its
   const host = 'abcdef012345';
   const old = Date.now() - 3 * 3600_000;
   // A session of peer's that oak sync fetched here: its transcript, and the manifest naming peer as its origin.
-  const file = f.claude('fixture-pulled', f.work, [ask('zebra migration plan'), reply('p1', [text('ok')])]);
+  const file = f.claude('fixture-pulled', f.work, [ask('zebra migration plan'), reply('p1', [text('ok')])], f.work, false);
   fs.utimesSync(file, old / 1000, old / 1000);
   const st = fs.statSync(file);
   fs.mkdirSync(core.syncDir(), { recursive: true });
@@ -1816,7 +1973,7 @@ test('query: every named query and declared filter against distinct synthetic ro
       title: `${id} quokkacorn`, text: 'note', size: 4, mtime_ms: at(n), sha: id, archived_ms: archived });
     if (archived) continue;
     put('usage_readings', { machine_id: machine, agent, kind: id === 'a' ? 'five' : 'week', measured_ms: at(n), pct: n, source: 'fixture' });
-    put('usage_messages', { machine_id: machine, session_id: id, agent, message_id: `msg-${id}`, account: `account-${id}`, model: `model-${id}`, ts: at(n), input: n });
+    put('usage_messages', { machine_id: machine, session_id: id, agent, message_id: `msg-${id}`, account: `account-${id}`, model: `model-${id}`, ts: at(n), input: n, ran: 1 });
   }
   const covered = new Map();
   const query = (name, params = {}) => {
@@ -2152,7 +2309,24 @@ test('index: WAL open stops at the busy timeout and releases its failed handle',
   }
 });
 
-function accountUsageFixture(t) {
+test('index: another machine\'s usage records are applied with one prepared statement, not one per record (0.12.0 review)', { skip }, (t) => {
+  indexFixture(t, core);
+  const now = Date.now();
+  const messages = Array.from({ length: 200 }, (_, i) => ({ message_id: `claude:remote-${i}`, agent: 'claude', session_id: 'remote-session',
+    model: 'claude-opus-4-8', ts: now - 60_000 - i, input: 10, output: 5, cache_create: 0, cache_read: 0, ran: 1 }));
+  const remote = { usageRecords: 1, host: 'bbbbbbbbbbbb', hosts: ['bbbbbbbbbbbb'], at: now, cursor: 'fixture:1:0', more: false, messages,
+    readings: [], accounts: [], spend: [], purged: [] };
+  withIndex((db) => {
+    // A usage record's upsert is 21.6 KB of SQL: prepared for every record, a 20,000-message page took 17 s, not 0.4 s.
+    const prepare = db.prepare; let prepared = 0;
+    db.prepare = function (sql) { prepared++; return prepare.call(this, sql); };
+    try { core.applyUsageRecords(db, remote, { label: 'build-box', skewMs: 0, now }); } finally { db.prepare = prepare; }
+    assert.ok(prepared < 50, `${prepared} statements prepared to apply 200 records`);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM usage_messages WHERE machine_id = ?').get('bbbbbbbbbbbb').n, 200);
+  });
+});
+
+function accountUsageFixture(t, { remote: fromRemote = true } = {}) {
   const f = indexFixture(t, core);
   const now = Date.parse('2026-11-04T12:00:00Z'), weekReset = now + 4 * 86400_000;
   core.writePrefs({ gptBillDay: 14, billDay: 14 });
@@ -2168,7 +2342,7 @@ function accountUsageFixture(t) {
   ], { model_provider: 'openai' });
   const deleted = turn('account-deleted', now - 86400_000, 1_000_000, 200_000);
   turn('account-old', Date.parse('2026-10-20T12:00:00Z'), 6_000_000);
-  withIndex((db) => {
+  if (fromRemote) withIndex((db) => {
     const remote = { usageRecords: 1, host: 'bbbbbbbbbbbb', hosts: ['bbbbbbbbbbbb'], at: now, cursor: 'fixture:1:0', more: false,
       messages: [{ message_id: 'codex:account-remote', agent: 'codex', session_id: 'account-remote', model: 'gpt-5.2', provider: 'openai',
         ts: now - 3600000, input: 3_200_000, output: 0, cache_create: 0, cache_read: 0 }], readings: [], accounts: [], spend: [], purged: [] };
@@ -2187,7 +2361,16 @@ test('account usage: GPT month retains deleted rollouts and counts both machines
   assert.equal(g.monthReads, 200_000);
   assert.equal(g.monthCost, 17.535);
   assert.match(g.measuredMachines, /build-box/);
+  assert.equal(g.othersMeasured, true, 'the readouts say the estimates include another machine, naming none');
   assert.equal(g.usageSource, 'database');
+});
+
+test('account usage: GPT estimates of this machine\'s turns alone include no other machine', { skip }, (t) => {
+  const f = accountUsageFixture(t, { remote: false });
+  const g = core.gptUsagePanel(undefined, f.now);
+  assert.equal(g.usageSource, 'database');
+  assert.ok(g.measuredMachines && g.measuredMachines !== 'no machines yet', `control: the database holds this machine's turns: ${g.measuredMachines}`);
+  assert.equal(g.othersMeasured, false);
 });
 
 test('account usage: GPT calibrates its budget from the union', { skip }, (t) => {
@@ -2205,6 +2388,7 @@ test('account usage: database off explicitly labels the local fallback', { skip 
   assert.equal(g.monthTok, 6_000_000);
   assert.equal(g.usageSource, 'local');
   assert.equal(g.measuredMachines, 'this machine alone');
+  assert.equal(g.othersMeasured, false);
 });
 
 test('account usage: bill days follow usage records to a synthetic machine with no preference', { skip }, (t) => {
@@ -2307,6 +2491,84 @@ test('account usage: bill days also arrive through the existing sync record log'
   assert.equal(core.billDay(), 14);
 });
 
+/** Two machines with one account. A's bill day is the one its prefs.json names (14), which ranks below any set with
+ *  `oak usage --bill-day`; B has none until its user sets one. */
+function billDayPeers(t) {
+  const f = accountUsageFixture(t, { remote: false }), records = core.recordsRoot(), homeA = process.env.HOME, homeB = path.join(f.dir, 'sync-machine');
+  const as = (home) => {
+    process.env.HOME = process.env.USERPROFILE = home; // os.homedir() reads USERPROFILE on Windows
+    process.env.CLAUDE_CONFIG_DIR = path.join(home, '.claude');
+    process.env.CODEX_HOME = path.join(home, '.codex');
+    core.clearRootMemo(); core.clearFsCache();
+    return core.machineHostTag();
+  };
+  const hostA = as(homeA);
+  const carry = () => {
+    as(homeA);
+    core.indexUsageRecords(null);
+    assert.notEqual(as(homeB), hostA, 'two machines');
+    fs.cpSync(records, core.recordsRoot(), { recursive: true });
+    withIndex(() => {});
+  };
+  const claudeRow = (db) => db.prepare("SELECT day, updated_ms, synced_ms FROM account_bill_days WHERE agent = 'claude' AND synced_ms IS NOT NULL").get();
+  // What an earlier OAK left on B: A's rows with the time B read them, and one of B's own read back from its log for an
+  // account it was signed in to before, in a schema 12 index.
+  const stamp = () => withIndex((db) => {
+    db.prepare('UPDATE account_bill_days SET updated_ms = synced_ms WHERE synced_ms IS NOT NULL').run();
+    db.prepare("INSERT INTO account_bill_days (machine_id, agent, account, day, updated_ms) VALUES (?, 'claude', 'earlier-account', 9, ?)").run(core.machineHostTag(), Date.now());
+    db.exec('PRAGMA user_version = 12');
+  });
+  return { as, carry, claudeRow, stamp, homeA, logA: () => path.join(core.recordsRoot(), hostA) };
+}
+
+test('account usage: a bill day another machine\'s record log brings keeps the time it was set there, and an index that gave it the time it was read is put right once (2026-12-03)', { skip }, (t) => {
+  const p = billDayPeers(t);
+  p.carry();
+  assert.equal(core.billDay(), 14);
+  p.stamp();
+  // While A's log cannot be opened, the rows stay as they were, and the next catch-up tries again.
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', function (file, ...rest) {
+    if (String(file).startsWith(p.logA())) throw Object.assign(new Error('synthetic EACCES'), { code: 'EACCES' });
+    return open.call(this, file, ...rest);
+  });
+  withIndex((db) => {
+    const row = p.claudeRow(db);
+    assert.equal(row.updated_ms, row.synced_ms, 'kept as it was');
+    assert.equal(db.prepare("SELECT count(*) AS n FROM meta WHERE key = 'reread_bill_days'").get().n, 1, 'still to do');
+  });
+  fs.openSync.mock.restore();
+  withIndex((db) => {
+    assert.deepEqual({ ...p.claudeRow(db), synced_ms: undefined }, { day: 14, updated_ms: 0, synced_ms: undefined }, 'read again from A\'s log, with its own time');
+    assert.equal(db.prepare("SELECT count(*) AS n FROM meta WHERE key = 'reread_bill_days'").get().n, 0, 'once');
+    assert.equal(db.prepare("SELECT count(*) AS n FROM account_bill_days WHERE account = 'earlier-account'").get().n, 0, 'B\'s own, written again from its settings');
+  });
+  // B's user sets the 26th; later A's user sets the 22nd, which ranks first on both machines.
+  core.setAccountBillDay('claude', 26);
+  p.as(p.homeA);
+  core.setAccountBillDay('claude', 22);
+  p.carry();
+  assert.equal(core.billDay(), 22);
+  // Then A's prefs.json is edited by hand to the 15th, which ranks below a day set with --bill-day: B's copy of A's row
+  // follows A's log, and B's 26th ranks first.
+  p.as(p.homeA);
+  core.writePrefs({ ...core.readPrefs(), billDay: 15 });
+  p.carry();
+  withIndex((db) => assert.deepEqual({ ...p.claudeRow(db), synced_ms: undefined }, { day: 15, updated_ms: 0, synced_ms: undefined }));
+  assert.equal(core.billDay(), 26);
+});
+
+test('account usage: the second read of bill days stops where another machine\'s log turns to a newer record format (2026-12-03)', { skip }, (t) => {
+  const p = billDayPeers(t);
+  p.carry();
+  p.stamp();
+  const seg = fs.readdirSync(p.logA()).filter((n) => n.endsWith('.jsonl')).sort().pop();
+  const { RECORD_FORMAT } = require('../dist/index/records');
+  fs.appendFileSync(path.join(p.logA(), seg), [{ t: 'batch', at: Date.now(), v: RECORD_FORMAT + 1 },
+    { t: 'account_bill_days', r: { agent: 'claude', account: '', day: 28, updated_ms: Date.now() } }].map((x) => JSON.stringify(x)).join('\n') + '\n');
+  withIndex((db) => assert.deepEqual({ ...p.claudeRow(db), synced_ms: undefined }, { day: 14, updated_ms: 0, synced_ms: undefined }));
+});
+
 test('account usage: CLI JSON, usageBrief and breakdown use the retained database totals', { skip }, (t) => {
   const f = accountUsageFixture(t);
   const clock = path.join(f.dir, 'clock.cjs');
@@ -2317,11 +2579,16 @@ test('account usage: CLI JSON, usageBrief and breakdown use the retained databas
   assert.equal(json.gptWeekTotal, 20_000_000);
   assert.equal(json.gptMonthCost, 17.535);
   assert.match(json.gptMeasuredMachines, /build-box/);
+  assert.equal(json.gptOthersMeasured, true);
   t.mock.method(Date, 'now', () => f.now);
   const brief = core.usageBrief(f.work).gpt;
   assert.equal(brief.month.tok, json.gptMonthTok);
   assert.equal(brief.month.usd, json.gptMonthUsd);
-  assert.match(brief.measuredMachines, /build-box/);
+  assert.equal(brief.othersMeasured, true);
+  // …and names no machine, but in the stamp of whose records arrived (usageFreshness).
+  const { usageFreshness, ...readout } = brief;
+  assert.match(usageFreshness, /build-box/, 'control: the stamp names it');
+  assert.ok(!JSON.stringify(readout).includes('build-box'), `the terminal app's brief names no machine: ${JSON.stringify(readout)}`);
   const breakdown = core.codexBreakdown('month', Date.parse('2026-10-14T00:00:00Z'), f.weekReset, undefined, core.gptBillDay());
   assert.equal(breakdown.totals.tokens, 10_000_000);
   assert.equal(breakdown.buckets.length, 1);
@@ -2366,4 +2633,38 @@ test('account JSON: unprefixed fields explicitly name the active provider', { sk
   assert.equal(gpt.usageFrom, 'codex');
   assert.equal(gpt.monthCost, gpt.gptMonthCost);
   assert.equal(gpt.claudeAccount.usageFrom, 'claude');
+});
+
+test('usage: a message no machine claims is no other machine\'s measurement in the status line\'s machineMeasured, as after schema 10 before a catch-up claims this machine\'s own', { skip }, () => {
+  // Schema 10 leaves every Claude message ran = 0 until a catch-up reads its session again: this machine's own turns sat
+  // in the unknown bucket, othersMeasured passed them on as another machine's, and the status line's scan added them to
+  // its own count of the same turns (about twice the usage, until the catch-up ended).
+  const { DatabaseSync } = require('node:sqlite');
+  const { MIGRATIONS } = require(path.join(DIST, 'index', 'schema.js'));
+  const db = new DatabaseSync(':memory:');
+  for (const m of MIGRATIONS) db.exec(m);
+  const now = Date.now();
+  db.prepare("INSERT INTO machines (machine_id, label, is_self) VALUES ('aaaaaaaaaaaa', 'here', 1), ('bbbbbbbbbbbb', 'saved', 0)").run();
+  const put = db.prepare(`INSERT INTO usage_messages (message_id, agent, machine_id, session_id, model, ts, input, output, cache_create, cache_read, cost, ran, top_tier)
+    VALUES (?, 'claude', ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)`);
+  // This machine's own turns, filed here and not yet claimed.
+  put.run('m-own', 'aaaaaaaaaaaa', 's-here', 'claude-opus-4-1', now - 60_000, 1500, 30, 0.1, 0, 0);
+  put.run('m-own-fable', 'aaaaaaaaaaaa', 's-here', 'claude-fable-5', now - 60_000, 200, 4, 0.02, 0, 1);
+  const totals = () => core.usageTotals(db, { fiveReset: now + 3600_000, weekReset: now + 86400_000, now });
+  const t = totals();
+  assert.equal(t.week.others.tokens, 1700, 'control: the window still counts the unclaimed turns among the others, as `oak usage --by machine` names them');
+  assert.deepEqual(t.week.others.machines, ['unknown']);
+  assert.equal(core.othersMeasured(t), null, 'no other machine measured anything');
+  // Another machine's claimed turns pass on; the unclaimed ones beside them do not.
+  put.run('m-saved', 'bbbbbbbbbbbb', 's-there', 'claude-fable-5', now - 120_000, 900, 9, 0.05, 1, 1);
+  put.run('m-copy', 'bbbbbbbbbbbb', 's-copy', 'claude-fable-5', now - 120_000, 70, 1, 0.01, 0, 1);
+  const u = totals();
+  assert.equal(u.week.others.tokens, 2670, 'control: the window\'s others are as before');
+  const m = core.othersMeasured(u);
+  assert.deepEqual([m.five.tok, m.five.reads, m.five.hosts], [900, 9, 'bbbbbbbbbbbb']);
+  assert.deepEqual([m.week.tok, m.week.reads, m.week.fable, m.week.fableReads, m.week.hosts], [900, 9, 900, 9, 'bbbbbbbbbbbb']);
+  assert.deepEqual([m.month.tok, m.month.reads, m.month.hosts], [900, 9, 'bbbbbbbbbbbb']);
+  assert.deepEqual([m.month.cost, u.month.others.cost], [0.05, 0.18], 'the month\'s list price leaves the unclaimed out');
+  assert.equal(m.machines, 'saved');
+  db.close();
 });

@@ -35,7 +35,7 @@ export function codexWindowTotals(db: DatabaseSync, monthStart: number, weekStar
       { machine_id: string; model: string; provider: string | null; moTok: number; moReads: number; moUsd: number; weekTok: number }[];
   const labels = new Map((db.prepare('SELECT machine_id, coalesce(saved_label, label, machine_id) AS label FROM machines').all() as
     { machine_id: string; label: string }[]).map((r) => [r.machine_id, r.label]));
-  const totals = { moTok: 0, moReads: 0, moUsd: 0, moUsdKnown: true, weekTok: 0, measuredMachines: '', budgetScope: '', localEquivalent: false, usageFreshness: usageFreshness(db, now) };
+  const totals = { moTok: 0, moReads: 0, moUsd: 0, moUsdKnown: true, weekTok: 0, measuredMachines: '', othersMeasured: false, budgetScope: '', localEquivalent: false, usageFreshness: usageFreshness(db, now) };
   for (const r of rows) {
     totals.moTok += r.moTok; totals.moReads += r.moReads; totals.moUsd += r.moUsd; totals.weekTok += r.weekTok;
     const model = r.provider && r.provider !== 'openai' ? `provider:${r.provider}/${r.model}` : r.model;
@@ -49,6 +49,9 @@ export function codexWindowTotals(db: DatabaseSync, monthStart: number, weekStar
   // from local readings (as before 0.11) still stands in for a week with no sample.
   const self = new Set(selfIds(db));
   totals.localEquivalent = [...labels.keys()].every((id) => self.has(id));
+  // Whether the estimates add any other machine's turns: what the readouts say, naming no machine, since the shares are
+  // the account's. measuredMachines names them for the JSON alone.
+  totals.othersMeasured = machines.some((id) => !self.has(id));
   totals.moUsd = Math.round(totals.moUsd * 1e8) / 1e8;
   return totals;
 }
@@ -65,9 +68,10 @@ export interface UsageWindowSpan {
 
 /** What the rows counted in a window add up to. `tokens` is input + output + cache creation; `cost` the list price
  *  (pricing.ts); `spend` what Claude Code itself reported for its sessions in the window (the status line's ledger).
- *  `others` is the part from machines other than this one, with which machines. A saved machine that answers only with its
- *  readings adds what it measured of its own turns (usageTotals addBriefOnly) to `tokens`, `cacheRead`, `topTier` and
- *  `spend` (the month's to `cost`), and to `others`, never to `messages`, `input`, `output` or `cacheCreate`. */
+ *  `others` is the part from machines other than this one, with which machines, and of it `copies`, the messages no
+ *  machine claims (UNKNOWN_MACHINE). A saved machine that answers only with its readings adds what it measured of its
+ *  own turns (usageTotals addBriefOnly) to `tokens`, `cacheRead`, `topTier` and `spend` (the month's to `cost`), and to
+ *  `others`, never to `messages`, `input`, `output` or `cacheCreate`. */
 export interface UsageWindowTotals extends UsageWindowSpan {
   messages: number;
   tokens: number;
@@ -84,7 +88,8 @@ export interface UsageWindowTotals extends UsageWindowSpan {
   spend: number;
   /** The per-model weekly cap's family (fable, mythos): its tokens and cache reads in the window. */
   topTier: { tokens: number; cacheRead: number };
-  others: { tokens: number; cacheRead: number; cost: number; spend: number; topTier: { tokens: number; cacheRead: number }; machines: string[] };
+  others: { tokens: number; cacheRead: number; cost: number; spend: number; topTier: { tokens: number; cacheRead: number }; machines: string[];
+    copies: { tokens: number; cacheRead: number; cost: number; topTier: { tokens: number; cacheRead: number } } };
 }
 
 /** What `oak usage --json` adds as `usageTotals`: the account's 5-hour, weekly and bill-cycle windows from the index. */
@@ -192,6 +197,13 @@ const money = (v: number): number => Math.round(v * 10000) / 10000;
 const DAY_MS = 86_400_000;
 const utcDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 
+/** What a message is named by where no machine says it ran its session (`ran` 0: a copy of its transcript, which a file
+ *  sync brought, or a record from an OAK before schema version 10), in place of the machine that holds the copy, and the
+ *  label it shows under. Never a machine id (RECORD_HOST_ID). */
+export const UNKNOWN_MACHINE = 'unknown';
+export const UNKNOWN_LABEL = 'unknown machine (copies)';
+const creditedTo = (t: string): string => `CASE WHEN ${t}ran = 1 THEN ${t}machine_id ELSE '${UNKNOWN_MACHINE}' END`;
+
 /** The totals of the rows a window counts (`self`: this machine's ids; `account`: the account counted). Its whole UTC days
  *  are summed from the daily rollup and the hours at either end from the messages: a month holds tens of thousands of
  *  messages and a few hundred day rows, and every status line render asks for it. */
@@ -201,25 +213,27 @@ export function windowTotals(db: DatabaseSync, agent: string, span: UsageWindowS
   const args = account === null ? [] : [...self, account];
   const from = Math.ceil(span.start / DAY_MS) * DAY_MS;
   const to = Math.max(from, Math.floor(span.end / DAY_MS) * DAY_MS);
-  const sums = (messages: string): string => `machine_id IN (${marks}) AS own, machine_id AS machine, ${messages} AS messages, total(input + output + cache_create) AS tokens,
+  const sums = (messages: string): string => `ran = 1 AND machine_id IN (${marks}) AS own, ${creditedTo('')} AS machine, ${messages} AS messages, total(input + output + cache_create) AS tokens,
       total(input) AS input, total(output) AS output, total(cache_create) AS cacheCreate, total(cache_create_1h) AS cacheCreate1h, total(cache_read) AS cacheRead,
       total(cost) AS cost, total(cost_approx) AS approx,
       total(CASE WHEN top_tier = 1 THEN input + output + cache_create ELSE 0 END) AS top, total(CASE WHEN top_tier = 1 THEN cache_read ELSE 0 END) AS topRead`;
   const rows = [
-    ...db.prepare(`SELECT ${sums('count(*)')} FROM usage_messages WHERE agent = ? AND ((ts >= ? AND ts < ?) OR (ts >= ? AND ts < ?)) AND ${counted} GROUP BY machine_id`)
+    ...db.prepare(`SELECT ${sums('count(*)')} FROM usage_messages WHERE agent = ? AND ((ts >= ? AND ts < ?) OR (ts >= ? AND ts < ?)) AND ${counted} GROUP BY machine_id, ran`)
       .all(...self, agent, span.start, Math.min(from, span.end), Math.max(to, span.start), span.end, ...args),
-    ...(to > from ? db.prepare(`SELECT ${sums('total(messages)')} FROM usage_daily WHERE agent = ? AND day >= ? AND day < ? AND ${counted} GROUP BY machine_id`)
+    ...(to > from ? db.prepare(`SELECT ${sums('total(messages)')} FROM usage_daily WHERE agent = ? AND day >= ? AND day < ? AND ${counted} GROUP BY machine_id, ran`)
       .all(...self, agent, utcDay(from), utcDay(to), ...args) : []),
   ] as (typeof ZERO & { own: number; machine: string })[];
   const spend = db.prepare(`SELECT machine_id IN (${marks}) AS own, machine_id AS machine, total(delta) AS spend FROM usage_spend
     WHERE reported_ms >= ? AND reported_ms < ? AND ${counted} GROUP BY machine_id`).all(...self, span.start, span.end, ...args) as { own: number; machine: string; spend: number }[];
   const all = { ...ZERO };
   const others = { ...ZERO };
+  const copies = { ...ZERO };
   const machines = new Set<string>();
   for (const r of rows) {
     for (const k of Object.keys(ZERO) as (keyof typeof ZERO)[]) {
       all[k] += r[k];
       if (!r.own) others[k] += r[k];
+      if (!r.own && r.machine === UNKNOWN_MACHINE) copies[k] += r[k];
     }
     if (!r.own) machines.add(r.machine);
   }
@@ -236,7 +250,7 @@ export function windowTotals(db: DatabaseSync, agent: string, span: UsageWindowS
     ...span, messages: all.messages, tokens: all.tokens, input: all.input, output: all.output, cacheCreate: all.cacheCreate, cacheCreate1h: all.cacheCreate1h,
     cacheRead: all.cacheRead, cost: money(all.cost), approx: all.approx, spend: money(spendAll), topTier: { tokens: all.top, cacheRead: all.topRead },
     others: { tokens: others.tokens, cacheRead: others.cacheRead, cost: money(others.cost), spend: money(spendOthers), topTier: { tokens: others.top, cacheRead: others.topRead },
-      machines: [...machines].sort() },
+      machines: [...machines].sort(), copies: { tokens: copies.tokens, cacheRead: copies.cacheRead, cost: money(copies.cost), topTier: { tokens: copies.top, cacheRead: copies.topRead } } },
   };
 }
 
@@ -404,13 +418,14 @@ export function usageBreakdownSql(by: (typeof USAGE_GROUPS)[number], span: { sta
   opts: { agent?: string; machine?: readonly string[]; account?: string | null; codexAccount?: string | null; self?: readonly string[]; limit: number }): { sql: string; args: (string | number)[] } {
   const daily = span.end - span.start > DAILY_AFTER_MS && by !== 'session';
   const t = daily ? 'd' : 'u';
-  const key = by === 'day' ? (daily ? 'd.day' : "strftime('%Y-%m-%d', u.ts / 1000, 'unixepoch')") : by === 'session' ? "u.machine_id || '/' || u.session_id"
-    : by === 'machine' ? `${t}.machine_id` : by === 'model' ? `${t}.model` : by === 'agent' ? `${t}.agent` : `coalesce(${t}.account, '')`;
-  const group = by === 'session' ? 'u.machine_id, u.session_id' : key;
+  // A message no machine says it ran counts toward no machine (UNKNOWN_MACHINE), whichever holds its copy.
+  const key = by === 'day' ? (daily ? 'd.day' : "strftime('%Y-%m-%d', u.ts / 1000, 'unixepoch')") : by === 'session' ? `${creditedTo('u.')} || '/' || u.session_id`
+    : by === 'machine' ? creditedTo(`${t}.`) : by === 'model' ? `${t}.model` : by === 'agent' ? `${t}.agent` : `coalesce(${t}.account, '')`;
+  const group = by === 'session' ? `${creditedTo('u.')}, u.session_id` : key;
   const where: string[] = daily ? ["d.day >= strftime('%Y-%m-%d', ? / 1000, 'unixepoch')", "d.day <= strftime('%Y-%m-%d', (? - 1) / 1000, 'unixepoch')"] : ['u.ts >= ?', 'u.ts < ?'];
   const args: (string | number)[] = [span.start, span.end];
   if (opts.agent) { where.push(`${t}.agent = ?`); args.push(opts.agent); }
-  if (opts.machine) { where.push(`${t}.machine_id IN (${opts.machine.map(() => '?').join(', ')})`); args.push(...opts.machine); }
+  if (opts.machine) { where.push(`${t}.ran = 1 AND ${t}.machine_id IN (${opts.machine.map(() => '?').join(', ')})`); args.push(...opts.machine); }
   if (opts.account !== undefined && opts.account !== null && opts.self) {
     // Each agent's rows by its own account: the Claude account counted, and the Codex account this machine is signed in to.
     where.push(`(${t}.machine_id IN (${opts.self.map(() => '?').join(', ')}) OR (${t}.agent = 'claude' AND ${t}.account = ?) OR (${t}.agent = 'codex' AND ${t}.account = ?))`);
@@ -419,10 +434,10 @@ export function usageBreakdownSql(by: (typeof USAGE_GROUPS)[number], span: { sta
   // A session's row counts every agent it started (their transcripts' messages name it): `agents` says how many, and the
   // `own_` figures its own turns alone, null where a message's agent is unknown (a record from an OAK before schema 6).
   const own = (v: string): string => `CASE WHEN count(u.worker) = count(*) THEN total(CASE WHEN u.worker = '' THEN ${v} ELSE 0 END) END`;
-  const extra = by === 'session' ? `, u.machine_id AS machine, u.session_id AS session, (SELECT s.title FROM sessions s WHERE s.machine_id = u.machine_id AND s.session_id = u.session_id) AS title,
+  const extra = by === 'session' ? `, ${creditedTo('u.')} AS machine, u.session_id AS session, (SELECT s.title FROM sessions s WHERE s.machine_id = u.machine_id AND s.session_id = u.session_id) AS title,
       count(DISTINCT nullif(u.worker, '')) AS agents, ${own('u.input + u.output + u.cache_create')} AS own_tokens, ${own('u.cache_read')} AS own_cache_read,
       round(${own('u.cost')}, 4) AS own_cost`
-    : by === 'machine' ? `, (SELECT coalesce(m.saved_label, m.label) FROM machines m WHERE m.machine_id = ${t}.machine_id) AS label` : '';
+    : by === 'machine' ? `, CASE WHEN ${t}.ran = 1 THEN (SELECT coalesce(m.saved_label, m.label) FROM machines m WHERE m.machine_id = ${t}.machine_id) ELSE '${UNKNOWN_LABEL}' END AS label` : '';
   const sums = daily
     ? 'total(d.messages) AS messages, total(d.input + d.output + d.cache_create) AS tokens, total(d.input) AS input, total(d.output) AS output, total(d.cache_create) AS cache_create, total(d.cache_create_1h) AS cache_create_1h, total(d.cache_read) AS cache_read, round(total(d.cost), 4) AS cost, total(d.cost_approx) AS cost_approx, min(d.day) AS first_day, max(d.day) AS last_day'
     : 'count(*) AS messages, total(u.input + u.output + u.cache_create) AS tokens, total(u.input) AS input, total(u.output) AS output, total(u.cache_create) AS cache_create, total(u.cache_create_1h) AS cache_create_1h, total(u.cache_read) AS cache_read, round(total(u.cost), 4) AS cost, total(u.cost_approx) AS cost_approx, min(u.ts) AS first_ts, max(u.ts) AS last_ts';
@@ -492,18 +507,26 @@ export function machineReadingEntries(db: DatabaseSync): MachineUsageEntry[] {
 
 /** What the other machines whose rows a window counts measured in it (UsageWindowTotals.others), in the shape the status
  *  line and the readouts' tooltips take it (observe.ts UsageLine.machineMeasured): per window, their tokens, cache
- *  reads and spend (the month's at list price), the window, and which machines; null when no other machine counts. */
+ *  reads and spend (the month's at list price), the window, and which machines; null when no other machine counts. The
+ *  copies no machine claims (UNKNOWN_MACHINE, `others.copies`) are no other machine's measurement, and are left out: the
+ *  status line adds these figures to its own count of this machine's turns, and its union counts the copies it holds.
+ *  Right after schema version 10, until a catch-up claims them, this machine's own messages are such copies. */
 export function othersMeasured(t: UsageTotals): UsageLineMeasured {
-  const names = new Map(t.machines.map((m) => [m.machine, m.label ?? m.machine]));
-  const hosts = (w: UsageWindowTotals): string => [...w.others.machines].sort().join(',');
-  const any = (w: UsageWindowTotals): boolean => w.others.machines.length > 0;
+  const names = new Map(t.machines.map((m): [string, string] => [m.machine, m.label ?? m.machine]));
+  const machines = (w: UsageWindowTotals): string[] => w.others.machines.filter((h) => h !== UNKNOWN_MACHINE);
+  const hosts = (w: UsageWindowTotals): string => machines(w).sort().join(',');
+  const any = (w: UsageWindowTotals): boolean => machines(w).length > 0;
   if (!any(t.five) && !any(t.week) && !any(t.month)) return null;
-  const all = new Set([...t.five.others.machines, ...t.week.others.machines, ...t.month.others.machines]);
+  const all = new Set([...machines(t.five), ...machines(t.week), ...machines(t.month)]);
+  const tok = (w: UsageWindowTotals): number => w.others.tokens - w.others.copies.tokens;
+  const reads = (w: UsageWindowTotals): number => w.others.cacheRead - w.others.copies.cacheRead;
   return {
-    five: any(t.five) && t.five.reset !== null ? { tok: t.five.others.tokens, reads: t.five.others.cacheRead, cost: t.five.others.spend, reset: t.five.reset, hosts: hosts(t.five) } : null,
-    week: any(t.week) && t.week.reset !== null ? { tok: t.week.others.tokens, reads: t.week.others.cacheRead, cost: t.week.others.spend, fable: t.week.others.topTier.tokens,
-      fableReads: t.week.others.topTier.cacheRead, reset: t.week.reset, hosts: hosts(t.week) } : null,
-    month: any(t.month) ? { tok: t.month.others.tokens, reads: t.month.others.cacheRead, cost: t.month.others.cost, start: t.month.start, reset: t.month.end, hosts: hosts(t.month) } : null,
+    five: any(t.five) && t.five.reset !== null ? { tok: tok(t.five), reads: reads(t.five), cost: t.five.others.spend, reset: t.five.reset, hosts: hosts(t.five) } : null,
+    week: any(t.week) && t.week.reset !== null ? { tok: tok(t.week), reads: reads(t.week), cost: t.week.others.spend,
+      fable: t.week.others.topTier.tokens - t.week.others.copies.topTier.tokens, fableReads: t.week.others.topTier.cacheRead - t.week.others.copies.topTier.cacheRead,
+      reset: t.week.reset, hosts: hosts(t.week) } : null,
+    month: any(t.month) ? { tok: tok(t.month), reads: reads(t.month), cost: money(t.month.others.cost - t.month.others.copies.cost), start: t.month.start, reset: t.month.end,
+      hosts: hosts(t.month) } : null,
     machines: [...all].sort().map((h) => plainLabel(names.get(h) ?? h)).join(', '),
   };
 }

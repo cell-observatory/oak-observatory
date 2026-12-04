@@ -18,16 +18,18 @@ function fixture(t) {
     assert.equal(options.env.GIT_OPTIONAL_LOCKS, '0');
     const a = args.slice(args.indexOf('-C') + 2);
     state.calls.push(a);
-    // A status that takes `statusMs`: past its timeout, spawnSync kills it and says ETIMEDOUT.
-    if (a[0] === 'status' && options.timeout < (state.statusMs ?? 0))
-      return { status: null, signal: 'SIGTERM', error: Object.assign(new Error('spawnSync git ETIMEDOUT'), { code: 'ETIMEDOUT' }), stdout: '', stderr: '' };
+    // A status that takes `statusMs`: past its timeout, spawnSync kills it and says ETIMEDOUT, after the warning Git for
+    // Windows writes when it reads a file with LF endings (core.autocrlf), which the error once reported in its place.
+    // A worktree listing that takes `listMs`, and a rev-parse that takes `revParseMs`, time out the same way.
+    if (options.timeout < ((a[0] === 'status' ? state.statusMs : a[0] === 'worktree' && a[1] === 'list' ? state.listMs : a[0] === 'rev-parse' ? state.revParseMs : 0) ?? 0))
+      return { status: null, signal: 'SIGTERM', error: Object.assign(new Error('spawnSync git ETIMEDOUT'), { code: 'ETIMEDOUT' }), stdout: '',
+        stderr: "warning: in the working copy of 'file.txt', LF will be replaced by CRLF the next time Git touches it\n" };
     let stdout = '';
     if (a[0] === 'status') stdout = state.status;
     else if (a[0] === 'rev-parse') stdout = a.includes('--abbrev-ref') || a.includes('--symbolic-full-name') ? 'main\n' : state.head + '\n';
-    else if (a[0] === 'merge-base') stdout = 'a'.repeat(40) + '\n';
     else if (a[0] === 'rev-list') stdout = state.counts;
     else if (a[0] === 'diff') stdout = a.includes('--numstat') ? state.diff : state.treeDiff;
-    else if (a[0] === 'worktree' && a[1] === 'list') stdout = state.list;
+    else if (a[0] === 'worktree' && a[1] === 'list') { if (state.listFails) return { status: 128, stdout: '', stderr: state.listFails }; stdout = state.list; }
     else if (a[0] === 'worktree' && a[1] === 'add') {
       const target = a[a.length - 2];
       fs.mkdirSync(target);
@@ -74,6 +76,15 @@ test('agent worktree: removal waits on a Git slower than a refresh allows, and s
   assert.ok(fs.existsSync(v.path), 'a worktree it could not read stays');
 });
 
+test('agent worktree: an agent start waits on a Git slower than a refresh allows (Windows CI 2026-12-03)', (t) => {
+  const f = fixture(t);
+  f.state.statusMs = f.state.revParseMs = 2000; // a loaded Windows runner took past 1 s for one rev-parse
+  const w = core.createAgentWorktree(f.work, 'agent-x');
+  assert.equal(core.detectAgentWorktree(w.path).base, 'a'.repeat(40), 'an agent started in an existing tree (--cwd)');
+  f.state.revParseMs = 60000; // past the start's wait too
+  assert.throws(() => core.detectAgentWorktree(w.path), /^Error: agent worktree: spawnSync git ETIMEDOUT$/);
+});
+
 test('agent worktree: clean, dirty, ahead, behind, merged, binary and untracked changes', (t) => {
   const f = fixture(t);
   const w = core.createAgentWorktree(f.work, 'agent-x');
@@ -117,6 +128,7 @@ test('agent worktree: doctor names orphaned worktrees without removing them', (t
   const f = fixture(t);
   const w = core.createAgentWorktree(f.work, 'agent-x');
   f.state.list = `worktree ${f.work}\nbranch refs/heads/main\n\nworktree ${w.path}\nbranch refs/heads/oak/agent-x\n\n`;
+  f.state.listMs = 1500; // a listing on a slow machine, past Git's default 1 s here (Windows CI 2026-11-10)
   assert.match(core.diagnoseAgentWorktrees(f.work).fix, /oak agent close --remove-worktree agent-x/);
   core.writeDelegated({ id: 'agent-x', kind: 'codex', startedMs: 1, state: 'working', closedMs: null, worktree: w });
   assert.equal(core.diagnoseAgentWorktrees(f.work).level, 'ok');
@@ -124,6 +136,30 @@ test('agent worktree: doctor names orphaned worktrees without removing them', (t
   assert.match(core.diagnoseAgentWorktrees(f.work).detail, /agent-x/);
   assert.equal(fs.existsSync(w.path), true);
   assert.ok(!f.state.calls.some(a => a[0] === 'worktree' && a[1] === 'remove'));
+});
+
+test('agent worktree: a repository whose worktrees Git could not list is said, not read as clear; a removed one is skipped', (t) => {
+  const f = fixture(t);
+  const w = core.createAgentWorktree(f.work, 'agent-x');
+  f.state.list = `worktree ${f.work}\nbranch refs/heads/main\n\nworktree ${w.path}\nbranch refs/heads/oak/agent-x\n\n`;
+  assert.equal(core.diagnoseAgentWorktrees(f.work).level, 'warn', 'control: the orphan is found');
+  f.state.listFails = 'fatal: unable to read the worktrees\n';
+  const failed = core.diagnoseAgentWorktrees(f.work);
+  assert.equal(failed.level, 'warn');
+  assert.match(failed.detail, new RegExp(`could not list the worktrees of ${f.work.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}: fatal: unable to read the worktrees`));
+  assert.throws(() => core.closeOrphanAgentWorktree('agent-x', f.work), /no unique orphaned worktree "agent-x".*fatal: unable to read the worktrees/);
+  assert.throws(() => core.orphanedAgentWorktrees(f.work), /could not list the worktrees/);
+  delete f.state.listFails;
+  f.state.listMs = 60000; // past even the listing's 10 s
+  assert.match(core.diagnoseAgentWorktrees(f.work).detail, /could not list the worktrees of .*ETIMEDOUT/);
+  delete f.state.listMs;
+  // A repository recorded for an agent and since removed has nothing to list: no Git call, and nothing to say.
+  const gone = path.join(f.dir, 'removed-repo');
+  core.writeDelegated({ id: 'agent-z', kind: 'codex', startedMs: 1, state: 'gone', closedMs: 2, worktree: { ...w, path: path.join(f.dir, 'agent-z'), repository: gone } });
+  f.state.list = `worktree ${f.work}\nbranch refs/heads/main\n\n`;
+  const before = f.state.calls.length;
+  assert.equal(core.diagnoseAgentWorktrees(f.work).level, 'ok');
+  assert.equal(f.state.calls.slice(before).filter(a => a[0] === 'worktree' && a[1] === 'list').length, 1, 'only the existing repository is listed');
 });
 
 test('agent worktree: the user\'s own worktrees, on a branch or detached, are never called orphaned', (t) => {
@@ -150,8 +186,9 @@ test('agent worktree: the user\'s own worktree an agent started in is never orph
   // What `oak agent start` records when it starts inside a linked worktree without --worktree.
   const w = core.detectAgentWorktree(userwt);
   assert.equal(w.branch, 'feature');
-  w.state = core.readAgentWorktree(w);
-  assert.equal(w.state.merged, true, 'control: clean and merged, so only the branch rule protects it');
+  // Real Git, so a read gets 10 s, as in the states test below: a refresh's 0.5 s a command is its own test's.
+  w.state = core.readAgentWorktree(w, Date.now(), 10000);
+  assert.equal(w.state.merged, true, `control: clean and merged, so only the branch rule protects it (${w.state.error})`);
   core.writeDelegated({ id: 'a1b2', kind: 'codex', startedMs: 1, state: 'gone', closedMs: 2, worktree: w });
   assert.deepEqual(core.orphanedAgentWorktrees(repo), [], 'the user\'s worktree is not called orphaned');
   assert.throws(() => core.removeAgentWorktree(w), /not a worktree OAK made/);
@@ -258,23 +295,45 @@ test('agent worktree: real read-only Git reports synthetic clean, dirty, ahead, 
   const w = core.detectAgentWorktree(g.tree);
   assert.equal(w.branch, 'oak/agent-x');
   assert.equal(w.base, g.initial.id);
-  const clean = core.readAgentWorktree(w);
+  // The states, not the deadline (its own test above): a read gets 10 s, as a refresh's 1.5 s (0.5 s a command) let one
+  // stalled git diff on a Windows runner fail the clean read (2026-11-09).
+  const read = () => core.readAgentWorktree(w, Date.now(), 10000);
+  const clean = read();
   assert.equal(clean.error, undefined);
   assert.deepEqual([clean.dirty, clean.files, clean.ahead, clean.behind, clean.merged], [false, 0, 0, 0, true]);
   fs.appendFileSync(path.join(g.tree, 'file.txt'), 'two\n');
-  const dirty = core.readAgentWorktree(w);
+  const dirty = read();
   assert.deepEqual([dirty.dirty, dirty.files, dirty.added, dirty.removed, dirty.merged], [true, 1, 1, 0, false]);
   const next = g.commit('one\ntwo\n', g.initial.id); g.agent(next);
-  const ahead = core.readAgentWorktree(w);
+  const ahead = read();
   assert.deepEqual([ahead.dirty, ahead.ahead, ahead.behind, ahead.merged], [false, 1, 0, false]);
   g.main(next);
-  const merged = core.readAgentWorktree(w);
+  const merged = read();
   assert.deepEqual([merged.ahead, merged.behind, merged.merged], [0, 0, true]);
   g.main(g.commit('one\ntwo\nthree\n', next.id));
-  assert.equal(core.readAgentWorktree(w).behind, 1);
+  assert.equal(read().behind, 1);
   assert.match(core.diagnoseAgentWorktrees(g.repository).detail, /agent-x/);
+  // A running agent's tree is its own, however Git spells the path: Git for Windows lists C:/…, OAK records C:\… (2026-12-03).
+  core.writeDelegated({ id: 'agent-x', kind: 'codex', startedMs: 1, state: 'working', closedMs: null, worktree: w });
+  assert.equal(core.diagnoseAgentWorktrees(g.repository).level, 'ok', "a running agent's tree is not orphaned");
   assert.ok(!fs.existsSync(path.join(g.tree, '.git/index.lock')));
   t.diagnostic(`real Git reads: clean ${clean.durationMs} ms/${clean.calls} calls; dirty ${dirty.durationMs} ms/${dirty.calls} calls; ahead ${ahead.durationMs} ms/${ahead.calls} calls; merged ${merged.durationMs} ms/${merged.calls} calls`);
+});
+
+test('agent worktree: an agent started in an existing tree (--cwd) counts only its own changes, not the commits its branch had (2026-12-02)', t => {
+  // A tree made from another branch (dev, ahead of the repository's checked-out main) was measured from its merge-base
+  // with main: every such agent showed the branch's earlier commits as its own ("180 files +4941 −1383").
+  const f = indexFixture(t, core);
+  const g = require('./fixtures/agent-git.cjs')(f.dir);
+  g.agent(g.commit('one\nfrom the branch\n', g.initial.id));
+  const w = core.detectAgentWorktree(g.tree);
+  const read = () => core.readAgentWorktree(w, Date.now(), 10000);
+  const start = read();
+  assert.equal(start.error, undefined);
+  assert.deepEqual([start.files, start.added, start.removed], [0, 0, 0], 'nothing of the agent\'s yet');
+  fs.appendFileSync(path.join(g.tree, 'file.txt'), 'the agent\'s line\n');
+  const after = read();
+  assert.deepEqual([after.files, after.added, after.removed, after.dirty], [1, 1, 0, true], 'the agent\'s one line');
 });
 
 test('agent worktree: real Git creates, reads and removes an agent worktree, and deletes its merged branch', (t) => {
@@ -292,7 +351,9 @@ test('agent worktree: real Git creates, reads and removes an agent worktree, and
   assert.equal(w.branch, 'oak/agent-y');
   assert.ok(fs.existsSync(path.join(w.path, 'a.txt')));
   fs.writeFileSync(path.join(w.path, 'b.txt'), 'b\n');
-  w.state = core.readAgentWorktree(w);
+  // 10 s, as in the states test above: a refresh's 0.5 s a command failed this read on a Windows runner (2026-11-10).
+  w.state = core.readAgentWorktree(w, Date.now(), 10000);
+  assert.equal(w.state.error, undefined);
   assert.deepEqual([w.state.dirty, w.state.files, w.state.added, w.state.merged], [true, 1, 1, false]);
   assert.equal(core.agentWorktreeSummary(w), '1 file · +1 −0 · not merged');
   assert.throws(() => core.removeAgentWorktree(w), /clean and merged/);

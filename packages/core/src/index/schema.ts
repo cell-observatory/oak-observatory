@@ -718,7 +718,111 @@ DELETE FROM ingest_state WHERE kind = 'records' AND machine_id NOT IN (SELECT ma
 const V8 = `ALTER TABLE delegated ADD COLUMN worktree_json TEXT;
 UPDATE delegated SET stamp = '';`;
 
-export const MIGRATIONS: readonly string[] = [V1, V2, V3, V4, V5, V6, V7, V8, V9];
+/** A message's day, kept apart by whether the machine ran the session (schema version 10). */
+const DAY_KEY_V10 = (row: string): string => `${DAY_KEY(row)} AND ran = ${row}.ran`;
+const DAY_ADD_V10 = (row: string, sign: '+' | '-'): string => DAY_ADD_V6(row, sign).replace(DAY_KEY(row), DAY_KEY_V10(row));
+const DAY_OPEN_V10 = (row: string): string => `INSERT INTO usage_daily (day, machine_id, ran, agent, account, model, top_tier)
+    SELECT strftime('%Y-%m-%d', ${row}.ts / 1000, 'unixepoch'), ${row}.machine_id, ${row}.ran, ${row}.agent, coalesce(${row}.account, ''), ${row}.model, ${row}.top_tier
+    WHERE NOT EXISTS (SELECT 1 FROM usage_daily WHERE ${DAY_KEY_V10(row)});`;
+const DAY_CLOSE_V10 = (row: string): string => `DELETE FROM usage_daily WHERE ${DAY_KEY_V10(row)} AND messages <= 0;`;
+
+/**
+ * Schema version 10: a message counts toward the machine that ran its session.
+ *
+ * - `usage_messages.ran`: 1 where the machine it is filed under ran the session (ingest.ts ranHere: Claude Code's own
+ *   folders of the session, or OAK's store of it, are there), 0 where that machine holds only a copy of the transcript
+ *   (one a file sync brought), or the record came from an OAK before this version. A claim to have run it takes the
+ *   message from a copy, whichever arrives first; a copy's message is named by no machine (usage.ts UNKNOWN_MACHINE).
+ *   Codex's rollouts are read only where Codex ran them: theirs are 1.
+ * - `usage_daily` keeps each day apart by it, built again from the messages.
+ *
+ * Each session's usage is looked at again, once: a session this machine ran has its transcripts read from their start,
+ * to claim their messages and publish the claim; a copy's, unchanged, reads nothing.
+ */
+const V10 = `
+DROP TRIGGER usage_messages_daily_ai;
+DROP TRIGGER usage_messages_daily_ad;
+DROP TRIGGER usage_messages_daily_au;
+ALTER TABLE usage_messages ADD COLUMN ran INTEGER NOT NULL DEFAULT 0;
+UPDATE usage_messages SET ran = 1 WHERE agent = 'codex';
+DROP TABLE usage_daily;
+CREATE TABLE usage_daily (
+  day TEXT NOT NULL,
+  machine_id TEXT NOT NULL,
+  ran INTEGER NOT NULL DEFAULT 0,
+  agent TEXT NOT NULL,
+  account TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
+  top_tier INTEGER NOT NULL DEFAULT 0,
+  messages INTEGER NOT NULL DEFAULT 0,
+  input INTEGER NOT NULL DEFAULT 0,
+  output INTEGER NOT NULL DEFAULT 0,
+  cache_create INTEGER NOT NULL DEFAULT 0,
+  cache_read INTEGER NOT NULL DEFAULT 0,
+  cost REAL NOT NULL DEFAULT 0,
+  cache_create_1h INTEGER NOT NULL DEFAULT 0,
+  cost_approx INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, machine_id, ran, agent, account, model)
+) STRICT;
+INSERT INTO usage_daily (day, machine_id, ran, agent, account, model, top_tier, messages, input, output, cache_create, cache_read, cost, cache_create_1h, cost_approx)
+  SELECT strftime('%Y-%m-%d', ts / 1000, 'unixepoch'), machine_id, ran, agent, coalesce(account, ''), model, max(top_tier), count(*), sum(input), sum(output),
+    sum(cache_create), sum(cache_read), total(cost), sum(coalesce(cache_create_1h, 0)), sum(cost_approx)
+  FROM usage_messages GROUP BY 1, machine_id, ran, agent, coalesce(account, ''), model;
+CREATE TRIGGER usage_messages_daily_ai AFTER INSERT ON usage_messages BEGIN
+  ${DAY_OPEN_V10('new')}
+  ${DAY_ADD_V10('new', '+')}
+END;
+CREATE TRIGGER usage_messages_daily_ad AFTER DELETE ON usage_messages BEGIN
+  ${DAY_ADD_V10('old', '-')}
+  ${DAY_CLOSE_V10('old')}
+END;
+CREATE TRIGGER usage_messages_daily_au AFTER UPDATE OF ts, machine_id, ran, agent, account, model, input, output, cache_create, cache_read, cost, cache_create_1h, cost_approx
+  ON usage_messages BEGIN
+  ${DAY_ADD_V10('old', '-')}
+  ${DAY_CLOSE_V10('old')}
+  ${DAY_OPEN_V10('new')}
+  ${DAY_ADD_V10('new', '+')}
+END;
+DELETE FROM ingest_state WHERE source LIKE 'unit:usage:%' OR source LIKE 'unit:deleted-usage:%';
+`;
+
+/**
+ * Schema version 11: the demo simulator's sessions (records.ts DEMO_SESSION) count in no usage, which no one spent. The
+ * messages an earlier OAK kept of them, as this machine's or as a copy's, go, and `usage_daily` with them (ingest.ts
+ * ingestUsage reads none again).
+ */
+const V11 = `DELETE FROM usage_messages WHERE session_id GLOB 'demo-${'[0-9a-f]'.repeat(8)}';`;
+
+/**
+ * Schema version 12: a session is listed as the machine's that ran it, as its usage counts toward that machine.
+ *
+ * - `sessions.ran`: 1 where the machine the session is filed under ran it, as `usage_messages.ran` says of a message
+ *   (ingest.ts ranHere); 0 for a Claude session filed here that this machine did not run and oak sync did not pull: a
+ *   copy of its transcript a file sync brought. The session lists leave it out, this machine's and, from its record, every
+ *   other machine's; the named queries name its machine as usage does (usage.ts UNKNOWN_MACHINE). A row of an OAK before
+ *   this version, or one another machine's record brought without it, is 1, listed as it was.
+ * - Claude Code's history.jsonl now says a session ran here too (ran-here.ts). Each Claude session filed here has its
+ *   facts derived again, and each session's usage is looked at again, once: one now known to have run here claims its
+ *   messages (its transcripts read again from their start, as with schema version 10); any other reads nothing new.
+ */
+const V12 = `
+ALTER TABLE sessions ADD COLUMN ran INTEGER NOT NULL DEFAULT 1;
+UPDATE sessions SET inputs = '' WHERE origin = 'local' AND agent = 'claude';
+DELETE FROM ingest_state WHERE source LIKE 'unit:usage:%' OR source LIKE 'unit:deleted-usage:%';
+`;
+
+/**
+ * Schema version 13: a bill day a record brings keeps the time its user set it, which ranks it (account-billing.ts
+ * accountBillDay). An earlier OAK gave it the time this index read the record, so another machine's bill day outranked one
+ * set before then, and this machine's own read back from its log outranked every other. An index that holds another
+ * machine's such rows reads the bill days of every other machine's log again, once (ingest.ts rereadBillDays). This
+ * machine's own go: it ranks its own from its settings (localBillDays), and a catch-up within the hour writes them again.
+ */
+const V13 = `INSERT OR REPLACE INTO meta (key, value) SELECT 'reread_bill_days', '1'
+  WHERE EXISTS (SELECT 1 FROM account_bill_days WHERE synced_ms IS NOT NULL AND updated_ms = synced_ms);
+DELETE FROM account_bill_days WHERE synced_ms IS NULL;`;
+
+export const MIGRATIONS: readonly string[] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -726,8 +830,10 @@ export const SCHEMA_VERSION = MIGRATIONS.length;
  *  re-derives every session's facts. A version, not a hash of the code: the CLI's bundle, the editor's and core's own
  *  build print the same function differently, and one index file shared by all three would be re-derived whole each
  *  time another of them read it. The file records the version its facts were derived by (`meta.ingest_version`). */
-// File paths start at the current worktree root; native child sessions keep their parent.
-export const INGEST_VERSION = 6;
+// A resumed Claude session uses its newest transcript and latest recorded cwd.
+// 8: a Claude session's workspace is the recorded cwd its project folder names, not one a later `cd` reached.
+// 9: label a home project folder with ~/ when no cwd was recorded.
+export const INGEST_VERSION = 9;
 
 /** Bring a writable database to SCHEMA_VERSION, inside the caller's write transaction. Throws when the file was written
  *  by a newer OAK, which this one must not write: a newer schema, or facts derived by a newer INGEST_VERSION (deriving

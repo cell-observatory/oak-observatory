@@ -5,11 +5,11 @@
 plugins {
     id("java")
     kotlin("jvm") version "2.4.21"
-    id("org.jetbrains.intellij.platform") version "2.19.0"
+    id("org.jetbrains.intellij.platform") version "2.20.1"
 }
 
 group = "com.cell-observatory"
-version = "0.11.0" // keep in lockstep with the monorepo/vscode version (see root package.json)
+version = "0.12.0" // keep in lockstep with the monorepo/vscode version (see root package.json)
 
 repositories {
     mavenCentral()

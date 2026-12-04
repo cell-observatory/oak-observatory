@@ -9,7 +9,7 @@
 [![Pages](https://github.com/cell-observatory/oak-observatory/actions/workflows/pages.yml/badge.svg)](https://github.com/cell-observatory/oak-observatory/actions/workflows/pages.yml)
 [![Release](https://github.com/cell-observatory/oak-observatory/actions/workflows/release.yml/badge.svg)](https://github.com/cell-observatory/oak-observatory/actions/workflows/release.yml)
 [![Dependabot](https://img.shields.io/badge/dependabot-enabled-025E8C?logo=dependabot&logoColor=white)](https://github.com/cell-observatory/oak-observatory/blob/main/.github/dependabot.yml)
-[![Version](https://img.shields.io/badge/version-v0.11.0-blue)](https://github.com/cell-observatory/oak-observatory/releases/latest)
+[![Version](https://img.shields.io/badge/version-v0.12.0-blue)](https://github.com/cell-observatory/oak-observatory/releases/latest)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/cell-observatory/oak-observatory/blob/main/LICENSE)
 
 **[🔬 Live showcase →](https://cell-observatory.github.io/oak-observatory/)** &nbsp;·&nbsp; **[Interactive demo →](https://cell-observatory.github.io/oak-observatory/showcase.html#demo)** &nbsp;·&nbsp; [Changelog](CHANGELOG.md)
@@ -67,7 +67,7 @@ end is not review. OAK keeps you **in the loop on every edit**, deciding one cha
 - **Usage at a glance** — the Usage bars show your Claude plan's 5-hour and weekly usage and your Codex rate
   limits, read on each machine for itself; where this machine has no current reading of your Claude
   account's shares, they show a saved machine's reading of the same account (with no Claude Code login
-  here, of the one account the saved machines name) and name that machine. The token and dollar
+  here, of the one account the saved machines name), naming no machine: the shares are the account's. The token and dollar
   estimates count each message of the account once, across this machine and every machine whose usage
   the local database holds (brought by `oak sync`, or read from each saved machine over SSH every five
   minutes), so machines of one account show the same budgets and month. An account with no five-hour
@@ -119,7 +119,8 @@ oak init --codex  # Codex alone
 
 When Codex has no model configured and local models are available, `oak init` also sets Codex to the
 newest local model, with a backup of its config; a model you chose is never changed, and
-`oak models use <name>` switches it.
+`oak models use <name>` switches it. `oak init` also sets up OAK's agent delegation guidance for your user
+(see *Your agent delegates by default* below); `oak agent setup --remove` takes it out.
 
 **3 — Start working.** Run `oak` to open the terminal app, and start Claude Code or Codex in its herdr
 tab (or with `oak agent start --kind claude|codex`); agents you launch the usual way are captured too.
@@ -191,9 +192,12 @@ after the two seconds OAK waits for the second, or before the next key you press
 command, and find anything); `?` lists every key from your own keymap.
 
 **herdr.** OAK uses **herdr** as its required terminal backend. **Install oak, get herdr**: the
-installers install the version pinned in `herdr.lock` (currently 0.9.1), verify its checksum, install
+installers install the version pinned in `herdr.lock` (currently 0.9.5), verify its checksum, install
 the Claude and Codex integrations, and link OAK’s herdr plugin. A newer installed herdr is preserved.
-Run `oak doctor --fix` to repair the backend, native terminal helper permissions, or an outdated OAK
+A herdr server that is already running keeps its old binary until it restarts, as the warning after the
+install says (`herdr server stop`, then reopen herdr); until then OAK reports that server incompatible
+instead of reading its panes. A saved machine needs the pinned herdr or newer as well: its herdr reads as
+incompatible until `oak doctor --fix` there installs it. Run `oak doctor --fix` to repair the backend, native terminal helper permissions, or an outdated OAK
 focus server. `oak doctor` also checks forwarding latency for saved machines, says why a saved machine
 gave no Claude usage reading, and (on Linux and macOS) reports a herdr server that was started from
 inside a Claude Code session: its panes would then run Claude Code agents as child sessions with
@@ -232,12 +236,15 @@ machine's sessions the local database holds, by machine (`machines`). `oak sessi
 in workspace order, leaving out sessions in which nothing happened (no edit, no tokens, no reply from the model) unless
 they may still be running, and Codex's Auto-review threads unless `--all` is given or `--session` names one.
 
-**Set up your agent to delegate.** Run `oak agent setup` to preview the managed guidance and choose model, effort,
-and Codex build-cache defaults. Confirm the listed writes, or use `--yes`; `--check --json` reports installed and
-outdated content. `--project` uses this repository's files. `--remove` removes OAK's content. Setup installs the
+**Your agent delegates by default.** `oak init`, and `oak update` on a machine with OAK's capture hooks, set up the
+managed delegation guidance for your user, with the model and effort each CLI already uses. Setup installs the
 `oak-delegate` Claude skill, an `oak-builder` agent without nested delegation, a Codex instructions block, and the
-Claude permission rule `Bash(oak agent:*)`. Existing choices and user-edited blocks remain intact. `oak update`
-refreshes installed guidance; `oak uninstall` removes it. Run these commands from each repository with project setup.
+Claude permission rule `Bash(oak agent:*)`. Existing choices and user-edited blocks remain intact. `oak agent setup
+--check --json` reports installed and outdated content. `oak agent setup --remove` removes OAK's content and keeps it
+out of later updates; `oak agent setup` adds it back, letting you choose model, effort and Codex build-cache defaults
+first (or `--yes` to skip the questions). `--project` sets up this repository's files, which only happens on request.
+`oak update` refreshes installed guidance; `oak uninstall` removes it. Run these commands from each repository with
+project setup.
 
 Parents start agents of their own kind unless the brief or a flag specifies another kind. The guidance requires a
 brief, uncommitted changes, a report with before/after test evidence, and a binary diff. Before work and shared-file
@@ -247,7 +254,9 @@ Add `--worktree [<base>]` to create a worktree beside a clean repository, from `
 path, branch, base and bounded Git readings, and shows files, added/removed lines and merge state in agent lists and
 Workers on every surface. `--writable-root <dir>` is repeatable; Codex always receives its output folder. The parent
 reviews and merges the diff, then uses `oak agent close --remove-worktree <id>` once the worktree is clean and merged.
-`oak doctor` lists orphaned agent worktrees (ones OAK made, on an `oak/<id>` branch) without removing them.
+`oak doctor` lists orphaned agent worktrees (ones OAK made, on an `oak/<id>` branch) without removing them. Both it and
+the close wait up to 10 seconds for Git to list a repository's worktrees, and say when Git could not list them, with
+Git's reason, instead of finding none.
 
 **Agents from a brief.** `oak agent start --kind claude|codex --brief <file> [--machine <label>]` starts an agent in
 its own herdr tab, labelled from the brief's `# Title`, here or on a saved machine, and hands it the brief.
@@ -275,7 +284,7 @@ are saved in herdr (`oak machine add`), and OAK reads a saved machine by running
 over SSH (`--machine`, and the Observatory's automatic reads listed under Notes). Usage is measured
 on each machine for itself; where this machine has no current reading of the Claude account's 5-hour or
 weekly share, the readouts show a saved machine's reading of the same account (with no Claude Code login
-here, of the one account the saved machines name) and name it, and the token and dollar estimates count
+here, of the one account the saved machines name), naming no machine, since the shares are the account's, and the token and dollar estimates count
 each message of the account once across the machines whose usage the local database holds. See
 [remote development](docs/REMOTE.md).
 
@@ -320,7 +329,7 @@ oak query edits --status pending              # pending edits, with their line c
 oak query sessions --archived                 # include sessions whose files are gone, marked with when and why
 oak query sql "SELECT workspace, count(*) AS n FROM sessions GROUP BY workspace"   # one read-only SELECT
 oak query schema                              # the tables and the named queries
-oak usage --window week --by machine          # this week's tokens per machine, each message once
+oak usage --window week --by machine          # this week's tokens per machine, each message once, where its session ran
 oak query usage --window bill --by model      # the bill cycle by model, as JSON
 oak query readings --kind five                # each machine's 5-hour shares, newest first
 ```
@@ -425,8 +434,9 @@ The one-liner in [Quickstart](#quickstart) covers most people. The details:
 from the release channel you follow. On this machine that is the CLI; the extension in every VS Code,
 VS Code Insiders, Cursor, VSCodium and Windsurf that has it, including their Remote-SSH servers
 (`~/.vscode-server`, `~/.cursor-server`); the plugin in every JetBrains IDE that has it; the Claude
-Code capture hooks in your user settings and the Codex capture hooks (an update that adds a hook event
-repairs them, as `oak init --repair` does, and a Codex hook you turned off in Codex stays off); the
+Code capture hooks in your user settings and the Codex capture hooks (an update that adds a hook event,
+or finds a hook command an older OAK wrote, repairs them, as `oak init --repair` does, and a Codex hook
+you turned off in Codex stays off); the
 bundled status line, when it is OAK's; herdr at its pinned version with its integrations and OAK's
 herdr plugin, as `oak doctor --fix` keeps them, where herdr publishes a build; and a focus server still
 running an older build, which it stops. A project's own `.claude/settings.json` is shared through its
@@ -491,7 +501,9 @@ updates follow it from then on). Beyond that, each surface can keep **itself** c
 
 **Platforms:** herdr is required on every platform and ships for Linux and macOS on x86_64 and arm64,
 and Windows on x86_64 only; Windows-on-ARM has no herdr build. Windows support for herdr-backed pane
-listing, replies and agent start is untested in this release. `oak machine add` targets must be POSIX hosts.
+listing, replies and agent start is untested in this release. `oak machine add` can also save a Windows remote whose SSH login shell is Git Bash, MSYS2 or Cygwin,
+with herdr and OAK already installed there; it installs neither binary on Windows. See
+[remote setup](docs/REMOTE.md) for the shell requirements and quoting diagnostic.
 On **Linux**, npm compiles node-pty, the helper the terminal app's herdr tab runs herdr in, while it
 installs OAK. That needs `python3`, `make` and a C++ compiler (`g++`, or whatever `$CXX` names;
 `build-essential` on Debian and Ubuntu), an npm prefix with no space in its path, and, under npm 12,
@@ -504,9 +516,28 @@ a pane. macOS and Windows use node-pty's prebuilt binaries.
 On **Windows**, install with `install.ps1` in native PowerShell without bash or WSL. npm's
 `.cmd` shims are handled through one launcher (`packages/core/src/spawn.ts`). Piping the bash one-liner
 into PowerShell is the one thing to avoid: with WSL installed it silently installs everything *inside*
-WSL, where Claude Code on the Windows side cannot see it. The **bundled status line**
-is a bash script that parses its input with `jq` (and uses `python3` for the token estimates), so the
-Usage bars need Git Bash + `jq` (`winget install jqlang.jq`) on PATH. Windows paths are canonicalized
+WSL, where Claude Code on the Windows side cannot see it. Install and update from a normal terminal, not
+from a session in the Claude desktop app: the app's MSIX package keeps what an install writes under
+`%APPDATA%` in a copy only the app's own sessions see, so `install.ps1`, `oak update` and
+`oak install-extensions` stop there and say so. `oak update --check`, `oak update --json` and
+`oak install-extensions --check` (with or without `--json`) still run there.
+`oak doctor` warns about a copy left under `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\npm`
+and says how to remove it. Windows does not let a running `herdr.exe` be replaced, so `oak update` and
+`oak doctor --fix` move the old one aside and delete it on a later run, once nothing runs it. `oak update`
+checks the terminal helper in a short-lived process of its own, which it ends after 15 s; over SSH, or
+without an interactive console, it skips that check and says so, and `oak doctor` in a terminal runs it.
+The **bundled status line**
+is a bash script that parses its input with `jq` (and uses `python3`, or `py -3`, for the token
+estimates, which it skips when neither runs), so the Usage bars need Git Bash and `jq`
+(`winget install jqlang.jq`) on PATH. OAK finds Git Bash as Claude Code does: `CLAUDE_CODE_GIT_BASH_PATH`,
+Git for Windows' install folder, then the `bin\bash.exe` beside the `git` on PATH. It never runs
+`System32\bash.exe`, the WSL launcher, which is the `bash` on PATH once WSL is on; `oak doctor` warns
+when it is, when there is no Git Bash, and when the installed bundled status line has no usable Python 3.
+The status line command it writes into Claude Code's settings
+names Git Bash and the script by their Windows paths, in a form that Git Bash and PowerShell both run.
+Inside a WSL distro, `oak install-extensions` skips the Windows editor it reaches through
+interop: install OAK on Windows for that editor, and a window connected to WSL runs the extension from
+the distro's editor server. Windows paths are canonicalized
 for drive-letter case everywhere (capture, lookups, both editors); a store written by v0.8.9 or earlier
 may hold phantom `+N −0` / `+0 −N` edit pairs from that bug — they heal on read, and
 `oak clean --phantoms` removes them for good (#43).
@@ -557,9 +588,9 @@ cd packages/vscode && npm run package     # -> oak-observatory.vsix (needs Node.
 code --install-extension oak-observatory.vsix
 ```
 
-Fully quit VS Code (⌘Q) once after installing so the activity-bar icon refreshes. The extension then
-keeps itself current — a daily background check offers a one-click **Update now** (see [Keeping up to
-date](#keeping-up-to-date)).
+Fully quit VS Code (⌘Q on macOS, File → Exit elsewhere) once after installing so the activity-bar icon
+refreshes. The extension then keeps itself current — a daily background check offers a one-click **Update
+now** (see [Keeping up to date](#keeping-up-to-date)).
 
 **JetBrains / PyCharm plugin** (optional; building it needs a JDK 17 or newer to run the Gradle
 wrapper, which downloads Gradle, and a JDK 21 when the machine has none — or grab the `.zip` from a
@@ -589,7 +620,7 @@ template, and relocating `CLAUDE_CONFIG_DIR` — is in **[docs/REMOTE.md](docs/R
 
 | Piece | What it does |
 | --- | --- |
-| **Capture hook** (`capture`) | PreToolUse snapshots the file before an edit, PostToolUse commits before + after, and PostToolUseFailure does the same for a tool that failed (a Bash command that exits non-zero). Zero-dep, always `exit 0`, never writes to the model context. Captures `Edit` / `Write` / `MultiEdit` / `NotebookEdit` — and files changed by `Bash` (set `CLAUDE_OBSERVATORY_NO_BASH=1` to opt out). The same command sits on six *attention* events — `Notification`, `PermissionRequest`, `Stop`, `UserPromptSubmit`, `SessionEnd`, `SubagentStop` — recording what each session is waiting on (a permission prompt and its tool, your input, a finished turn). It clears the wait when the agent moves on (an edit or Bash call starts, or the edit or Bash call a permission prompt was for returns), when a prompt answers it, or when the session ends; a permission prompt on any other tool (a web fetch, an MCP call) stays up until one of those, or until the turn ends. A subagent shares its parent's session, so a permission prompt keeps the agent that asked for each of its calls: a call's start lowers only the calls its own agent asked for, a prompt that names no call (one raised by `Notification` alone) is lowered by any call's start, and a subagent's prompts come down when it finishes (`SubagentStop`). It never answers a permission and never writes to stdout. Inside a herdr pane, `Stop` and `UserPromptSubmit` also start a detached `oak __tab-sync`, which renames the session's herdr tab after its title. |
+| **Capture hook** (`capture`) | PreToolUse snapshots the file before an edit, PostToolUse commits before + after, and PostToolUseFailure does the same for a tool that failed (a Bash command that exits non-zero). Zero-dep, always `exit 0`, never writes to the model context. A missing `oak` never fails the tool call: on macOS and Linux the hook in your user settings does nothing when it finds no `oak` on the PATH, and each Claude Code entry carries `onFailure: "continue"`. Captures `Edit` / `Write` / `MultiEdit` / `NotebookEdit` — and files changed by `Bash` (set `CLAUDE_OBSERVATORY_NO_BASH=1` to opt out). The same command sits on six *attention* events — `Notification`, `PermissionRequest`, `Stop`, `UserPromptSubmit`, `SessionEnd`, `SubagentStop` — recording what each session is waiting on (a permission prompt and its tool, your input, a finished turn). It clears the wait when the agent moves on (an edit or Bash call starts, or the edit or Bash call a permission prompt was for returns), when a prompt answers it, or when the session ends; a permission prompt on any other tool (a web fetch, an MCP call) stays up until one of those, or until the turn ends. A subagent shares its parent's session, so a permission prompt keeps the agent that asked for each of its calls: a call's start lowers only the calls its own agent asked for, a prompt that names no call (one raised by `Notification` alone) is lowered by any call's start, and a subagent's prompts come down when it finishes (`SubagentStop`). It never answers a permission and never writes to stdout. Inside a herdr pane, `Stop` and `UserPromptSubmit` also start a detached `oak __tab-sync`, which renames the session's herdr tab after its title. |
 | **Store** | `~/.claude/claude-observatory/<session_id>/` — `log.jsonl` (append-only) + content-addressed `blobs/`. No network. |
 | **Session resolution** | The active session is the newest transcript **that holds a real conversation**. Local commands (`/effort`, `/model`), interrupted commands, and bridge records write command-only transcript stubs; those never displace the session under review (0.8.4). When the current session has no edits yet, the panels say so honestly and offer a one-click switch to the previous session's work. |
 | **Undo engine** | Position-anchored 3-way line merge (base = the file right after the edit; sides = current on-disk content and the pre-edit content). Later edits to other lines survive; a genuine overlap → clear conflict + per-file restore. Anchoring on line positions (not fuzzy text search) keeps it safe against duplicated content. |

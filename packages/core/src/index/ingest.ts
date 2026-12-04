@@ -28,6 +28,7 @@ import * as path from 'path';
 import { createHash } from 'crypto';
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import { claudeConfigDir } from '../paths';
+import { claudeRanHere } from '../ran-here';
 import { graphemeHead } from '../graphemes';
 import { rootDir, allStoreSessionIds, logPath, storeDir, hiddenSessions, readLogFile, readOperations, readSkips, isSafeSessionId, isReservedStoreDir, keepOwnFoldersFromOldClean, type EditRecord } from '../store';
 import { listWorkspaces, isMirroredTranscript } from '../session';
@@ -53,7 +54,7 @@ import { fileProjectIdentity, readMountTable, type SyncShare } from '../sync-ide
 import { publishPendingPaths } from './pending-paths';
 import { readManifest, readTombstones, readSeen, manifestKey, syncDir, keptPrefs, syncLockHeld, SYNC_RUN_STALE_MS, type SyncManifestEntry } from '../sync-state';
 import { readCleanupPeriodDays, CLAUDE_DEFAULT_RETENTION_DAYS } from '../sync';
-import { write, tryLease, renewLease, releaseLease, leaseHolder, dataVersion, getMeta, setMeta, forgetInLog, forgetElsewhere, ofSessions, leaseWanted, wantLease, unwantLease, LEASE_MS } from './db';
+import { write, tryLease, renewLease, releaseLease, leaseHolder, dataVersion, getMeta, setMeta, forgetInLog, forgetElsewhere, ofSessions, leaseWanted, wantLease, unwantLease, checkLease, LeaseLostError, LEASE_MS } from './db';
 import { SESSION_TABLES, INGEST_VERSION, WORKERS_NONE } from './schema';
 import { upsertSql, fitRow } from './rows';
 import { RecordWriter, recordRow, segments, recordHosts, readRecordLog, logPlan, dropCovered, unreadBytes, logBytes, writeBase, recordColumns, wholeBase, baseHeader, completeSegments, RECORD_TABLES, RECORD_FORMAT, USAGE_RECORD_TABLES, DEMO_SESSION, DEMO_GLOB, type LogState } from './records';
@@ -202,7 +203,7 @@ function discover(db: DatabaseSync, only?: Set<string>): Discovery {
       const st = stat(file);
       if (!st || !st.isFile()) continue;
       const s = of(id);
-      s.transcripts.push({ t: { id, file, label: w.label }, st });
+      s.transcripts.push({ t: { id, file, label: w.label, mtimeMs: st.mtimeMs }, st });
       s.newest = Math.max(s.newest, st.mtimeMs);
       // Only a folder that is there is stat'ed: most sessions have none.
       if (dirs.has(id)) {
@@ -372,6 +373,12 @@ function newRun(db: DatabaseSync, opts: { now: number; deadline: number; problem
 function begin(r: Run): void {
   if (r.inTx) return;
   r.db.exec('BEGIN IMMEDIATE');
+  try {
+    checkLease(r.db);
+  } catch (e) {
+    r.db.exec('ROLLBACK');
+    throw e;
+  }
   r.inTx = true;
   r.txRows = 0;
   r.txAt = Date.now();
@@ -649,6 +656,10 @@ function projectKey(r: Run, cwd: string | undefined | null): { key: string | nul
  *  one. */
 function originOf(r: Run, f: SessionListingFacts | null): string | null {
   const file = f?.rollout ?? f?.transcript;
+  // A resumed copy can now have a local cwd. A write since sync's recorded snapshot belongs here.
+  const entry = file ? manifestEntry(r, file) : null;
+  const st = file && entry?.sha256 ? stat(file) : null;
+  if (st && entry && (entry.size !== st.size || entry.mtime !== Math.floor(st.mtimeMs))) return null;
   return file ? fileOrigin(r, file) : null;
 }
 
@@ -782,10 +793,15 @@ function writeSession(r: Run, s: SessionSources, codexIndex: string, filedUnder:
   // Its conversation has gone while its store stays (Claude Code's retention swept the transcript): what only the
   // conversation could tell is kept as it was, never blanked.
   if (!f && prev) for (const c of CONVERSATION_COLS) row[c] = prev[c] ?? row[c];
+  // Whether the machine it is filed under ran it, as usage asks it of each message (ingestUsage): a Claude session filed
+  // here that this machine did not run is a copy a file sync brought, which no list shows as this machine's (schema 12).
+  // Another machine's (oak sync pulled it) and Codex's (its rollouts are read where Codex ran them) are their machine's.
+  row.ran = !r.pub.owns(machine) || row.agent === 'codex' || ranHere(r, s) ? 1 : 0;
+  const cols = [...SESSION_COLS, 'ran'];
   // The write lock is taken here, after the files are read: begun before them, it was held for the whole parse of a
   // large transcript (1.2 s for 150 MB), and every other writer waited.
   begin(r);
-  r.db.prepare(upsertSql('sessions', ['machine_id', 'session_id'], SESSION_COLS)).run(...fitRow(r.db, 'sessions', SESSION_COLS, SESSION_COLS.map((c) => row[c] ?? null)));
+  r.db.prepare(upsertSql('sessions', ['machine_id', 'session_id'], cols)).run(...fitRow(r.db, 'sessions', cols, cols.map((c) => row[c] ?? null)));
   count(r);
   // What changes while a session runs, for the phase view.
   let turnOpen: number | null = null;
@@ -1478,7 +1494,7 @@ function ingestComments(r: Run, machine: string, id: string, present: boolean): 
 // --- usage --------------------------------------------------------------------------------------------------------
 
 const USAGE_COLS = ['message_id', 'agent', 'machine_id', 'session_id', 'account', 'model', 'ts', 'input', 'output', 'cache_create', 'cache_read', 'cost',
-  'top_tier', 'seq', 'synced_ms', 'cache_create_1h', 'provider', 'speed', 'geo', 'priced', 'cost_approx', 'worker'] as const;
+  'top_tier', 'seq', 'synced_ms', 'cache_create_1h', 'provider', 'speed', 'geo', 'priced', 'cost_approx', 'worker', 'ran'] as const;
 
 /** What a message records beyond its tokens (schema version 6), which a record from an OAK before it does not carry: such
  *  a record leaves them unknown, never the values of the snapshot it replaces, and its row unpriced (`priced` ''). A row
@@ -1500,12 +1516,30 @@ const USAGE_TAKES = `${UNIT('excluded')} > ${UNIT('usage_messages')} OR (${UNIT(
     AND ${UNIT('excluded')} >= ${UNIT('usage_messages')})
   OR (${UNIT('excluded')} = ${UNIT('usage_messages')} AND usage_messages.provider IS NULL AND excluded.provider IS NOT NULL)`;
 
+/** When a message's credit (the machine it counts toward, the account that machine ran it under) moves to another
+ *  machine's snapshot of it: a machine that ran the session (`ran` 1) takes it from one that holds only a copy, whichever
+ *  arrived first, and never gives it back to one. Between two of a kind, the snapshot USAGE_TAKES keeps; between two that
+ *  ran the session (resumed on another machine) and are equal, the lower machine id, so every machine credits the same
+ *  one whatever order they arrive in. */
+const CLAIM_TAKES = `excluded.ran > usage_messages.ran OR (excluded.ran = usage_messages.ran AND (${USAGE_TAKES}
+  OR (excluded.ran = 1 AND ${UNIT('excluded')} = ${UNIT('usage_messages')} AND excluded.ts = usage_messages.ts AND excluded.machine_id < usage_messages.machine_id)))`;
+const CREDIT = new Set(['machine_id', 'ran', 'synced_ms', 'account']);
+
+/** A message's upsert, by these columns (`value`: what each takes): its tokens and details follow USAGE_TAKES, its credit
+ *  CLAIM_TAKES, each kept where its rule keeps the stored row's. */
+function usageUpsertSql(cols: readonly string[], value: (c: string) => string): string {
+  const set = cols.filter((c) => c !== 'message_id').map((c) => (c === 'seq' ? 'seq = excluded.seq'
+    : `${c} = CASE WHEN ${CREDIT.has(c) ? CLAIM_TAKES : USAGE_TAKES} THEN ${value(c)} ELSE usage_messages.${c} END`));
+  return `INSERT INTO usage_messages (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})
+  ON CONFLICT(message_id) DO UPDATE SET ${set.join(', ')}
+  WHERE (${USAGE_TAKES}) OR (${CLAIM_TAKES})`;
+}
+
 /** Write a message's usage at its largest snapshot, between two equal ones the earlier (a fork's copy carries the time
  *  the message was first written). The same message from another file, or from another machine's copy of it, is the
- *  same row: a message is counted once however many files and machines hold it. True when it wrote. */
-const USAGE_UPSERT = `INSERT INTO usage_messages (${USAGE_COLS.join(', ')}) VALUES (${USAGE_COLS.map(() => '?').join(', ')})
-  ON CONFLICT(message_id) DO UPDATE SET ${USAGE_COLS.filter((c) => c !== 'message_id').map((c) => (c === 'account' ? 'account = coalesce(excluded.account, usage_messages.account)' : `${c} = excluded.${c}`)).join(', ')}
-  WHERE ${USAGE_TAKES}`;
+ *  same row: a message is counted once however many files and machines hold it, toward the machine that ran its session
+ *  (CLAIM_TAKES). True when it wrote. */
+const USAGE_UPSERT = usageUpsertSql(USAGE_COLS, (c) => (c === 'account' ? 'coalesce(excluded.account, usage_messages.account)' : `excluded.${c}`));
 
 /** One message's usage as a line reports it. */
 export interface UsageMessage {
@@ -1542,12 +1576,12 @@ function usageCost(agent: string, model: string, provider: string | null, t: { i
  *  programs with it) cost more than running it. */
 const usageUpserts = new WeakMap<DatabaseSync, StatementSync>();
 
-function writeUsage(r: Run, machine: string, u: UsageMessage, account: string | null, provider: string | null = null): boolean {
+function writeUsage(r: Run, machine: string, u: UsageMessage, account: string | null, ran: boolean, provider: string | null = null): boolean {
   const detail = { ...u, cacheCreate1h: u.cacheCreate1h ?? null, speed: u.speed ?? null, geo: u.geo ?? null };
   const cost = usageCost(u.agent, u.model, provider, detail);
   const values = fitRow(r.db, 'usage_messages', USAGE_COLS, [u.id, u.agent, machine, u.session, account, u.model, u.ts, u.input, u.output, u.cacheCreate, u.cacheRead,
     cost.usd, TOP_TIER.test(u.model) ? 1 : 0, r.pub.owns(machine) ? nextSeq(r) : 0, null, detail.cacheCreate1h, u.agent === 'codex' ? provider ?? 'openai' : '', detail.speed,
-    detail.geo, PRICE_VERSION, cost.approx ? 1 : 0, u.worker ?? '']);
+    detail.geo, PRICE_VERSION, cost.approx ? 1 : 0, u.worker ?? '', ran ? 1 : 0]);
   let upsert = usageUpserts.get(r.db);
   if (!upsert) usageUpserts.set(r.db, (upsert = r.db.prepare(USAGE_UPSERT)));
   const changed = Number(upsert.run(...values).changes) > 0;
@@ -1589,9 +1623,10 @@ const USAGE_NEEDLE = Buffer.from('"usage"');
  * message's usage, at its largest snapshot. A replaced or rewritten file is read from the start again, which writes
  * nothing twice (a message is its row). A line still being written waits for its newline. `deleted`: a session deleted
  * before this index knew it (deletedUsage), whose rows name no session, read from a cursor of its own. `worker`: the file
- * is one of the session's workers', whose rows name it (UsageMessage.worker).
+ * is one of the session's workers', whose rows name it (UsageMessage.worker). `ran`: this machine ran the session (its
+ * rows claim their messages); `again`: read from the start whatever was read before (ingestUsage).
  */
-function ingestUsageFile(r: Run, machine: string, id: string, file: string, account: string | null, deleted = false, worker = false): void {
+function ingestUsageFile(r: Run, machine: string, id: string, file: string, account: string | null, deleted = false, worker = false, ran = false, again = false): void {
   const source = `${deleted ? 'deleted-usage' : 'usage'}:${file}`;
   const prev = getState(r, source);
   let fd: number;
@@ -1602,9 +1637,9 @@ function ingestUsageFile(r: Run, machine: string, id: string, file: string, acco
   }
   try {
     const st = fs.fstatSync(fd);
-    if (prev?.state === 'done' && prev.dev === st.dev && prev.ino === st.ino && prev.size === st.size && prev.mtime_ms === st.mtimeMs) return;
+    if (!again && prev?.state === 'done' && prev.dev === st.dev && prev.ino === st.ino && prev.size === st.size && prev.mtime_ms === st.mtimeMs) return;
     let cursor = prev?.cursor ?? 0;
-    let restart = !prev || prev.dev !== st.dev || prev.ino !== st.ino || st.size < cursor;
+    let restart = again || !prev || prev.dev !== st.dev || prev.ino !== st.ino || st.size < cursor;
     if (!restart && cursor > 0) {
       const g = guards(fd, cursor);
       restart = g.head !== prev!.head_sha || g.anchor !== prev!.anchor_sha;
@@ -1644,7 +1679,7 @@ function ingestUsageFile(r: Run, machine: string, id: string, file: string, acco
         at = buf.indexOf(USAGE_NEEDLE, stop + 1);
       }
       for (const u of best.values()) {
-        writeUsage(r, machine, worker ? { ...u, worker: name } : u, account);
+        writeUsage(r, machine, worker ? { ...u, worker: name } : u, account, ran);
         if (r.txRows >= TX_ROWS) { commit(r); keepLease(r); begin(r); }
       }
       cursor += end + 1;
@@ -1699,7 +1734,7 @@ function ingestCodexUsage(r: Run, machine: string, id: string, rollout: string, 
   for (let i = from; i < deltas.length; i++) {
     const d = deltas[i];
     writeUsage(r, machine, { id: `codex:${d.id}`, agent: 'codex', session: deleted ? '' : id, model: d.model, ts: d.ts, input: d.usage.input, output: d.usage.output,
-      cacheCreate: d.usage.cacheWrite, cacheRead: d.usage.cacheRead }, account, d.provider);
+      cacheCreate: d.usage.cacheWrite, cacheRead: d.usage.cacheRead }, account, true, d.provider);
     if (r.txRows >= TX_ROWS) { commit(r); keepLease(r); begin(r); }
   }
   putState(r, { source, kind: 'codex-usage', machine, session: id, cursor: deltas.length, state: deltas[deltas.length - 1]?.id ?? null });
@@ -1853,16 +1888,36 @@ function ingestUsageMachine(r: Run, account: string | null): void {
   }
 }
 
-/** The usage of one session's files: its transcripts and their workers', or its rollouts (`deleted`: deletedUsage). */
+/** Whether this machine ran a Claude Code session, not only holds a copy of its transcript (one a file sync brought):
+ *  OAK's capture keeps its store here, and Claude Code keeps the session's environment and its edits' history in folders
+ *  of its own and a line of its history.jsonl for each prompt typed here, none of which a sync of the transcripts copies
+ *  (ran-here.ts). A session with none of them (one whose folders and history lines were cleaned) is taken for a copy. */
+function ranHere(r: Run, s: SessionSources): boolean {
+  return s.store || storeHere(r, s.id) || claudeRanHere(s.id);
+}
+
+/** The usage of one session's files: its transcripts and their workers', or its rollouts (`deleted`: deletedUsage). A
+ *  session this machine ran claims its messages (CLAIM_TAKES): the first read that knows it (a session read before as a
+ *  copy, or before schema version 10) reads its transcripts again from their start. The demo simulator's sessions have
+ *  none: no one spent it, here or on the machine whose copy this is. */
 function ingestUsage(r: Run, machine: string, s: SessionSources, deleted = false): void {
+  if (DEMO_SESSION.test(s.id)) return;
   r.account ??= claudeAccountTag();
+  const ran = s.transcripts.length > 0 && r.pub.owns(machine) && ranHere(r, s);
+  const mark = `${deleted ? 'deleted-' : ''}usage-ran:${s.id}`;
+  const again = ran && !getState(r, mark);
   for (const t of s.transcripts) {
-    ingestUsageFile(r, machine, s.id, t.t.file, r.account, deleted);
+    ingestUsageFile(r, machine, s.id, t.t.file, r.account, deleted, false, ran, again);
     commit(r);
     for (const w of workerTranscripts(t.t.file, s.id)) {
-      ingestUsageFile(r, machine, s.id, w, r.account, deleted, true);
+      ingestUsageFile(r, machine, s.id, w, r.account, deleted, true, ran, again);
       commit(r);
     }
+  }
+  if (again) {
+    begin(r);
+    putState(r, { source: mark, kind: 'usage', machine, session: s.id, state: 'done' });
+    commit(r);
   }
   for (const x of s.rollouts) {
     ingestCodexUsage(r, machine, s.id, x.file, deleted);
@@ -2027,34 +2082,40 @@ const CONVERSATION_TABLES = new Set(['sessions', 'prompts', 'actions', 'agents',
  *  its own store waits until this machine's store of the session is gone (attention keeps its own rule, applyRecord). */
 const STORE_TABLES = new Set(['edits', 'edit_ops', 'capture_gaps', 'units', 'comments', 'waits', 'blobs']);
 
-const recordSql = new WeakMap<DatabaseSync, Map<string, { sql: string; cols: string[] }>>();
+const recordSql = new WeakMap<DatabaseSync, Map<string, { cols: string[]; stmt: StatementSync }>>();
 
 /** The upsert for one table's records with these columns (those the table has), keyed by the machine and the record's
- *  key. A message keeps its largest snapshot, as when it is read from a file. */
-function recordUpsert(db: DatabaseSync, table: string, given: string[], own = false): { sql: string; cols: string[] } {
+ *  key. A message keeps its largest snapshot, as when it is read from a file. Prepared once per database: a usage row's is
+ *  21.6 KB of SQL, and preparing it for every record made applying another machine's usage 4.5x slower. */
+function recordUpsert(db: DatabaseSync, table: string, given: string[], own = false, pull = false): { cols: string[]; stmt: StatementSync } {
   let byKey = recordSql.get(db);
   if (!byKey) recordSql.set(db, (byKey = new Map()));
-  const k = `${table}\u0000${given.join(',')}\u0000${own}`;
+  const k = `${table}\u0000${given.join(',')}\u0000${own}\u0000${pull}`;
   let hit = byKey.get(k);
   if (hit) return hit;
   const have = recordColumns(db, table);
   const cols = ['machine_id', ...given.filter((c) => have.has(c) && c !== 'machine_id' && c !== 'synced_ms'), 'synced_ms'];
   if (table === 'sessions') for (const c of ['updated_ms', 'listed']) if (!cols.includes(c)) cols.push(c);
-  // A message's details a record does not carry are unknown (USAGE_DETAIL).
-  if (table === 'usage_messages') for (const c of USAGE_DETAIL) if (have.has(c) && !cols.includes(c)) cols.splice(cols.length - 1, 0, c);
+  // A message's details a record does not carry are unknown (USAGE_DETAIL), and its claim a copy's (recordRan).
+  if (table === 'usage_messages') for (const c of [...USAGE_DETAIL, 'ran']) if (have.has(c) && !cols.includes(c)) cols.splice(cols.length - 1, 0, c);
   const keys = table === 'usage_messages' ? ['message_id'] : ['machine_id', ...RECORD_TABLES[table].keys];
-  let sql = upsertSql(table, keys, cols);
+  let sql = table === 'usage_messages' ? usageUpsertSql(cols, (c) => `excluded.${c}`) : upsertSql(table, keys, cols);
   // This machine's own session read back over a row its files gave: whether the listing shows it is the files' to say
   // (the record does not carry it), and a replay never hides it.
   if (table === 'sessions' && own) sql = sql.replace('listed = excluded.listed', 'listed = sessions.listed');
-  if (table === 'usage_messages') sql += ` WHERE ${USAGE_TAKES}`;
-  if (table === 'account_bill_days') sql += ' WHERE excluded.updated_ms >= account_bill_days.updated_ms';
+  // A machine's log holds its bill days in the order it wrote them, and its latest stands; a usage pull can arrive out of
+  // order, so it never puts an older one over a newer.
+  if (table === 'account_bill_days' && pull) sql += ' WHERE excluded.updated_ms >= account_bill_days.updated_ms';
   // Another machine's hand never replaces one this machine raised on the same row (applyRecord).
   if (table === 'attention' && !own) sql += ' WHERE attention.synced_ms IS NOT NULL';
-  hit = { sql, cols };
+  hit = { cols, stmt: db.prepare(sql) };
   byKey.set(k, hit);
   return hit;
 }
+
+/** A message record's claim to have run its session (CLAIM_TAKES): a record from an OAK before schema version 10 makes
+ *  none, and its Claude message counts as a copy's; Codex's rollouts are read only where Codex ran them. */
+const recordRan = (row: Record<string, unknown>): number => (row.ran === 1 || (row.ran == null && row.agent === 'codex') ? 1 : 0);
 
 function noteForgotten(r: Run, host: string, ids: Iterable<string>): void {
   let set = r.forgotten.get(host);
@@ -2113,12 +2174,40 @@ function applyRecord(r: Run, host: string, own: boolean, rec: Record<string, unk
     // This machine's own usage read back takes a write sequence of its own, as each write here does: the usage pull pages
     // by it, and rows that shared one would be cut off at a page's end.
     const seq = own && (USAGE_RECORD_TABLES as readonly string[]).includes(t) ? nextSeq(r) : null;
-    const { sql, cols } = recordUpsert(r.db, t, seq === null ? Object.keys(row) : [...Object.keys(row).filter((c) => c !== 'seq'), 'seq'], own);
-    const values = cols.map((c) => (c === 'seq' && seq !== null ? seq : c === 'machine_id' ? host : c === 'synced_ms' ? (own ? null : r.now) : c === 'updated_ms' ? r.now
-      : c === 'listed' ? (own ? row.listed ?? 0 : 0) : c === 'origin' && !own ? 'synced' : row[c]));
-    r.db.prepare(sql).run(...fitRow(r.db, t, cols, values));
+    const { stmt, cols } = recordUpsert(r.db, t, seq === null ? Object.keys(row) : [...Object.keys(row).filter((c) => c !== 'seq'), 'seq'], own);
+    // A session's `updated_ms` is when this index wrote its row; a bill day's is when its user set it, which ranks it.
+    const values = cols.map((c) => (c === 'seq' && seq !== null ? seq : c === 'machine_id' ? host : c === 'synced_ms' ? (own ? null : r.now) : c === 'updated_ms' && t === 'sessions' ? r.now
+      : c === 'listed' ? (own ? row.listed ?? 0 : 0) : c === 'origin' && !own ? 'synced' : c === 'ran' && t === 'usage_messages' ? recordRan(row) : row[c]));
+    stmt.run(...fitRow(r.db, t, cols, values));
   } else return;
   count(r);
+}
+
+/** The other machines' logs, whole, as schema version 13 reads them again (rereadBillDays). */
+function billDayLogs(r: Run): { host: string; steps: ReturnType<typeof logPlan>['steps'] }[] {
+  return recordHosts().filter((host) => !r.pub.owns(host)).map((host) => ({ host, steps: logPlan(host, null).steps }));
+}
+
+/** Schema version 13: the bill days of every other machine's log, read again in place of those an earlier OAK gave the
+ *  time this index read them, with the times their users set them. Only the batch and bill-day lines are parsed. All or
+ *  nothing: a log that cannot be read leaves every row as it was, for the next catch-up. */
+function rereadBillDays(r: Run): void {
+  try {
+    begin(r);
+    for (const { host, steps } of billDayLogs(r)) {
+      for (const { seg } of steps) fs.closeSync(fs.openSync(seg.file, 'r')); // the reader skips a file it cannot open
+      for (const item of readRecordLog(steps, ['{"t":"batch",', '{"t":"account_bill_days",'])) {
+        if (item.rec.t !== 'batch') applyRecord(r, host, false, item.rec, () => new Set());
+        else if (typeof item.rec.v === 'number' && item.rec.v > RECORD_FORMAT) break; // as applyRecordLogs stops there
+      }
+    }
+    r.db.prepare("DELETE FROM meta WHERE key = 'reread_bill_days'").run();
+    commit(r);
+  } catch (e) {
+    rollback(r);
+    if (e instanceof LeaseLostError) throw e;
+    r.problems.push(`reading the bill days of the record logs again: ${String((e as Error)?.message || e)}`);
+  }
 }
 
 /**
@@ -2130,6 +2219,7 @@ function applyRecord(r: Run, host: string, own: boolean, rec: Record<string, unk
  */
 function applyRecordLogs(r: Run): boolean {
   let all = true;
+  if (getMeta(r.db, 'reread_bill_days') === '1') rereadBillDays(r);
   for (const host of recordHosts()) {
     const own = r.pub.owns(host);
     if (!own) dropCovered(host);
@@ -2161,7 +2251,9 @@ function applyRecordLogs(r: Run): boolean {
         // With those of a base before it that was not read whole yet.
         const kept = new Set([...(JSON.parse(heldBefore?.state ?? '[]') as string[]), ...held()]);
         r.db.prepare(upsertSql('ingest_state', ['source'], ['source', 'kind', 'machine_id', 'cursor', 'state', 'updated_ms'])).run(heldKey, 'records-reset', host, 0, JSON.stringify([...kept]), r.now);
-        for (const table of Object.keys(RECORD_TABLES)) r.db.prepare(`DELETE FROM ${table} WHERE machine_id = ? AND synced_ms IS NOT NULL`).run(host);
+        // Its messages excepted, which no log removes (a forget keeps them, keepUsageOf): one the base leaves out went to
+        // another machine's credit there (CLAIM_TAKES), and stays here until this index reads that machine's record of it.
+        for (const table of Object.keys(RECORD_TABLES)) if (table !== 'usage_messages') r.db.prepare(`DELETE FROM ${table} WHERE machine_id = ? AND synced_ms IS NOT NULL`).run(host);
       }
       const header = base ? baseHeader(base.file) : null;
       if (header) applyRecord(r, host, own, { t: 'base', at: header.at, label: header.label, platform: header.platform }, pulled);
@@ -2200,6 +2292,7 @@ function applyRecordLogs(r: Run): boolean {
     } catch (e) {
       rollback(r);
       all = false;
+      if (e instanceof LeaseLostError) throw e;
       r.problems.push(`the record log of machine ${host}: ${String((e as Error)?.message || e)}`);
     }
     if (newer) r.problems.push(`machine ${host} writes its records in a newer format than this OAK reads: update OAK here (\`oak update\`)`);
@@ -2392,6 +2485,7 @@ function compactRecords(r: Run, complete: boolean): void {
         if (out) setLogState(r.db, host, { base: out.name, read: { [out.name]: out.bytes } });
       });
     } catch (e) {
+      if (e instanceof LeaseLostError) throw e;
       r.problems.push(`the record log could not be compacted: ${String((e as Error)?.message || e)}`);
       return;
     }
@@ -2619,7 +2713,7 @@ export interface FailedSession {
   at: number;
 }
 
-/** Keep the failures of this catch-up, and forget those of sessions it brought up to date since, or whose files are gone
+/** Keep the failures of this catch-up, and forget those of sessions it brought or found up to date, or whose files are gone
  *  (`present`: the sessions on disk, when the catch-up looked at all of them). */
 function recordFailures(db: DatabaseSync, failed: Map<string, string>, done: Set<string>, present: Set<string> | null, now: number): void {
   let list: FailedSession[] = [];
@@ -2711,7 +2805,7 @@ export function catchUp(db: DatabaseSync, opts: CatchUpOptions = {}): CatchUpRes
   }
   result.ran = true;
   const r = newRun(db, { now, deadline: t0 + (opts.budgetMs ?? Infinity), problems: result.problems, afterBatch: opts.afterBatch });
-  // Sessions that failed (any unit: the index is then behind the files), and those brought wholly up to date.
+  // Sessions that failed (any unit: the index is then behind the files), and those brought or found wholly up to date.
   const failed = new Map<string, string>();
   const done = new Set<string>();
   try {
@@ -2744,8 +2838,10 @@ export function catchUp(db: DatabaseSync, opts: CatchUpOptions = {}): CatchUpRes
       forgetElsewhere(purged);
     }
     // The record logs: every other machine's rows, and this machine's own where the index lacks them. A reader leaves a
-    // first read of logs this large to the background build, as it leaves a first build of the files.
-    const logBytes = opts.only ? 0 : unreadLogBytes(db);
+    // first read of logs this large to the background build, as it leaves a first build of the files (and schema version
+    // 13's second read of them).
+    const reread = !opts.only && getMeta(db, 'reread_bill_days') ? billDayLogs(r).reduce((n, l) => n + l.steps.reduce((m, x) => m + x.seg.size - x.from, 0), 0) : 0;
+    const logBytes = opts.only ? 0 : unreadLogBytes(db) + reread;
     if (opts.inlineBytes !== undefined && logBytes > opts.inlineBytes) {
       result.left = 1;
       result.deferredBytes = logBytes;
@@ -2815,14 +2911,22 @@ export function catchUp(db: DatabaseSync, opts: CatchUpOptions = {}): CatchUpRes
       const prev = stored.get(s.id);
       const stamp = factsStamp(s, d.codexIndex, prev?.titleInputs);
       // A copy of another machine's session, as it was (keepCopy).
-      if (!prev && states.get(`copy:${s.id}`) === stamp) continue;
+      if (!prev && states.get(`copy:${s.id}`) === stamp) {
+        done.add(s.id);
+        continue;
+      }
       const revive = prev?.archived === true;
       const facts = !prev || prev.inputs !== stamp || revive;
-      const transcript = facts ? (s.transcripts[0]?.t.file ?? null) : prev?.transcript ?? null;
+      const transcript = facts ? (discoverListing(s.transcripts.map((x) => x.t), []).byId.get(s.id)?.file ?? null) : prev?.transcript ?? null;
       const stamps = unitStamps(s, transcript, now);
       const machine = prev?.machine ?? r.me;
       const stale = Object.entries(stamps).some(([k, v]) => states.get(`unit:${k}:${machine}:${s.id}`) !== v);
-      if (!facts && !stale) continue;
+      // Up to date, so a failure listed for it is behind it. Kept, it stayed listed for good: nothing reads an unchanged
+      // session again, and the index never said it had caught up.
+      if (!facts && !stale) {
+        done.add(s.id);
+        continue;
+      }
       let need = 0;
       if (transcript) {
         const st = s.transcripts.find((x) => x.t.file === transcript)?.st;
@@ -2935,6 +3039,7 @@ export function catchUp(db: DatabaseSync, opts: CatchUpOptions = {}): CatchUpRes
         opts.afterUnit?.(w.s.id);
       } catch (e) {
         rollback(r);
+        if (e instanceof LeaseLostError) throw e;
         const msg = String((e as Error)?.message || e);
         failed.set(w.s.id, msg);
         result.problems.push(`${w.s.id}: ${msg}`);
@@ -2956,6 +3061,7 @@ export function catchUp(db: DatabaseSync, opts: CatchUpOptions = {}): CatchUpRes
           commit(r);
         } catch (e) {
           rollback(r);
+          if (e instanceof LeaseLostError) throw e;
           result.problems.push(`usage of ${s.id} (deleted): ${String((e as Error)?.message || e)}`);
         }
       }
@@ -2970,6 +3076,7 @@ export function catchUp(db: DatabaseSync, opts: CatchUpOptions = {}): CatchUpRes
           commit(r);
         } catch (e) {
           rollback(r);
+          if (e instanceof LeaseLostError) throw e;
           result.problems.push(`usage readings: ${String((e as Error)?.message || e)}`);
         }
       }
@@ -3046,6 +3153,7 @@ export function catchUp(db: DatabaseSync, opts: CatchUpOptions = {}): CatchUpRes
           commit(r);
         } catch (e) {
           rollback(r);
+          if (e instanceof LeaseLostError) throw e;
           result.problems.push(`replica ${rep.origin}/${rep.session}: ${String((e as Error)?.message || e)}`);
         }
       }
@@ -3072,7 +3180,9 @@ export function catchUp(db: DatabaseSync, opts: CatchUpOptions = {}): CatchUpRes
     if (r.handsDue) result.handsDue = r.handsDue;
   } catch (e) {
     rollback(r);
-    result.problems.push(String((e as Error)?.message || e));
+    // Another process took the catch-up over (this one stalled past its lease): it writes what was left, failures too.
+    if (e instanceof LeaseLostError) result.left++;
+    else result.problems.push(String((e as Error)?.message || e));
   } finally {
     releaseLease(db);
     result.ms = Date.now() - t0;
@@ -3098,6 +3208,7 @@ function nothingToDo(db: DatabaseSync, d: Discovery, now: number, workRefreshMs?
   if (getMeta(db, 'usage_priced') !== PRICE_VERSION) return false;
   // The demo an earlier build archived is looked for once in each index, by the first full catch-up (catchUp).
   if (getMeta(db, 'demo_archive_swept') !== '1') return false;
+  if (getMeta(db, 'reread_bill_days')) return false; // schema version 13 (rereadBillDays)
   const me = machineHostTag();
   if (!db.prepare('SELECT 1 FROM machines WHERE machine_id = ? AND is_self = 1').get(me)) return false;
   const self = new Set((db.prepare('SELECT machine_id FROM machines WHERE is_self = 1').all() as { machine_id: string }[]).map((m) => m.machine_id));
@@ -3479,8 +3590,8 @@ export function applyUsageRecords(db: DatabaseSync, a: UsageRecords, opts: { lab
           const day = Math.floor(rest.reported_ms / DAY) * DAY;
           if (dayHeld.get(machine, rest.session_id, day, day + DAY, now)) continue;
         }
-        const { sql, cols } = recordUpsert(db, table, Object.keys(rest));
-        db.prepare(sql).run(...fitRow(db, table, cols, cols.map((c) => (c === 'machine_id' ? machine : c === 'synced_ms' ? now : rest[c]))));
+        const { stmt, cols } = recordUpsert(db, table, Object.keys(rest), false, true);
+        stmt.run(...fitRow(db, table, cols, cols.map((c) => (c === 'machine_id' ? machine : c === 'synced_ms' ? now : c === 'ran' && table === 'usage_messages' ? recordRan(rest) : rest[c]))));
         n++;
       }
     };

@@ -13,11 +13,29 @@ oak tui
 `oak machine add <label> <ssh-target>` installs the version pinned in `herdr.lock` on the target over SSH,
 verifies its checksum, starts its server, and registers the machine in herdr. Where the target has
 Node.js 24 or newer, it then copies OAK to `~/.local/lib/oak`, with a launcher at
-`~/.local/bin/oak`, and installs the capture hooks. An `oak` already on the target's PATH that it did not put there,
-installed by npm or linked to a checkout, is left as it is, and the capture hooks are installed with it. Use SSH keys or an
+`~/.local/bin/oak`, and runs `oak init` there, which installs the capture hooks and sets up the agent delegation
+guidance, as on this machine. An `oak` already on the target's PATH that it did not put there,
+installed by npm or linked to a checkout, is left as it is, and `oak init` runs with it. Use SSH keys or an
 existing SSH configuration; the operation is non-interactive. The herdr tab is its real client,
 including its machine switcher. `HERDR_REMOTE_BINARY` can select a remote binary where needed.
-A newer local herdr is left alone; remote provisioning still uses the pin.
+A newer local herdr is left alone; an existing remote herdr at the pin or newer is accepted on every platform.
+A machine saved earlier whose herdr is older than the pin reads as incompatible, and OAK reads no panes from it,
+until `oak doctor --fix` on that machine installs the pin.
+On Windows, use Git Bash, MSYS2 or Cygwin as the SSH login shell and install herdr and OAK there first.
+OAK accepts herdr on PATH or at `~/.local/bin/herdr/herdr.exe`, finds `oak` on the login shell's PATH
+(including npm's Windows prefix), and installs its capture hooks without copying a POSIX launcher.
+The local herdr must be at least 0.9.2 to add a Windows host. The remote herdr must meet OAK's pin.
+If either end reports an older herdr, run `oak doctor --fix` or `oak update` there and retry.
+If OAK is missing on Windows, install it there and re-run the add.
+
+Machine add checks the login shell's quoting before installing or saving the machine. Windows OpenSSH
+configured to use the WSL launcher as its login shell can lose quoted assignments; connect to the
+WSL distro's own sshd instead. Installation scripts travel on stdin. Forwarded OAK commands, updates,
+usage reads and sync commands are base64-encoded for the remote shell (`sh` and `base64` are required).
+Commands that read input keep it separate from the script; other non-interactive SSH calls receive no stdin.
+A failed copy removes that run's temporary files. A failed launcher or version check restores the earlier
+OAK bundle and launcher. If the connection is lost and cleanup cannot run, OAK reports the temporary path;
+remove it after SSH works again. Capture-hook changes made by `oak init` are best-effort and are not rolled back.
 
 OAK joins herdr's live pane identities with captured sessions. A remote prompt is submitted through
 `herdr --machine <label> agent prompt`; it never passes through an OAK SSH relay. For an explicit
@@ -50,7 +68,7 @@ answered from that machine's records here instead while `oak sync` keeps them cu
 `oak diff 12 --patch --session <id> --machine build-box`. Printed to a terminal, the output is filtered as
 this machine filters its own: colour stays, and other escape sequences are removed. The remote command runs non-interactively,
 in the session's own workspace there (the directory its transcript records, not the SSH login
-directory), with `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin` added to its PATH, so OAK must be
+directory), with `~/.local/bin`, `~/bin`, `/opt/homebrew/bin` and `/usr/local/bin` added to its PATH, so OAK must be
 installed in one of them (`oak machine add` installs it to `~/.local/bin`). SSH connects with an
 8-second connection timeout. Stopping the command (SIGTERM, SIGINT, SIGHUP, or SIGQUIT on macOS and
 Linux) stops its SSH session too, and the command then ends by that signal. An unexpected error that
@@ -126,16 +144,17 @@ the terminal app is already sending still arrives after it ends, as one sent fro
 prompt that has already reached the saved machine may still arrive in its pane. A reply that a JetBrains
 IDE is sending when it quits arrives if the IDE leaves `oak` running, and may not if the IDE stops the
 processes it started. At its deadline, OAK stops
-such a command with herdr's SSH, the SSH of a jump host included. On macOS and Linux, herdr's SSH gets the
-same exception as OAK's own: herdr 0.9.1 gives it no option about connection sharing, so where OAK's ssh to
-the saved machine's target would run with `ControlMaster=no`, herdr's does too. OAK runs herdr's SSH through a
-small `ssh` script that it puts first on the command's `PATH`, kept in the `herdr-ssh` directory of its
-store, which only you can write to. A reply the terminal app sends gets `ControlMaster=no` without OAK
-asking `ssh -G` first, so that it starts at once; it still uses a master that is already open. When OAK
-cannot put that script in place, or the store is on a `noexec` mount where it cannot run, herdr's SSH runs
-without `ControlMaster=no`, and `oak doctor` names the machine and why. herdr 0.9.2 and later give that SSH
-a connection of their own (`-S` and `ControlPersist`), whose master runs in the background, where no stop
-of OAK's reaches it: the script runs it as herdr asks, and `oak doctor` has nothing to name. A jump host's
+such a command with herdr's SSH, the SSH of a jump host included. On macOS and Linux, herdr 0.9.2 and later,
+which includes the version OAK installs, give herdr's SSH a connection of their own (`-S` and
+`ControlPersist`), whose master runs in the background, where no stop of OAK's reaches it. OAK runs herdr's
+SSH through a small `ssh` script that it puts first on the command's `PATH`, kept in the `herdr-ssh`
+directory of its store, which only you can write to, and the script runs such an SSH as herdr asks. An SSH
+of herdr's without a connection of its own, as herdr 0.9.1 ran every one, gets the same exception as OAK's
+own: where OAK's ssh to the saved machine's target would run with `ControlMaster=no`, herdr's does too. A
+reply the terminal app sends then gets `ControlMaster=no` without OAK asking `ssh -G` first, so that it
+starts at once; it still uses a master that is already open. When OAK cannot put that script in place, or
+the store is on a `noexec` mount where it cannot run, herdr's SSH runs without `ControlMaster=no`, and
+unless herdr is 0.9.2 or later, `oak doctor` names the machine and why. A jump host's
 own connection is outside this: with `ControlMaster` on and `ControlPersist` off for the jump host, the hop that ssh starts
 for `ProxyJump` becomes the master for it and ends with the ssh that started it, OAK's or any other,
 closing the sessions that share it. Set `ControlPersist` for the jump host to keep them. (On Windows, OAK
@@ -179,16 +198,16 @@ Usage is read on each machine for itself, from its own account cache and transcr
 exceptions. Where this machine has no current reading of the Claude account's 5-hour, weekly or
 per-model weekly share (a laptop signed in to Claude Code whose agents run on another machine, so its
 own shares go out of date), the terminal app, both editors and `oak usage --json` show a saved
-machine's reading of the same account and name that machine: `✳ claude (build-box) wk: 22% · mo:
-2%`. Whether the account has a five-hour limit is decided by its usage answers alone, never by a
+machine's reading of the same account. The shares are the account's, so no readout names the machine a
+reading came from: `✳ claude wk: 22% · mo: 2%`. The usage JSON keeps the per-window machine fields
+and the aggregate fields `claudeMachineNote`, `claudeMachineBarNote` and `claudeMachineTipNote`.
+Whether the account has a five-hour limit is decided by its usage answers alone, never by a
 5-hour share: each machine's answer carries when its account last answered with no 5-hour window (as a
 verified Ultra account's does) and when it last answered with one, as do its records (a reading in its
 local database for each answer, which `oak sync` and the read below carry), and the newest of those answers,
 on any machine of the account, decides. While it is a no-limit answer, no 5-hour window is shown at all, whatever
-5-hour share a machine holds. The status bars name the machine only for the windows they
-show, the weekly and monthly ones; a per-model weekly share from a saved machine is named in the editors'
-tooltips and Stats panels, which show it, and a 5-hour share in the Stats panels. The tooltips and
-Stats panels also say when that machine measured the reading. OAK compares the time each answer was
+5-hour share a machine holds. The editors' tooltips and Stats panels say when a saved machine measured
+the oldest of the readings they show from it. OAK compares the time each answer was
 printed there with the time it arrived, which bounds the difference between the two clocks by the SSH
 round trip, and dates that machine's readings by this machine's clock, so a saved machine whose clock
 is fast or slow is still read correctly. At most every five minutes, a detached process runs `oak
@@ -203,9 +222,8 @@ is not asked: its usage arrives with its records. The terminal
 app, both editors, `oak usage` and the bundled status line start that process, so while any of them
 runs and herdr has a saved machine, these SSH connections run in the background every five minutes.
 Claude Code's status line shows the same readings, from the `oak usage` call it makes on every render:
-a window that call takes from a saved machine is drawn with that machine's figures, and the machine is
-named in a dim label ahead of the windows, `(build-box)`, or `(build-box: wk mo)` when only some came
-from it. The status line only draws them. Its cache, which the editors and the other machines read,
+a window that call takes from a saved machine is drawn with that machine's figures, as this machine's
+own would be, with no machine named. The status line only draws them. Its cache, which the editors and the other machines read,
 keeps this machine's own readings (the newest of its sessions' shares, each dated by its last reply or
 its newest subagent's when that is later, its read of the account's usage and its recorded shares), and
 a share it measured in the last five minutes stands by the rule below, and no saved machine's share
@@ -214,11 +232,13 @@ each machine calibrates its token and dollar estimates against the account's mea
 local database counts: every message of the account once, by its message id and at its largest snapshot,
 from this machine's transcripts and from every other machine's usage the database holds (by `oak sync`'s
 record logs, or by the read above), so a transcript synced between machines is counted once, wherever it
-ran. Another machine's usage counts only for the account it was billed to. The month's tokens, cache
+ran. `oak usage --by machine` credits each message to the machine that ran its session, the one that holds Claude
+Code's `session-env` or `file-history` folder for it, a line of its `history.jsonl`, or OAK's store of it, so every machine shows the same split; a
+copy no machine claims shows as `unknown machine (copies)`. Another machine's usage counts only for the account it was billed to. The month's tokens, cache
 reads and dollars are the same sum, for machines that bill on the same day, and the budgets come from
 that calibration, so machines of the account show the same estimates, budgets and month. The editors'
-tooltips and Stats panels name the machines whose usage the estimates include; the status line and the
-terminal app's usage bar, which have no tooltip, do not. An OAK on a saved machine from before this read
+tooltips and Stats panels, and the terminal app's usage bar on hover, say when the estimates include the
+account's usage on other machines, naming none; the status line, which has no tooltip, does not. An OAK on a saved machine from before this read
 refuses `oak __usage-records`, and is asked for its readings instead (`oak __usage-brief`, what `oak
 usage --brief --json` prints), which are shown as before; so is one whose database does not open there.
 No usage records arrive from it, so the totals and estimates add what its answer says it measured of
@@ -312,6 +332,13 @@ over a different one here. A folder that holds a record under this machine's nam
 was last written, and setup asks on a terminal whether this machine is a reinstall of that one; off a terminal,
 `--restore` says it is. It then previews a first run, and says whether anything runs in the background: nothing does
 until a machine is saved here or a backup folder is set.
+A Windows peer with a Git Bash SSH login shell can use its installed OAK for sync. The remote commands
+are `oak __sync-inventory` (with `--publish` for an actual pull), `oak __sync-fetch` (a request on stdin,
+file bytes on stdout), and `oak __sync-key`. They use the remote's HOME and inherited PATH and no PTY,
+so file bytes are not changed to terminal line endings. No rsync, tar, or remote temporary files are needed.
+Native Windows SSH shells such as PowerShell or cmd.exe are not supported by this POSIX transport.
+Windows end-to-end operation still needs confirmation on a Windows host.
+
 `oak machine add` suggests it once a machine is saved, and `oak doctor` does on a machine with a saved machine and no
 choice made yet; a machine with no saved machine is never told.
 

@@ -1,3 +1,4 @@
+const { decodeRemoteCommand } = require('./fixtures/remote-command.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -15,7 +16,7 @@ const source = fs.readFileSync(path.join(root, 'packages/cli/src/index.ts'), 'ut
 // installation, or network is needed to check its output and dependency probes.
 // The real lookup for the rows that must agree with what core does, with Homebrew's directories set by the test.
 const realCore = require(path.join(root, 'packages/core/dist/index.js'));
-const doctorCode = ts.transpileModule(source.replace(/main\(\);\s*$/, 'module.exports = { cmdDoctor, ensureHerdrPin, cmdServer, maybeCheckForUpdate };'), {
+const doctorCode = ts.transpileModule(source.replace(/main\(\);\s*$/, 'module.exports = { cmdDoctor, ensureHerdrPin, cmdServer, maybeCheckForUpdate, cmdMachine, updateCliBinary, applyJetbrainsZip, applyVsix };'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
@@ -235,6 +236,7 @@ test('CLI views and sessions: a pipe gets the title bytes exactly, and --session
   fs.mkdirSync(dir, { recursive: true });
   const timestamp = '2025-03-04T12:00:00.000Z';
   const file = path.join(dir, `${id}.jsonl`);
+  fs.mkdirSync(path.join(b.env.CLAUDE_CONFIG_DIR, 'session-env', id), { recursive: true }); // a session this machine ran
   // A prompt with no answer and long idle: listed only while it is the session under review.
   fs.writeFileSync(file, [
     { type: 'user', cwd: b.home, sessionId: id, timestamp, message: { role: 'user', content: 'Hello' } },
@@ -640,8 +642,8 @@ test('CLI machine add: also installs the oak stack + capture hooks on the remote
   assert.equal(runs.length, l.split('\n').filter((line) => /^(ssh|scp) /.test(line)).length, 'one line for each ssh and scp');
   assert.deepEqual([...new Set(runs)].sort(), ['scp never', 'ssh never'], runs.join('\n'));
   assert.match(l, /ssh .* node --version/, 'checks Node on the remote before installing oak');
-  assert.match(l, /scp .*index\.js testtgt:\.local\/lib\/oak\/index\.js/, 'pushes the CLI bundle');
-  assert.match(l, /scp .*capture\.js testtgt:\.local\/lib\/oak\/capture\.js/, 'pushes the capture bundle');
+  assert.match(l, /scp .*index\.js testtgt:\.local\/lib\/oak\.oak-[a-f0-9]+\/index\.js/, 'pushes the CLI bundle');
+  assert.match(l, /scp .*capture\.js testtgt:\.local\/lib\/oak\.oak-[a-f0-9]+\/capture\.js/, 'pushes the capture bundle');
   assert.match(l, /ssh .*\.local\/bin\/oak/, 'writes the oak launcher on the remote PATH');
   assert.match(l, /ssh .*oak init/, 'installs the capture hooks on the remote');
   assert.match(l, /oak init --no-codex [^\n]*oak init --codex/, 'the unseen remote init installs codex hooks but never wires a codex model');
@@ -689,7 +691,7 @@ test('CLI machine add: a remote with an older herdr gets a copy of this machine\
   const result = run(b, process.execPath, [cli, 'machine', 'add', 'testlbl', 'testtgt']);
   assert.equal(result.status, 0, result.stderr + result.stdout);
   assert.ok(result.stdout.includes(`herdr ${pin} installed on testtgt`), result.stdout);
-  assert.match(fs.readFileSync(b.env.MACHINE_ADD_LOG, 'utf8'), new RegExp(`^scp .* ${path.join(bin, 'herdr').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} testtgt:\\.local/bin/herdr\\.oak-new$`, 'm'), 'this machine\'s herdr, copied');
+  assert.match(fs.readFileSync(b.env.MACHINE_ADD_LOG, 'utf8'), new RegExp(`^scp .* ${path.join(bin, 'herdr').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} testtgt:\\.local/bin/herdr\\.oak-[a-f0-9]+`, 'm'), 'this machine\'s herdr, copied');
   const runs = fs.readFileSync(b.env.SSH_ASKPASS_LOG, 'utf8').split('\n').map((line) => line.trim()).filter(Boolean);
   assert.deepEqual([...new Set(runs)].sort(), ['scp never', 'ssh never'], runs.join('\n'));
 });
@@ -715,7 +717,7 @@ test('CLI machine add: each ssh and scp shares the command\'s console on Windows
   assert.equal(result.status, 0, result.stderr + result.stdout);
   const steps = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
     .filter((s) => ['ssh', 'scp'].includes(path.basename(s.file)) && s.args[0] !== '-G');
-  assert.ok(steps.some((s) => path.basename(s.file) === 'scp' && s.args.at(-1).endsWith('herdr.oak-new')) && steps.length > 5, `control: the add copied herdr and ran its steps: ${JSON.stringify(steps.map((s) => s.args.at(-1)))}`);
+  assert.ok(steps.some((s) => path.basename(s.file) === 'scp' && s.args.at(-1).match(/herdr\.oak-[a-f0-9]+$/)) && steps.length > 5, `control: the add copied herdr and ran its steps: ${JSON.stringify(steps.map((s) => s.args.at(-1)))}`);
   assert.deepEqual(steps.filter((s) => s.windowsHide).map((s) => `${path.basename(s.file)} ${s.args.at(-1)}`), [], 'none is started hidden');
 });
 
@@ -735,7 +737,7 @@ test('CLI machine add: works from a machine that machine add provisioned (packag
   fs.copyFileSync(path.join(root, 'packages/cli/package.json'), path.join(flat, 'package.json'));
   const result = run(b, process.execPath, [path.join(flat, 'index.js'), 'machine', 'add', 'testlbl', 'testtgt']);
   assert.equal(result.status, 0, result.stderr + result.stdout);
-  assert.match(fs.readFileSync(b.env.MACHINE_ADD_LOG, 'utf8'), /scp .*remote-lib\/oak\/package\.json testtgt:\.local\/lib\/oak\/package\.json/);
+  assert.match(fs.readFileSync(b.env.MACHINE_ADD_LOG, 'utf8'), /scp .*remote-lib\/oak\/package\.json testtgt:\.local\/lib\/oak\.oak-[a-f0-9]+\/package\.json/);
 });
 
 test('CLI machine add: an oak there that is not its launcher is left as it is, and the launcher never writes through a link (2026-10-07)', { skip: process.platform === 'win32' && 'POSIX fake tools' }, t => {
@@ -910,7 +912,7 @@ test('CLI init: a codex config.toml that begins with a byte order mark keeps it 
   assert.deepEqual(fs.readFileSync(wired.cfg), original, 'uninstall leaves config.toml as it was before init, the mark first');
 });
 
-function doctor(b, { platform = process.platform, report, spawn, binary = '/fake/herdr', identity, loginScope, version, dirname = path.join(root, 'packages/cli/dist') } = {}) {
+function doctor(b, { platform = process.platform, report, spawn, binary = '/fake/herdr', identity, loginScope, version, desktopCopy = null, bundledStatusline = false, dirname = path.join(root, 'packages/cli/dist') } = {}) {
   let output = '';
   const native = [];
   let exitCode;
@@ -937,6 +939,10 @@ function doctor(b, { platform = process.platform, report, spawn, binary = '/fake
     diagnoseSync: () => [],
     diagnoseIndex: () => ({ id: 'index', label: 'Local database', level: 'ok', detail: 'fixture' }),
     diagnoseCodexQuota: () => null,
+    diagnoseGitBash: () => null,
+    statuslineInstalled: () => bundledStatusline,
+    bashPath: () => 'git-bash.exe',
+    diagnoseDesktopAppCopy: () => desktopCopy,
     // How many signal handlers were in place when the check began: they must be, before it starts herdr.
     diagnoseHerdrForwarding: async () => { acted.push(`forwarding, ${handlers.length} handlers in place`); return []; },
     diagnoseHerdrPane: async () => [],
@@ -993,6 +999,14 @@ test('CLI doctor: tells the PTY row when it runs from the copy `oak machine add`
   fs.writeFileSync(path.join(bundle, 'package.json'), '{"name":"oak-observatory"}');
   assert.deepEqual((await doctor(b, { dirname: bundle }).run(['--json'])).native.map((o) => o.bundle), [true]);
   assert.deepEqual((await doctor(b).run(['--json'])).native.map((o) => o.bundle), [false], 'control: an npm install keeps package.json above dist/');
+});
+
+test('CLI doctor: lists a copy of OAK installed inside the Claude desktop app, and no row where there is none (Windows report §3)', async t => {
+  const b = fixture(t);
+  const row = { id: 'desktop-app-copy', label: 'no copy of OAK inside the Claude desktop app', level: 'warn', detail: 'fixture', fix: 'fixture' };
+  const ids = async (opts) => JSON.parse((await doctor(b, opts).run(['--json'])).output).checks.map((c) => c.id);
+  assert.ok((await ids({ desktopCopy: row })).includes('desktop-app-copy'));
+  assert.ok(!(await ids({})).includes('desktop-app-copy'));
 });
 
 // On Windows node-pty's ConPTY keeps a worker thread running after the PTY check's child has exited
@@ -1219,6 +1233,177 @@ test("CLI doctor: Windows needs no python3, because herdr's hooks there are Powe
   assert.ok(!calls.some(c => c[0] === 'where.exe' && /^python/.test(c[1])), 'and nothing looks for it');
 });
 
+test('CLI Windows regression: doctor warns when the bundled status line has no Python', async t => {
+  const b = fixture(t);
+  for (const status of [42, 0]) {
+    const { output } = await doctor(b, { platform: 'win32', bundledStatusline: true, spawn: (file, args) => {
+      if (file === 'git-bash.exe') {
+        assert.equal(args[0], '-c');
+        assert.match(args[1], /WindowsApps/);
+        assert.match(args[1], /py -3/);
+        return { status };
+      }
+      return { status: 1, stdout: '' };
+    } }).run(['--json']);
+    const row = JSON.parse(output).checks.find(c => c.id === 'python3');
+    assert.equal(row.level, status ? 'warn' : 'ok');
+    if (status) {
+      assert.match(row.detail, /bundled status line.*token estimates.*percentages still show/);
+      assert.match(row.fix, /install Python 3.*python3.*Git Bash/);
+    }
+  }
+});
+
+function windowsInstallCli({ core, disk = fs, https, platform = 'win32' }) {
+  let stdout = '', stderr = '';
+  const module = { exports: {} };
+  vm.runInNewContext(doctorCode, { module, exports: module.exports, Buffer,
+    require: name => name === '@oak-observatory/core' ? core : name === 'fs' ? disk : name === 'https' ? https : require(name),
+    process: { platform, env: {}, once() {},
+      stdout: { write: text => { stdout += text; } }, stderr: { write: text => { stderr += text; } },
+      exit: code => { throw new Error(`exit ${code}`); } } });
+  return { ...module.exports, stdout: () => stdout, stderr: () => stderr };
+}
+
+test('CLI Windows regression: machine add names old local and remote herdr before registration', async () => {
+  for (const [local, remote, location] of [['0.9.1', '0.9.5', 'here'], ['0.9.5', '0.9.1', 'there']]) {
+    let registered = false;
+    const app = windowsInstallCli({ core: {
+      findHerdrBin: () => 'herdr.exe', readHerdrLock: realCore.readHerdrLock, machineSshEnv: () => ({}),
+      sshMuxOptions: () => [], parseHerdrVersion: realCore.parseHerdrVersion, compareVersions: realCore.compareVersions,
+      spawnToolSync(file, args, opts) {
+        if (file === 'herdr.exe' && args[0] === '--version') return { status: 0, stdout: `herdr ${local}` };
+        if (file === 'ssh') {
+          const stdout = args[0] === '-G' ? '' : !opts.input ? 'oak-shell-ok' :
+            opts.input.startsWith('uname') ? 'MINGW64_NT-10.0\nx86_64' : `herdr ${remote}`;
+          return { status: 0, stdout };
+        }
+        if (args[0] === 'machine' && args[1] === 'list') return { status: 0, stdout: '[]' };
+        registered = true;
+        return { status: 1 };
+      },
+    } });
+    await assert.rejects(app.cmdMachine(['add', 'fixture', 'user@fixture.example']), /exit 1/);
+    assert.equal(registered, false, location);
+    if (location === 'here') {
+      assert.match(app.stderr(), /0\.9\.1.*0\.9\.2\+.*Windows/);
+      assert.match(app.stderr(), /`oak doctor --fix` or `oak update` here/);
+    } else assert.match(app.stderr(), /install herdr \S+ or newer on user@fixture\.example using the Windows installer/);
+  }
+});
+
+test('CLI Windows regression: npm update removes only unlocked retired OAK package directories', async t => {
+  const b = fixture(t);
+  const modules = path.join(b.home, 'node_modules');
+  const removed = '.oak-observatory-abcdefgh';
+  const locked = '.oak-observatory-12345678';
+  const untouched = ['oak-observatory', '.other-package-abcdefgh', '.oak-observatory-not-npm'];
+  for (const name of [locked, ...untouched]) fs.mkdirSync(path.join(modules, name), { recursive: true });
+  const file = path.join(modules, '.oak-observatory-87654321');
+  fs.writeFileSync(file, 'not a directory');
+  const payload = Buffer.from('synthetic tarball');
+  const { EventEmitter } = require('node:events');
+  const app = windowsInstallCli({
+    disk: { ...fs, mkdtempSync: () => fs.mkdtempSync(path.join(b.home, 'download-')),
+      rmSync(p, opts) {
+        if (p === path.join(modules, locked)) throw Object.assign(new Error('locked'), { code: 'EBUSY' });
+        return fs.rmSync(p, opts);
+      } },
+    https: { get(_url, _opts, callback) {
+      queueMicrotask(() => {
+        const res = Object.assign(new EventEmitter(), { statusCode: 200, headers: {} });
+        callback(res);
+        res.emit('data', payload);
+        res.emit('end');
+      });
+      return Object.assign(new EventEmitter(), { setTimeout() {} });
+    } },
+    core: { spawnToolSync(file, args) {
+      assert.equal(file, 'npm.cmd');
+      if (args[0] === 'ls') return { status: 1 };
+      if (args[0] === 'exec') return { status: 0, stdout: b.home };
+      assert.equal(args[0], 'i');
+      fs.mkdirSync(path.join(modules, removed));
+      return { status: 0 };
+    } },
+  });
+  await app.updateCliBinary([{ name: 'oak.tgz', browser_download_url: 'https://fixture.example/oak.tgz' }], '1.2.4', '1.2.3');
+  assert.equal(fs.existsSync(path.join(modules, removed)), false);
+  for (const name of [locked, ...untouched]) assert.ok(fs.existsSync(path.join(modules, name)), name);
+  assert.ok(fs.existsSync(file));
+  const notes = app.stdout().split('\n').filter(line => line.includes('.oak-observatory-'));
+  assert.equal(notes.length, 1);
+  assert.ok(notes[0].includes(removed));
+  assert.ok(!notes[0].includes(locked));
+});
+
+test('CLI Windows regression: JetBrains verifies the jar set and leaves the installed plugin intact on failure', t => {
+  const b = fixture(t);
+  const plugins = path.join(b.home, 'plugins');
+  const name = 'oak-observatory-jetbrains';
+  const installed = path.join(plugins, name);
+  const jar = version => `${name}-${version}.jar`;
+  const sentinel = path.join(installed, '.observatory-version');
+  fs.mkdirSync(path.join(installed, 'lib'), { recursive: true });
+  fs.writeFileSync(path.join(installed, 'lib', jar('1.2.3')), 'old');
+  fs.writeFileSync(sentinel, '1.2.3');
+  for (const mode of ['missing', 'mixed', 'locked', 'publish blocked', 'ready']) {
+    const lockError = () => Object.assign(new Error('IDE holds jar'), { code: 'EPERM' });
+    const app = windowsInstallCli({
+      disk: { ...fs, rmSync(p, opts) {
+        if (p === installed && mode === 'locked') throw lockError();
+        fs.rmSync(p, opts);
+      }, renameSync(from, to) {
+        if ((from === installed && mode === 'locked') ||
+            (to === installed && path.basename(from) === name && mode === 'publish blocked')) throw lockError();
+        fs.renameSync(from, to);
+      } },
+      core: { spawnToolSync(file, args, opts) {
+        assert.equal(file, 'powershell.exe');
+        assert.match(args.at(-1), /Expand-Archive/);
+        const lib = path.join(opts.env.CO_DEST, name, 'lib');
+        fs.mkdirSync(lib, { recursive: true });
+        if (mode !== 'missing') fs.writeFileSync(path.join(lib, jar('1.2.4')), 'new');
+        if (mode === 'mixed') fs.writeFileSync(path.join(lib, jar('1.2.3')), 'old');
+        fs.writeFileSync(path.join(lib, jar('1.2.4-searchableOptions')), 'options');
+        return { status: 0 };
+      } },
+    });
+    const result = app.applyJetbrainsZip([plugins], 'fixture.zip', '1.2.4');
+    assert.equal(result.length, mode === 'ready' ? 1 : 0, mode);
+    assert.equal(fs.readFileSync(sentinel, 'utf8'), mode === 'ready' ? '1.2.4' : '1.2.3', mode);
+    if (mode === 'ready') assert.match(app.stdout(), /fully restart the IDE \(File → Exit, then reopen\)/, 'Windows has no ⌘Q');
+    if (mode !== 'ready') {
+      assert.deepEqual(fs.readdirSync(path.join(installed, 'lib')), [jar('1.2.3')], mode);
+      assert.match(app.stdout(), /quit the IDE and run `oak update` again/i);
+      assert.doesNotMatch(app.stdout(), /JetBrains plugin →/);
+    }
+  }
+  // A local artifact (`install-extensions --jetbrains-zip`, jarVersion null) installs at the CLI's own version whatever its
+  // jar's, as on every other platform; it still holds exactly one plugin jar.
+  for (const [jars, ok] of [[['9.9.9'], true], [['9.9.9', '1.2.3'], false]]) {
+    const app = windowsInstallCli({ core: { spawnToolSync(file, args, opts) {
+      const lib = path.join(opts.env.CO_DEST, name, 'lib');
+      fs.mkdirSync(lib, { recursive: true });
+      for (const v of jars) fs.writeFileSync(path.join(lib, jar(v)), 'local');
+      return { status: 0 };
+    } } });
+    assert.equal(app.applyJetbrainsZip([plugins], 'local.zip', '1.2.5', 'retry', null).length, ok ? 1 : 0, jars.join(' + '));
+    assert.equal(fs.readFileSync(sentinel, 'utf8'), '1.2.5', jars.join(' + '));
+    assert.deepEqual(fs.readdirSync(path.join(installed, 'lib')), [jar('9.9.9')], jars.join(' + '));
+  }
+});
+
+test('CLI install-extensions: the hint to quit the editor names the platform\'s own way to quit', () => {
+  for (const [platform, quit] of [['win32', 'File → Exit'], ['linux', 'File → Exit'], ['darwin', '⌘Q']]) {
+    const app = windowsInstallCli({ platform, core: { spawnToolSync: () => ({ status: 0 }) } });
+    const installed = app.applyVsix([{ cli: 'code', label: 'VS Code', version: '1.2.3', hasOld: false }], 'oak.vsix', '1.2.4');
+    assert.equal(installed.length, 1, platform);
+    assert.ok(app.stdout().includes(`fully quit the editor (${quit}) once`), `${platform}: ${app.stdout()}`);
+    if (platform !== 'darwin') assert.doesNotMatch(app.stdout(), /⌘/, platform);
+  }
+});
+
 test('CLI doctor: a herdr that speaks another protocol fails the herdr row, with the fix that works', async t => {
   const herdrRow = async (v, args = ['--json']) => {
     const { output } = await doctor(fixture(t), { version: async () => ({ warnings: [], ...v }), report: { version: '0.10.0', pinned: '0.9.1', bin: '/fake/herdr',
@@ -1327,7 +1512,7 @@ function machineFixture(t) {
     return file;
   };
   const log = () => (fs.existsSync(b.env.MACHINE_EXEC_LOG) ? fs.readFileSync(b.env.MACHINE_EXEC_LOG, 'utf8') : '');
-  const sshCalls = () => log().split(/^ssh\n/m).slice(1).map((s) => s.slice(0, s.indexOf('\n.\n')).split('\n'));
+  const sshCalls = () => log().split(/^ssh\n/m).slice(1).map((s) => s.slice(0, s.indexOf('\n.\n')).split('\n').map(decodeRemoteCommand));
   return { b, onRemote, seed, log, sshCalls };
 }
 const onMachine = (f, args) => run(f.b, process.execPath, [cli, ...args, '--machine', 'build-box']);
@@ -1391,6 +1576,7 @@ test('CLI --machine: editor Review batch includes units, tree and raw file histo
 
 test('CLI --machine: a review verb runs on the saved machine over ssh and answers byte for byte', { skip: process.platform === 'win32' && 'POSIX fake ssh' }, t => {
   const f = machineFixture(t);
+  f.b.env.SSH_MANGLE_QUOTES = '1';
   f.seed('remote-review');
   const forwarded = onMachine(f, ['list', '--json', '--session', 'remote-review']);
   assert.equal(forwarded.status, 0, forwarded.stderr);
@@ -1404,7 +1590,7 @@ test('CLI --machine: a review verb runs on the saved machine over ssh and answer
   // No keepalive of OAK's own: the person's ssh_config decides that.
   assert.deepEqual(calls[0].slice(0, 8), ['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'StrictHostKeyChecking=accept-new', 'builder@build-box.example']);
   const command = calls[0].slice(8).join('\n');
-  assert.match(command, /^env PATH="\$HOME\/\.local\/bin:\/opt\/homebrew\/bin:\/usr\/local\/bin:\$PATH"/);
+  assert.match(command, /^env PATH="\$HOME\/\.local\/bin:\$HOME\/bin:\/opt\/homebrew\/bin:\/usr\/local\/bin:\$PATH"/);
   assert.match(command, / OAK_FORWARDED=1 OAK_FORWARDED_MACHINE='build-box' /, 'the remote learns the label a repair it prints must name');
   assert.ok(command.endsWith("oak 'list' '--json' '--session' 'remote-review'"));
 });
@@ -1620,6 +1806,7 @@ test('CLI sessions --json --machine: a machine whose record log oak sync keeps c
   const at = new Date(Date.now() - 3 * 3600_000);
   const transcript = path.join(remote, '.claude', 'projects', '-build-p', 'r1.jsonl');
   fs.mkdirSync(path.dirname(transcript), { recursive: true });
+  fs.mkdirSync(path.join(remote, '.claude', 'session-env', 'r1'), { recursive: true }); // a session the remote ran
   fs.writeFileSync(transcript, [
     { type: 'user', timestamp: at.toISOString(), cwd: '/build/p', sessionId: 'r1', message: { role: 'user', content: 'tidy the build' } },
     { type: 'assistant', timestamp: at.toISOString(), cwd: '/build/p', sessionId: 'r1', message: { id: 'msg-r1', role: 'assistant', model: 'claude-opus-4-8', content: [{ type: 'text', text: 'done' }], usage: { input_tokens: 10, output_tokens: 1 } } },
@@ -1717,7 +1904,7 @@ test('CLI usage --pull-machines: where this machine has no current Claude share,
   const calls = f.sshCalls();
   assert.deepEqual(calls.map((c) => c[c.length - 2]).sort(), ['me@build-box', 'me@other-box']);
   assert.deepEqual(calls[0].slice(0, 7), ['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'StrictHostKeyChecking=accept-new']);
-  assert.equal(calls[0].at(-1), 'env PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH" CLAUDE_OBSERVATORY_NO_UPDATE_CHECK=1 oak __usage-records --json');
+  assert.equal(calls[0].at(-1), 'env PATH="$HOME/.local/bin:$HOME/bin:/opt/homebrew/bin:/usr/local/bin:$PATH" CLAUDE_OBSERVATORY_NO_UPDATE_CHECK=1 oak __usage-records --json');
   assert.equal(fs.readFileSync(f.b.env.MACHINE_EXEC_ENV, 'utf8'), '', 'no ssh carries this machine\'s store or agent identity');
   delete f.b.env.MACHINE_EXEC_ENV;
   // Kicked again within five minutes, the detached refresh asks nothing.
@@ -1774,6 +1961,8 @@ test('CLI usage --pull-machines: what a saved machine measured of its own usage 
     { type: 'user', timestamp: at, cwd: '/build/p', sessionId: 'b1', message: { role: 'user', content: 'build' } },
     { type: 'assistant', timestamp: at, cwd: '/build/p', sessionId: 'b1', message: { id: 'msg-b1', role: 'assistant', model: 'claude-opus-4-8', content: [], usage: { input_tokens: 3_900_000, output_tokens: 20_000 } } },
   ].map((x) => JSON.stringify(x)).join('\n') + '\n');
+  // Claude Code's session-env folder for it says build-box ran the session, so build-box claims its usage.
+  fs.mkdirSync(path.join(f.root, 'build-box', '.claude', 'session-env', 'b1'), { recursive: true });
   assert.deepEqual([f.usage().claudeMeasuredMachines, f.usage().claudeAccount.machineMeasured], ['', null], 'control: nothing read yet');
   assert.equal(f.pull().status, 0);
   const u = f.usage();
@@ -1824,7 +2013,7 @@ test('CLI usage: the saved machines\' refresh, its herdr call and each ssh ask f
   const pulled = run({ ...f.b, env }, process.execPath, ['--require', recorder, cli, 'usage', '--pull-machines']);
   assert.equal(pulled.status, 0, pulled.stderr);
   assert.equal(f.usage().claudeMachineNote, 'build-box', 'control: the recorded refresh read the machine');
-  const started = spawns().map((s) => [path.basename(s.file), s.args.join(' '), s.windowsHide]);
+  const started = spawns().map((s) => [path.basename(s.file), s.args.map(decodeRemoteCommand).join(' '), s.windowsHide]);
   assert.deepEqual(started.filter(([file]) => file === 'herdr' || file === 'ssh').map(([file, args, hide]) => [file, file === 'ssh' ? args.split(' ').at(-1) : args, hide]),
     [['herdr', 'machine list --json', true], ['ssh', '--json', true]], `herdr's machine list and the machine's ssh: ${JSON.stringify(started)}`);
 });
@@ -2186,6 +2375,7 @@ test('CLI --machine: only ignore --stdin hands its stdin on, byte for byte; any 
   // arrive changed. Any other verb hands ssh no stdin at all: given one, the remote command could wait on a
   // stdin that never ends, and fed one, it took what the caller's next command was to read.
   const f = machineFixture(t);
+  f.b.env.SSH_MANGLE_QUOTES = '1';
   const got = path.join(f.b.env.FAKE_REMOTE_HOME, 'stdin.bin');
   // The remote oak keeps all that reaches its stdin, then answers.
   fs.writeFileSync(path.join(f.b.env.FAKE_REMOTE_HOME, '.local', 'bin', 'oak'), `#!/bin/sh\ncat > '${got}'\nprintf '{}\\n'\n`, { mode: 0o755 });
@@ -2247,6 +2437,7 @@ test('CLI human output: an agent-written escape sequence never reaches the termi
   const reply = 'Done \x1b]52;c;ZXZpbA==\x07 \x1b[31mred\x1b[0m';
   const project = path.join(b.env.CLAUDE_CONFIG_DIR, 'projects', work.replace(/[^a-zA-Z0-9]/g, '-'));
   fs.mkdirSync(project, { recursive: true });
+  fs.mkdirSync(path.join(b.env.CLAUDE_CONFIG_DIR, 'session-env', id), { recursive: true }); // a session this machine ran
   fs.writeFileSync(path.join(project, `${id}.jsonl`), [
     { type: 'user', cwd: work, sessionId: id, message: { role: 'user', content: title } },
     { type: 'assistant', cwd: work, message: { id: 'a', role: 'assistant', model: 'claude-opus-4-1', content: [{ type: 'text', text: reply }], usage: { input_tokens: 1, output_tokens: 2 } } },
@@ -2630,6 +2821,7 @@ test('CLI tui --tab review, nothing named, outside any repo: Review opens on the
   fs.mkdirSync(project, { recursive: true });
   fs.mkdirSync(here, { recursive: true });
   const local = path.join(project, 'local-session.jsonl');
+  fs.mkdirSync(path.join(f.b.env.CLAUDE_CONFIG_DIR, 'session-env', 'local-session'), { recursive: true }); // run here
   const ago = (min) => new Date(Date.now() - min * 60_000).toISOString();
   const writeLocal = (turnMinutesAgo, resumedNow) => fs.writeFileSync(local, [
     { type: 'user', cwd: here, sessionId: 'local-session', timestamp: ago(turnMinutesAgo + 1), message: { role: 'user', content: 'Tidy the local notes.' } },
@@ -2652,6 +2844,7 @@ test('CLI tui --tab review, nothing named, outside any repo: Review opens on the
   // A session opened just now and never prompted (what Claude Code writes when it starts) is listed, but it
   // never took a turn, so it never wins however fresh its file.
   const fresh = path.join(project, 'fresh-session.jsonl');
+  fs.mkdirSync(path.join(f.b.env.CLAUDE_CONFIG_DIR, 'session-env', 'fresh-session'), { recursive: true }); // its SessionStart hook's
   fs.writeFileSync(fresh, [
     { type: 'mode', mode: 'default', sessionId: 'fresh-session' },
     { type: 'permission-mode', permissionMode: 'default', sessionId: 'fresh-session' },
@@ -2681,6 +2874,7 @@ test('CLI tui --tab review, nothing named, outside any repo: Review opens on the
   const repoProject = path.join(f.b.env.CLAUDE_CONFIG_DIR, 'projects', repo.replace(/[^a-zA-Z0-9]/g, '-'));
   fs.mkdirSync(repoProject, { recursive: true });
   const repoTranscript = path.join(repoProject, 'repo-session.jsonl');
+  fs.mkdirSync(path.join(f.b.env.CLAUDE_CONFIG_DIR, 'session-env', 'repo-session'), { recursive: true }); // run here
   fs.writeFileSync(repoTranscript, [
     { type: 'user', cwd: repo, sessionId: 'repo-session', timestamp: new Date().toISOString(), message: { role: 'user', content: 'Fix the repo build.' } },
     { type: 'assistant', cwd: repo, sessionId: 'repo-session', timestamp: new Date().toISOString(), message: { role: 'assistant', content: [{ type: 'text', text: 'Fixed.' }] } },
@@ -3005,7 +3199,7 @@ test('CLI --machine: a patch shown on a terminal shows a hidden character in the
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
     }).outputText;
     const core = { findHerdrBin: () => '/fake/herdr', herdrMachines: async () => [{ id: 'm', label: 'box', target: 'box.example', enabled: true }],
-      machineSshEnv: () => ({}), sshMuxOptions: realCore.sshMuxOptions, spawnTool: () => child, revealHidden: realCore.revealHidden,
+      machineSshEnv: () => ({}), sshMuxOptions: realCore.sshMuxOptions, remoteShellCommand: realCore.remoteShellCommand, spawnTool: () => child, revealHidden: realCore.revealHidden,
       spawnToolSync: () => ({ status: 0, stdout: 'controlmaster false\ncontrolpersist no\n' }) };
     const proc = { env: {}, platform: 'linux', stdout: { isTTY: true, write: (text) => { out += text; return true; } }, stderr: { write() {} }, pid: 4242, once() {}, off() {} };
     vm.runInNewContext(code, { module, exports: module.exports, Buffer, require: name => name === '@oak-observatory/core' ? core : require(name), process: proc,
@@ -3027,7 +3221,7 @@ test('CLI --machine: a configurable overall deadline fails loudly and escalates 
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const core = { findHerdrBin: () => '/fake/herdr', herdrMachines: async () => [{ id: 'm', label: 'box', target: 'box.example', enabled: true }],
-    machineSshEnv: () => ({}), sshMuxOptions: realCore.sshMuxOptions, spawnTool: () => child, spawnToolSync: () => ({ status: 0, stdout: 'controlmaster false\ncontrolpersist no\n' }) };
+    machineSshEnv: () => ({}), sshMuxOptions: realCore.sshMuxOptions, remoteShellCommand: realCore.remoteShellCommand, spawnTool: () => child, spawnToolSync: () => ({ status: 0, stdout: 'controlmaster false\ncontrolpersist no\n' }) };
   // Only `once`: a handler left behind would keep the raised signal from ending the process.
   const proc = { env: { OAK_MACHINE_TIMEOUT_MS: '250' }, platform: 'linux', stdout: { isTTY: false }, stderr: { write: text => { stderr += text; } }, pid: 4242,
     exit: code => { throw new Error('exit ' + code); }, once: (signal, fn) => { handlers[signal] = fn; }, kill: (pid, signal) => { throw new Error(`raised ${signal} at ${pid}`); } };
@@ -3083,7 +3277,7 @@ test('CLI --machine and update: ssh runs in a session of its own except on Windo
   for (const platform of ['linux', 'darwin', 'win32']) {
     const detached = [], handled = [], module = { exports: {} };
     const core = { findHerdrBin: () => '/fake/herdr', herdrMachines: async () => [{ id: 'm', label: 'box', target: 'box.example', enabled: true }],
-      machineSshEnv: () => ({}), sshMuxOptions: realCore.sshMuxOptions, spawnToolSync: () => ({ status: 0, stdout: 'controlmaster false\ncontrolpersist no\n' }),
+      machineSshEnv: () => ({}), sshMuxOptions: realCore.sshMuxOptions, remoteShellCommand: realCore.remoteShellCommand, spawnToolSync: () => ({ status: 0, stdout: 'controlmaster false\ncontrolpersist no\n' }),
       spawnTool: (bin, argv, opts) => { detached.push([bin, opts.detached, opts.windowsHide]); return Object.assign(new EventEmitter(), { stderr: new EventEmitter(), kill() {} }); } };
     vm.runInNewContext(code, { module, exports: module.exports, Buffer, require: name => name === '@oak-observatory/core' ? core : require(name),
       process: { env: {}, platform, stdout: { isTTY: false }, stderr: { write() {} }, once: (event) => handled.push(event), off() {} }, setTimeout: () => ({ unref() {} }), clearTimeout() {} });
@@ -3176,7 +3370,7 @@ function slowMachineHerdr(t, { slow = false, slowG = false } = {}) {
   const b = fixture(t);
   const bin = path.join(b.home, 'bin'), log = path.join(b.home, 'herdr.log');
   fs.mkdirSync(bin);
-  const snapshot = JSON.stringify({ result: { snapshot: { version: '0.9.1', protocol: 22, panes: [{ pane_id: 'p1', agent: 'claude', agent_session: { value: 's1' }, agent_status: 'idle' }], agents: [] } } });
+  const snapshot = JSON.stringify({ result: { snapshot: { version: realCore.HERDR_LOCK.version, protocol: 22, panes: [{ pane_id: 'p1', agent: 'claude', agent_session: { value: 's1' }, agent_status: 'idle' }], agents: [] } } });
   const machines = JSON.stringify(['box', ...(slow ? ['slow'] : [])].map((label, i) => ({ id: `m${i + 1}`, label, target: `${label}.example`, session: 's', enabled: true, selected: false })));
   fs.writeFileSync(path.join(bin, 'herdr'), `#!/bin/sh
 case "$*" in
@@ -3818,13 +4012,14 @@ exit 0
   const hookEntries = () => realCore.CAPTURE_HOOK_EVENTS.filter((e) => JSON.stringify(JSON.parse(fs.readFileSync(settings, 'utf8')).hooks?.[e] ?? []).includes('oak capture')).length;
   // Each ssh's arguments, and the remote commands ssh was handed, per host.
   const sshArgv = (host) => (fs.existsSync(env.MACHINE_EXEC_LOG) ? fs.readFileSync(env.MACHINE_EXEC_LOG, 'utf8') : '')
-    .split(/^ssh\n/m).slice(1).map((c) => c.slice(0, c.indexOf('\n.\n')).split('\n')).filter((a) => a.includes(`me@${host}`));
+    .split(/^ssh\n/m).slice(1).map((c) => c.slice(0, c.indexOf('\n.\n')).split('\n').map(decodeRemoteCommand)).filter((a) => a.includes(`me@${host}`));
   const sshTo = (host) => sshArgv(host).map((a) => a[a.length - 1]);
   return { b, target, oak, machines, remote, editorLog, regVersion, jars, hookEntries, script, installer, sshArgv, sshTo };
 }
 
 test('CLI update: one plan for this machine and every saved machine, then each surface updated once', { skip: process.platform === 'win32' && 'POSIX fakes' }, async t => {
   const f = updateFixture(t);
+  f.b.env.SSH_MANGLE_QUOTES = '1';
   const { b, target } = f;
   const row = (out, label) => (out.match(new RegExp(`^  ${label.replace(/[\\()]/g, '\\$&')}\\s{2,}(.*)$`, 'm')) ?? [])[1];
   const result = (out) => out.slice(out.indexOf('\nResult\n')); // the rows after the update, not the plan's
@@ -3843,11 +4038,14 @@ test('CLI update: one plan for this machine and every saved machine, then each s
   assert.equal(row(check.stdout, 'JetBrains (PyCharm2026.1)'), `0.10.0 → ${target}`);
   assert.equal(row(check.stdout, 'JetBrains (CLion2026.1)'), `0.10.0 → ${target}`, 'every JetBrains product with the plugin');
   assert.match(row(check.stdout, 'Claude Code capture hooks'), new RegExp(`settings\\.json: ${realCore.HEALTHY_HOOK_ENTRIES - 1} of ${realCore.HEALTHY_HOOK_ENTRIES} events`));
+  // Each delegation preference is its own item in prefs.json: the row names the file once, not once per preference.
+  const guidance = row(check.stdout, 'Agent delegation guidance');
+  assert.equal(guidance.match(/prefs\.json: current/g)?.length, 1, `got ${guidance}`);
   assert.equal(row(check.stdout, 'status line'), 'older than this build’s script');
   assert.equal(row(check.stdout, 'herdr'), `current (${JSON.parse(fs.readFileSync(path.join(root, 'herdr.lock'), 'utf8')).version})`);
   assert.equal(row(check.stdout, 'machine current'), `current (${target})`);
   assert.equal(row(check.stdout, 'machine stale'), `VS Code server 0.10.0 → ${target}`);
-  assert.match(row(check.stdout, 'machine bare'), /OAK is not installed there — `oak machine add bare me@bare` installs it/);
+  assert.match(row(check.stdout, 'machine bare'), /OAK is not installed there — on Windows, install OAK there and put oak on the SSH login shell's PATH\. On Unix, run `oak machine add bare me@bare`/);
   assert.match(row(check.stdout, 'machine legacy'), /predates `oak update --here` — run `oak update` there once/);
   assert.match(row(check.stdout, 'machine slow'), /no answer within 8 s/);
   assert.equal(row(check.stdout, 'machine off'), 'disabled in herdr — skipped');
@@ -3859,7 +4057,8 @@ test('CLI update: one plan for this machine and every saved machine, then each s
   const plan = JSON.parse((await f.oak(['--json'])).stdout);
   assert.deepEqual(plan.machines.map((m) => [m.label, m.state]), [['current', 'current'], ['stale', 'update'], ['bare', 'no-oak'], ['legacy', 'old-oak'], ['off', 'disabled']]);
   assert.equal(plan.machines[1].plan.surfaces.find((s) => s.label === 'VS Code server').reason, 'behind', "a machine's row carries its own plan");
-  assert.deepEqual(plan.components.map((c) => [c.id, c.state]), [['hooks', 'update'], ['codex-hooks', 'absent'], ['statusline', 'update'], ['herdr', 'current'], ['focus-server', 'current']]);
+  // The fixture's `oak init` set up the delegation guidance, by default: current.
+  assert.deepEqual(plan.components.map((c) => [c.id, c.state]), [['agent-setup', 'current'], ['hooks', 'update'], ['codex-hooks', 'absent'], ['statusline', 'update'], ['herdr', 'current'], ['focus-server', 'current']]);
   assert.equal(plan.surfaces.find((s) => s.label === 'Cursor').reason, 'managed');
   assert.equal(plan.upToDate, false);
   const herePlan = JSON.parse((await f.oak(['--json', '--here'])).stdout);
@@ -3899,6 +4098,11 @@ test('CLI update: one plan for this machine and every saved machine, then each s
   for (const label of ['VS Code', 'Cursor server', 'JetBrains (PyCharm2026.1)', 'machine stale', 'machine current'])
     assert.match(row(result(run2.stdout), label), /^current \(/, label);
   assert.equal(row(result(run2.stdout), 'status line'), 'current (this build’s script)');
+  // …and --check says so, instead of asking for an update that has nothing to do (2026-11-20).
+  const check2 = await f.oak(['--check']);
+  assert.equal(check2.status, 0, check2.stderr);
+  assert.doesNotMatch(check2.stdout, /run `oak update` to apply/);
+  assert.match(check2.stdout, new RegExp(`everything is up to date \\(${target.replace(/[\\.]/g, '\\$&')}\\)`));
 });
 
 test('CLI update: a foreign status line and an uninstalled hook are never touched', { skip: process.platform === 'win32' && 'POSIX fakes' }, async t => {
@@ -3909,7 +4113,64 @@ test('CLI update: a foreign status line and an uninstalled hook are never touche
   const plan = JSON.parse((await f.oak(['--json', '--here'])).stdout);
   assert.deepEqual(plan.components.filter((c) => ['hooks', 'statusline'].includes(c.id)).map((c) => c.state), ['absent', 'absent']);
   await f.oak(['--here', '--cli-only']);
-  assert.deepEqual(JSON.parse(fs.readFileSync(settings, 'utf8')), { statusLine: { type: 'command', command: 'ccusage statusline' } });
+  // The fixture's `oak init` set up the delegation guidance, whose permission the update puts back: OAK's own entry.
+  assert.deepEqual(JSON.parse(fs.readFileSync(settings, 'utf8')), { statusLine: { type: 'command', command: 'ccusage statusline' }, permissions: { allow: ['Bash(oak agent:*)'] } });
+});
+
+test('CLI update: hooks an older OAK wrote, every event there, get the command that a missing `oak` cannot fail (Windows report §8)', { skip: process.platform === 'win32' && 'POSIX fakes' }, async t => {
+  const f = updateFixture(t);
+  f.machines();
+  const settings = path.join(f.b.env.CLAUDE_CONFIG_DIR, 'settings.json');
+  const older = `oak capture #${realCore.HOOK_MARKER}`;
+  const s = JSON.parse(fs.readFileSync(settings, 'utf8'));
+  s.hooks = Object.fromEntries(realCore.CAPTURE_HOOK_EVENTS.map((e) => [e, [{ matcher: realCore.matcherFor(e), hooks: [{ type: 'command', command: older }] }]]));
+  fs.writeFileSync(settings, JSON.stringify(s));
+  const coreDist = path.join(root, 'packages/core/dist/index.js');
+  const codex = run(f.b, process.execPath, ['-e', `const c=require(${JSON.stringify(coreDist)});c.installCodexHooks('oak capture --agent codex #'+c.HOOK_MARKER,c.isOurCommand)`]);
+  assert.equal(codex.status, 0, codex.stderr);
+  const rows = async () => JSON.parse((await f.oak(['--json', '--here'])).stdout).components.filter((c) => c.id.endsWith('hooks')).map((c) => [c.id, c.state, c.detail]);
+  assert.deepEqual(await rows(), [['hooks', 'update', `${settings}: an older hook command`], ['codex-hooks', 'update', 'an older hook command — reinstall']]);
+  const r = await f.oak(['--here', '--cli-only']);
+  assert.equal(r.status, 0, r.stderr);
+  const after = JSON.parse(fs.readFileSync(settings, 'utf8')).hooks;
+  assert.deepEqual(realCore.CAPTURE_HOOK_EVENTS.map((e) => after[e][0].hooks), realCore.CAPTURE_HOOK_EVENTS.map(() => [{ type: 'command', command: realCore.captureHookCommand('claude'), onFailure: 'continue' }]));
+  assert.deepEqual(await rows(), [['hooks', 'current', `all ${realCore.HEALTHY_HOOK_ENTRIES} events`], ['codex-hooks', 'current', 'installed and trusted']]);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(f.b.env.CODEX_HOME, 'hooks.json'), 'utf8')).hooks.Stop.at(-1).hooks[0].command, realCore.captureHookCommand('codex'));
+});
+
+// Windows report §3. A preload plays Windows: the platform, and, inside the desktop app, its package's file system
+// virtualization, which puts a new file under %APPDATA% in the package's LocalCache\Roaming. Nothing answers at the
+// release feed, so a run that is not refused stops there, before it could install anything.
+test('CLI update / install-extensions: refused inside the Claude desktop app\'s package, never in a terminal (Windows report §3)', { skip: process.platform === 'win32' && 'plays Windows on POSIX' }, t => {
+  const b = fixture(t);
+  b.env.CLAUDE_OBSERVATORY_NO_UPDATE_CHECK = '1';
+  b.env.CLAUDE_OBSERVATORY_RELEASES_API = 'http://127.0.0.1:9';
+  b.env.APPDATA = path.join(b.home, 'AppData', 'Roaming');
+  b.env.LOCALAPPDATA = path.join(b.home, 'AppData', 'Local');
+  const privateCopy = path.join(b.env.LOCALAPPDATA, 'Packages', 'Claude_pzs8sxrjxfjjc', 'LocalCache', 'Roaming');
+  fs.mkdirSync(b.env.APPDATA, { recursive: true });
+  fs.mkdirSync(privateCopy, { recursive: true });
+  const terminal = path.join(b.home, 'windows.cjs');
+  fs.writeFileSync(terminal, 'Object.defineProperty(process, \'platform\', { value: \'win32\' });\n');
+  const app = path.join(b.home, 'desktop-app.cjs');
+  fs.writeFileSync(app, `require(${JSON.stringify(terminal)});
+const fs = require('fs'), path = require('path');
+const into = (p) => String(p).startsWith(process.env.APPDATA + path.sep) ? path.join(${JSON.stringify(privateCopy)}, path.relative(process.env.APPDATA, String(p))) : p;
+for (const k of ['writeFileSync', 'rmSync']) { const real = fs[k]; fs[k] = (p, ...rest) => real(into(p), ...rest); }
+`);
+  const oak = (preload, args) => run(b, process.execPath, ['--require', preload, cli, ...args], { timeout: 60_000 });
+  for (const args of [['update'], ['update', '--here'], ['install-extensions'], ['install-extensions', '--vscode-only'], ['install-extensions', '--json']]) {
+    const r = oak(app, args);
+    assert.equal(r.status, 1, `${args.join(' ')}: ${r.stderr}`);
+    assert.match(r.stderr, new RegExp(`^oak: this runs inside the Claude desktop app \\(Claude_pzs8sxrjxfjjc\\), .* run \`oak ${args[0]}\` from a normal terminal`), args.join(' '));
+  }
+  // What only reads still runs there; a terminal, the app installed or not, is never refused.
+  for (const [preload, args] of [[app, ['update', '--check']], [app, ['update', '--json']], [app, ['install-extensions', '--check']], [app, ['install-extensions', '--check', '--json']], [terminal, ['update']], [terminal, ['install-extensions']]]) {
+    const r = oak(preload, args);
+    assert.doesNotMatch(r.stderr, /Claude desktop app/, args.join(' '));
+    assert.match(r.stderr, /could not (check for updates|reach the release feed)|need network access to github\.com/, `${args.join(' ')}: it went on to the release feed\n${r.stderr}`);
+  }
+  assert.deepEqual([...fs.readdirSync(b.env.APPDATA), ...fs.readdirSync(privateCopy)], [], 'no probe is left behind');
 });
 
 test('CLI __after-update: the installed CLI reports what it did to the one that ran the update', { skip: process.platform === 'win32' && 'POSIX fakes' }, async t => {
@@ -3921,7 +4182,7 @@ test('CLI __after-update: the installed CLI reports what it did to the one that 
   const r = run(f.b, process.execPath, [cli, '__after-update'], { env: { ...f.b.env, OAK_UPDATE_REPORT: report }, timeout: 60000 });
   assert.equal(r.status, 0, r.stderr);
   const rows = JSON.parse(fs.readFileSync(report, 'utf8'));
-  assert.deepEqual(rows.map((c) => [c.id, c.state]), [['hooks', 'updated'], ['codex-hooks', 'updated'], ['statusline', 'updated'], ['herdr', 'current'], ['focus-server', 'current']]);
+  assert.deepEqual(rows.map((c) => [c.id, c.state]), [['agent-setup', 'current'], ['hooks', 'updated'], ['codex-hooks', 'updated'], ['statusline', 'updated'], ['herdr', 'current'], ['focus-server', 'current']]);
   assert.equal(f.hookEntries(), realCore.HEALTHY_HOOK_ENTRIES);
   // npm installs a release on a Node older than its engines with only an EBADENGINE warning, so the update says, as it
   // finishes, what that Node leaves out (simulated here: its node:sqlite missing). A Node that runs the index hears nothing.
@@ -3930,6 +4191,18 @@ test('CLI __after-update: the installed CLI reports what it did to the one that 
   assert.equal(old.status, 0, old.stderr);
   assert.match(old.stdout, /Local database: this Node \(v[\d.]+\) has no node:sqlite; the database needs Node\.js 24 or newer/);
   assert.match(old.stdout, /→ Install Node\.js 24 or newer \(this is v[\d.]+\)\./);
+});
+
+test('CLI __after-update: ends once its report is written, though a handle stays open (Windows report §2)', { skip: process.platform === 'win32' && 'POSIX fakes' }, async t => {
+  // On Windows ConPTY's handles kept the step running after its PTY check (12 minutes, until killed by hand). A timer
+  // left running stands in for them here; the PTY check itself runs in a child of its own (see test doctor.js).
+  const f = updateFixture(t);
+  const preload = path.join(f.b.home, 'open-handle.cjs');
+  fs.writeFileSync(preload, 'setInterval(() => {}, 60_000);\n');
+  const report = path.join(f.b.home, 'report.json');
+  const r = run(f.b, process.execPath, ['--require', preload, cli, '__after-update'], { env: { ...f.b.env, OAK_UPDATE_REPORT: report }, timeout: 30000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(Array.isArray(JSON.parse(fs.readFileSync(report, 'utf8'))));
 });
 
 test('CLI update: stopped while its saved machines run, it stops each ssh it started there', { skip: process.platform === 'win32' && 'POSIX fakes' }, async t => {
@@ -4105,6 +4378,13 @@ test('CLI update: the installed CLI\'s setup step failing is a failed row and a 
   assert.equal(partly.status, 1, partly.stdout);
   assert.match(partly.stdout.slice(partly.stdout.indexOf('\nResult\n')), /^ {2}status line\s+updated — refreshed to this build$/m);
   assert.equal(setupRow(partly.stdout), 'failed — the installed CLI’s setup step failed — run `oak doctor --fix`');
+  // One that never ends (a PTY check on Windows sat 12 minutes): stopped at the deadline, and said to be a timeout.
+  fs.writeFileSync(path.join(pkg, 'dist', 'index.js'), 'setInterval(() => {}, 60000);\n');
+  env.OAK_AFTER_UPDATE_TIMEOUT_MS = '1500';
+  const hung = await update();
+  delete env.OAK_AFTER_UPDATE_TIMEOUT_MS;
+  assert.equal(hung.status, 1, hung.stdout);
+  assert.equal(setupRow(hung.stdout), 'failed — the installed CLI’s setup step did not finish within 1.5 s and was stopped — run `oak doctor --fix`');
   // The control: a release that sets itself up and reports nothing (one older than the report) still passes.
   fs.writeFileSync(path.join(pkg, 'dist', 'index.js'), 'process.exit(0);\n');
   const quiet = await update();
@@ -4475,6 +4755,18 @@ test('CLI uninstall --all: removes the lines the bundled status line set in Code
   // …which `oak uninstall --all` does.
   assert.equal(run(b, process.execPath, [cli, 'uninstall', '--all']).status, 0);
   assert.deepEqual([fs.readFileSync(toml, 'utf8'), fs.existsSync(script), JSON.parse(fs.readFileSync(settings, 'utf8')).statusLine], ['model = "gpt-5.2"\n', false, undefined]);
+});
+
+test('CLI uninstall: the delegation guidance names prefs.json once, not once per preference set there (2026-11-20)', t => {
+  const b = fixture(t);
+  b.env.CLAUDE_OBSERVATORY_NO_UPDATE_CHECK = '1';
+  const setup = run(b, process.execPath, [cli, 'agent', 'setup', '--yes']);
+  assert.equal(setup.status, 0, setup.stderr);
+  const prefs = setup.stdout.match(/prefs\.json \(/g)?.length ?? 0;
+  assert.ok(prefs > 1, `control: the setup set ${prefs} preferences in prefs.json — ${setup.stdout}`);
+  const r = run(b, process.execPath, [cli, 'uninstall']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.match(/prefs\.json: /g)?.length, 1, r.stdout);
 });
 
 test('CLI uninstall --purge-store without --all says that it purged nothing (2026-11-03)', t => {
