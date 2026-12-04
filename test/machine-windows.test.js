@@ -90,7 +90,7 @@ test('machine windows: add on a cmd.exe login saves the machine, records it, and
   const r = w.run(['machine', 'add', 'win', TARGET], { extra: { MACHINE_EXEC_MACHINES: '[]', FAKE_WIN_HERDR: `herdr ${pin}` } });
   assert.equal(r.status, 0, r.stderr + r.stdout);
   assert.match(r.stdout, new RegExp(`${TARGET} is a Windows host \\(AMD64\\)`));
-  assert.match(r.stdout, new RegExp(`${TARGET} already runs herdr ${pin.replace(/\./g, '\\.')}`));
+  assert.ok(r.stdout.includes(`${TARGET} already runs herdr ${pin}`), r.stdout);
   assert.match(r.stdout, /machine win → /);
   assert.match(r.stdout, /oak on builder@build-box\.example \(oak 9\.9\.9\) \+ capture hooks/);
   assert.deepEqual(w.oakCalls(), [['init', '--no-codex'], ['init', '--codex'], ['--version']]);
@@ -120,7 +120,7 @@ test('machine windows: add names a missing Node, OAK or herdr on the Windows hos
     const old = windows(t, { record: false });
     r = old.run(['machine', 'add', 'win', TARGET], { extra: { MACHINE_EXEC_MACHINES: '[]', FAKE_WIN_HERDR: herdr } });
     assert.equal(r.status, 1, r.stderr + r.stdout);
-    assert.match(r.stderr, new RegExp(`install herdr ${pin.replace(/\./g, '\\.')} or newer on builder@build-box\\.example using the Windows installer`));
+    assert.ok(r.stderr.includes(`install herdr ${pin} or newer on ${TARGET} using the Windows installer`), r.stderr);
     assert.doesNotMatch(fs.readFileSync(old.env.MACHINE_EXEC_LOG, 'utf8'), /herdr machine add/);
   }
 });
