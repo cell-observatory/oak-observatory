@@ -68,8 +68,13 @@ connection and permissions. OAK’s network paths are:
   hooks into the target's `~/.claude/settings.json` and Codex's `~/.codex/hooks.json`,
   adds trust entries for those hooks to `~/.codex/config.toml`, and sets up the agent
   delegation guidance (below) unless `oak agent setup --remove` took it out there. On a
-  Windows target (a Git Bash, MSYS2 or Cygwin login shell) it installs neither herdr nor
-  OAK: it uses the ones installed there and runs `oak init` with that OAK.
+  Windows target (a cmd.exe or PowerShell login shell) it installs neither herdr nor
+  OAK: it runs one PowerShell command that reports the host's architecture and its Node.js
+  and herdr versions, uses the herdr and OAK installed there, and runs `oak init` with that
+  OAK. On such a target every OAK command over SSH runs `node -e` with a fixed program,
+  which reads the command's arguments from the first line of standard input and starts
+  the OAK that npm installed there. Which saved machines are Windows hosts is kept in
+  `remote-cache/machine-shell.json` in OAK's store.
 - **SSH commands you run** — `oak <verb> --machine <label>` runs one of `fleet`, `views`,
   `review`, `list`, `sessions`, `prompts`, `conversation`, `feed`, `processes`, `multitask`, `subagents`,
   `diff`, `keep`, `undo`, `redo`, `resolve`, `clean`, `task-keep`, `task-undo`, `task-clear`, `chat-context`, `comment`, `quote`, `ignore`, `search`,

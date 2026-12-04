@@ -17405,12 +17405,16 @@ test('spawn: no source file spawns a child process except through the launcher',
   // the `node:` prefix. `import type * as cp` is exempt: extension.ts needs cp.ChildProcess for a
   // variable's type, and a type import cannot spawn anything.
   const REACHES_CHILD_PROCESS = /(?:require|import)\s*\(\s*['"](?:node:)?child_process['"]\s*\)|\bfrom\s+['"](?:node:)?child_process['"]/;
+  // One line is exempt, by file and exact text: the end of machine-shell.ts's BOOTSTRAP string, a program that
+  // `node -e` runs on a Windows host, where core/spawn does not exist. It never runs in this process.
+  const REMOTE_PROGRAM = ['packages/core/src/machine-shell.ts', "})(require('fs'), require('path'), require('child_process'))`;"];
   const offenders = [];
   for (const [rel, abs] of scanned) {
     fs.readFileSync(abs, 'utf8')
       .split('\n')
       .forEach((line, i) => {
         if (/^\s*import\s+type\b/.test(line)) return;
+        if (rel === REMOTE_PROGRAM[0] && line.trim() === REMOTE_PROGRAM[1]) return;
         if (REACHES_CHILD_PROCESS.test(line)) offenders.push(`${rel}:${i + 1}  ${line.trim()}`);
       });
   }

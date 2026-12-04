@@ -8,6 +8,20 @@ the release notes.
 
 ## [Unreleased]
 
+### Fixed
+
+- `oak machine add` saves a Windows machine whose SSH login shell is Windows OpenSSH's default, cmd.exe, or
+  PowerShell, and every OAK command over SSH reaches it: `--machine`, the usage readings, `oak sync`, `oak update`
+  and `oak doctor`'s usage rows. Before, each of them failed and most reported the machine as not reachable. OAK
+  recognizes such a host with a PowerShell command in the form herdr's own probe takes, and runs the OAK installed
+  there through a fixed Node program that reads the command's arguments from standard input, so neither shell parses
+  them. Node.js 24 or newer, herdr and OAK must already be installed there; OAK copies nothing to a Windows host. A
+  Windows machine saved earlier, or with `herdr machine add` alone, is recognized the first time a command to it
+  fails. A terminal editor cannot open a file there over SSH.
+- 0.12.0 said that `oak machine add` accepts Windows remotes running Git Bash, MSYS2 or Cygwin. That did not hold:
+  herdr 0.9.5 does not support such a login shell, so the machine could not be saved. `oak machine add` now refuses
+  one before it saves the machine, and names the shells that work.
+
 ## [0.12.0] — 2026-12-03
 
 ### Changed

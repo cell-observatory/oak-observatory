@@ -597,6 +597,25 @@ test('app: e refuses a machine name two saved machines answer to, as --machine d
   assert.match(state.status, /^could not open a on build-box: ambiguous saved machine "build-box"/);
 });
 
+test('app: e refuses a terminal editor on a Windows host, whose login shell cannot run its ssh command; a POSIX host runs it', async () => {
+  for (const platform of ['windows', 'posix']) {
+    const state = {}; const spawned = [];
+    const launch = appPart('launchOnMachine', { state, path, cwd: '/', schedulePaint() {}, keyForAction: () => 'o',
+      suspendTerminal() {}, resumeTerminal() {},
+      core: { remoteEditorKind: () => 'tty', findHerdrBin: () => 'herdr', machinePlatform: (target) => (target === 'a@one' ? platform : 'posix'),
+        remoteEditorLaunch: () => ({ command: 'ssh', args: ['-t', 'a@one', 'nvim'], kind: 'tty' }),
+        herdrMachines: async () => [{ id: 'm1', label: 'build-box', target: 'a@one', enabled: true }],
+        machineSshEnv: () => ({}), spawnTool: (cmd) => { spawned.push(cmd); const child = { on() {}, once(e, f) { if (e === 'close') setImmediate(() => f(0, null)); return child; } }; return child; } } });
+    await launch('build-box', 'nvim', '/w/a', false);
+    if (platform === 'windows') {
+      assert.deepEqual(spawned, []);
+      assert.equal(state.status, 'nvim cannot open a file on build-box: a terminal editor over ssh is not supported on a Windows host');
+    } else {
+      assert.deepEqual(spawned, ['ssh'], 'with no Windows record the same editor runs there');
+    }
+  }
+});
+
 test('app: e opens the focused row, and the diff on screen only from the Diff or a row that names no file', () => {
   const spawned = [];
   const state = { session: 's', cursor: 0, panes: { focus: 'map' }, diffMeta: { path: '/work/shown.ts' } };
