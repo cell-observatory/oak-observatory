@@ -8,6 +8,8 @@ the release notes.
 
 ## [Unreleased]
 
+## [0.12.0] — 2026-12-03
+
 ### Changed
 
 - On Windows, `oak doctor` warns when the bundled status line skips its token estimates because Python 3
