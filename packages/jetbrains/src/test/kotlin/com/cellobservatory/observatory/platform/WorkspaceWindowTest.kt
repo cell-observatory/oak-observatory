@@ -40,7 +40,9 @@ esac
             val method = cls.methods.single { it.name == "open" && it.parameterCount == 5 }
             val session = SessionsParser.parse("""{"sessions":[$row]}""")!!.sessions.single()
             fun prepared() {
-                val line = java.io.File(dir, "calls").readLines().last()
+                // The IDE's own refresh runs this binary too (it is the IDE-wide setting), and its calls land in the same
+                // file, after this one's: the prepare call is looked for, not taken to be the last line.
+                val line = java.io.File(dir, "calls").readLines().lastOrNull { it.startsWith("editor-review prepare ") } ?: "no editor-review prepare call"
                 assertTrue(line, line.startsWith("editor-review prepare ") && "--action workspace" in line && "--session synthetic" in line && "--editor jetbrains" in line)
                 assertEquals(machine != null, "--machine" in line)
                 if (machine != null) assertTrue(line.endsWith("--machine $machine"))

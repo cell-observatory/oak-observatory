@@ -84,7 +84,7 @@ class IndexReadsTest : ObservatoryPlatformTestCase() {
 
     fun testAnotherMachinesSessionsAreInTheChooserFromTheIndexAndOpenReadOnly() {
         buildBoxRecords()
-        val machines = SessionsParser.machines(ObservatoryCli.syncedSessionsJson(project.basePath) ?: "")
+        val machines = untilIndexed({ SessionsParser.machines(ObservatoryCli.syncedSessionsJson(project.basePath) ?: "") }) { it.isNotEmpty() }
         assertEquals(listOf("build-box"), machines.map { it.label })
         assertEquals(listOf("remote-one"), machines[0].sessions.map { it.id })
         assertNotNull("when its records landed here", machines[0].syncedAt)
@@ -119,7 +119,7 @@ class IndexReadsTest : ObservatoryPlatformTestCase() {
     /** Fetching runs `oak sync fetch`, which here reaches no machine: it says why in the CLI's words, and pins nothing. */
     fun testFetchingAnotherMachinesSessionThatNoMachineHoldsSaysWhyAndPinsNothing() {
         buildBoxRecords()
-        val machines = SessionsParser.machines(ObservatoryCli.syncedSessionsJson(project.basePath) ?: "")
+        val machines = untilIndexed({ SessionsParser.machines(ObservatoryCli.syncedSessionsJson(project.basePath) ?: "") }) { it.isNotEmpty() }
         assertEquals("control: build-box's session is listed", listOf("remote-one"), machines.flatMap { m -> m.sessions.map { it.id } })
         val seen = java.util.concurrent.CopyOnWriteArrayList<String>()
         project.messageBus.connect(testRootDisposable).subscribe(Notifications.TOPIC, object : Notifications {
@@ -229,6 +229,15 @@ class IndexReadsTest : ObservatoryPlatformTestCase() {
     /** Off the EDT, which never waits on the serve (QueryServe answers null there). */
     private fun <T> offEdt(what: () -> T): T = ApplicationManager.getApplication().executeOnPooledThread<T> { what() }.get(60, TimeUnit.SECONDS)
 
+    /** The IDE's own refresh reads the index too. A reader that finds another process catching it up answers from what it
+     *  holds then, without waiting, so a first read can come before the records it is about: asked again, for up to 10 s. */
+    private fun <T> untilIndexed(read: () -> T, done: (T) -> Boolean): T {
+        val end = System.currentTimeMillis() + 10_000
+        var got = read()
+        while (!done(got) && System.currentTimeMillis() < end) { Thread.sleep(100); got = read() }
+        return got
+    }
+
     /** The CLI reads Codex's rollouts where its own environment says, which the test cannot change: gradle's run gives it
      *  a home of its own (never the person's), and these tests write only their own rollouts there. */
     private val codexHome: File get() = File(System.getenv("CODEX_HOME") ?: error("no CODEX_HOME: run through gradle's test task"))
@@ -248,7 +257,7 @@ class IndexReadsTest : ObservatoryPlatformTestCase() {
         val ours = rollout("00000000-0000-4000-8000-00000000c0de", File(work, "pkg").apply { mkdirs() })
         var theirs: File? = null
         try {
-            assertEquals("the index holds it", true, offEdt { QueryServe.sessionKnown("00000000-0000-4000-8000-00000000c0de") })
+            assertEquals("the index holds it", true, offEdt { untilIndexed({ QueryServe.sessionKnown("00000000-0000-4000-8000-00000000c0de") }) { it == true } })
             val before = QueryServe.answered
             assertTrue("a Codex session with no store here still exists", offEdt { StoreReader.sessionExists("00000000-0000-4000-8000-00000000c0de") })
             assertTrue("…by the index's answer, not by reading every rollout", QueryServe.answered > before)
@@ -260,17 +269,19 @@ class IndexReadsTest : ObservatoryPlatformTestCase() {
             assertNull(QueryServe.sessionKnown("00000000-0000-4000-8000-00000000c0de"))
             assertEquals(onEdt, QueryServe.answered)
             // The project's folder as the platform gives it (`/`-separated on every OS); a session that ran below it is its.
-            val stamp = offEdt { QueryServe.codexStamp(listOf(project.basePath!!), null) }
+            // codexStamp is null when the index has not caught up.
+            fun stampOf(session: String? = null) = offEdt { untilIndexed({ QueryServe.codexStamp(listOf(project.basePath!!), session) }) { it != null } }
+            val stamp = stampOf()
             assertTrue("$stamp", stamp!!.startsWith("00000000-0000-4000-8000-00000000c0de:"))
             // Another project's Codex session changes nothing here; a write to this one's does.
             theirs = rollout("00000000-0000-4000-8000-00000000c0df", elsewhere)
             theirs.setLastModified(System.currentTimeMillis() + 60_000)
-            assertEquals(stamp, offEdt { QueryServe.codexStamp(listOf(project.basePath!!), null) })
+            assertEquals(stamp, stampOf())
             // …unless it is the session under review, wherever it ran.
-            assertTrue(offEdt { QueryServe.codexStamp(listOf(project.basePath!!), "00000000-0000-4000-8000-00000000c0df") }!!.contains("00000000-0000-4000-8000-00000000c0df:"))
+            assertTrue(stampOf("00000000-0000-4000-8000-00000000c0df")!!.contains("00000000-0000-4000-8000-00000000c0df:"))
             ours.appendText("""{"timestamp":"2026-10-31T10:00:02Z","type":"event_msg","payload":{"type":"agent_message","message":"Done"}}""" + "\n")
             ours.setLastModified(System.currentTimeMillis() + 120_000)
-            assertFalse(stamp == offEdt { QueryServe.codexStamp(listOf(project.basePath!!), null) })
+            assertFalse(stamp == stampOf())
         } finally {
             ours.delete()
             theirs?.delete()
