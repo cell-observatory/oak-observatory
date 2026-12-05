@@ -10,6 +10,13 @@ the release notes.
 
 ### Fixed
 
+- Inside WSL, when the only VS Code-family editor is Windows' own `code` reached through interop, `oak install-extensions`
+  no longer says every detected editor is already current. Unscoped it says no editor was detected and exits 0;
+  `--vscode-only` exits 1, as when no editor is found.
+- `oak install-extensions --jetbrains-zip` reports and records the version of the plugin jar in the zip. It used the
+  CLI's own version, so after a zip of another version `--check` and `oak update` disagreed with what the install
+  said. With `--jetbrains-only` or `--vscode-only`, it no longer says the other family was skipped for want of
+  `--vsix` or `--jetbrains-zip`.
 - `oak machine add` saves a Windows machine whose SSH login shell is Windows OpenSSH's default, cmd.exe, or
   PowerShell, and every OAK command over SSH reaches it: `--machine`, the usage readings, `oak sync`, `oak update`
   and `oak doctor`'s usage rows. Before, each of them failed and most reported the machine as not reachable. OAK

@@ -1381,8 +1381,8 @@ test('CLI Windows regression: JetBrains verifies the jar set and leaves the inst
       assert.doesNotMatch(app.stdout(), /JetBrains plugin →/);
     }
   }
-  // A local artifact (`install-extensions --jetbrains-zip`, jarVersion null) installs at the CLI's own version whatever its
-  // jar's, as on every other platform; it still holds exactly one plugin jar.
+  // A local artifact (`install-extensions --jetbrains-zip`, jarVersion null) may hold any version's jar and is stamped
+  // with that version, as on every other platform; it still holds exactly one plugin jar. A refused one leaves the stamp.
   for (const [jars, ok] of [[['9.9.9'], true], [['9.9.9', '1.2.3'], false]]) {
     const app = windowsInstallCli({ core: { spawnToolSync(file, args, opts) {
       const lib = path.join(opts.env.CO_DEST, name, 'lib');
@@ -1391,7 +1391,8 @@ test('CLI Windows regression: JetBrains verifies the jar set and leaves the inst
       return { status: 0 };
     } } });
     assert.equal(app.applyJetbrainsZip([plugins], 'local.zip', '1.2.5', 'retry', null).length, ok ? 1 : 0, jars.join(' + '));
-    assert.equal(fs.readFileSync(sentinel, 'utf8'), '1.2.5', jars.join(' + '));
+    assert.equal(fs.readFileSync(sentinel, 'utf8'), '9.9.9', jars.join(' + '));
+    if (ok) assert.match(app.stdout(), /JetBrains plugin → 9\.9\.9 /);
     assert.deepEqual(fs.readdirSync(path.join(installed, 'lib')), [jar('9.9.9')], jars.join(' + '));
   }
 });

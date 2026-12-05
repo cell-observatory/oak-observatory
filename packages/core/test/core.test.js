@@ -20210,19 +20210,30 @@ test('install-extensions: inside WSL, Windows\' own VS Code on PATH is skipped w
   fs.writeFileSync(path.join(winBin, 'code.cmd'), '@echo off\r\n');
   const vsix = path.join(home, 'oak.vsix');
   fs.writeFileSync(vsix, 'not a real vsix');
-  const run = (wsl) => {
+  const run = (wsl, ...scope) => {
     const env = { ...process.env, HOME: home, USERPROFILE: home, PATH: `${winBin}:/usr/bin:/bin`, CLAUDE_OBSERVATORY_RELEASES_API: 'http://127.0.0.1:1/offline', CLAUDE_OBSERVATORY_NO_UPDATE_CHECK: '1' };
     delete env.CLAUDE_CONFIG_DIR; delete env.WSL_DISTRO_NAME; delete env.WSLENV;
     if (wsl) env.WSL_DISTRO_NAME = 'Ubuntu';
     // Unscoped, as bootstrap.sh runs it; --vsix keeps the run offline. This machine's own VS Code is hidden: the search
     // goes on past Windows' launcher to the places a Linux one is installed.
-    return cp.spawnSync(process.execPath, ['--require', HIDE_HOST_EDITORS, CLI, 'install-extensions', '--vsix', vsix], { env, encoding: 'utf8' });
+    return cp.spawnSync(process.execPath, ['--require', HIDE_HOST_EDITORS, CLI, 'install-extensions', '--vsix', vsix, ...scope], { env, encoding: 'utf8' });
   };
   let r = run(true);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /VS Code: the `code` on PATH is Windows' own, reached through WSL interop — skipped\./);
   assert.match(r.stdout, /install OAK on Windows \(install\.ps1\)[^\n]*connected to WSL runs it from this distro's VS Code server/);
   assert.doesNotMatch(r.stdout, /VS Code family: no editor detected/, 'not contradicted by the line after it');
+  assert.ok(!fs.existsSync(ran), 'Windows\' code is not run');
+  // With this distro's ~/.vscode/extensions too, Windows' editor is still none OAK installs into (2026-12-04): nothing is
+  // said to be current, and --vscode-only, which asked for one, fails.
+  fs.mkdirSync(path.join(home, '.vscode', 'extensions'), { recursive: true });
+  r = run(true);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout, /already current|already at/);
+  assert.match(r.stdout, /no editor detected on this machine — nothing to install\./);
+  r = run(true, '--vscode-only');
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /no VS Code-family editor found on this machine — nothing was installed\./);
   assert.ok(!fs.existsSync(ran), 'Windows\' code is not run');
   // Control: outside WSL the same `code` is an editor's CLI, run and failed.
   r = run(false);
@@ -20289,6 +20300,7 @@ test('install-extensions: installs a LOCAL artifact into a bare JetBrains IDE (0
   };
   const jb = path.join(home, 'Library', 'Application Support', 'JetBrains', 'PyCharm2026.1', 'plugins');
   fs.mkdirSync(jb, { recursive: true });
+  fs.mkdirSync(path.join(home, '.vscode', 'extensions'), { recursive: true }); // a VS Code, left out by --jetbrains-only
 
   // A plugin zip shaped like the real asset: oak-observatory-jetbrains/lib/<name>-<version>.jar.
   // Written by writeStoredZip rather than shelling out to `zip`: the product deliberately avoids
@@ -20305,20 +20317,21 @@ test('install-extensions: installs a LOCAL artifact into a bare JetBrains IDE (0
     env,
     encoding: 'utf8',
   });
-  assert.match(out, /JetBrains plugin →/, 'it reports the install');
   const dir = path.join(jb, 'oak-observatory-jetbrains');
   assert.ok(fs.existsSync(path.join(dir, 'lib', 'oak-observatory-jetbrains-9.9.9.jar')), 'the jar landed');
-  // A local artifact installs at the CLI's OWN version — no release is fetched in this mode at all,
-  // which is what makes install.sh's from-source path work offline.
+  // No release is fetched in this mode at all, which is what makes install.sh's from-source path work offline. The
+  // artifact is at its jar's version, not the CLI's (2026-12-04): the install says so, and the version sentinel is
+  // stamped with it, so the stamp and a later `update` or `--check` agree on what is installed.
   // `--version` prints "claude-observatory <semver>", so take the semver out of it.
   const cliVersion = /(\d+\.\d+\.\d+[^\s]*)/.exec(
     cp.execFileSync('node', [CLI, '--version'], { env, encoding: 'utf8' })
   )[1];
-  assert.equal(
-    fs.readFileSync(path.join(dir, '.observatory-version'), 'utf8').trim(),
-    cliVersion,
-    'the version sentinel is stamped, so a later `update` can tell what is installed'
-  );
+  assert.notEqual(cliVersion, '9.9.9', 'the jar is not at the CLI\'s version');
+  assert.match(out, /JetBrains plugin → 9\.9\.9 /, 'it reports the install');
+  assert.equal(fs.readFileSync(path.join(dir, '.observatory-version'), 'utf8').trim(), '9.9.9');
+  const check = JSON.parse(cp.execFileSync('node', [CLI, 'install-extensions', '--check', '--json', '--jetbrains-only', '--jetbrains-zip', zip], { env, encoding: 'utf8' }));
+  assert.deepEqual(check.jetbrains.map((j) => j.installed), ['9.9.9']);
+  assert.doesNotMatch(out, /VS Code family/, '--jetbrains-only left VS Code out; no --vsix was missing');
 });
 
 test('installers: every install path goes through the CLI, and offers both channels (0.10.0)', () => {
