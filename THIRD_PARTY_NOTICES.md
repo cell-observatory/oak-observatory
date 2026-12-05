@@ -226,7 +226,7 @@ SOFTWARE.
 ## vscode-textmate
 
 - Source: <https://github.com/microsoft/vscode-textmate>
-- Version: 9.3.2; license: MIT.
+- Version: 9.4.0; license: MIT.
 - Bundled into the VS Code extension (`packages/vscode/dist/extension.js`).
 
 ```text
