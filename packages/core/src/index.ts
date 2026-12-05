@@ -77,6 +77,7 @@ export * from './comments';
 export * from './herdr';
 export * from './remote-titles';
 export * from './machine-usage';
+export * from './machine-shell';
 export * from './cli-entry';
 export * from './herdr-link';
 export * from './herdr-context';

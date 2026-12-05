@@ -1296,6 +1296,47 @@ function sshMux(target: string): string[] {
   return opts;
 }
 
+/** ssh's own words for a connection it never made, through a jump host or not, a login it was refused, or one the server
+ *  ended: the command did not run in a login shell there, so a probe would not either. */
+const SSH_NEVER_RAN = /^(?:ssh: |kex_exchange_identification: |Host key verification failed\.|Connection (?:closed|reset) by |Connection timed out|Connection to \S+ (?:port \d+ timed out|closed by remote host)|channel \d+: open failed|stdio forwarding failed|Received disconnect from |Disconnected from |\S*:? ?Permission denied)/m;
+
+/** Per ssh target, whether the Windows probe found Windows there, asked at most once per process. */
+const windowsProbed = new Map<string, Promise<boolean>>();
+/** After OAK's POSIX command to the saved machine at `target` ended with `code` and without its receipt: is the machine
+ *  a Windows host, whose cmd.exe login refuses that command with exit 255 and PowerShell's with 1? Asked of a machine
+ *  with no record (saved before OAK recorded platforms, or with herdr alone), once ssh reached it, by the PowerShell
+ *  probe (core machine-shell.ts), whose answer is positive evidence or none. Windows is recorded, and the caller runs
+ *  its command again through the bootstrap. */
+function foundWindows(target: string, stderr: string, code: number | null): Promise<boolean> {
+  const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
+  if ((code !== 255 && code !== 1) || core.machinePlatform(target) === 'windows' || SSH_NEVER_RAN.test(stderr)) return Promise.resolve(false);
+  let asked = windowsProbed.get(target);
+  if (!asked) {
+    asked = new Promise<boolean>((resolve) => {
+      let child: ReturnType<typeof core.spawnTool>;
+      try {
+        child = core.spawnTool('ssh', ['-T', '-n', ...SSH_OPTS, '-o', 'ControlMaster=no', target, core.windowsProbeCommand()], { stdio: ['ignore', 'pipe', 'ignore'], direct: true, windowsHide: true, env: core.machineSshEnv() });
+      } catch {
+        resolve(false);
+        return;
+      }
+      let out = '';
+      child.stdout?.setEncoding('utf8');
+      child.stdout?.on('data', (d: string) => { out += d; });
+      const timer = setTimeout(() => { child.kill(); resolve(false); }, 30_000);
+      child.on('error', () => { clearTimeout(timer); resolve(false); });
+      child.on('close', () => {
+        clearTimeout(timer);
+        const found = core.parseWindowsProbe(out) !== null;
+        if (found) core.recordMachinePlatform(target, 'windows');
+        resolve(found);
+      });
+    });
+    windowsProbed.set(target, asked);
+  }
+  return asked;
+}
+
 /** Why ssh, or scp, which runs it, failed, in its own words: the last two lines of its stderr that can say
  *  why, joined by ` — `. One line is not enough: a server that refuses a login says why before ssh's line
  *  that it closed the connection (a PAM module's `System is booting up …`), where a banner comes too, and
@@ -1410,10 +1451,11 @@ async function forwardToMachine(verb: string, args: string[]): Promise<void> {
     : args.includes('--units') || (verb === 'diff' && args.includes('--json')) || (verb === 'comment' && (args[0] === 'mark-sent' || args.some(a => a.startsWith('--text=')))) ? 1 : 0;
   const marker = 'OAK_EXIT_' + require('crypto').randomBytes(12).toString('hex') + ':';
   const conversationProtocol = verb === 'conversation';
+  const refused = (what: string): string => `oak: update OAK on ${m.label} — this build does not support the requested ${what} protocol`;
   const check = conversationProtocol
-    ? `if [ "$(oak __conversation-protocol 2>/dev/null)" != 1 ]; then printf '%s\n' ${quote('oak: update OAK on ' + m.label + ' — this build does not support the requested conversation protocol')} >&2; exit 78; fi; `
+    ? `if [ "$(oak __conversation-protocol 2>/dev/null)" != 1 ]; then printf '%s\n' ${quote(refused('conversation'))} >&2; exit 78; fi; `
     : reviewLevel
-    ? `level=$(oak __review-protocol --level 2>/dev/null); case "$level" in ''|*[!0-9]*) level=0 ;; esac; if [ "$level" -lt ${reviewLevel} ]; then printf '%s\n' ${quote('oak: update OAK on ' + m.label + ' — this build does not support the requested review protocol')} >&2; exit 78; fi; `
+    ? `level=$(oak __review-protocol --level 2>/dev/null); case "$level" in ''|*[!0-9]*) level=0 ;; esac; if [ "$level" -lt ${reviewLevel} ]; then printf '%s\n' ${quote(refused('review'))} >&2; exit 78; fi; `
     : '';
   // The final, private stderr marker distinguishes the remote program's exit 255 from SSH's 255.
   // It is removed below; the program's stdout, stderr and exit status remain unchanged.
@@ -1424,108 +1466,136 @@ async function forwardToMachine(verb: string, args: string[]): Promise<void> {
   // command the remote prints ("not recorded … --record-only") runs from here. An older build there
   // ignores both.
   const remote = core.remoteShellCommand(`env PATH="${core.MACHINE_PATH}" CLAUDE_OBSERVATORY_NO_UPDATE_CHECK=1 OAK_FORWARDED=1 OAK_FORWARDED_MACHINE=${quote(label)} sh -c ${quote(script)} oak ${argv.map(quote).join(' ')}`);
+  // On a Windows host the same run goes through the Node bootstrap (core machine-shell.ts), its request on stdin's
+  // first line, with the same gate and the same receipt.
+  const request = core.windowsOakRequest({
+    steps: [{ argv }], marker,
+    env: { CLAUDE_OBSERVATORY_NO_UPDATE_CHECK: '1', OAK_FORWARDED: '1', OAK_FORWARDED_MACHINE: label },
+    ...(conversationProtocol ? { need: { argv: ['__conversation-protocol'], min: 1, exact: true, msg: refused('conversation') } }
+      : reviewLevel ? { need: { argv: ['__review-protocol', '--level'], min: reviewLevel, msg: refused('review') } } : {}),
+  });
   const env = core.machineSshEnv();
   const configured = Number(process.env.OAK_MACHINE_TIMEOUT_MS);
   const timeout = Number.isInteger(configured) && configured > 0 && configured <= 2147483647
     ? configured : MACHINE_TIMEOUT_MS;
-  // -T: never a remote terminal, even where ssh_config asks for one (a pty turns \n into \r\n). stdin
-  // is forwarded only to a verb told to read it (`ignore --stdin`): unforwarded, the remote read no
-  // paths, and ssh must not swallow the caller's otherwise. `direct`: ssh is a real executable, and the
-  // Windows shell route would drop the command's double quotes.
-  // To a terminal, the remote's stdout passes through this side's output filter: the remote sees a pipe
-  // and leaves its machine formats unfiltered, and an older build there filters nothing.
-  // `detached` (POSIX; on Windows it would give ssh a console window of its own): ssh runs in a session of
-  // its own, so a terminal's ctrl+c or hangup reaches this process alone, whose handlers below stop ssh and
-  // end by the signal. Once its session is up, ssh catches both and exits 255: signalled too, it could
-  // close first, and the command then named the machine unreachable and exited 255, which a shell loop
-  // around it read as handled, and went on. Out of the terminal's jobs, ssh must not read the terminal
-  // either: ctrl+z stops this process and not ssh, which went on reading what was then typed to the
-  // shell. This process reads stdin and hands it on.
+  // stdin is forwarded only to a verb told to read it (`ignore --stdin`, `locate`): unforwarded, the remote read no
+  // paths, and ssh must not swallow the caller's otherwise. It is read whole before ssh starts, as every such verb reads
+  // it there before it writes: a run repeated through the bootstrap (a Windows host found by its first failure) sends
+  // it again, after the request line.
   const readsStdin = verb === 'locate' || args.includes('--stdin');
-  // windowsHide: false — on Windows ssh shares this command's console: a terminal's, where a jump host's ssh asks its
-  // questions, or the unseen one an editor runs this command in, so it opens no window either way. Hidden, with every
-  // stdio a pipe, it got an unseen console of its own, where a jump host's question waited out the deadline.
-  const child = core.spawnTool('ssh', ['-T', ...SSH_OPTS, ...sshMux(m.target), m.target, remote], { stdio: [readsStdin ? 'pipe' : 'ignore', isTTY() ? 'pipe' : 'inherit', 'pipe'], direct: true, env, detached: process.platform !== 'win32', windowsHide: false });
-  if (readsStdin && child.stdin) {
-    child.stdin.on('error', () => { /* ssh closed first: its close below reports why */ });
-    process.stdin.pipe(child.stdin);
-  }
+  const input = readsStdin ? await new Promise<Buffer>((resolve) => {
+    const chunks: Buffer[] = [];
+    process.stdin.on('data', (d: Buffer) => chunks.push(d));
+    process.stdin.on('end', () => resolve(Buffer.concat(chunks)));
+    process.stdin.on('error', () => resolve(Buffer.concat(chunks)));
+  }) : null;
+  let child: ReturnType<typeof core.spawnTool> | null = null;
   // Told to stop (the terminal app's deadline sends SIGTERM, ctrl+c sends SIGINT), ssh stops with it:
   // otherwise it outlives this process, reparented, until the remote command ends. That command is not
   // stopped: without a terminal, sshd does not signal it, so a search there may still finish there.
   for (const [sig, n] of SSH_STOP_SIGNALS) {
     process.once(sig, () => {
-      child.kill();
+      child?.kill();
       endBySignal(sig, n);
     });
   }
   // So does any other exit (an uncaught exception), unless a handler above has stopped it already.
-  process.once('exit', () => { if (!child.killed) child.kill(); });
-  child.stdout?.setEncoding('utf8');
-  // Whole lines at a time: the filter reads a line on its own, and an escape sequence that one read of
-  // the pipe split in two it took for two broken ones, printing what was left of them (`[31m`).
-  // A line longer than 64 KB goes out without waiting for its end, less a trailing escape sequence
-  // still incomplete: held whole, one without a newline grew until the process ran out of memory.
-  const HOLD_MAX = 64 * 1024;
-  let partial: string[] = [];
-  let held = 0;
-  // A patch printed for a person shows a bidirectional control or zero-width character in the file as the mark that
-  // names it, as `oak diff` does here: the saved machine prints `--patch` into its pipe byte for byte, and the filter
-  // on this terminal would drop them.
-  const write = verb === 'diff' && args.includes('--patch') && isTTY() ? (text: string) => process.stdout.write(core.revealHidden(text, true)) : (text: string) => process.stdout.write(text);
-  child.stdout?.on('data', (d: string) => {
-    const cut = d.lastIndexOf('\n') + 1;
-    if (!cut) {
-      partial.push(d);
-      if ((held += d.length) <= HOLD_MAX) return;
-      const text = partial.join('');
-      // eslint-disable-next-line no-control-regex
-      const open = /\x1b(?:\[[0-9;:?<>!]*|\][^\x07\x1b]*|[PX^_][^\x1b]*|[()])?$/.exec(text);
-      const keep = open && open[0].length < HOLD_MAX ? open.index : text.length;
-      write(text.slice(0, keep));
-      partial = keep < text.length ? [text.slice(keep)] : [];
-      held = text.length - keep;
-      return;
+  process.once('exit', () => { if (child && !child.killed) child.kill(); });
+  const start = (windows: boolean): void => {
+    // -T: never a remote terminal, even where ssh_config asks for one (a pty turns \n into \r\n). `direct`: ssh is a
+    // real executable, and the Windows shell route would drop the command's double quotes.
+    // To a terminal, the remote's stdout passes through this side's output filter: the remote sees a pipe
+    // and leaves its machine formats unfiltered, and an older build there filters nothing.
+    // `detached` (POSIX; on Windows it would give ssh a console window of its own): ssh runs in a session of
+    // its own, so a terminal's ctrl+c or hangup reaches this process alone, whose handlers above stop ssh and
+    // end by the signal. Once its session is up, ssh catches both and exits 255: signalled too, it could
+    // close first, and the command then named the machine unreachable and exited 255, which a shell loop
+    // around it read as handled, and went on. Out of the terminal's jobs, ssh must not read the terminal
+    // either: ctrl+z stops this process and not ssh, which went on reading what was then typed to the
+    // shell. This process reads stdin and hands it on.
+    // windowsHide: false — on Windows ssh shares this command's console: a terminal's, where a jump host's ssh asks its
+    // questions, or the unseen one an editor runs this command in, so it opens no window either way. Hidden, with every
+    // stdio a pipe, it got an unseen console of its own, where a jump host's question waited out the deadline.
+    const ssh = core.spawnTool('ssh', ['-T', ...SSH_OPTS, ...sshMux(m.target), m.target, windows ? core.windowsOakCommand() : remote], { stdio: [windows || input ? 'pipe' : 'ignore', isTTY() ? 'pipe' : 'inherit', 'pipe'], direct: true, env, detached: process.platform !== 'win32', windowsHide: false });
+    child = ssh;
+    if (ssh.stdin) {
+      ssh.stdin.on('error', () => { /* ssh closed first: its close below reports why */ });
+      if (windows) ssh.stdin.write(request);
+      ssh.stdin.end(input ?? undefined);
     }
-    write(partial.join('') + d.slice(0, cut));
-    partial = cut < d.length ? [d.slice(cut)] : [];
-    held = d.length - cut;
-  });
-  child.stdout?.on('end', () => { if (partial.length) write(partial.join('')); });
-  const errChunks: Buffer[] = [];
-  child.stderr?.on('data', (d: Buffer) => errChunks.push(d));
-  let timedOut = false;
-  let killTimer: ReturnType<typeof setTimeout> | undefined;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    child.kill();
-    killTimer = setTimeout(() => child.kill('SIGKILL'), 1000);
-    killTimer.unref();
-  }, timeout);
-  child.on('error', (e: Error) => {
-    clearTimeout(timer);
-    fail(`could not run ssh: ${e.message}`);
-  });
-  child.on('close', (code: number | null) => {
-    clearTimeout(timer);
-    clearTimeout(killTimer);
-    let err = Buffer.concat(errChunks).toString('utf8');
-    const missing = err.endsWith(`\n${marker}missing\n`);
-    if (missing) err = err.slice(0, -(`\n${marker}missing\n`).length);
-    const receipt = err.match(new RegExp('\\n' + marker + '(\\d+)\\n$'));
-    if (receipt) err = err.slice(0, -receipt[0].length);
-    const reason = sshReason(err);
-    const refuse = (status: number, msg: string): never => {
-      process.stderr.write(c.red('oak: ') + msg + '\n');
-      process.exit(status);
-    };
-    if (timedOut) refuse(124, `${m.label} did not finish within ${timeout / 1000} s (OAK_MACHINE_TIMEOUT_MS); a decision may already have run — refresh before retrying`);
-    // Without the completion receipt, 255 is an SSH failure, not a remote program result.
-    if (code === 255 && !receipt) refuse(255, `${m.label} is not reachable over ssh (${m.target})${reason ? `: ${reason}` : ''}`);
-    if (code === 127 && (missing || (!receipt && /(?:oak: (?:not found|No such file)|(?:env|sh):.*oak.*(?:not found|No such file))/.test(err)))) refuse(127, `OAK is not installed on ${m.label} — run \`oak machine add ${m.label} ${m.target}\` from here`);
-    process.stderr.write(err);
-    process.exit(code ?? 1);
-  });
+    ssh.stdout?.setEncoding('utf8');
+    // Whole lines at a time: the filter reads a line on its own, and an escape sequence that one read of
+    // the pipe split in two it took for two broken ones, printing what was left of them (`[31m`).
+    // A line longer than 64 KB goes out without waiting for its end, less a trailing escape sequence
+    // still incomplete: held whole, one without a newline grew until the process ran out of memory.
+    const HOLD_MAX = 64 * 1024;
+    let partial: string[] = [];
+    let held = 0;
+    // A patch printed for a person shows a bidirectional control or zero-width character in the file as the mark that
+    // names it, as `oak diff` does here: the saved machine prints `--patch` into its pipe byte for byte, and the filter
+    // on this terminal would drop them.
+    const write = verb === 'diff' && args.includes('--patch') && isTTY() ? (text: string) => process.stdout.write(core.revealHidden(text, true)) : (text: string) => process.stdout.write(text);
+    ssh.stdout?.on('data', (d: string) => {
+      const cut = d.lastIndexOf('\n') + 1;
+      if (!cut) {
+        partial.push(d);
+        if ((held += d.length) <= HOLD_MAX) return;
+        const text = partial.join('');
+        // eslint-disable-next-line no-control-regex
+        const open = /\x1b(?:\[[0-9;:?<>!]*|\][^\x07\x1b]*|[PX^_][^\x1b]*|[()])?$/.exec(text);
+        const keep = open && open[0].length < HOLD_MAX ? open.index : text.length;
+        write(text.slice(0, keep));
+        partial = keep < text.length ? [text.slice(keep)] : [];
+        held = text.length - keep;
+        return;
+      }
+      write(partial.join('') + d.slice(0, cut));
+      partial = cut < d.length ? [d.slice(cut)] : [];
+      held = d.length - cut;
+    });
+    ssh.stdout?.on('end', () => { if (partial.length) write(partial.join('')); });
+    const errChunks: Buffer[] = [];
+    ssh.stderr?.on('data', (d: Buffer) => errChunks.push(d));
+    let timedOut = false;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      ssh.kill();
+      killTimer = setTimeout(() => ssh.kill('SIGKILL'), 1000);
+      killTimer.unref();
+    }, timeout);
+    ssh.on('error', (e: Error) => {
+      clearTimeout(timer);
+      fail(`could not run ssh: ${e.message}`);
+    });
+    ssh.on('close', (code: number | null) => {
+      clearTimeout(timer);
+      clearTimeout(killTimer);
+      let err = Buffer.concat(errChunks).toString('utf8');
+      const missing = err.endsWith(`\n${marker}missing\n`);
+      if (missing) err = err.slice(0, -(`\n${marker}missing\n`).length);
+      const receipt = err.match(new RegExp('\\n' + marker + '(\\d+)\\n$'));
+      if (receipt) err = err.slice(0, -receipt[0].length);
+      const refuse = (status: number, msg: string): never => {
+        process.stderr.write(c.red('oak: ') + msg + '\n');
+        process.exit(status);
+      };
+      if (timedOut) refuse(124, `${m.label} did not finish within ${timeout / 1000} s (OAK_MACHINE_TIMEOUT_MS); a decision may already have run — refresh before retrying`);
+      const finish = (): void => {
+        const reason = sshReason(err);
+        // Without the completion receipt, 255 is an SSH failure, not a remote program result.
+        if (code === 255 && !receipt) refuse(255, `${m.label} is not reachable over ssh (${m.target})${reason ? `: ${reason}` : ''}`);
+        if (code === 127 && (missing || (!receipt && /(?:oak: (?:not found|No such file)|(?:env|sh):.*oak.*(?:not found|No such file))/.test(err)))) refuse(127, `OAK is not installed on ${m.label} — run \`oak machine add ${m.label} ${m.target}\` from here`);
+        process.stderr.write(err);
+        process.exit(code ?? 1);
+      };
+      // No receipt from the POSIX command: a Windows host saved before OAK recorded platforms refuses it in its login
+      // shell, and is asked once whether it is one, then asked again through the bootstrap.
+      if (!windows && !receipt && !missing) void foundWindows(m.target, err, code).then((found) => (found ? start(true) : finish()));
+      else finish();
+    });
+  };
+  start(core.machinePlatform(m.target) === 'windows');
 }
 
 /**
@@ -1656,20 +1726,38 @@ async function cmdMachine(args: string[]): Promise<void> {
 
   process.stdout.write(c.dim(`probing ${target} …\n`));
   const un = ssh('uname -s; uname -m');
-  if (un.status !== 0) fail(`could not reach ${target}: ${why(un)}`);
-  const [sysname = '', machine = ''] = String(un.stdout).trim().split('\n').map((l) => l.trim());
-  const windows = /^(MINGW|MSYS|CYGWIN)/i.test(sysname);
-  // This one command deliberately travels on the command line: later commands (including herdr's own)
-  // need a login shell that preserves quoting. The install scripts themselves travel on stdin.
-  const quoting = core.spawnToolSync('ssh', ['-T', '-n', ...SSH_OPTS, ...sshMux(target), target,
-    'x="a b"; [ "$x" = "a b" ] && printf \'oak-shell-ok\\n\''],
-    { encoding: 'utf8', timeout: 120000, stdio: ['ignore', 'pipe', 'pipe'], direct: true, env, windowsHide: false });
-  if (quoting.status !== 0 || String(quoting.stdout).trim() !== 'oak-shell-ok') {
-    fail(`the SSH login shell on ${target} does not preserve shell quoting: ${why(quoting)} — Windows OpenSSH using the WSL launcher as its login shell can cause this; connect to the distro's own sshd instead`);
+  const [sysname = '', machine = ''] = un.status === 0 ? String(un.stdout).trim().split('\n').map((l) => l.trim()) : [];
+  // A login that cannot run `sh` (Windows OpenSSH's default, cmd.exe, or PowerShell) is asked as herdr asks it, in
+  // PowerShell (core machine-shell.ts). From here on OAK reaches it through the Node bootstrap, and copies nothing there.
+  let win: import('@oak-observatory/core').WindowsProbe | null = null;
+  if (un.status !== 0 || !sysname) {
+    // ssh's own failure (no connection, no login): the probe would meet it too.
+    if (SSH_NEVER_RAN.test(String(un.stderr ?? ''))) fail(`could not reach ${target}: ${why(un)}`);
+    const asked = core.spawnToolSync('ssh', ['-T', '-n', ...SSH_OPTS, ...sshMux(target), target, core.windowsProbeCommand()],
+      { encoding: 'utf8', timeout: 120000, stdio: ['ignore', 'pipe', 'pipe'], direct: true, env, windowsHide: false });
+    win = core.parseWindowsProbe(String(asked.stdout ?? ''));
+    if (!win) fail(`could not reach ${target}: ${why(un)}`);
+    process.stdout.write(c.dim(`${target} is a Windows host (${win.arch})\n`));
   }
-  const probe = ssh('if [ -f "$HOME/.local/bin/herdr/herdr.exe" ]; then "$HOME/.local/bin/herdr/herdr.exe" --version; elif [ -f "$HOME/.local/bin/herdr" ]; then "$HOME/.local/bin/herdr" --version; elif command -v herdr >/dev/null 2>&1; then herdr --version; fi');
-  if (probe.status !== 0) fail(`could not probe herdr on ${target}: ${why(probe)}`);
-  const already = core.parseHerdrVersion(probe.stdout);
+  if (/^(MINGW|MSYS|CYGWIN)/i.test(sysname)) {
+    fail(`the SSH login shell on ${target} is ${sysname}: herdr does not support a Git Bash, MSYS2 or Cygwin SSH login shell on Windows; use Windows OpenSSH's default shell (cmd.exe) or PowerShell, then re-run \`oak machine add ${label} ${target}\``);
+  }
+  const windows = win !== null;
+  let already: string | null;
+  if (win) already = core.parseHerdrVersion(win.herdr ?? '');
+  else {
+    // This one command deliberately travels on the command line: later commands (including herdr's own)
+    // need a login shell that preserves quoting. The install scripts themselves travel on stdin.
+    const quoting = core.spawnToolSync('ssh', ['-T', '-n', ...SSH_OPTS, ...sshMux(target), target,
+      'x="a b"; [ "$x" = "a b" ] && printf \'oak-shell-ok\\n\''],
+      { encoding: 'utf8', timeout: 120000, stdio: ['ignore', 'pipe', 'pipe'], direct: true, env, windowsHide: false });
+    if (quoting.status !== 0 || String(quoting.stdout).trim() !== 'oak-shell-ok') {
+      fail(`the SSH login shell on ${target} does not preserve shell quoting: ${why(quoting)} — Windows OpenSSH using the WSL launcher as its login shell can cause this; connect to the distro's own sshd instead`);
+    }
+    const probe = ssh('if [ -f "$HOME/.local/bin/herdr" ]; then "$HOME/.local/bin/herdr" --version; elif command -v herdr >/dev/null 2>&1; then herdr --version; fi');
+    if (probe.status !== 0) fail(`could not probe herdr on ${target}: ${why(probe)}`);
+    already = core.parseHerdrVersion(probe.stdout);
+  }
   if (windows) {
     // An older herdr there is refused below (lock.version), with how to install it on Windows.
     const minimum = '0.9.2';
@@ -1748,7 +1836,8 @@ async function cmdMachine(args: string[]): Promise<void> {
     if (add.status !== 0) fail(`\`herdr machine add\` failed (exit ${add.status ?? '?'}) — the remote binary is installed; re-run once the reason above is fixed`);
     process.stdout.write(c.green('✓ ') + `machine ${label} → ${target}\n`);
   }
-  await installOakStack(target, __dirname, windows);
+  core.recordMachinePlatform(target, windows ? 'windows' : 'posix');
+  await installOakStack(target, __dirname, win);
   // A machine is saved now: sync is offered, until it is set up here.
   const st = core.syncStatus();
   if (!st.setUp && !st.backup && !core.keptPrefs().sync?.setupAt) {
@@ -1765,7 +1854,7 @@ async function cmdMachine(args: string[]): Promise<void> {
  * `distDir` is this bundle's own directory (`__dirname`), which holds the index.js launcher, cli.js
  * (this CLI), capture.js + the sidecar assets.
  */
-async function installOakStack(target: string, distDir: string, windows: boolean): Promise<void> {
+async function installOakStack(target: string, distDir: string, win: import('@oak-observatory/core').WindowsProbe | null): Promise<void> {
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
   const path = require('path');
   const env = core.machineSshEnv();
@@ -1774,22 +1863,40 @@ async function installOakStack(target: string, distDir: string, windows: boolean
   const why = (r: { stderr?: string | Buffer; status: number | null }): string =>
     sshReason(String(r.stderr ?? '')) || `exit ${r.status ?? '?'}`;
 
+  if (win) {
+    // A Windows host: the OAK installed there (install.ps1 or npm), found and run by the Node bootstrap. Nothing is
+    // copied, and no shell startup file is edited.
+    if (!core.nodeRunsIndex(win.node ?? '')) {
+      process.stdout.write(c.yellow('! ') + `oak not installed on ${target}: needs ${core.INDEX_NODES} on its SSH login PATH (found ${win.node ?? 'none'}). herdr is set up; install that Node there and re-run \`oak machine add <label> ${target}\` to enable review + capture.\n`);
+      return;
+    }
+    const marker = 'OAK_EXIT_' + require('crypto').randomBytes(12).toString('hex') + ':';
+    const oak = (argv: string[]) => core.spawnToolSync('ssh', ['-T', ...SSH_OPTS, ...sshMux(target), target, core.windowsOakCommand()],
+      { input: core.windowsOakRequest({ steps: [{ argv }], marker, env: { CLAUDE_OBSERVATORY_NO_UPDATE_CHECK: '1' } }), encoding: 'utf8', timeout: 120000, direct: true, env, windowsHide: false });
+    process.stdout.write(c.dim(`installing oak + capture hooks on ${target} …\n`));
+    if (String(oak(['init', '--no-codex']).stderr ?? '').endsWith(`\n${marker}missing\n`)) {
+      process.stdout.write(c.yellow('! ') + `oak not installed on ${target}: install OAK there with install.ps1 (in PowerShell: irm https://raw.githubusercontent.com/cell-observatory/oak-observatory/main/install.ps1 | iex), then re-run \`oak machine add <label> ${target}\`. herdr is set up.\n`);
+      return;
+    }
+    oak(['init', '--codex']);
+    const v = oak(['--version']);
+    const version = /^oak \S+/.exec(String(v.stdout ?? '').trim())?.[0];
+    if (v.status !== 0 || !version) fail(`oak on ${target} did not run: ${core.failureLine(String(v.stderr ?? '').replace(new RegExp(`\\n${marker}\\d+\\n$`), '')) || why(v)}`);
+    process.stdout.write(c.green('\u2713 ') + `oak on ${target} (${version}) + capture hooks\n`);
+    return;
+  }
+
   const nodeV = ssh(`PATH="${core.MACHINE_PATH}"; command -v node >/dev/null 2>&1 && node --version || true`);
   if (nodeV.status !== 0) fail(`could not probe Node on ${target}: ${why(nodeV)}`);
   if (!core.nodeRunsIndex(/v\d+\.\d+\.\d+/.exec(String(nodeV.stdout || ''))?.[0] ?? '')) {
     process.stdout.write(c.yellow('! ') + `oak not installed on ${target}: needs ${core.INDEX_NODES} (found ${String(nodeV.stdout).trim() || 'none'}). herdr is set up; install that Node there and re-run \`oak machine add <label> ${target}\` to enable review + capture.\n`);
     return;
   }
-  // npm's executable or link to a checkout is left alone. On Windows every OAK must be installed there:
-  // the POSIX launcher and standalone bundle below are not a native Windows installation.
+  // npm's executable or link to a checkout is left alone.
   const found = ssh(`PATH="${core.MACHINE_PATH}"; o=$(command -v oak 2>/dev/null) || exit 0; ` +
-    (windows ? '' : `[ "$o" = "$HOME/.local/bin/oak" ] && [ ! -L "$o" ] && grep -q '/.local/lib/oak/index.js' "$o" 2>/dev/null && exit 0; `) + `printf '%s\\n' "$o"`);
+    `[ "$o" = "$HOME/.local/bin/oak" ] && [ ! -L "$o" ] && grep -q '/.local/lib/oak/index.js' "$o" 2>/dev/null && exit 0; printf '%s\\n' "$o"`);
   if (found.status !== 0) fail(`could not find oak on ${target}: ${why(found)}`);
   const other = String(found.stdout ?? '').trim();
-  if (windows && !other) {
-    process.stdout.write(c.yellow('! ') + `oak not installed on ${target}: install OAK on Windows and put oak on the SSH login shell's PATH, then re-run \`oak machine add <label> ${target}\`. herdr is set up.\n`);
-    return;
-  }
   process.stdout.write(c.dim(`installing oak + capture hooks on ${target} …\n`));
   const initScript = `PATH="${core.MACHINE_PATH}"; export PATH; oak init --no-codex </dev/null >/dev/null 2>&1 || true; oak init --codex </dev/null >/dev/null 2>&1 || true; v=$(oak --version </dev/null) || exit $?; case "$v" in oak\\ ?*) printf '%s\\n' "$v" ;; *) echo 'oak returned no version' >&2; exit 1 ;; esac`;
   let init: ReturnType<typeof ssh>;
@@ -1851,10 +1958,8 @@ ${initScript}
     if (init.status !== 0) { clean(); fail(`could not install the oak launcher on ${target}: ${why(init)}`); }
   }
   if (init.status !== 0 || !/oak\s+\S+/.test(String(init.stdout || ''))) fail(`installed oak on ${target}, but it did not run: ${why(init)}`);
-  if (!windows) {
-    // Literal HOME/PATH are evaluated when a login or interactive shell starts, not during this install.
-    ssh('for rc in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zprofile"; do touch "$rc"; grep -q "oak: user-local bin on PATH" "$rc" || printf \'\\n# oak: user-local bin on PATH\\nexport PATH="$HOME/.local/bin:$PATH"\\n\' >> "$rc"; done');
-  }
+  // Literal HOME/PATH are evaluated when a login or interactive shell starts, not during this install.
+  ssh('for rc in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zprofile"; do touch "$rc"; grep -q "oak: user-local bin on PATH" "$rc" || printf \'\\n# oak: user-local bin on PATH\\nexport PATH="$HOME/.local/bin:$PATH"\\n\' >> "$rc"; done');
   process.stdout.write(c.green('\u2713 ') + (other
     ? `oak on ${target} (${String(init.stdout).trim()}) + capture hooks\n`
     : `oak installed on ${target} (${String(init.stdout).trim()}) + capture hooks; ~/.local/bin on PATH\n`));
@@ -6469,7 +6574,7 @@ function kickAccountPull(): void {
 
 /** What the `sync` verbs (sync.ts) share with the rest of the CLI: its ssh options and wording, and its output. */
 function syncDeps(): SyncCliDeps {
-  return { sshOpts: SSH_OPTS, sshReason, stopSignals: SSH_STOP_SIGNALS, endBySignal, fail, emitJson, c };
+  return { sshOpts: SSH_OPTS, sshReason, stopSignals: SSH_STOP_SIGNALS, endBySignal, foundWindows, fail, emitJson, c };
 }
 
 /** The saved machines' ssh a `usage --pull-machines` has running (sshUsageBrief). */
@@ -6513,21 +6618,40 @@ function sshUsageBrief(m: { target: string }, how: import('@oak-observatory/core
   const quote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
   const verb = how.verb === 'records' ? `__usage-records --json${how.since ? ` --since ${quote(how.since)}` : ''}` : '__usage-brief --json';
   const remote = core.remoteShellCommand(`env PATH="${core.MACHINE_PATH}" CLAUDE_OBSERVATORY_NO_UPDATE_CHECK=1 oak ${verb}`);
-  return new Promise((resolve) => {
+  const argv = how.verb === 'records' ? ['__usage-records', '--json', ...(how.since ? ['--since', how.since] : [])] : ['__usage-brief', '--json'];
+  // A failure from a machine with no record may be a Windows host's login refusing the POSIX command: asked once
+  // (foundWindows), and then asked again through the bootstrap.
+  const windows = core.machinePlatform(m.target) === 'windows';
+  return askUsage(m, argv, remote, windows).then(({ answer, stderr, code }) =>
+    !windows && typeof answer === 'object' && answer && (answer.status === 'unreachable' || answer.status === 'failed')
+      ? foundWindows(m.target, stderr, code).then((found) => (found ? askUsage(m, argv, remote, true).then((r) => r.answer) : answer))
+      : answer);
+}
+
+/** sshUsageBrief's one ssh: what it judged, and the stderr it judged by. */
+function askUsage(m: { target: string }, argv: string[], remote: string, windows: boolean): Promise<{ answer: import('@oak-observatory/core').MachineUsageAnswer; stderr: string; code: number | null }> {
+  const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
+  return new Promise((done) => {
+    let err = Buffer.alloc(0);
+    let code: number | null = null;
+    const resolve = (answer: import('@oak-observatory/core').MachineUsageAnswer): void => done({ answer, stderr: err.toString('utf8'), code });
     let child: ReturnType<typeof core.spawnTool>;
     try {
       // windowsHide: the refresh runs detached, with no console, where on Windows an ssh started without it would open one.
-      child = core.spawnTool('ssh', ['-T', ...SSH_OPTS, '-o', 'ControlMaster=no', m.target, remote], { stdio: ['ignore', 'pipe', 'pipe'], direct: true, windowsHide: true, env: core.machineSshEnv() });
+      child = core.spawnTool('ssh', ['-T', ...SSH_OPTS, '-o', 'ControlMaster=no', m.target, windows ? core.windowsOakCommand() : remote], { stdio: [windows ? 'pipe' : 'ignore', 'pipe', 'pipe'], direct: true, windowsHide: true, env: core.machineSshEnv() });
     } catch (e) {
       resolve({ status: 'unreachable', detail: `ssh could not start: ${String((e as Error)?.message || e)}` });
       return;
     }
+    if (windows) {
+      child.stdin?.on('error', () => { /* ssh closed first: its exit says why */ });
+      child.stdin?.end(core.windowsOakRequest({ steps: [{ argv }], env: { CLAUDE_OBSERVATORY_NO_UPDATE_CHECK: '1' } }));
+    }
     usageSsh.add(child);
     const out: Buffer[] = [];
     let size = 0;
-    let err = Buffer.alloc(0);
     // A brief is under 1 KB; a page of usage records at most a few MB.
-    const room = how.verb === 'records' ? 64 * 1024 * 1024 : 65536;
+    const room = argv[0] === '__usage-records' ? 64 * 1024 * 1024 : 65536;
     child.stdout?.on('data', (d: Buffer) => { if ((size += d.length) <= room) out.push(d); });
     child.stderr?.on('data', (d: Buffer) => { err = Buffer.concat([err, d]); if (err.length > 16384) err = err.subarray(err.length - 16384); });
     let settled = false;
@@ -6544,7 +6668,8 @@ function sshUsageBrief(m: { target: string }, how: import('@oak-observatory/core
     };
     // What ssh's exit status and stderr say: 255 is ssh's own failure, 127 an `oak` the remote shell could not
     // find, and every release names a verb it does not know on stderr as it refuses it.
-    const judge = (code: number | null): import('@oak-observatory/core').MachineUsageAnswer => {
+    const judge = (status: number | null): import('@oak-observatory/core').MachineUsageAnswer => {
+      code = status;
       const stderr = err.toString('utf8');
       if (code === 0) return Buffer.concat(out).toString('utf8');
       if (code === 255) return { status: 'unreachable', detail: sshReason(stderr) };
@@ -8335,14 +8460,28 @@ function stopWithUpdate(child: ReturnType<typeof import('@oak-observatory/core')
   });
 }
 
-/** Run `oak <body>` on a saved machine, the way forwardToMachine reaches it: herdr's ssh target, the
+type MachineUpdateRun = { state: 'ran' | 'no-oak' | 'old-oak' | 'linked' | 'provisioned' | 'unreachable' | 'timeout'; code: number | null; stdout: string; stderr: string; linked?: string };
+/** Run `oak` on a saved machine, the way forwardToMachine reaches it: herdr's ssh target, the
  *  shared MACHINE_PATH and ssh environment, never an interactive shell. Before the body runs, the
  *  remote is asked whether OAK is there and whether it speaks `update --here`, and a private stderr
  *  receipt separates its exit status from ssh's own 255. An OAK there from before level 2 installs the
  *  release with npm whatever it runs from: beside the copy `oak machine add` pushed, where nothing runs it,
- *  or over a CLI linked to a checkout. It is not run there at all. Never rejects. */
-function sshUpdate(m: import('@oak-observatory/core').HerdrMachine, body: string, timeoutMs: number):
-  Promise<{ state: 'ran' | 'no-oak' | 'old-oak' | 'linked' | 'provisioned' | 'unreachable' | 'timeout'; code: number | null; stdout: string; stderr: string; linked?: string }> {
+ *  or over a CLI linked to a checkout. It is not run there at all. Never rejects.
+ *  `body` is that run in sh, and `steps` the same as `oak` argv lists: one (the plan), or two (the update, its output
+ *  to stderr, then the plan it leaves), whose status is the first's. On a Windows host (core machine-shell.ts) they run through the Node bootstrap, with the same gate
+ *  and receipt; a machine with no record whose POSIX command failed without a receipt is asked once whether it is one
+ *  (foundWindows), then asked again that way. */
+function sshUpdate(m: import('@oak-observatory/core').HerdrMachine, run: { body: string; steps: string[][] }, timeoutMs: number): Promise<MachineUpdateRun> {
+  const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
+  const windows = core.machinePlatform(m.target) === 'windows';
+  return askUpdate(m, run, timeoutMs, windows).then((r) =>
+    !windows && r.receipt === false
+      ? foundWindows(m.target, r.stderr, r.code).then((found) => (found ? askUpdate(m, run, timeoutMs, true) : r))
+      : r);
+}
+
+function askUpdate(m: import('@oak-observatory/core').HerdrMachine, { body, steps }: { body: string; steps: string[][] }, timeoutMs: number, windows: boolean):
+  Promise<MachineUpdateRun & { receipt?: boolean }> {
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
   const quote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
   const marker = 'OAK_EXIT_' + require('crypto').randomBytes(12).toString('hex') + ':';
@@ -8362,10 +8501,14 @@ function sshUpdate(m: import('@oak-observatory/core').HerdrMachine, body: string
     try {
       // In a session of its own (POSIX), as forwardToMachine's: a terminal's ctrl+c or hangup reaches this
       // process alone, whose handlers stop every ssh and end by the signal (stopWithUpdate).
-      child = core.spawnTool('ssh', ['-T', ...SSH_OPTS, ...sshMux(m.target), m.target, remote], { stdio: ['ignore', 'pipe', 'pipe'], direct: true, env: core.machineSshEnv(), detached: process.platform !== 'win32', windowsHide: false });
+      child = core.spawnTool('ssh', ['-T', ...SSH_OPTS, ...sshMux(m.target), m.target, windows ? core.windowsOakCommand() : remote], { stdio: [windows ? 'pipe' : 'ignore', 'pipe', 'pipe'], direct: true, env: core.machineSshEnv(), detached: process.platform !== 'win32', windowsHide: false });
     } catch (e) {
       resolve({ state: 'unreachable', code: null, stdout: '', stderr: String((e as Error)?.message || e) });
       return;
+    }
+    if (windows) {
+      child.stdin?.on('error', () => { /* ssh closed first: its close reports why */ });
+      child.stdin?.end(core.windowsOakRequest({ steps: steps.map((argv, i) => ({ argv, ...(i === 0 && steps.length > 1 ? { toStderr: true } : {}) })), marker, update: true, env: { CLAUDE_OBSERVATORY_NO_UPDATE_CHECK: '1' } }));
     }
     stopWithUpdate(child);
     const out: Buffer[] = [];
@@ -8399,8 +8542,8 @@ function sshUpdate(m: import('@oak-observatory/core').HerdrMachine, body: string
       if (tail?.[1] === 'bundle') return resolve({ state: 'provisioned', code, stdout, stderr });
       if (tail?.[1].startsWith('linked ')) return resolve({ state: 'linked', code, stdout, stderr, linked: tail[1].slice('linked '.length) });
       // Without the receipt, 255 is ssh failing to connect, not the remote program's answer.
-      if (!tail && code === 255) return resolve({ state: 'unreachable', code, stdout, stderr });
-      resolve({ state: 'ran', code, stdout, stderr });
+      if (!tail && code === 255) return resolve({ state: 'unreachable', code, stdout, stderr, receipt: false });
+      resolve({ state: 'ran', code, stdout, stderr, receipt: !!tail });
     };
     child.on('error', (e: Error) => done(null, e));
     child.on('close', (code: number | null) => done(code));
@@ -8425,7 +8568,7 @@ function machineRow(m: import('@oak-observatory/core').HerdrMachine, r: Awaited<
   const row = (state: MachineState, detail: string, plan?: any): MachineUpdate => ({ label: m.label, target: m.target, state, detail, ...(plan ? { plan } : {}) });
   const reason = sshReason(r.stderr);
   switch (r.state) {
-    case 'no-oak': return row('no-oak', `OAK is not installed there — on Windows, install OAK there and put oak on the SSH login shell's PATH. On Unix, run \`oak machine add ${m.label} ${m.target}\``);
+    case 'no-oak': return row('no-oak', `OAK is not installed there — on Windows, install OAK there with install.ps1. On Unix, run \`oak machine add ${m.label} ${m.target}\``);
     case 'old-oak': return row('old-oak', `its OAK predates \`oak update --here\` — run \`oak update\` there once`);
     case 'linked': return row('linked', `its CLI is ${linkedText(r.linked ?? '')}; its OAK there predates leaving such a CLI alone, so nothing ran there`);
     case 'provisioned': return row('provisioned', `its OAK is a copy \`oak machine add\` pushed, from a release whose \`oak update\` installs a CLI that nothing there runs, so nothing ran there; \`oak machine add ${m.label} ${m.target}\` updates it`);
@@ -8477,12 +8620,12 @@ async function planMachines(passArgs: string[]): Promise<{ machines: import('@oa
   }
   const timeout = machineTimeout(MACHINE_PLAN_TIMEOUT_MS);
   const quote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
-  const body = `oak update --here --json ${passArgs.map(quote).join(' ')}`;
+  const run = { body: `oak update --here --json ${passArgs.map(quote).join(' ')}`, steps: [['update', '--here', '--json', ...passArgs]] };
   const asked = new Map<string, ReturnType<typeof sshUpdate>>();
   const rows = await Promise.all(machines.map(async (m) => {
     if (!m.enabled) return { label: m.label, target: m.target, state: 'disabled' as const, detail: 'disabled in herdr — skipped' };
     if (!m.target || m.target.startsWith('-')) return { label: m.label, target: m.target, state: 'failed' as const, detail: 'invalid ssh target' };
-    if (!asked.has(m.target)) asked.set(m.target, sshUpdate(m, body, timeout));
+    if (!asked.has(m.target)) asked.set(m.target, sshUpdate(m, run, timeout));
     return machineRow(m, await asked.get(m.target)!, false, timeout);
   }));
   return { machines, rows };
@@ -8502,13 +8645,14 @@ async function applyMachines(machines: import('@oak-observatory/core').HerdrMach
   const quote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
   const a = passArgs.map(quote).join(' ');
   // The read afterwards takes the channel alone: under `--force` every surface reads as work left.
-  const read = passArgs.filter((x) => x !== '--force').map(quote).join(' ');
-  const body = `oak update --here ${a} >&2; s=$?; oak update --here --json ${read}; (exit "$s")`;
+  const read = passArgs.filter((x) => x !== '--force');
+  const run = { body: `oak update --here ${a} >&2; s=$?; oak update --here --json ${read.map(quote).join(' ')}; (exit "$s")`,
+    steps: [['update', '--here', ...passArgs], ['update', '--here', '--json', ...read]] };
   const ran = new Map<string, ReturnType<typeof sshUpdate>>();
   return Promise.all(planned.map(async (row) => {
     const m = machines.find((x) => x.label === row.label && x.target === row.target);
     if (!m || !(row.state === 'update' || (force && row.state === 'current'))) return row;
-    if (!ran.has(m.target)) ran.set(m.target, sshUpdate(m, body, timeout));
+    if (!ran.has(m.target)) ran.set(m.target, sshUpdate(m, run, timeout));
     return machineRow(m, await ran.get(m.target)!, true, timeout);
   }));
 }
@@ -9016,7 +9160,7 @@ function usage(): void {
       `  machine add <label> <ssh-target> | machine list [--json]\n` +
       `                       the machines herdr runs agents on: add installs the version pinned in herdr.lock\n` +
       `                       over ssh (checksum-verified) and saves it non-interactively; a newer local herdr is left alone.\n` +
-      `                       Windows SSH shells (Git Bash, MSYS2, Cygwin) need herdr and oak installed there first.\n` +
+      `                       A Windows host (cmd.exe or PowerShell login) needs Node, herdr and oak installed there first.\n` +
       `                       list is herdr's own machine list\n` +
       `  sync now [--machine <label>]… [--json] [--quiet]\n` +
       `                       pull from each enabled saved machine what this machine keeps: memory, plans, skills,\n` +

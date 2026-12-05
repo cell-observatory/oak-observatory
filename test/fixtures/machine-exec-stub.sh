@@ -52,6 +52,8 @@ case "$tool" in
     [ -n "${FAKE_REMOTE_ROOT:-}" ] && FAKE_REMOTE_HOME="$FAKE_REMOTE_ROOT/${target##*@}"
     if [ -n "${SSH_MANGLE_QUOTES:-}" ]; then last=$(printf '%s' "$last" | sed 's/[A-Za-z_][A-Za-z_0-9]*="[^"]*"//g'); fi
     cd "$FAKE_REMOTE_HOME" || exit 255
+    # CMD_LOGIN (cmd-login.sh): the remote is a Windows host whose SSH login shell is cmd.exe.
+    [ -n "${CMD_LOGIN:-}" ] && exec /bin/sh "$CMD_LOGIN" "$FAKE_REMOTE_HOME" "$last"
     exec /usr/bin/env -i HOME="$FAKE_REMOTE_HOME" PATH="${FAKE_REMOTE_PATH:-/usr/bin:/bin}" /bin/sh -c "$last" ;;
 esac
 exit 0

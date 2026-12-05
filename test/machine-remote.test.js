@@ -58,18 +58,18 @@ if [ -n "$FAIL_COPY" ]; then case "$src" in *"$FAIL_COPY") echo 'copy interrupte
   return { dir, there, write, herdr, oak, add, log, leftovers };
 }
 
+// herdr 0.9.5 refuses a Windows host whose SSH login shell is Git Bash, MSYS2 or Cygwin, so OAK refuses it first, with
+// the reason, before it saves the machine or copies anything there.
 for (const system of ['MINGW64_NT-10.0-26100', 'MSYS_NT-10.0-26100', 'CYGWIN_NT-10.0']) {
-  test(`machine remote: accepts Windows ${system} with herdr.exe in its directory and an installed oak`, { skip: posix }, t => {
+  test(`machine remote: refuses a Windows ${system} login shell before saving or copying`, { skip: posix }, t => {
     const f = remote(t, system);
     f.herdr('.local/bin/herdr/herdr.exe');
     f.oak();
     const r = f.add();
-    assert.equal(r.status, 0, r.stderr + r.stdout);
-    assert.match(r.stdout, /already runs herdr/);
-    assert.match(r.stdout, /already runs oak/);
-    assert.doesNotMatch(f.log(), /scp |mkdir |export PATH=.*>>/);
-    assert.deepEqual(fs.readFileSync(path.join(f.there, 'oak-calls'), 'utf8').trim().split('\n'), ['init --no-codex', 'init --codex', '--version']);
-    assert.deepEqual(f.leftovers(), []);
+    assert.equal(r.status, 1, r.stderr + r.stdout);
+    assert.match(r.stderr, /herdr does not support a Git Bash, MSYS2 or Cygwin SSH login shell on Windows; use Windows OpenSSH's default shell \(cmd\.exe\) or PowerShell/);
+    assert.doesNotMatch(f.log(), /scp |herdr machine add|mkdir /);
+    assert.equal(fs.existsSync(path.join(f.there, 'oak-calls')), false);
   });
 }
 
@@ -94,23 +94,10 @@ test('machine remote: the encoded command decodes with -D, or with -d where -D i
 });
 
 test('machine remote: existing herdr is checked on every platform, with PATH fallback', { skip: posix }, t => {
-  for (const system of ['FreeBSD', 'MINGW64_NT-10.0']) {
-    const f = remote(t, system); f.herdr('tools/herdr'); f.oak();
-    const r = f.add();
-    assert.equal(r.status, 0, r.stderr + r.stdout);
-    assert.doesNotMatch(f.log(), /scp /);
-  }
-});
-
-test('machine remote: Windows missing or old herdr asks for its installer, and missing oak never gets a POSIX launcher', { skip: posix }, t => {
-  for (const version of [null, '0.0.1', pin]) {
-    const f = remote(t, 'MINGW64_NT-10.0');
-    if (version) f.herdr('.local/bin/herdr/herdr.exe', version);
-    const r = f.add();
-    assert.equal(r.status, version === pin ? 0 : 1, r.stderr + r.stdout);
-    assert.match(r.stderr + r.stdout, version === pin ? /install OAK on Windows/ : /Windows installer/);
-    assert.doesNotMatch(f.log(), /scp |mkdir /);
-  }
+  const f = remote(t, 'FreeBSD'); f.herdr('tools/herdr'); f.oak();
+  const r = f.add();
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  assert.doesNotMatch(f.log(), /scp /);
 });
 
 test('machine remote: quoting failure stops before saving or copying and names the distro sshd', { skip: posix }, t => {

@@ -21,14 +21,26 @@ including its machine switcher. `HERDR_REMOTE_BINARY` can select a remote binary
 A newer local herdr is left alone; an existing remote herdr at the pin or newer is accepted on every platform.
 A machine saved earlier whose herdr is older than the pin reads as incompatible, and OAK reads no panes from it,
 until `oak doctor --fix` on that machine installs the pin.
-On Windows, use Git Bash, MSYS2 or Cygwin as the SSH login shell and install herdr and OAK there first.
-OAK accepts herdr on PATH or at `~/.local/bin/herdr/herdr.exe`, finds `oak` on the login shell's PATH
-(including npm's Windows prefix), and installs its capture hooks without copying a POSIX launcher.
+On Windows, the SSH login shell must be Windows OpenSSH's default, cmd.exe, or PowerShell. herdr does not support a
+Git Bash, MSYS2 or Cygwin login shell, and `oak machine add` refuses one before it saves the machine. Install
+Node.js 24 or newer, herdr and OAK there first (OAK with `install.ps1`): OAK installs none of them over SSH on Windows.
+OAK recognizes such a host with a PowerShell command in the form herdr's own probe takes, which reports its
+architecture and its Node.js and herdr versions, and records it in `remote-cache/machine-shell.json` in OAK's store.
+herdr is found on PATH or at `%USERPROFILE%\.local\bin\herdr\herdr.exe`. OAK is found as npm's `oak.cmd` finds it: the first PATH directory, or
+`%APPDATA%\npm`, holding `oak.cmd` with `node_modules\oak-observatory` beside it. Every OAK command there, `oak init`
+during the add included, runs that OAK through a fixed Node program (`node -e` with a base64 argument) that reads the
+command's arguments as JSON from the first line of standard input, so neither cmd.exe nor PowerShell parses them, and
+starts OAK with an argument list. Nothing is copied there and no shell startup file is changed.
+A Windows machine saved before OAK recorded platforms, or saved with `herdr machine add` alone, is recognized the
+first time a command to it fails; that command is then run again through the Node program.
 The local herdr must be at least 0.9.2 to add a Windows host. The remote herdr must meet OAK's pin.
 If either end reports an older herdr, run `oak doctor --fix` or `oak update` there and retry.
-If OAK is missing on Windows, install it there and re-run the add.
+If Node.js or OAK is missing on Windows, install it there and re-run the add.
+A terminal editor cannot open a file on a Windows host over SSH.
+OAK makes no JetBrains Gateway link to a Windows host, whose workspace paths are not POSIX paths; the terminal app
+and JetBrains name the Gateway steps to open the project by hand instead.
 
-Machine add checks the login shell's quoting before installing or saving the machine. Windows OpenSSH
+On a POSIX host, machine add checks the login shell's quoting before installing or saving the machine. Windows OpenSSH
 configured to use the WSL launcher as its login shell can lose quoted assignments; connect to the
 WSL distro's own sshd instead. Installation scripts travel on stdin. Forwarded OAK commands, updates,
 usage reads and sync commands are base64-encoded for the remote shell (`sh` and `base64` are required).
@@ -332,12 +344,12 @@ over a different one here. A folder that holds a record under this machine's nam
 was last written, and setup asks on a terminal whether this machine is a reinstall of that one; off a terminal,
 `--restore` says it is. It then previews a first run, and says whether anything runs in the background: nothing does
 until a machine is saved here or a backup folder is set.
-A Windows peer with a Git Bash SSH login shell can use its installed OAK for sync. The remote commands
-are `oak __sync-inventory` (with `--publish` for an actual pull), `oak __sync-fetch` (a request on stdin,
-file bytes on stdout), and `oak __sync-key`. They use the remote's HOME and inherited PATH and no PTY,
+The remote commands are `oak __sync-inventory` (with `--publish` for an actual pull), `oak __sync-fetch` (a request
+on stdin, file bytes on stdout), and `oak __sync-key`. They use the remote's HOME and inherited PATH and no PTY,
 so file bytes are not changed to terminal line endings. No rsync, tar, or remote temporary files are needed.
-Native Windows SSH shells such as PowerShell or cmd.exe are not supported by this POSIX transport.
-Windows end-to-end operation still needs confirmation on a Windows host.
+A Windows peer whose SSH login shell is cmd.exe or PowerShell runs them with its installed OAK through the same Node
+program as every other command (see the top of this page). Sync between a Windows peer and a Linux or
+macOS peer has not yet been verified end to end.
 
 `oak machine add` suggests it once a machine is saved, and `oak doctor` does on a machine with a saved machine and no
 choice made yet; a machine with no saved machine is never told.

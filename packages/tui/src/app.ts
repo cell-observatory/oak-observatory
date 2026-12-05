@@ -3786,6 +3786,11 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       state.status = `could not open ${path.basename(file)} on ${label}: invalid ssh target "${target}"`;
       return schedulePaint();
     }
+    // A terminal editor runs there under `env` and POSIX quoting, which a Windows host's login shell has neither of.
+    if (launch.kind === 'tty' && core.machinePlatform(target) === 'windows') {
+      state.status = `${bin} cannot open a file on ${label}: a terminal editor over ssh is not supported on a Windows host`;
+      return schedulePaint();
+    }
     const ran = [launch.command, ...launch.args].join(' ');
     if (launch.kind === 'gui') {
       let win;

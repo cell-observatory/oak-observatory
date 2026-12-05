@@ -1265,18 +1265,20 @@ function windowsInstallCli({ core, disk = fs, https, platform = 'win32' }) {
   return { ...module.exports, stdout: () => stdout, stderr: () => stderr };
 }
 
+// A Windows host with a cmd.exe login: the uname script is refused, and the PowerShell probe names its herdr.
 test('CLI Windows regression: machine add names old local and remote herdr before registration', async () => {
   for (const [local, remote, location] of [['0.9.1', '0.9.5', 'here'], ['0.9.5', '0.9.1', 'there']]) {
     let registered = false;
     const app = windowsInstallCli({ core: {
       findHerdrBin: () => 'herdr.exe', readHerdrLock: realCore.readHerdrLock, machineSshEnv: () => ({}),
       sshMuxOptions: () => [], parseHerdrVersion: realCore.parseHerdrVersion, compareVersions: realCore.compareVersions,
+      windowsProbeCommand: realCore.windowsProbeCommand, parseWindowsProbe: realCore.parseWindowsProbe, recordMachinePlatform: () => {},
       spawnToolSync(file, args, opts) {
         if (file === 'herdr.exe' && args[0] === '--version') return { status: 0, stdout: `herdr ${local}` };
         if (file === 'ssh') {
-          const stdout = args[0] === '-G' ? '' : !opts.input ? 'oak-shell-ok' :
-            opts.input.startsWith('uname') ? 'MINGW64_NT-10.0\nx86_64' : `herdr ${remote}`;
-          return { status: 0, stdout };
+          if (args[0] === '-G') return { status: 0, stdout: '' };
+          if (args.at(-1) === realCore.windowsProbeCommand()) return { status: 0, stdout: `\r\noak-remote-output-ready:1\r\noak-windows:AMD64\r\noak-node:v24.22.3\r\noak-herdr:herdr ${remote}\r\n` };
+          return { status: 1, stdout: '', stderr: "'sh' is not recognized as an internal or external command,\r\noperable program or batch file.\r\n" };
         }
         if (args[0] === 'machine' && args[1] === 'list') return { status: 0, stdout: '[]' };
         registered = true;
@@ -3201,6 +3203,7 @@ test('CLI --machine: a patch shown on a terminal shows a hidden character in the
     }).outputText;
     const core = { findHerdrBin: () => '/fake/herdr', herdrMachines: async () => [{ id: 'm', label: 'box', target: 'box.example', enabled: true }],
       machineSshEnv: () => ({}), sshMuxOptions: realCore.sshMuxOptions, remoteShellCommand: realCore.remoteShellCommand, spawnTool: () => child, revealHidden: realCore.revealHidden,
+      machinePlatform: () => 'posix', windowsOakRequest: realCore.windowsOakRequest,
       spawnToolSync: () => ({ status: 0, stdout: 'controlmaster false\ncontrolpersist no\n' }) };
     const proc = { env: {}, platform: 'linux', stdout: { isTTY: true, write: (text) => { out += text; return true; } }, stderr: { write() {} }, pid: 4242, once() {}, off() {} };
     vm.runInNewContext(code, { module, exports: module.exports, Buffer, require: name => name === '@oak-observatory/core' ? core : require(name), process: proc,
@@ -3222,7 +3225,8 @@ test('CLI --machine: a configurable overall deadline fails loudly and escalates 
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const core = { findHerdrBin: () => '/fake/herdr', herdrMachines: async () => [{ id: 'm', label: 'box', target: 'box.example', enabled: true }],
-    machineSshEnv: () => ({}), sshMuxOptions: realCore.sshMuxOptions, remoteShellCommand: realCore.remoteShellCommand, spawnTool: () => child, spawnToolSync: () => ({ status: 0, stdout: 'controlmaster false\ncontrolpersist no\n' }) };
+    machineSshEnv: () => ({}), sshMuxOptions: realCore.sshMuxOptions, remoteShellCommand: realCore.remoteShellCommand, spawnTool: () => child, spawnToolSync: () => ({ status: 0, stdout: 'controlmaster false\ncontrolpersist no\n' }),
+    machinePlatform: () => 'posix', windowsOakRequest: realCore.windowsOakRequest };
   // Only `once`: a handler left behind would keep the raised signal from ending the process.
   const proc = { env: { OAK_MACHINE_TIMEOUT_MS: '250' }, platform: 'linux', stdout: { isTTY: false }, stderr: { write: text => { stderr += text; } }, pid: 4242,
     exit: code => { throw new Error('exit ' + code); }, once: (signal, fn) => { handlers[signal] = fn; }, kill: (pid, signal) => { throw new Error(`raised ${signal} at ${pid}`); } };
@@ -3279,11 +3283,12 @@ test('CLI --machine and update: ssh runs in a session of its own except on Windo
     const detached = [], handled = [], module = { exports: {} };
     const core = { findHerdrBin: () => '/fake/herdr', herdrMachines: async () => [{ id: 'm', label: 'box', target: 'box.example', enabled: true }],
       machineSshEnv: () => ({}), sshMuxOptions: realCore.sshMuxOptions, remoteShellCommand: realCore.remoteShellCommand, spawnToolSync: () => ({ status: 0, stdout: 'controlmaster false\ncontrolpersist no\n' }),
+      machinePlatform: () => 'posix', windowsOakRequest: realCore.windowsOakRequest,
       spawnTool: (bin, argv, opts) => { detached.push([bin, opts.detached, opts.windowsHide]); return Object.assign(new EventEmitter(), { stderr: new EventEmitter(), kill() {} }); } };
     vm.runInNewContext(code, { module, exports: module.exports, Buffer, require: name => name === '@oak-observatory/core' ? core : require(name),
       process: { env: {}, platform, stdout: { isTTY: false }, stderr: { write() {} }, once: (event) => handled.push(event), off() {} }, setTimeout: () => ({ unref() {} }), clearTimeout() {} });
     await module.exports.forwardToMachine('views', ['--machine', 'box']);
-    void module.exports.sshUpdate({ label: 'box', target: 'box.example' }, 'oak update --here --json', 1000);
+    void module.exports.sshUpdate({ label: 'box', target: 'box.example' }, { body: 'oak update --here --json', steps: [['update', '--here', '--json']] }, 1000);
     assert.deepEqual(detached, [['ssh', platform !== 'win32', false], ['ssh', platform !== 'win32', false]], `${platform}: --machine, then the update`);
     // So each signal a terminal sends must reach ssh through OAK's handlers: ctrl+\ (SIGQUIT) too, which Windows
     // does not have; and any other exit stops ssh as well.
@@ -4046,7 +4051,7 @@ test('CLI update: one plan for this machine and every saved machine, then each s
   assert.equal(row(check.stdout, 'herdr'), `current (${JSON.parse(fs.readFileSync(path.join(root, 'herdr.lock'), 'utf8')).version})`);
   assert.equal(row(check.stdout, 'machine current'), `current (${target})`);
   assert.equal(row(check.stdout, 'machine stale'), `VS Code server 0.10.0 → ${target}`);
-  assert.match(row(check.stdout, 'machine bare'), /OAK is not installed there — on Windows, install OAK there and put oak on the SSH login shell's PATH\. On Unix, run `oak machine add bare me@bare`/);
+  assert.match(row(check.stdout, 'machine bare'), /OAK is not installed there — on Windows, install OAK there with install\.ps1\. On Unix, run `oak machine add bare me@bare`/);
   assert.match(row(check.stdout, 'machine legacy'), /predates `oak update --here` — run `oak update` there once/);
   assert.match(row(check.stdout, 'machine slow'), /no answer within 8 s/);
   assert.equal(row(check.stdout, 'machine off'), 'disabled in herdr — skipped');
