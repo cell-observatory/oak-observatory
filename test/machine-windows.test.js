@@ -125,6 +125,32 @@ test('machine windows: add names a missing Node, OAK or herdr on the Windows hos
   }
 });
 
+test('machine windows: add asks for oak doctor --fix on a host whose herdr is off its PATH, before herdr connects (2026-12-05)', POSIX, t => {
+  // herdr looks for herdr.exe on a Windows host on PATH (or as a running server) only, and its ssh connection keeps the
+  // environment it logged in with: a save tried first failed again after the host's PATH was fixed.
+  const off = windows(t, { record: false });
+  let r = off.run(['machine', 'add', 'win', TARGET], { extra: { MACHINE_EXEC_MACHINES: '[]', FAKE_WIN_HERDR: `herdr ${pin}`, FAKE_WIN_HERDR_ON_PATH: '0' } });
+  assert.equal(r.status, 1, r.stderr + r.stdout);
+  assert.ok(r.stderr.includes(`herdr on ${TARGET} is not on its PATH, where herdr looks for it when it saves the machine — run \`oak doctor --fix\` on ${TARGET}, which adds herdr's folder to the user PATH, then re-run \`oak machine add win ${TARGET}\``), r.stderr);
+  assert.doesNotMatch(fs.readFileSync(off.env.MACHINE_EXEC_LOG, 'utf8'), /herdr machine add/, 'herdr never connects');
+  assert.deepEqual(off.oakCalls(), []);
+  assert.equal(off.platform(), 'posix', 'nothing recorded');
+
+  // Already saved: herdr keeps the path it found then, so a re-run goes on.
+  const saved = windows(t, { record: false });
+  r = saved.run(['machine', 'add', 'build-box', TARGET], { extra: { FAKE_WIN_HERDR: `herdr ${pin}`, FAKE_WIN_HERDR_ON_PATH: '0' } });
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  assert.match(r.stdout, /machine build-box → builder@build-box\.example already saved in herdr/);
+
+  // On PATH, herdr's own failure is passed on without saying OAK installed anything there.
+  const on = windows(t, { record: false });
+  r = on.run(['machine', 'add', 'win', TARGET], { extra: { MACHINE_EXEC_MACHINES: '[]', FAKE_WIN_HERDR: `herdr ${pin}`, HERDR_ADD_FAIL: 'error: machine was not saved' } });
+  assert.equal(r.status, 1, r.stderr + r.stdout);
+  assert.match(r.stderr, /error: machine was not saved/);
+  assert.ok(r.stderr.includes('`herdr machine add` failed (exit 1) — re-run once the reason above is fixed'), r.stderr);
+  assert.doesNotMatch(r.stderr, /not on its PATH|the remote binary is installed/);
+});
+
 test('machine windows: a --machine verb answers byte for byte, with hostile arguments, its environment and exit status', POSIX, t => {
   const w = windows(t);
   const r = w.run(['keep', ...HOSTILE, '--machine', 'build-box']);

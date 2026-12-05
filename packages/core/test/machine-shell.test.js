@@ -133,9 +133,12 @@ test('machine shell: the probe is herdr\'s PowerShell form and its answer is rea
   assert.match(script, /^\[Console\]::Out\.WriteLine\(\); \[Console\]::Out\.WriteLine\('oak-remote-output-ready:1'\);/);
   assert.match(script, /\$ProgressPreference = 'SilentlyContinue'/);
   assert.match(script, /'oak-windows:'/);
-  const answer = 'Windows PowerShell banner\r\noak-windows:fake\r\n\r\noak-remote-output-ready:1\r\noak-windows:AMD64\r\noak-node:v24.22.3\r\noak-herdr:herdr 0.9.5\r\n';
-  assert.deepEqual(C.parseWindowsProbe(answer), { arch: 'AMD64', node: 'v24.22.3', herdr: 'herdr 0.9.5' });
-  assert.deepEqual(C.parseWindowsProbe('\noak-remote-output-ready:1\noak-windows:ARM64\noak-node:\noak-herdr:\n'), { arch: 'ARM64', node: null, herdr: null });
+  // Whether herdr came from PATH, where herdr itself looks for it, or from OAK's folder alone.
+  assert.match(script, /'oak-herdr-on-path:' \+ \[int\]\(\$null -ne \$herdr\)/);
+  assert.ok(C.windowsProbeCommand().length < 8191, 'under cmd.exe\'s command-line limit');
+  const answer = 'Windows PowerShell banner\r\noak-windows:fake\r\n\r\noak-remote-output-ready:1\r\noak-windows:AMD64\r\noak-node:v24.22.3\r\noak-herdr:herdr 0.9.5\r\noak-herdr-on-path:1\r\n';
+  assert.deepEqual(C.parseWindowsProbe(answer), { arch: 'AMD64', node: 'v24.22.3', herdr: 'herdr 0.9.5', herdrOnPath: true });
+  assert.deepEqual(C.parseWindowsProbe('\noak-remote-output-ready:1\noak-windows:ARM64\noak-node:\noak-herdr:\noak-herdr-on-path:0\n'), { arch: 'ARM64', node: null, herdr: null, herdrOnPath: false });
   assert.equal(C.parseWindowsProbe('oak-windows:AMD64\n'), null, 'no marker');
   assert.equal(C.parseWindowsProbe('\noak-remote-output-ready:1\n'), null, 'no Windows line');
   assert.equal(C.parseWindowsProbe(''), null);

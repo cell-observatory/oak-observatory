@@ -53,7 +53,10 @@ connection and permissions. OAK’s network paths are:
 - **herdr installation** — `oak doctor --fix`, `oak update`, and both installers
   (`install.sh` and `install.ps1`) download the binary pinned in `herdr.lock` from
   [herdr's GitHub releases](https://github.com/herdrdev/herdr/releases) and verify
-  its SHA-256 checksum before installation. A newer local herdr is left alone.
+  its SHA-256 checksum before installation. A newer local herdr is left alone. On
+  Windows they install it in `%USERPROFILE%\.local\bin\herdr` and, when that folder is not
+  on the user's PATH, append it to the `Path` value in `HKCU\Environment`, keeping the
+  value's type, for a herdr they installed there earlier too.
 - **`oak machine add <label> <ssh-target>`** — over SSH and SCP, installs the herdr
   version pinned in `herdr.lock` at `~/.local/bin/herdr` on the target when it has none
   or an older one: it copies this machine's herdr when the platform and version match,
@@ -69,8 +72,8 @@ connection and permissions. OAK’s network paths are:
   adds trust entries for those hooks to `~/.codex/config.toml`, and sets up the agent
   delegation guidance (below) unless `oak agent setup --remove` took it out there. On a
   Windows target (a cmd.exe or PowerShell login shell) it installs neither herdr nor
-  OAK: it runs one PowerShell command that reports the host's architecture and its Node.js
-  and herdr versions, uses the herdr and OAK installed there, and runs `oak init` with that
+  OAK: it runs one PowerShell command that reports the host's architecture, its Node.js
+  and herdr versions and whether that herdr is on PATH, uses the herdr and OAK installed there, and runs `oak init` with that
   OAK. On such a target every OAK command over SSH runs `node -e` with a fixed program,
   which reads the command's arguments from the first line of standard input and starts
   the OAK that npm installed there. Which saved machines are Windows hosts is kept in

@@ -912,7 +912,7 @@ test('CLI init: a codex config.toml that begins with a byte order mark keeps it 
   assert.deepEqual(fs.readFileSync(wired.cfg), original, 'uninstall leaves config.toml as it was before init, the mark first');
 });
 
-function doctor(b, { platform = process.platform, report, spawn, binary = '/fake/herdr', identity, loginScope, version, desktopCopy = null, bundledStatusline = false, dirname = path.join(root, 'packages/cli/dist') } = {}) {
+function doctor(b, { platform = process.platform, report, spawn, binary = '/fake/herdr', identity, loginScope, version, desktopCopy = null, bundledStatusline = false, dirname = path.join(root, 'packages/cli/dist'), userPath = 'present', userPathAsked = [] } = {}) {
   let output = '';
   const native = [];
   let exitCode;
@@ -932,6 +932,9 @@ function doctor(b, { platform = process.platform, report, spawn, binary = '/fake
     herdrPlatformKey: () => 'linux-x86_64',
     probeHerdr: () => ({ bin: binary, version: '0.9.1', current: true }),
     findHerdrBin: () => binary,
+    // On Windows: herdr's folder is not on this process's PATH, and the user PATH Windows keeps answers `userPath`.
+    onWindowsPath: () => false,
+    windowsUserPath: (dir, add) => { userPathAsked.push([dir, add]); return userPath; },
     ensureHerdr: async () => { repairs++; return report; },
     diagnoseFocusServer: async () => ({ id: 'focus', label: 'focus', level: 'ok', detail: 'fixture' }),
     diagnoseRemoteTitles: () => ({ id: 'remote-titles', label: 'remote titles', level: 'ok', detail: 'fixture' }),
@@ -1405,6 +1408,34 @@ test('CLI install-extensions: the hint to quit the editor names the platform\'s 
     assert.ok(app.stdout().includes(`fully quit the editor (${quit}) once`), `${platform}: ${app.stdout()}`);
     if (platform !== 'darwin') assert.doesNotMatch(app.stdout(), /⌘/, platform);
   }
+});
+
+test('CLI doctor: on Windows the herdr row warns when herdr\'s folder is not on the user PATH, which --fix adds (2026-12-05)', async t => {
+  const herdrRow = async (opts, args = ['--json']) => {
+    const { output } = await doctor(fixture(t), { platform: 'win32', binary: '/home/u/.local/bin/herdr/herdr.exe', ...opts }).run(args);
+    return JSON.parse(output).checks.find((c) => c.id === 'herdr');
+  };
+  const asked = [];
+  const missing = await herdrRow({ userPath: 'missing', userPathAsked: asked });
+  assert.equal(missing.level, 'warn');
+  assert.equal(missing.detail, '0.9.1 at /home/u/.local/bin/herdr/herdr.exe, whose folder is not on your PATH: `herdr` does not resolve in a shell, and herdr on another machine cannot find it here');
+  assert.equal(missing.fix, 'oak doctor --fix (adds it to your user PATH)');
+  assert.deepEqual(asked, [['/home/u/.local/bin/herdr', false]], 'only looked: a bare doctor changes nothing');
+  // On the user PATH, in a terminal opened before it was; or Windows could not be asked: no warning.
+  assert.equal((await herdrRow({ userPath: 'present' })).level, 'ok');
+  assert.equal((await herdrRow({ userPath: { error: 'powershell.exe not found' } })).level, 'ok');
+  // --fix reports what ensureHerdr added.
+  const fixed = await herdrRow({ report: { version: '0.9.1', pinned: '0.9.1', bin: '/home/u/.local/bin/herdr/herdr.exe', upgraded: false, integrations: {},
+    warnings: [], pluginLinked: true, serverStarted: false, pathAdded: '/home/u/.local/bin/herdr' } }, ['--fix', '--json']);
+  assert.match(fixed.detail, / · added \/home\/u\/\.local\/bin\/herdr to your user PATH \(terminals opened from now on find herdr\)$/);
+  // `oak update` says so too.
+  const { output } = await doctor(fixture(t), { platform: 'win32', report: { version: '0.9.1', pinned: '0.9.1', bin: '/home/u/.local/bin/herdr/herdr.exe', upgraded: false,
+    integrations: {}, warnings: [], pluginLinked: true, serverStarted: false, pathAdded: '/home/u/.local/bin/herdr' } }).updateHerdr();
+  assert.ok(output.includes('✓ added /home/u/.local/bin/herdr to your user PATH: terminals opened from now on, and herdr on other machines, find herdr\n'), output);
+  // Not Windows: never asked.
+  const linux = [];
+  assert.equal((await herdrRow({ platform: 'linux', userPath: 'missing', userPathAsked: linux, spawn: () => ({ status: 1, stdout: '' }) })).level, 'ok');
+  assert.deepEqual(linux, []);
 });
 
 test('CLI doctor: a herdr that speaks another protocol fails the herdr row, with the fix that works', async t => {

@@ -26,7 +26,11 @@ Git Bash, MSYS2 or Cygwin login shell, and `oak machine add` refuses one before 
 Node.js 24 or newer, herdr and OAK there first (OAK with `install.ps1`): OAK installs none of them over SSH on Windows.
 OAK recognizes such a host with a PowerShell command in the form herdr's own probe takes, which reports its
 architecture and its Node.js and herdr versions, and records it in `remote-cache/machine-shell.json` in OAK's store.
-herdr is found on PATH or at `%USERPROFILE%\.local\bin\herdr\herdr.exe`. OAK is found as npm's `oak.cmd` finds it: the first PATH directory, or
+herdr is found on PATH or at `%USERPROFILE%\.local\bin\herdr\herdr.exe`. herdr itself looks for it there on PATH,
+or as a running herdr server, when it saves the machine, and its SSH connection keeps the environment it logged in with
+for ten minutes; so when that herdr is not on PATH, `oak machine add` stops before herdr connects and asks for
+`oak doctor --fix` there, which puts the folder on the user PATH (as `oak update` and `install.ps1` do).
+OAK is found as npm's `oak.cmd` finds it: the first PATH directory, or
 `%APPDATA%\npm`, holding `oak.cmd` with `node_modules\oak-observatory` beside it. Every OAK command there, `oak init`
 during the add included, runs that OAK through a fixed Node program (`node -e` with a base64 argument) that reads the
 command's arguments as JSON from the first line of standard input, so neither cmd.exe nor PowerShell parses them, and

@@ -4,7 +4,8 @@
 # then a lone `.`), then runs the remote command the way sshd does: a non-interactive `sh -c` in the
 # fake remote home, with the system PATH alone and nothing else inherited. SSH_FAKE_EXIT (with
 # SSH_FAKE_STDERR) makes it fail instead, as ssh itself does when a host cannot be reached;
-# SSH_FAKE_DOWN names one target that fails that way (exit 255) while the others answer.
+# SSH_FAKE_DOWN names one target that fails that way (exit 255) while the others answer. HERDR_ADD_FAIL makes
+# `herdr machine add` print it to stderr and exit 1, as herdr does when it cannot save the machine.
 # FAKE_REMOTE_ROOT gives each target a home of its own: <root>/<host>, the part after the `@`.
 # SSH_ASKPASS_LOG collects one line for every ssh run, `ssh -G` included: `G` or `run`, then the
 # SSH_ASKPASS_REQUIRE it ran with (`unset` when none).
@@ -17,6 +18,7 @@ case "$tool" in
     exit 0 ;;
   herdr)
     printf 'herdr %s\n' "$*" >> "$MACHINE_EXEC_LOG"
+    if [ "$1 $2" = "machine add" ] && [ -n "${HERDR_ADD_FAIL:-}" ]; then printf '%s\n' "$HERDR_ADD_FAIL" >&2; exit 1; fi
     if [ "$*" = "machine list --json" ]; then
       if [ -n "$MACHINE_EXEC_MACHINES" ]; then printf '%s' "$MACHINE_EXEC_MACHINES"; exit 0; fi
       printf '[{"id":"m1","label":"build-box","target":"builder@build-box.example","session":"default","enabled":true,"selected":false}]'

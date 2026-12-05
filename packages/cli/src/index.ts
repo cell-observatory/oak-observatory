@@ -869,6 +869,10 @@ async function herdrCheck(fix: boolean): Promise<{ check: Check; report: HerdrRe
       if (!probe.bin) return { check: row('fail', `not installed (OAK pins ${pinned})`, 'oak doctor --fix'), report: null };
       if (!probe.current)
         return { check: row('warn', `${probe.version} at ${probe.bin} is older than the pinned ${pinned}`, 'oak doctor --fix'), report: null };
+      // On Windows herdr on another machine finds herdr.exe only on PATH (or as a running server).
+      const dir = (require('path') as typeof import('path')).dirname(probe.bin);
+      if (process.platform === 'win32' && !core.onWindowsPath(dir) && core.windowsUserPath(dir, false) === 'missing')
+        return { check: row('warn', `${probe.version} at ${probe.bin}, whose folder is not on your PATH: \`herdr\` does not resolve in a shell, and herdr on another machine cannot find it here`, 'oak doctor --fix (adds it to your user PATH)'), report: null };
       return { check: (await protocolRow(probe.bin)) ?? row('ok', `${probe.version} at ${probe.bin}`), report: null };
     }
     const report = await core.ensureHerdr();
@@ -881,7 +885,8 @@ async function herdrCheck(fix: boolean): Promise<{ check: Check; report: HerdrRe
       ` · plugin ${report.pluginLinked ? 'linked' : 'not linked'}` +
       (report.sidebarConfigured ? ' · sidebar widths set in config.toml' : '') +
       (report.themeConfigured ? ' · herdr theme: gruvbox (set)' : '') +
-      (report.serverStarted ? ' · server started' : '');
+      (report.serverStarted ? ' · server started' : '') +
+      (report.pathAdded ? ` · added ${report.pathAdded} to your user PATH (terminals opened from now on find herdr)` : '');
     // Warnings are not cosmetic here: no python3 means herdr's hooks exit silently and no session
     // ever joins its pane, which looks like OAK being broken rather than a missing dependency.
     return { check: (report.bin ? await protocolRow(report.bin) : null) ?? row(report.warnings.length ? 'warn' : 'ok', detail), report };
@@ -1832,8 +1837,13 @@ async function cmdMachine(args: string[]): Promise<void> {
   } else if (byLabel || byTarget) {
     process.stdout.write(c.dim(`machine ${label} → ${target} already saved in herdr\n`));
   } else {
+    // herdr looks for herdr.exe on a Windows host on PATH (or as a running server) when it saves the machine, and its ssh
+    // connection keeps the environment it logged in with for ten minutes: after a failed save, the host's PATH fixed, the
+    // next save failed too. So OAK asks for the fix before herdr connects.
+    if (win && !win.herdrOnPath)
+      fail(`herdr on ${target} is not on its PATH, where herdr looks for it when it saves the machine — run \`oak doctor --fix\` on ${target}, which adds herdr's folder to the user PATH, then re-run \`oak machine add ${label} ${target}\``);
     const add = core.spawnToolSync(bin, ['machine', 'add', target, '--label', label], { stdio: 'inherit' });
-    if (add.status !== 0) fail(`\`herdr machine add\` failed (exit ${add.status ?? '?'}) — the remote binary is installed; re-run once the reason above is fixed`);
+    if (add.status !== 0) fail(`\`herdr machine add\` failed (exit ${add.status ?? '?'}) — ${win ? '' : 'the remote binary is installed; '}re-run once the reason above is fixed`);
     process.stdout.write(c.green('✓ ') + `machine ${label} → ${target}\n`);
   }
   core.recordMachinePlatform(target, windows ? 'windows' : 'posix');
@@ -8391,6 +8401,10 @@ async function ensureHerdrPin(): Promise<Pick<UpdateComponent, 'state' | 'detail
     if (report.themeConfigured) {
       process.stdout.write(c.green('✓ ') + `herdr theme: gruvbox (set)\n`);
       did.push('theme set');
+    }
+    if (report.pathAdded) {
+      process.stdout.write(c.green('✓ ') + `added ${report.pathAdded} to your user PATH: terminals opened from now on, and herdr on other machines, find herdr\n`);
+      did.push('its folder added to your user PATH');
     }
     for (const w of report.warnings) process.stdout.write(c.yellow('⚠ ') + w + '\n');
     const integrations = Object.entries(report.integrations ?? {});

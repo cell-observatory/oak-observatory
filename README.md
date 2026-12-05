@@ -524,7 +524,9 @@ from a session in the Claude desktop app: the app's MSIX package keeps what an i
 `oak install-extensions --check` (with or without `--json`) still run there.
 `oak doctor` warns about a copy left under `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\npm`
 and says how to remove it. Windows does not let a running `herdr.exe` be replaced, so `oak update` and
-`oak doctor --fix` move the old one aside and delete it on a later run, once nothing runs it. `oak update`
+`oak doctor --fix` move the old one aside and delete it on a later run, once nothing runs it. They install herdr in
+`%USERPROFILE%\.local\bin\herdr` and put that folder on your user PATH, where herdr on another machine looks for it
+when it saves this one; terminals opened afterwards find `herdr` too. `oak update`
 checks the terminal helper in a short-lived process of its own, which it ends after 15 s; over SSH, or
 without an interactive console, it skips that check and says so, and `oak doctor` in a terminal runs it.
 The **bundled status line**

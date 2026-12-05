@@ -277,7 +277,8 @@ try {
     # --fix IS ensureHerdr(): the herdr pinned in herdr.lock (downloaded and checksum-verified only
     # when this machine has none or an older one), its claude + codex integrations, OAK's herdr
     # plugin, and its server. On Windows the release is a zip, so it expands into
-    # %USERPROFILE%\.local\bin\herdr - the report says to put that directory on PATH.
+    # %USERPROFILE%\.local\bin\herdr, and that directory goes on the user PATH, where herdr on another
+    # machine looks for it when it saves this one.
     & oak doctor --fix
     Write-Host ''
     Ok "Done. Update anytime with: oak update"

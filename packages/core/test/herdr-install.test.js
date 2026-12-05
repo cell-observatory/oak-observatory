@@ -539,6 +539,62 @@ test('herdr regression: on Windows the herdr.exe in use moves aside for the pinn
   assert.deepEqual(fs.readdirSync(path.dirname(exe)).filter((n) => n.includes('.old-')), [], 'a later run deletes the old copy');
 });
 
+test('herdr regression: on Windows a herdr in OAK\'s folder alone goes on the user PATH, where herdr on another machine finds it (2026-12-05)', POSIX, async t => {
+  // herdr on another machine looks for herdr.exe on a Windows host on PATH or as a running server only: with its server
+  // stopped, `herdr machine add` from another machine failed against a host whose herdr sat in this folder alone.
+  const b = bed();
+  const exe = writeExec(path.join(b.home, '.local', 'bin', 'herdr', 'herdr.exe'), fakeHerdr({ log: b.log }));
+  const dir = path.dirname(exe);
+  const spawn = require('../dist/spawn');
+  const real = spawn.spawnToolSync;
+  let asked = [];
+  let answer;
+  t.mock.method(spawn, 'spawnToolSync', (file, args, options) => {
+    if (file !== 'powershell.exe') return real(file, args, options);
+    asked.push([options.env.OAK_DIR, options.env.OAK_ADD]);
+    assert.match(args.at(-1), /HKCU:\\Environment/, 'the user PATH Windows keeps, not this process\'s');
+    return answer;
+  });
+  const sh = (file, args) => {
+    const r = require('child_process').spawnSync(file, args, { encoding: 'utf8', env: { PATH: b.pathDir } });
+    return { status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? '') };
+  };
+  const opts = { platform: 'win32', lock: lockFor(Buffer.alloc(0)), run: sh, spawnDetached: () => {}, download: async () => assert.fail('already current') };
+  const pathNote = (report) => report.warnings.filter((w) => /PATH/.test(w));
+
+  answer = { status: 0, stdout: '\r\nadded\r\n', stderr: '' };
+  let report = await run(b, opts);
+  assert.equal(report.pathAdded, dir);
+  assert.deepEqual(asked, [[dir, '1']]);
+  assert.deepEqual(pathNote(report), []);
+
+  // Already on the user PATH, in a terminal opened before it was: nothing added, nothing said.
+  asked = []; answer = { status: 0, stdout: 'present\r\n', stderr: '' };
+  report = await run(b, opts);
+  assert.equal(report.pathAdded, undefined);
+  assert.deepEqual(asked, [[dir, '1']]);
+  assert.deepEqual(pathNote(report), []);
+
+  // On this process's PATH (in another case: Windows paths ignore case): not asked.
+  asked = [];
+  report = await run(b, { ...opts, env: { PATH: [b.pathDir, dir.toUpperCase()].join(path.delimiter) } });
+  assert.equal(report.pathAdded, undefined);
+  assert.deepEqual(asked, []);
+
+  // Refused: a warning that names the folder and the reason.
+  answer = { status: 1, stdout: '', stderr: 'Requested registry access is not allowed.' };
+  report = await run(b, opts);
+  assert.equal(report.pathAdded, undefined);
+  assert.equal(report.installed, true, 'herdr itself still works here');
+  assert.deepEqual(pathNote(report), [`add ${dir} to your user PATH, so \`herdr\` resolves in a shell and herdr on another machine finds it here: OAK could not (Requested registry access is not allowed.)`]);
+
+  // A herdr on PATH elsewhere is the user's own: not asked.
+  asked = [];
+  writeExec(path.join(b.pathDir, 'herdr.exe'), fakeHerdr({ log: b.log }));
+  report = await run(b, opts);
+  assert.deepEqual(asked, []);
+});
+
 test('herdr regression: on Windows an install that leaves the old herdr.exe fails, and the old one stays usable', POSIX, async t => {
   const b = bed();
   const { exe, opts } = windowsUpgrade(t, b, { brings: false });
