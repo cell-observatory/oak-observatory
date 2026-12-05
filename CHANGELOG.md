@@ -25,6 +25,13 @@ the release notes.
   them. Node.js 24 or newer, herdr and OAK must already be installed there; OAK copies nothing to a Windows host. A
   Windows machine saved earlier, or with `herdr machine add` alone, is recognized the first time a command to it
   fails. A terminal editor cannot open a file there over SSH.
+- On Windows, `oak update`, `oak doctor --fix` and `install.ps1` put herdr's folder, `%USERPROFILE%\.local\bin\herdr`,
+  on the user PATH, including for a herdr they installed there before. herdr looks for its binary on a Windows host on
+  PATH, or as a running herdr server, when another machine saves it, so with that server stopped (after a restart)
+  `oak machine add` failed there with "matching remote herdr … is not installed at herdr.exe", and said the remote
+  binary was installed. `oak doctor` now warns when the folder is not on PATH, and `oak machine add` stops before herdr
+  connects to such a host and says to run `oak doctor --fix` there: herdr's SSH connection keeps the environment it
+  logged in with for ten minutes, so a save tried first failed again after the PATH was fixed.
 - 0.12.0 said that `oak machine add` accepts Windows remotes running Git Bash, MSYS2 or Cygwin. That did not hold:
   herdr 0.9.5 does not support such a login shell, so the machine could not be saved. `oak machine add` now refuses
   one before it saves the machine, and names the shells that work.

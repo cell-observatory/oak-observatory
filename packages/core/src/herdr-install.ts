@@ -117,6 +117,8 @@ export interface HerdrReport {
   /** True when this call set gruvbox because no theme name was chosen. */
   themeConfigured: boolean;
   warnings: string[];
+  /** Windows: the folder this call added to the user's PATH, so herdr is found there from now on. */
+  pathAdded?: string;
   bin: string | null;
   pinned: string;
 }
@@ -320,6 +322,33 @@ function removeOldHerdrExes(dir: string): void {
   }
 }
 
+// The user's PATH as Windows keeps it (HKCU\Environment), which new terminals and SSH logins read. With $env:OAK_ADD set the
+// folder is appended when missing, keeping the value's registry type so `%VAR%` entries still expand, and a user variable
+// is then cleared through .NET, which tells running programs (Explorer) that the environment changed.
+const WINDOWS_USER_PATH = "$ErrorActionPreference = 'Stop'; $dir = $env:OAK_DIR.TrimEnd('\\'); " +
+  "$key = Get-Item -LiteralPath 'HKCU:\\Environment'; $has = $key.GetValueNames() -contains 'Path'; " +
+  "$raw = if ($has) { $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames') } else { '' }; " +
+  "$parts = @($raw -split ';' | Where-Object { $_ -ne '' }); " +
+  "foreach ($p in $parts) { if ([Environment]::ExpandEnvironmentVariables($p).TrimEnd('\\') -ieq $dir) { 'present'; exit 0 } }; " +
+  "if (-not $env:OAK_ADD) { 'missing'; exit 0 }; " +
+  "$kind = if ($has) { $key.GetValueKind('Path') } else { [Microsoft.Win32.RegistryValueKind]::ExpandString }; " +
+  "Set-ItemProperty -LiteralPath 'HKCU:\\Environment' -Name 'Path' -Value (($parts + $dir) -join ';') -Type $kind; " +
+  "[Environment]::SetEnvironmentVariable('OAK_PATH_CHANGED', $null, 'User'); 'added'";
+
+/** Windows: whether `dir` is on the user's PATH as Windows keeps it; with `add`, append it when it is not. */
+export function windowsUserPath(dir: string, add: boolean, env: NodeJS.ProcessEnv = process.env): 'present' | 'missing' | 'added' | { error: string } {
+  const r = spawnToolSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_USER_PATH],
+    { stdio: 'pipe', encoding: 'utf8', direct: true, env: { ...env, OAK_DIR: dir, OAK_ADD: add ? '1' : '' } });
+  const said = String(r.stdout ?? '').trim().split(/\r?\n/).pop();
+  if (r.status === 0 && (said === 'present' || said === 'missing' || said === 'added')) return said;
+  return { error: String(r.stderr || r.error?.message || '').trim() || `exit ${r.status ?? '?'}` };
+}
+
+/** Windows: whether this process's PATH holds `dir` (Windows paths ignore case). */
+export function onWindowsPath(dir: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  return pathDirs(env).some((d) => path.resolve(d).toLowerCase() === path.resolve(dir).toLowerCase());
+}
+
 /** `herdr 0.9.1` → `0.9.1`. Null when the binary did not answer (missing, or not herdr at all). */
 export function parseHerdrVersion(out: string): string | null {
   const m = /herdr\s+v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?)/i.exec(out);
@@ -480,10 +509,6 @@ export async function ensureHerdr(opts: EnsureHerdrOptions = {}): Promise<HerdrR
         const detail = String(r.stderr || r.error?.message || '').trim();
         throw new Error(`could not expand the herdr archive into ${dir} (Expand-Archive exited ${r.status ?? '?'})${detail ? `: ${detail}` : ''}`);
       }
-      // Windows paths ignore case.
-      if (!pathDirs(env).some(d => path.resolve(d).toLowerCase() === path.resolve(dir).toLowerCase())) {
-        report.warnings.push(`add ${dir} to PATH so \`herdr\` resolves in your shell`);
-      }
     } else {
       installBinary(tmp, dest);
       if (!pathDirs(env).some(dir => path.resolve(dir) === path.resolve(path.dirname(dest)))) {
@@ -513,6 +538,14 @@ export async function ensureHerdr(opts: EnsureHerdrOptions = {}): Promise<HerdrR
   if (!report.installed) {
     report.warnings.push(`installed herdr at ${bin} but it did not report a version`);
     return report;
+  }
+  // herdr on another machine finds herdr.exe on a Windows host only on PATH (or as a running server), so our folder
+  // goes on the user's PATH: `herdr machine add` failed against a host whose herdr sat there alone.
+  const ours = path.dirname(mine);
+  if (platform === 'win32' && path.resolve(bin as string).toLowerCase() === path.resolve(mine).toLowerCase() && !onWindowsPath(ours, env)) {
+    const r = windowsUserPath(ours, true, env);
+    if (r === 'added') report.pathAdded = ours;
+    else if (r !== 'present') report.warnings.push(`add ${ours} to your user PATH, so \`herdr\` resolves in a shell and herdr on another machine finds it here: OAK could not (${typeof r === 'string' ? r : r.error})`);
   }
 
   // --- integrations (claude + codex) -------------------------------------------------------------

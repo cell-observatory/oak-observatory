@@ -121,16 +121,18 @@ const PROBE = `[Console]::Out.WriteLine(); [Console]::Out.WriteLine('${PROBE_MAR
   "$v = if ($null -ne $node) { & $node.Source --version 2>$null | Select-Object -First 1 } else { '' }; [Console]::Out.WriteLine('oak-node:' + $v); " +
   "$herdr = Get-Command herdr.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; " +
   "$h = if ($null -ne $herdr) { $herdr.Source } else { Join-Path $env:USERPROFILE '.local\\bin\\herdr\\herdr.exe' }; " +
-  "$hv = if (Test-Path -LiteralPath $h -PathType Leaf) { & $h --version 2>$null | Select-Object -First 1 } else { '' }; [Console]::Out.WriteLine('oak-herdr:' + $hv); exit 0";
+  "$hv = if (Test-Path -LiteralPath $h -PathType Leaf) { & $h --version 2>$null | Select-Object -First 1 } else { '' }; [Console]::Out.WriteLine('oak-herdr:' + $hv); " +
+  "[Console]::Out.WriteLine('oak-herdr-on-path:' + [int]($null -ne $herdr)); exit 0";
 
 /** The Windows probe, in herdr 0.9.5's form (`powershell.exe … -EncodedCommand`, UTF-16LE): it prints the marker, then
- *  `oak-windows:<arch>`, `oak-node:<node --version>` and `oak-herdr:<herdr --version>` (empty where there is none).
+ *  `oak-windows:<arch>`, `oak-node:<node --version>` and `oak-herdr:<herdr --version>` (empty where there is none), and
+ *  `oak-herdr-on-path:1` when that herdr is on PATH, where herdr itself looks for it, else `0`.
  *  A POSIX login cannot run it, and says so. */
 export function windowsProbeCommand(): string {
   return `powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(PROBE, 'utf16le').toString('base64')}`;
 }
 
-export interface WindowsProbe { arch: string; node: string | null; herdr: string | null }
+export interface WindowsProbe { arch: string; node: string | null; herdr: string | null; herdrOnPath: boolean }
 
 /** The probe's answer, read after its marker alone (line ends CRLF or LF); null unless it names a Windows host. */
 export function parseWindowsProbe(stdout: string): WindowsProbe | null {
@@ -143,7 +145,7 @@ export function parseWindowsProbe(stdout: string): WindowsProbe | null {
     return line === undefined ? null : line.slice(key.length + 1).trim() || null;
   };
   const arch = value('oak-windows');
-  return arch ? { arch, node: value('oak-node'), herdr: value('oak-herdr') } : null;
+  return arch ? { arch, node: value('oak-node'), herdr: value('oak-herdr'), herdrOnPath: value('oak-herdr-on-path') === '1' } : null;
 }
 
 export type MachinePlatform = 'windows' | 'posix';
