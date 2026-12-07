@@ -30,6 +30,13 @@ the release notes.
   without normalizing it again, and looks up `.gitignore` and `.observatoryignore` rules once per directory instead
   of once per file. On a 3,500-file tree the two hooks of a Bash command take about 25 ms less in all, and about
   36 ms less on a deeper tree with a `.gitignore`.
+- A sibling session that never captured an edit is no longer read again in full by each fresh process. Its Overview
+  summary is now kept on disk beside the other derived caches, as the search index of a session OAK only read already
+  is, and checked against the same file stamps. It is never kept for a session deleted with `oak sessions --delete`,
+  it goes when `oak sessions --delete` or `oak clean` drops the session, and `oak sync` does not copy it. On 13
+  synthetic 76 MB sessions with no captured edits, a fresh change map takes 1.1 s instead of 6.8 s, the JetBrains batch
+  1.9 s instead of 7.8 s, the VS Code Overview refresh 1.4 s instead of 7.5 s, and the terminal app's first answer
+  1.4 s instead of 7.3 s, with identical output.
 
 ### Fixed
 

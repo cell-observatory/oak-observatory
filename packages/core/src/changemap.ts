@@ -11,7 +11,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
-import { EditStatus, EditRecord, readLog, minOf, maxOf, logPath, readScopeOverrides, rootDir, isSafeSessionId } from './store';
+import { EditStatus, EditRecord, readLog, minOf, maxOf, logPath, readScopeOverrides, rootDir, isSafeSessionId, hiddenSessions } from './store';
 import { canonPath } from './paths';
 import { graphemeHead } from './graphemes';
 import { fileExt, fileCategory, type FileCategory } from './filetype';
@@ -1443,13 +1443,13 @@ function readSiblingSlot(slot: { p: string; stamp: string }): SiblingOverview | 
 /**
  * Sibling payloads this PROCESS already built or read, under the disk slot's own path and stamp.
  *
- * The disk slot is written only beside a store log (a dropped session is never resurrected), so a
- * sibling that never captured an edit was rebuilt on every call — in a long-lived host too, because
- * the transcript-facts memo beneath it holds about two big transcripts (MEMORY_BYTES in
- * derived-transcript.ts) and a fleet of them evicts each other in turn. Measured on 13 siblings of
- * 74 MB each: 6.1 s per warm `views --serve` change map, all of it re-folding unchanged transcripts.
- * This keeps the finished answer instead, revalidated by the same stamp the disk copy carries, so an
- * unchanged sibling costs its stats and anything the stamp covers changing rebuilds it.
+ * Without it, a long-lived host re-read the disk slot, or for a sibling with no copy rebuilt it, on
+ * every call, because the transcript-facts memo beneath it holds about two big transcripts
+ * (MEMORY_BYTES in derived-transcript.ts) and a fleet of them evicts each other in turn. Measured on
+ * 13 siblings of 74 MB each with no store log: 6.1 s per warm `views --serve` change map, all of it
+ * re-folding unchanged transcripts. This keeps the finished answer instead, revalidated by the same
+ * stamp the disk copy carries, so an unchanged sibling costs its stats and anything the stamp covers
+ * changing rebuilds it.
  *
  * Bounded by retained bytes (charged at 2 per JSON character), least-recently-used first. Returned BY
  * REFERENCE, like a `cachedByFiles` value: callers must treat it as immutable. `siblingOverviewCached`
@@ -1493,7 +1493,9 @@ export function clearSiblingMemory(): void {
  */
 export function siblingOverviewCached(cwd: string, session: string, opts: { root: string; bins?: number }): SiblingOverview | null {
   const slot = siblingSlot(cwd, session, opts);
-  return slot ? readSiblingSlot(slot) : null;
+  // Beside a store log only: the copy `siblingOverview` saves for a session with none serves the live path, and a
+  // folded row without a log reads "not built" as it did before such copies were saved.
+  return slot && fs.existsSync(logPath(session)) ? readSiblingSlot(slot) : null;
 }
 
 export function siblingOverview(cwd: string, session: string, opts: { root: string; bins?: number }): SiblingOverview {
@@ -1513,12 +1515,20 @@ export function siblingOverview(cwd: string, session: string, opts: { root: stri
   const view = buildSiblingOverview(cwd, session, opts);
   const text = JSON.stringify({ stamp: slot.stamp, view });
   rememberSibling(slot, view, text.length);
-  if (fs.existsSync(logPath(session))) {
+  // Saved for a session with no store log too, which a fresh process (a CLI call, a JetBrains batch) otherwise
+  // re-derived from its whole transcript on every call. Never for a session the user deleted, and a delete racing the
+  // write wins: it hides the session before it removes the cache folder (deleteSession), so this either sees it
+  // hidden and takes the file back, or wrote before the folder went.
+  if (!hiddenSessions().has(session)) {
     try {
       fs.mkdirSync(path.dirname(slot.p), { recursive: true, mode: 0o700 });
       const tmp = `${slot.p}.${process.pid}.tmp`; // pid-scoped so concurrent CLI processes can't collide
       fs.writeFileSync(tmp, text, { mode: 0o600 });
       fs.renameSync(tmp, slot.p); // atomic: a concurrent reader sees old-or-new, never a torn view
+      if (hiddenSessions().has(session)) {
+        fs.rmSync(slot.p, { force: true });
+        try { fs.rmdirSync(path.dirname(slot.p)); } catch { /* only an empty folder */ }
+      }
     } catch {
       /* cache is best-effort */
     }
