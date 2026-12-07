@@ -45,6 +45,12 @@ the release notes.
   in memory: 1,368 image writes of 12 MB each took `oak fleet` past 4 GB in 16 seconds and past 30 GB in 190
   seconds. A binary record now counts as a change to the whole file without its contents being read, and a block
   over 32 KB is no longer kept in memory between records.
+- The terminal app draws its first frame about 330 ms sooner on Linux. It now starts watching the workspace's session
+  folders after that frame instead of before it; with 500 sessions in a repository the terminal stayed blank for about
+  half a second.
+- A session listing or usage reading made while the background database build finishes no longer waits for the
+  build's last write, which took several seconds with a few hundred sessions. It answers at once from the session
+  files, as it does during the rest of the build.
 
 ## [0.12.0] — 2026-12-03
 
