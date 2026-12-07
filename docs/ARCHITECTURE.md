@@ -121,7 +121,7 @@ bumped schema, addresses a different file instead of serving a stale hit, and th
 file name, which is how `oak clean` reclaims the generation a bump supersedes. The record is checksummed
 and written tmp+rename at `0600` under a `0700` directory, and it is accepted only while the transcript's
 `(dev, ino, size, mtime, ctime)` and the sampled guard windows over the parsed region all still match.
-Retained facts are capped at 64 MiB in memory, and `withoutTranscriptFactsCache` re-runs the same folds
+Retained facts are capped at 256 MiB in memory, and `withoutTranscriptFactsCache` re-runs the same folds
 from byte zero with no cache I/O — the seam the equality tests compare the cached answer against.
 
 `conversation.json` is the same idea for the conversation reader: the parser state that its byte

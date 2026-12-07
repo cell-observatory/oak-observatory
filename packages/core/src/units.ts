@@ -663,6 +663,7 @@ function foldChains(all: EditRecord[], spans: number[][]): { ids: number[]; canc
 
 function computeUnits(session: string, status: EditStatus): ReviewUnit[] {
   const log = readLog(session);
+  if (!log.length) return []; // nothing to split; skip the transcript scan the boundaries cost (see unitKey)
   const byFileAll = new Map<string, EditRecord[]>();
   for (const r of log) {
     const key = canonPath(r.file);
@@ -714,7 +715,10 @@ function unitStamps(session: string): string[] {
  * moved; a new ask changes the signature and invalidates as it must.
  */
 function unitKey(session: string, status: EditStatus): string {
-  const b = askBoundaries(session);
+  // No log, no units, whatever the asks — and finding them scans the whole transcript, which nothing
+  // persists for a session with no store: every fleet listing paid it for each sibling that never
+  // captured an edit (3.4 s of a 10.4 s cold change map over 13 such 74 MB siblings).
+  const b = fileMark(logPath(session)) ? askBoundaries(session) : [];
   return `units:${status}:${b.length}:${b.length ? b[b.length - 1] : 0}`;
 }
 
