@@ -8,6 +8,13 @@ the release notes.
 
 ## [Unreleased]
 
+### Added
+
+- The CLI sends `GH_TOKEN`, or else `GITHUB_TOKEN`, with its reads of the GitHub release list (`oak update`,
+  `install-extensions`, `oak version --check` and its daily check). Without a token GitHub allows 60 reads an hour
+  per IP address, and machines that share one address ran out during a round of `oak update`; a rate-limited read
+  now says to set one. The token goes to the release list only; saved machines read it with their own.
+
 ### Fixed
 
 - Inside WSL, when the only VS Code-family editor is Windows' own `code` reached through interop, `oak install-extensions`
@@ -45,6 +52,10 @@ the release notes.
   in memory: 1,368 image writes of 12 MB each took `oak fleet` past 4 GB in 16 seconds and past 30 GB in 190
   seconds. A binary record now counts as a change to the whole file without its contents being read, and a block
   over 32 KB is no longer kept in memory between records.
+- A delegated agent no longer reads as `done` while it is still writing its report. A nonempty report counted as
+  completion at once, so `oak agent wait` and `--after` went on while the agent was still working, and a parent that
+  closed the agent on `done` could cut its report off. The report now counts once the turn that wrote it has ended,
+  or the agent has.
 - The terminal app draws its first frame about 330 ms sooner on Linux. It now starts watching the workspace's session
   folders after that frame instead of before it; with 500 sessions in a repository the terminal stayed blank for about
   half a second.
