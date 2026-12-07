@@ -56,6 +56,12 @@ the release notes.
   completion at once, so `oak agent wait` and `--after` went on while the agent was still working, and a parent that
   closed the agent on `done` could cut its report off. The report now counts once the turn that wrote it has ended,
   or the agent has.
+- The terminal app draws its first frame about 330 ms sooner on Linux. It now starts watching the workspace's session
+  folders after that frame instead of before it; with 500 sessions in a repository the terminal stayed blank for about
+  half a second.
+- A session listing or usage reading made while the background database build finishes no longer waits for the
+  build's last write, which took several seconds with a few hundred sessions. It answers at once from the session
+  files, as it does during the rest of the build.
 
 ## [0.12.0] — 2026-12-03
 
