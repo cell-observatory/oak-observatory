@@ -1029,6 +1029,37 @@ test('groups: a block moved to EOF still matches — the missing final newline i
   assert.equal(core.pendingGroups(S).size, 1, 'the EOF form of the block is the same block');
 });
 
+test('groups: a binary record is a whole-file change — its blobs are never read as text, and rewrites of one image in one ask stay ONE unit', () => {
+  // Read as text, a Codex render run's 12 MB image writes cost a full read + diff each, and every move
+  // check memoized the whole image: `oak fleet` on that store grew past any heap (4 GB in 16 s, 30 GB in 190 s).
+  freshHome();
+  const S = 'binunits';
+  const dir = tmpWork();
+  const F = path.join(dir, 'frame.png');
+  const png = (n) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, n), Buffer.from('\nrow\n')]);
+  core.ensureStore(S);
+  const a1 = core.writeBlob(S, png(1));
+  const a2 = core.writeBlob(S, png(2));
+  core.appendLog(S, { id: core.nextId(S), ts: 1000, tool: 'Bash', file: F, beforeBlob: null, afterBlob: a1, status: 'pending', binary: true });
+  core.appendLog(S, { id: core.nextId(S), ts: 2000, tool: 'Bash', file: F, beforeBlob: a1, afterBlob: a2, status: 'pending', binary: true });
+  seedEdit(S, path.join(dir, 'notes.txt'), null, 'hello\n'); // #3, text: its blob IS read
+  const read = new Set();
+  const readFileSync = fs.readFileSync;
+  fs.readFileSync = function (p, ...rest) {
+    if (typeof p === 'string' && path.basename(path.dirname(p)) === 'blobs') read.add(path.basename(p));
+    return readFileSync.call(this, p, ...rest);
+  };
+  let units;
+  try {
+    units = core.reviewUnits(S, 'pending');
+  } finally {
+    fs.readFileSync = readFileSync;
+  }
+  assert.ok(read.size > 0, 'the probe sees blob reads (the text record\'s)');
+  assert.ok(!read.has(a1) && !read.has(a2), `no binary blob was read (read: ${[...read].join(', ')})`);
+  assert.deepEqual(units.map((u) => u.recordIds.join('.')).sort(), ['1.2', '3'], 'the image written twice in one ask is one decision');
+});
+
 test('groups: a moved block whose boundary line repeats — the diff attributes a ROTATED window — still collapses', () => {
   freshHome();
   const S = 'mv5';

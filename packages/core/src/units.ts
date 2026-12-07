@@ -272,6 +272,9 @@ function blockText(session: string, sha: string | null, lines: Set<number>, side
   if (hit !== undefined) return hit;
   const tok = tokenizeLines(blobText(session, sha));
   const text = [...lines].sort((x, y) => x - y).map((i) => tok[i]).join('');
+  // Only a block small enough to persist is memoized: the cap counts entries, and a big block held
+  // per record is what ran `oak fleet` out of memory (a run of 12 MB creates, 4 GB in 16 s).
+  if (text.length > BLOCK_KEEP_MAX) return text;
   if (blockMemo.size >= BLOCK_MEMO_CAP) blockMemo.clear();
   blockMemo.set(key, text);
   return text;
@@ -389,7 +392,19 @@ function componentsOf(session: string, run: EditRecord[]): number[][] {
     const b = term(y);
     return a === b || (a.length === b.length && (b + b).includes(a));
   };
+  // A binary record has no lines, so it changes the WHOLE file: it is the same code as every member whose
+  // output is still in the file, and as the record that changes its bytes next. Its blobs are never read
+  // here — read as text, a run of image writes cost a full read and diff of every image on each pass.
+  let whole: number | null = null;
   for (const rec of run) {
+    if (whole !== null) union(whole, rec.id);
+    whole = null;
+    if (rec.binary) {
+      for (const id of tracked.keys()) union(id, rec.id);
+      tracked.clear();
+      whole = rec.id;
+      continue;
+    }
     const hop = hopShape(session, rec.file, rec.beforeBlob, rec.afterBlob);
     const { afterAdded, beforeChanged, keep } = hop;
     for (const [id, lines] of tracked) if (intersects(lines, beforeChanged)) union(id, rec.id);
