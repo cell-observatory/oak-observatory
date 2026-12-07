@@ -65,7 +65,8 @@ function place(text, { id = ID, compressed = true, tree = 'sessions', mtime = MT
 }
 /** A JSON value with what tells the two homes apart made equal: the home's path, the rollout's `.zst`, and the folder of
  *  its derived transcript (named by a hash of the rollout's path). */
-const same = (value, dir) => value == null ? null : JSON.parse(JSON.stringify(value).split(dir).join('<home>').split('.jsonl.zst').join('.jsonl')
+// The home as JSON spells it: a Windows path's backslashes are escaped there.
+const same = (value, dir) => value == null ? null : JSON.parse(JSON.stringify(value).split(JSON.stringify(dir).slice(1, -1)).join('<home>').split('.jsonl.zst').join('.jsonl')
   .replace(/runtime-transcripts([/\\]+)codex([/\\]+)[0-9a-f]{64}/g, 'runtime-transcripts$1codex$2<hash>'));
 
 /** What every surface reads of one session, in the home that holds it. */
