@@ -539,6 +539,34 @@ test('herdr regression: on Windows the herdr.exe in use moves aside for the pinn
   assert.deepEqual(fs.readdirSync(path.dirname(exe)).filter((n) => n.includes('.old-')), [], 'a later run deletes the old copy');
 });
 
+test('herdr regression: on Windows the server starts through herdr\'s bridge, which outlives the ssh login, and a failed start is said (2026-12-07)', POSIX, async t => {
+  // An ssh login on Windows runs in a job that ends every process left in it when the connection closes, and a
+  // detached `herdr server` from Node stays in that job: `oak doctor --fix` over ssh said "server started", and the
+  // server was gone with the login. herdr's bridge, given nothing to relay, starts it outside the job and ends.
+  const b = bed();
+  const exe = path.join(b.home, '.local', 'bin', 'herdr', 'herdr.exe');
+  // `read` until EOF: a bridge whose stdin stayed open would hang here until the start's timeout.
+  writeExec(exe, fakeHerdr({ log: b.log }).replace('  server) echo', '  remote-client-bridge) while IFS= read -r _; do :; done; exit "${OAK_TEST_BRIDGE_EXIT:-0}" ;;\n  server) echo'));
+  const spawn = require('../dist/spawn');
+  const real = spawn.spawnToolSync;
+  t.mock.method(spawn, 'spawnToolSync', (file, args, options) => (file === 'powershell.exe' ? { status: 0, stdout: 'present\r\n', stderr: '' } : real(file, args, options)));
+  const sh = (file, args) => {
+    const r = require('child_process').spawnSync(file, args, { encoding: 'utf8', env: { PATH: b.pathDir } });
+    return { status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? '') };
+  };
+  const env = { PATH: [b.pathDir, path.dirname(exe)].join(path.delimiter) };
+  const opts = { platform: 'win32', lock: lockFor(Buffer.alloc(0)), run: sh, env, download: async () => assert.fail('already current') };
+
+  let report = await run(b, opts);
+  assert.equal(report.serverStarted, true, report.warnings.join(' | '));
+  const started = argv(b).filter((l) => /^(server|remote-client-bridge)\b/.test(l));
+  assert.deepEqual(started, ['remote-client-bridge'], 'the bridge starts it, never a `herdr server` of OAK\'s own');
+
+  report = await run(b, { ...opts, env: { ...env, OAK_TEST_BRIDGE_EXIT: '3' } });
+  assert.equal(report.serverStarted, false, 'a start that failed is not reported as started');
+  assert.ok(report.warnings.some((w) => /herdr's server did not start: `herdr remote-client-bridge` exited 3/.test(w)), report.warnings.join(' | '));
+});
+
 test('herdr regression: on Windows a herdr in OAK\'s folder alone goes on the user PATH, where herdr on another machine finds it (2026-12-05)', POSIX, async t => {
   // herdr on another machine looks for herdr.exe on a Windows host on PATH or as a running server only: with its server
   // stopped, `herdr machine add` from another machine failed against a host whose herdr sat in this folder alone.

@@ -35,6 +35,16 @@ the release notes.
 - 0.12.0 said that `oak machine add` accepts Windows remotes running Git Bash, MSYS2 or Cygwin. That did not hold:
   herdr 0.9.5 does not support such a login shell, so the machine could not be saved. `oak machine add` now refuses
   one before it saves the machine, and names the shells that work.
+- On Windows, a herdr server that `oak doctor --fix` or `install.ps1` starts over SSH keeps running
+  after that SSH connection closes. Windows OpenSSH ends every process a connection started when it closes, so the
+  server OAK reported as started was gone by the next command, and herdr's commands to that machine from another one
+  failed until something else started a server. OAK now starts it the way herdr does when it brings up a server on
+  another machine, and says so when the start fails instead of reporting it as started.
+- `oak fleet` and the terminal app's background views no longer run out of memory on a machine whose store holds
+  many large binary files written by an agent. Review units read each binary file as text and kept every large block
+  in memory: 1,368 image writes of 12 MB each took `oak fleet` past 4 GB in 16 seconds and past 30 GB in 190
+  seconds. A binary record now counts as a change to the whole file without its contents being read, and a block
+  over 32 KB is no longer kept in memory between records.
 
 ## [0.12.0] — 2026-12-03
 
