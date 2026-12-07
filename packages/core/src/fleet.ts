@@ -14,7 +14,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { claudeConfigDir } from './paths';
 import { projectDir, commonDir, repoKeyForSession, latestCwdLine, isMirroredTranscript, isBridgePointer } from './session';
-import { readLog, isSafeSessionId, sidecarMemo, storeDir } from './store';
+import { readLog, isSafeSessionId, sidecarMemo, storeDir, hiddenSessions } from './store';
 import { readManifest, manifestKey, syncDir, type SyncManifest } from './sync-state';
 import { machineHostTag } from './machine-usage';
 import { captureEventsPath } from './capture-events';
@@ -334,11 +334,13 @@ export function listSiblings(cwd: string, activeSessionId?: string): SiblingSess
   }
   const now = Date.now();
   const transcriptOf = transcriptChooser();
+  const hidden = hiddenSessions();
   const out: SiblingSession[] = [];
   for (const name of entries) {
     if (!name.endsWith('.jsonl')) continue;
     const id = name.slice(0, -'.jsonl'.length);
-    if (!isSafeSessionId(id)) continue;
+    // A session deleted with `oak sessions --delete` is no sibling, as it is in no listing; the one in view stays.
+    if (!isSafeSessionId(id) || (hidden.has(id) && id !== activeSessionId)) continue;
     // A session resumed in another project folder is that folder's sibling, where the session listing files it.
     const transcript = transcriptOf(id);
     if (!transcript || !sameFile(transcript, path.join(dir, name))) continue;
@@ -373,6 +375,7 @@ export function listRepoSiblings(cwd: string, activeSessionId?: string): Sibling
   }
   const now = Date.now();
   const transcriptOf = transcriptChooser(projects);
+  const hidden = hiddenSessions();
   const out: SiblingSession[] = [];
   for (const proj of projects) {
     const dir = path.join(root, proj);
@@ -385,7 +388,7 @@ export function listRepoSiblings(cwd: string, activeSessionId?: string): Sibling
     for (const name of names) {
       if (!name.endsWith('.jsonl')) continue;
       const id = name.slice(0, -'.jsonl'.length);
-      if (!isSafeSessionId(id)) continue;
+      if (!isSafeSessionId(id) || (hidden.has(id) && id !== activeSessionId)) continue; // deleted (listSiblings)
       const transcript = path.join(dir, name);
       const { mirrored, recordedCwd } = isMirroredTranscript(transcript);
       if (mirrored || !recordedCwd || isBridgePointer(transcript) || syncCopy(id, transcript)) continue;
