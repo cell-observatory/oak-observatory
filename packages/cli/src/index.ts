@@ -7127,16 +7127,25 @@ const JB_PLUGIN_REPO_URL = `https://github.com/${RELEASE_REPO}/releases/latest/d
 
 type ReleaseAsset = { name: string; browser_download_url: string; digest?: string };
 
+/** A GitHub token from the environment, GH_TOKEN then GITHUB_TOKEN as gh reads them, for release-feed requests only:
+ *  without one GitHub allows 60 calls an hour per IP address, which machines sharing one address use up together.
+ *  Never sent anywhere but the feed, so an asset download that redirects to a CDN carries none. */
+function releaseFeedToken(url: string): string | null {
+  const token = (process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '').trim();
+  return token && url.startsWith(`${RELEASES_API}/`) ? token : null;
+}
+
 /** GET a URL following redirects, resolving to the response body. Rejects on non-200. */
 function httpGet(url: string, redirects = 5): Promise<Buffer> {
   // Protocol-aware: production traffic is https (github.com + its CDN), while the update/channel
   // integration test serves a LOCAL http mock of the releases API — the one way the real download →
   // verify → install path gets exercised end-to-end without touching the network.
   const https = url.startsWith('http://') ? require('http') : require('https');
+  const token = releaseFeedToken(url);
   return new Promise((resolve, reject) => {
     const req = https.get(
       url,
-      { headers: { 'User-Agent': 'oak-observatory', Accept: 'application/vnd.github+json' } },
+      { headers: { 'User-Agent': 'oak-observatory', Accept: 'application/vnd.github+json', ...(token ? { Authorization: `Bearer ${token}` } : {}) } },
       (res: any) => {
         const { statusCode, headers } = res;
         if (statusCode >= 300 && statusCode < 400 && headers.location && redirects > 0) {
@@ -7146,7 +7155,11 @@ function httpGet(url: string, redirects = 5): Promise<Buffer> {
         }
         if (statusCode !== 200) {
           res.resume();
-          reject(new Error(`HTTP ${statusCode} for ${url}`));
+          const feed = url.startsWith(`${RELEASES_API}/`);
+          const why = feed && token && statusCode === 401 ? ' (GitHub refused the token in GH_TOKEN or GITHUB_TOKEN)'
+            : feed && !token && (statusCode === 403 || statusCode === 429) ? ' (GitHub allows 60 calls an hour per IP address without a token; set GH_TOKEN or GITHUB_TOKEN to use your own allowance)'
+            : '';
+          reject(new Error(`HTTP ${statusCode} for ${url}${why}`));
           return;
         }
         const chunks: Buffer[] = [];

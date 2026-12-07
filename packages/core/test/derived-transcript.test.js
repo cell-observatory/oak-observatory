@@ -323,7 +323,7 @@ test('derived facts: deleted stores are not resurrected, including a drop during
   fs.rmSync(core.storeDir(f.session), { recursive: true }); fs.rmSync(f.cacheDir, { recursive: true });
   cache.clearTranscriptFactsMemory(); fs.appendFileSync(f.file, f.jsonl([f.call(1, 'next')])); f.facts();
   core.cachedChangeMap(f.cwd, f.session, { root: f.cwd, prompts: true });
-  core.siblingOverview(f.cwd, f.session, { root: f.cwd });
+  // (A sibling's summary is saved without a store too, and not once the session is deleted: `sibling payloads` below.)
   core.sessionPrompts(f.cwd, f.session);
   assert.equal(fs.existsSync(f.cacheDir), false);
   core.ensureStore(f.session); fs.writeFileSync(core.logPath(f.session), ''); cache.clearTranscriptFactsMemory();
@@ -520,7 +520,7 @@ test('derived facts: benchmark parent facts stay warm through its subagent inven
 
 // The benchmark above needs a private transcript, so no gate ran it. The same
 // property on synthetic data: a parent and its children sized to overflow the 32 MiB this memory once had
-// and to fit the 64 MiB it has now. At 32 MiB the children evict the parent mid-batch and its cache is
+// and to fit the memory it has now. At 32 MiB the children evict the parent mid-batch and its cache is
 // decoded again for the process projection.
 test('derived facts: a large parent stays warm through its subagent inventory (synthetic)', t => {
   const f = fixture(t);
@@ -541,6 +541,35 @@ test('derived facts: a large parent stays warm through its subagent inventory (s
     core.withDerivedInventory(() => { core.parseSubagents(f.cwd, f.session); core.sessionProcesses(f.cwd, f.session); });
   } finally { fs.readFileSync = read; }
   assert.equal(loads, 1, 'child facts must not evict the parent before attribution and process projection reuse it');
+});
+
+// A long-lived host (the terminal app's worker, VS Code) folds several large sibling transcripts in turn. At 64 MiB
+// three of ~24 MiB each evicted one another on every pass, so each pass re-read all of them; the memory now holds
+// them together (2026-12-07).
+test('derived facts: three large transcripts stay warm together in one process (synthetic)', t => {
+  const f = fixture(t);
+  const turns = (n, prefix) => Array.from({ length: n }, (_, i) =>
+    f.row(i, 'assistant', [{ type: 'text', text: `${prefix} ${i} ` + 'reasoning '.repeat(200) },
+      { type: 'tool_use', id: `${prefix}-${i}`, name: 'Edit', input: { file_path: path.join(f.cwd, 'demo') } }]));
+  const files = ['big-a', 'big-b', 'big-c'].map((id) => {
+    const file = path.join(core.projectDir(f.cwd), `${id}.jsonl`);
+    fs.writeFileSync(file, f.jsonl(turns(2900, id))); // ~24 MiB of facts in memory each
+    return file;
+  });
+  cache.clearTranscriptFactsMemory();
+  const pass = () => {
+    const open = fs.openSync, read = fs.readSync, readFile = fs.readFileSync;
+    const fds = new Set(); let bytes = 0;
+    fs.openSync = function (p, ...args) { const fd = open.call(this, p, ...args); if (files.includes(String(p))) fds.add(fd); return fd; };
+    fs.readSync = function (fd, ...args) { const n = read.call(this, fd, ...args); if (fds.has(fd)) bytes += n; return n; };
+    fs.readFileSync = function (p, ...args) { const out = readFile.call(this, p, ...args); if (files.includes(String(p))) bytes += out.length; return out; };
+    try { for (const file of files) cache.transcriptFacts(file); } finally { fs.openSync = open; fs.readSync = read; fs.readFileSync = readFile; }
+    return bytes;
+  };
+  const cold = pass();
+  assert.ok(cold >= 3 * fs.statSync(files[0]).size, `the first pass folds every transcript (read ${cold} bytes)`); // positive control
+  const warm = pass();
+  assert.ok(warm < 1024 * 1024, `the second pass reads ${warm} bytes: the facts were evicted and folded again`);
 });
 
 test('derived facts: persisted relative edit paths resolve in the consuming process', t => {
@@ -669,4 +698,232 @@ test('derived facts: prose offsets survive partial UTF-8 lines, appends and repl
   assert.deepEqual(prose(), ['猫😀 first', 'Second thought']);
   fs.writeFileSync(f.file, f.jsonl([f.row(3, 'assistant', [{ type: 'text', text: 'Replacement' }])]));
   assert.deepEqual(prose(), ['Replacement']);
+});
+
+// A sibling that never captured an edit has no store log. Its summary is saved on disk all the same (a fresh
+// process otherwise re-read its whole transcript), never for a session the user deleted. In a long-lived host
+// the transcript-facts memo beneath it holds about two big transcripts, so a fleet of them evicts each other.
+function noLogSibling(f) {
+  const id = 'sibling-nolog', file = path.join(core.projectDir(f.cwd), id + '.jsonl');
+  const todo = (ts, content) => f.row(ts, 'assistant', [{ type: 'tool_use', id: 'todo-' + ts, name: 'TodoWrite', input: { todos: [{ content, status: 'in_progress', activeForm: content }] } }]);
+  const rows = [f.row(0, 'user', 'look around'), todo(1, 'first task'), f.call(2, 'read-1', 'Read', { file_path: path.join(f.cwd, 'demo') }), f.result(3, 'read-1'),
+    f.call(4, 'bash-1', 'Bash', { command: 'ls' }), f.result(5, 'bash-1'), f.row(6, 'assistant', [{ type: 'text', text: 'done looking' }])];
+  fs.writeFileSync(file, f.jsonl(rows));
+  // Claude Code's own trace that it ran the session here, so the fleet lists a session with no store.
+  fs.mkdirSync(path.join(process.env.CLAUDE_CONFIG_DIR, 'session-env', id), { recursive: true });
+  const opts = { root: f.cwd };
+  const evict = () => { cache.clearTranscriptFactsMemory(); core.clearFsCache(); };
+  // The summaries saved for it on disk (`changemap-cache/<id>/<key>.json`), and their removal.
+  const dir = path.join(core.rootDir(), 'changemap-cache', id);
+  const saved = () => (fs.existsSync(dir) ? fs.readdirSync(dir).filter(n => /^[0-9a-f]{16}\.json$/.test(n)).map(n => path.join(dir, n)) : []);
+  const unsave = () => { for (const p of saved()) fs.rmSync(p); };
+  // Built from the transcript alone: no memory and no saved copy.
+  const fresh = () => { core.clearSiblingMemory?.(); evict(); unsave(); return JSON.stringify(core.siblingOverview(f.cwd, id, opts)); };
+  const warm = () => { evict(); return JSON.stringify(core.siblingOverview(f.cwd, id, opts)); };
+  // A fresh process: nothing in this one's memory, so an answer comes from the disk or from the transcript.
+  const cold = () => { core.clearSiblingMemory?.(); evict(); return countReads(file, () => JSON.stringify(core.siblingOverview(f.cwd, id, opts))); };
+  return { id, file, rows, todo, opts, evict, fresh, warm, dir, saved, unsave, cold };
+}
+
+test('sibling payloads: an unchanged sibling with no store log is not re-read by a long-lived host', t => {
+  const f = fixture(t), s = noLogSibling(f);
+  t.after(() => core.clearSiblingMemory?.());
+  assert.equal(fs.existsSync(core.logPath(s.id)), false, 'premise: the sibling has no store log');
+  const first = JSON.stringify(core.siblingOverview(f.cwd, s.id, s.opts));
+  // POSITIVE CONTROL: with every memo evicted and no disk copy, a build reads the whole transcript.
+  core.clearSiblingMemory?.(); s.evict(); s.unsave();
+  assert.ok(countReads(s.file, () => core.siblingOverview(f.cwd, s.id, s.opts)).bytes >= fs.statSync(s.file).size, 'a cold build reads the transcript');
+  // The facts memo is evicted (what a fleet of big siblings does to it), the transcript is unchanged, and the disk
+  // copy is taken away, so only this process's memory can answer.
+  s.evict(); s.unsave();
+  const again = countReads(s.file, () => core.siblingOverview(f.cwd, s.id, s.opts));
+  assert.equal(again.bytes, 0, 'an unchanged sibling is served without reading its transcript');
+  assert.equal(JSON.stringify(again.value), first, 'and the answer is the one it built');
+});
+
+test('sibling payloads: append, rewrite, truncation and a first capture each rebuild to the fresh answer', t => {
+  const f = fixture(t), s = noLogSibling(f);
+  t.after(() => core.clearSiblingMemory?.());
+  const start = s.warm();
+  assert.equal(s.warm(), start);
+  const check = (label) => { const w = s.warm(); assert.equal(w, s.fresh(), label); return w; };
+  // Append: a new to-do list must show.
+  fs.appendFileSync(s.file, f.jsonl([s.todo(7, 'appended task')]));
+  const appended = check('after an append');
+  assert.notEqual(appended, start, 'positive control: the append changed the payload');
+  assert.match(appended, /appended task/);
+  // Rewrite in place at the SAME size, with a new mtime: the old to-do must not survive.
+  const text = fs.readFileSync(s.file, 'utf8'), swapped = text.replace('appended task', 'rewritten tsk');
+  assert.equal(swapped.length, text.length);
+  fs.writeFileSync(s.file, swapped); const later = new Date(Date.now() + 5000); fs.utimesSync(s.file, later, later);
+  const rewritten = check('after a same-size rewrite');
+  assert.match(rewritten, /rewritten tsk/); assert.doesNotMatch(rewritten, /appended task/);
+  // Compaction-style truncation to the first lines.
+  fs.writeFileSync(s.file, f.jsonl(s.rows.slice(0, 2)));
+  const truncated = check('after a truncation');
+  assert.doesNotMatch(truncated, /rewritten tsk/);
+  // The first captured edit gives the sibling a store log, which the stamp covers.
+  core.ensureStore(s.id);
+  core.appendLog(s.id, { tool: 'Edit', file: path.join(f.cwd, 'demo'), before: null, after: null, added: 1, removed: 0, status: 'pending', ts: 1800000000009 });
+  const captured = check('after its first capture');
+  assert.equal(JSON.parse(captured).map.summary.units, 1);
+});
+
+test('sibling payloads: a sibling crossing the fold line in a long-lived host reads as it does in a fresh process', t => {
+  const f = fixture(t), s = noLogSibling(f);
+  t.after(() => core.clearSiblingMemory?.());
+  fs.writeFileSync(f.file, f.jsonl([f.row(0, 'user', 'viewing')]));
+  const row = () => core.overviewChangeMap(f.cwd, f.session, { root: f.cwd }).agents.find(a => a.session === s.id);
+  assert.deepEqual([row().folded, row().loaded], [false, true], 'positive control: a recent sibling is built');
+  const now = Date.now, later = now() + 8 * 86400000; // the clock moves; the transcript does not
+  Date.now = () => later;
+  try {
+    assert.deepEqual([row().folded, row().loaded], [true, false], 'folded and unbuilt, as a fresh CLI reports it');
+  } finally { Date.now = now; }
+});
+
+test('sibling payloads: a session with no store log splits no units and so scans no ask boundaries', t => {
+  const f = fixture(t), s = noLogSibling(f);
+  s.evict();
+  const none = countReads(s.file, () => [core.reviewUnits(s.id, 'pending'), [...core.cancelledMemberIds(s.id, 'pending')]]);
+  assert.deepEqual(none.value, [[], []]);
+  assert.equal(none.bytes, 0, 'no log: the transcript is not read for the split');
+  // POSITIVE CONTROL: once it has a log, the split needs the asks and reads them from the transcript.
+  core.ensureStore(s.id);
+  core.appendLog(s.id, { tool: 'Edit', file: path.join(f.cwd, 'demo'), before: null, after: null, added: 1, removed: 0, status: 'pending', ts: 1800000000009 });
+  s.evict();
+  const some = countReads(s.file, () => core.reviewUnits(s.id, 'pending'));
+  assert.equal(some.value.length, 1);
+  assert.ok(some.bytes > 0, 'with a log, the ask boundaries are read');
+});
+
+test('sibling payloads: a fresh process reuses the saved summary of a sibling with no store log', t => {
+  const f = fixture(t), s = noLogSibling(f);
+  t.after(() => core.clearSiblingMemory?.());
+  assert.equal(fs.existsSync(core.logPath(s.id)), false, 'premise: the sibling has no store log');
+  const built = s.cold();
+  assert.ok(built.bytes >= fs.statSync(s.file).size, 'the first build reads the transcript');
+  assert.equal(s.saved().length, 1, 'its summary is saved without a store log');
+  if (process.platform !== 'win32') assert.equal(fs.statSync(s.saved()[0]).mode & 0o777, 0o600, 'private, like every file in the store');
+  const again = s.cold();
+  assert.equal(again.bytes, 0, 'a fresh process reads none of the unchanged transcript');
+  assert.equal(again.value, built.value, 'and answers what was built');
+  // POSITIVE CONTROL: the saved copy is what answered. Without it, a fresh process reads the whole transcript.
+  s.unsave();
+  assert.ok(s.cold().bytes >= fs.statSync(s.file).size);
+});
+
+test('sibling payloads: a changed transcript rebuilds the saved summary, append, rewrite, truncation and a first capture', t => {
+  const f = fixture(t), s = noLogSibling(f);
+  t.after(() => core.clearSiblingMemory?.());
+  const start = s.cold().value;
+  assert.equal(s.cold().bytes, 0, 'control: the saved copy answers while nothing changed');
+  // Each state: a fresh process must rebuild (read the transcript) and answer what a build with nothing saved answers.
+  const check = (label) => {
+    const c = s.cold();
+    assert.ok(c.bytes > 0, `${label}: the stale copy is not served`);
+    assert.equal(c.value, s.fresh(), label);
+    assert.equal(s.cold().bytes, 0, `${label}: and the rebuilt copy is saved`);
+    return c.value;
+  };
+  fs.appendFileSync(s.file, f.jsonl([s.todo(7, 'appended task')]));
+  const appended = check('after an append');
+  assert.notEqual(appended, start, 'positive control: the append changed the summary');
+  assert.match(appended, /appended task/);
+  const text = fs.readFileSync(s.file, 'utf8'), swapped = text.replace('appended task', 'rewritten tsk');
+  assert.equal(swapped.length, text.length);
+  fs.writeFileSync(s.file, swapped); const later = new Date(Date.now() + 5000); fs.utimesSync(s.file, later, later);
+  const rewritten = check('after a same-size rewrite');
+  assert.match(rewritten, /rewritten tsk/); assert.doesNotMatch(rewritten, /appended task/);
+  fs.writeFileSync(s.file, f.jsonl(s.rows.slice(0, 2)));
+  assert.doesNotMatch(check('after a truncation'), /rewritten tsk/);
+  core.ensureStore(s.id);
+  core.appendLog(s.id, { tool: 'Edit', file: path.join(f.cwd, 'demo'), before: null, after: null, added: 1, removed: 0, status: 'pending', ts: 1800000000009 });
+  assert.equal(JSON.parse(check('after its first capture')).map.summary.units, 1);
+});
+
+test('sibling payloads: `oak sessions --delete` removes the saved summary, and no later read writes it back', t => {
+  const f = fixture(t), s = noLogSibling(f);
+  t.after(() => core.clearSiblingMemory?.());
+  fs.writeFileSync(f.file, f.jsonl([f.row(0, 'user', 'viewing')]));
+  const overview = () => core.overviewChangeMap(f.cwd, f.session, { root: f.cwd });
+  assert.ok(overview().agents.some(a => a.session === s.id), 'control: the Overview builds the sibling');
+  assert.equal(s.saved().length, 1, 'control: and saves its summary');
+  assert.ok(core.sessionMeta(f.cwd).sessions.some(x => x.id === s.id), 'control: the session listing lists it');
+  core.deleteSession(s.id);
+  assert.equal(fs.existsSync(s.dir), false, 'the delete removed the saved summary');
+  // Every read that builds a sibling, from a fresh process and from this one: none publishes its summary, not even for
+  // a moment.
+  const rename = fs.renameSync, published = [];
+  fs.renameSync = function (from, to) { if (String(to).startsWith(s.dir + path.sep)) published.push(String(to)); return rename.call(this, from, to); };
+  try {
+    for (const fresh of [true, false]) {
+      if (fresh) { core.clearSiblingMemory?.(); s.evict(); }
+      overview();
+      core.crossAgentTaskLog(f.cwd);
+      core.siblingOverview(f.cwd, s.id, s.opts);
+      assert.equal(fs.existsSync(s.dir), false, `no read writes a deleted session's summary back (${fresh ? 'fresh' : 'same'} process)`);
+    }
+  } finally { fs.renameSync = rename; }
+  assert.deepEqual(published, []);
+  assert.ok(!core.sessionMeta(f.cwd).sessions.some(x => x.id === s.id), 'the listing leaves it out');
+  // POSITIVE CONTROL: put back in the pickers, it is saved again (and the spy above sees such a publish).
+  core.unhideSession(s.id);
+  core.clearSiblingMemory?.();
+  fs.renameSync = function (from, to) { if (String(to).startsWith(s.dir + path.sep)) published.push(String(to)); return rename.call(this, from, to); };
+  try { core.siblingOverview(f.cwd, s.id, s.opts); } finally { fs.renameSync = rename; }
+  assert.equal(s.saved().length, 1);
+  assert.deepEqual(published, s.saved());
+});
+
+test('sibling payloads: a delete racing the write wins', t => {
+  const f = fixture(t), s = noLogSibling(f);
+  t.after(() => core.clearSiblingMemory?.());
+  // The delete lands after the write checked the session and before its folder is made: it hides the session and
+  // removes a folder that is not there yet, and the write then makes the folder and publishes into it.
+  const mkdir = fs.mkdirSync;
+  let raced = false;
+  fs.mkdirSync = function (p, ...args) {
+    if (!raced && String(p) === s.dir) { raced = true; core.deleteSession(s.id); }
+    return mkdir.call(this, p, ...args);
+  };
+  try { core.siblingOverview(f.cwd, s.id, s.opts); } finally { fs.mkdirSync = mkdir; }
+  assert.ok(raced, 'control: the delete ran inside the write');
+  assert.equal(fs.existsSync(s.dir), false, 'the write took back what it published, and its folder');
+});
+
+test('sibling payloads: the cleanups that drop a session remove its saved summary; `oak clean` takes an earlier version\'s', t => {
+  const f = fixture(t), s = noLogSibling(f);
+  t.after(() => core.clearSiblingMemory?.());
+  s.cold();
+  const [live] = s.saved();
+  assert.ok(live, 'control: saved');
+  // `oak clean` visits the cache folder of a session with no store folder, and takes payloads of an earlier
+  // MAP_CACHE_VERSION (unreachable: the version is in the key) while it keeps the live one.
+  assert.ok(core.cachedMapSessionIds().includes(s.id));
+  const old = path.join(s.dir, '0123456789abcdef.json');
+  fs.writeFileSync(old, fs.readFileSync(live, 'utf8').replace(/^\{"stamp":"\d+\|/, '{"stamp":"1|'));
+  assert.deepEqual(s.saved().sort(), [old, live].sort(), 'control: an earlier version\'s payload is there');
+  core.pruneSupersededCaches(s.id);
+  assert.deepEqual(s.saved(), [live]);
+  // removeSession: what `oak clean --drop`, `--completed`, `--older-than` and `--all`, the empty-stub pruner,
+  // `oak demo --clean` and `oak uninstall --purge-store` run for each session they drop.
+  core.removeSession(s.id);
+  assert.equal(fs.existsSync(s.dir), false);
+});
+
+test('sibling payloads: oak sync does not carry a saved summary', t => {
+  const f = fixture(t), s = noLogSibling(f);
+  t.after(() => core.clearSiblingMemory?.());
+  s.cold();
+  const [saved] = s.saved();
+  assert.ok(saved, 'control: saved');
+  // POSITIVE CONTROL: the inventory does list the one file of that folder oak sync carries (review comments an
+  // earlier build kept there), and the session's transcript.
+  fs.writeFileSync(path.join(s.dir, 'comments.json'), JSON.stringify({ version: 1, comments: [] }));
+  const listed = Object.values(core.syncInventory({ user: core.localUserName() }).families).flat().map(e => e.name);
+  assert.ok(listed.includes(`changemap-cache/${s.id}/comments.json`), 'control: the cache folder\'s comments are listed');
+  assert.ok(listed.some(n => n.endsWith(`${s.id}.jsonl`)), 'control: the transcript is listed');
+  assert.deepEqual(listed.filter(n => n.startsWith('changemap-cache/')), [`changemap-cache/${s.id}/comments.json`], 'nothing else of the cache folder');
+  assert.ok(!listed.some(n => n.endsWith(path.basename(saved))), 'the saved summary is not carried');
 });

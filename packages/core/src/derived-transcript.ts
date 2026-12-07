@@ -28,8 +28,10 @@ const GUARD_BYTES = 128;
 const GUARD_WINDOWS = 4;
 const CHUNK_BYTES = 64 * 1024;
 // A large parent's facts and its child inventory must coexist until attribution reuses the parent.
-// The 32 MiB limit evicted that parent mid-batch and decoded its 14 MiB cache repeatedly.
-const MEMORY_BYTES = 64 * 1024 * 1024;
+// The 32 MiB limit evicted that parent mid-batch and decoded its 14 MiB cache repeatedly. A long-lived host also
+// folds every active sibling in turn: at 64 MiB two 74 MB transcripts filled it (22.8 MB charged, 18.3 MB of heap
+// each), so with more siblings than that growing, each evicted the next and every refresh re-read them in full.
+const MEMORY_BYTES = 256 * 1024 * 1024;
 export interface TranscriptFacts {
   actions: ActionFacts;
   subagents: SubagentFacts;

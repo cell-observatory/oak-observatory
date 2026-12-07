@@ -8,6 +8,36 @@ the release notes.
 
 ## [Unreleased]
 
+### Added
+
+- The CLI sends `GH_TOKEN`, or else `GITHUB_TOKEN`, with its reads of the GitHub release list (`oak update`,
+  `install-extensions`, `oak version --check` and its daily check). Without a token GitHub allows 60 reads an hour
+  per IP address, and machines that share one address ran out during a round of `oak update`; a rate-limited read
+  now says to set one. The token goes to the release list only; saved machines read it with their own.
+
+### Performance
+
+- The Overview's change map, the Workers view and the view batches built on them no longer re-derive a sibling
+  session whose transcript has not changed. The terminal app's background worker and the VS Code extension keep each
+  sibling's result in memory, checked against the same file stamps as the copy on disk and limited to 64 MiB, so a
+  sibling that never captured an edit, which has no copy on disk, is no longer read again on every refresh. Listing a
+  repository's sessions no longer scans the prompts of a session with no captured edits. On 13 synthetic 74 MB
+  sessions in one repository, a change map in the terminal app's worker went from 5.9 s to 0.08 s, its batch from
+  12.0 s to 0.19 s, and the JetBrains batch from 16.9 s to 7.8 s, with identical output.
+- The memory a long-lived process keeps for transcript facts grows from 64 MiB to 256 MiB. At 64 MiB two large
+  transcripts filled it, so with more large sessions than that active at once each refresh read them again in full.
+- The Bash capture hook walks the working tree faster and records exactly what it did before. It builds each path
+  without normalizing it again, and looks up `.gitignore` and `.observatoryignore` rules once per directory instead
+  of once per file. On a 3,500-file tree the two hooks of a Bash command take about 25 ms less in all, and about
+  36 ms less on a deeper tree with a `.gitignore`.
+- A sibling session that never captured an edit is no longer read again in full by each fresh process. Its Overview
+  summary is now kept on disk beside the other derived caches, as the search index of a session OAK only read already
+  is, and checked against the same file stamps. It is never kept for a session deleted with `oak sessions --delete`,
+  it goes when `oak sessions --delete` or `oak clean` drops the session, and `oak sync` does not copy it. On 13
+  synthetic 76 MB sessions with no captured edits, a fresh change map takes 1.1 s instead of 6.8 s, the JetBrains batch
+  1.9 s instead of 7.8 s, the VS Code Overview refresh 1.4 s instead of 7.5 s, and the terminal app's first answer
+  1.4 s instead of 7.3 s, with identical output.
+
 ### Fixed
 
 - Codex sessions whose rollouts Codex has compressed (`rollout-….jsonl.zst`, which Codex writes for a rollout idle 7
@@ -17,6 +47,9 @@ the release notes.
   later) and never writes it back; when a rollout exists both plain and compressed, OAK reads the plain one, as Codex
   does. A compressed rollout that cannot be read in full is named, with the reason, in the session's integrity report
   and in `oak doctor`. `oak sync` does not yet back up compressed rollouts.
+- A session deleted with `oak sessions --delete` no longer stays in the Overview's change map, the Workers view and
+  the multitask view as a sibling of the sessions beside it; it already left the session listing. The session in view
+  stays even if it is deleted.
 - Inside WSL, when the only VS Code-family editor is Windows' own `code` reached through interop, `oak install-extensions`
   no longer says every detected editor is already current. Unscoped it says no editor was detected and exits 0;
   `--vscode-only` exits 1, as when no editor is found.
@@ -52,6 +85,16 @@ the release notes.
   in memory: 1,368 image writes of 12 MB each took `oak fleet` past 4 GB in 16 seconds and past 30 GB in 190
   seconds. A binary record now counts as a change to the whole file without its contents being read, and a block
   over 32 KB is no longer kept in memory between records.
+- A delegated agent no longer reads as `done` while it is still writing its report. A nonempty report counted as
+  completion at once, so `oak agent wait` and `--after` went on while the agent was still working, and a parent that
+  closed the agent on `done` could cut its report off. The report now counts once the turn that wrote it has ended,
+  or the agent has.
+- The terminal app draws its first frame about 330 ms sooner on Linux. It now starts watching the workspace's session
+  folders after that frame instead of before it; with 500 sessions in a repository the terminal stayed blank for about
+  half a second.
+- A session listing or usage reading made while the background database build finishes no longer waits for the
+  build's last write, which took several seconds with a few hundred sessions. It answers at once from the session
+  files, as it does during the rest of the build.
 
 ## [0.12.0] — 2026-12-03
 

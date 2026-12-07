@@ -12481,6 +12481,30 @@ test('capture: bash memo forgets what a complete walk no longer visits, and only
   assert.ok(cached().includes('keep.txt'), "…and keeps the parent's entries");
 });
 
+test('capture: a Bash cwd spelled with a trailing separator or a dot segment records the paths the plain one does', () => {
+  // The walk builds each path by appending to its directory's, so the root must be spelled as path.join spells it:
+  // otherwise `<cwd>/` would record `<cwd>//top.txt`, a second name for a file the rest of the log knows by one.
+  freshHome();
+  const S = 'walk-spelling';
+  const cwd = fs.realpathSync(tmpWork());
+  const top = path.join(cwd, 'top.txt');
+  const inner = path.join(cwd, 'sub', 'in.txt');
+  fs.mkdirSync(path.join(cwd, 'sub'));
+  fs.writeFileSync(top, '1\n');
+  fs.writeFileSync(inner, '1\n');
+  const trailing = cwd + path.sep;
+  bashHook(S, trailing, 'PreToolUse');
+  fs.writeFileSync(top, '2\n');
+  fs.writeFileSync(inner, '2\n');
+  bashHook(S, trailing, 'PostToolUse');
+  const dotted = cwd + path.sep + '.' + path.sep + 'sub';
+  bashHook(S, dotted, 'PreToolUse');
+  fs.writeFileSync(inner, '3\n');
+  bashHook(S, dotted, 'PostToolUse');
+  const files = core.readLog(S).map((r) => r.file);
+  assert.deepEqual(files.sort(), [inner, inner, top].sort());
+});
+
 test('capture: racily-clean same-size rewrite inside the epsilon is still detected', () => {
   freshHome();
   const S = 'memo4';
@@ -16872,6 +16896,41 @@ test('cli: on the dev channel, a stable release that outranks the pre-release is
     assert.doesNotMatch(outranked, /no pre-release published yet/);
     list = [stable];
     assert.match(await check(), /no pre-release published yet/, 'and the empty channel keeps its own wording');
+  } finally {
+    srv.close();
+  }
+});
+
+test('cli: the release feed carries GH_TOKEN, else GITHUB_TOKEN, and a rate-limited feed says how to raise the limit', async () => {
+  // Without a token GitHub allows 60 calls an hour per IP address; four machines behind one address ran out during a
+  // round of `oak update`s (2026-12-05), and `oak update` had no way to use a token.
+  const home = freshHome();
+  const http = require('http');
+  const seen = [];
+  let status = 200;
+  const srv = http.createServer((req, res) => {
+    seen.push(req.headers.authorization ?? null);
+    res.statusCode = status;
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify(status === 200 ? [{ tag_name: 'v9.9.9', name: 'OAK v9.9.9', prerelease: false, assets: [] }] : { message: 'API rate limit exceeded' }));
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const base = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_OBSERVATORY_RELEASES_API: `http://127.0.0.1:${srv.address().port}/repos/o/r`, CLAUDE_OBSERVATORY_NO_UPDATE_CHECK: '1' };
+  delete base.GH_TOKEN;
+  delete base.GITHUB_TOKEN;
+  const check = (env) => new Promise((resolve) => cp.execFile('node', [CLI, 'update', '--check', '--cli-only'], { env, encoding: 'utf8' },
+    (err, stdout, stderr) => resolve({ code: err ? err.code : 0, out: stdout + stderr })));
+  try {
+    await check(base);
+    await check({ ...base, GITHUB_TOKEN: 'from-actions' });
+    await check({ ...base, GITHUB_TOKEN: 'from-actions', GH_TOKEN: 'from-gh' });
+    assert.deepEqual(seen, [null, 'Bearer from-actions', 'Bearer from-gh'], 'none without a token; GH_TOKEN wins over GITHUB_TOKEN');
+    status = 403;
+    const limited = await check(base);
+    assert.notEqual(limited.code, 0);
+    assert.match(limited.out, /HTTP 403 .*set GH_TOKEN or GITHUB_TOKEN/);
+    status = 401;
+    assert.match((await check({ ...base, GH_TOKEN: 'stale' })).out, /HTTP 401 .*GitHub refused the token/);
   } finally {
     srv.close();
   }
@@ -28536,6 +28595,49 @@ test('ignore: three tiers, in git’s precedence order', () => {
     'the shared file wins over the private file’s negation');
   assert.ok(ctx.files.some((f) => f.endsWith('.git/info/observatoryignore')),
     'and the private file is a cache-stamp input like any other');
+});
+
+test('ignore: ignoredIn gives the answer ignored gives, for every entry of every directory', () => {
+  // The Bash tree walk asks by directory and name; every other reader asks by path. The two must never disagree, or
+  // the walk would snapshot a file the rest of OAK hides, or skip one it shows.
+  const home = freshHome();
+  fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.claude', '.observatoryignore'), '*.log\nscratch/\n');
+  const root = fs.realpathSync(ignoreWork({
+    '.gitignore': 'gen/\n*.tmp\n!keep.tmp\n/anchored.txt\n',
+    '.observatoryignore': 'docs/**/draft.md\npackages/*/dist/\n!packages/core/dist/\n',
+    '.git/info/observatoryignore': '*.private\n',
+    'anchored.txt': '', 'a.tmp': '', 'keep.tmp': '', 'x.log': '', 'x.private': '', 'plain.js': '',
+    'gen/g.txt': '', 'gen/deeper/h.txt': '',
+    'docs/a/b/draft.md': '', 'docs/a/final.md': '',
+    'packages/web/dist/bundle.js': '', 'packages/core/dist/index.js': '',
+    'sub/.gitignore': 'local.txt\n!x.log\nback/\n', 'sub/anchored.txt': '', 'sub/local.txt': '', 'sub/x.log': '',
+    'sub/back/b.txt': '', 'scratch/n.md': '',
+  }));
+  // A POSIX name may hold a backslash, which the per-path form reads as a separator: `sub/back\x.txt` is answered
+  // as if it sat in the excluded `sub/back/`.
+  if (process.platform !== 'win32') fs.writeFileSync(path.join(root, 'sub', 'back\\x.txt'), '');
+  const answers = { true: 0, false: 0 };
+  for (const gitignore of [true, false]) {
+    for (const start of [root, path.join(root, 'gen')]) {
+      // One context per form, so neither one's memo answers for the other.
+      const byPath = core.ignoreContext({ gitignore });
+      const byName = core.ignoreContext({ gitignore });
+      const walk = (dir) => {
+        const inDir = byName.ignoredIn(dir);
+        for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, e.name);
+          const isDir = e.isDirectory();
+          const want = byPath.ignored(full, isDir);
+          assert.equal(inDir(e.name, isDir), want, `${path.relative(root, full)} (${isDir ? 'dir' : 'file'}, gitignore ${gitignore})`);
+          answers[want]++;
+          if (isDir) walk(full);
+        }
+      };
+      walk(start);
+    }
+  }
+  assert.ok(answers.true > 10 && answers.false > 10, `both answers were exercised: ${JSON.stringify(answers)}`);
 });
 
 test('panes: a review verb on a window that is not open says so, instead of crashing', () => {

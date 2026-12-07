@@ -2802,6 +2802,13 @@ export function catchUp(db: DatabaseSync, opts: CatchUpOptions = {}): CatchUpRes
       found = null; // the catch-up below looks again, and says what went wrong
     }
   }
+  // Another live process catches up (a background build): it writes what is left, and this one reads what is there. Asked
+  // before tryLease, whose write lock waits out that process's open transaction only to be refused the lease after it:
+  // a build's records compaction is one transaction of seconds (3.7 s on 521 synthetic sessions).
+  if (!opts.only && (leaseHolder(db)?.pid ?? process.pid) !== process.pid) {
+    result.ms = Date.now() - t0;
+    return result;
+  }
   if (!tryLease(db, now)) {
     result.ms = Date.now() - t0;
     return result;
@@ -3427,6 +3434,8 @@ export function catchUpUsage(db: DatabaseSync, opts: { session?: string | null; 
   if (opts.session && deliberateDeletes(hiddenSessions()).has(opts.session)) opts = { ...opts, session: null, transcript: null, rollout: null };
   // Nothing new since the last call, as between two replies, when a status line renders many times: no lease, no write.
   if (usageCurrent(db, opts, stamp, now)) return { ran: true, problems };
+  // Another live process catches up: its open transaction is not waited out only to be refused the lease (catchUp).
+  if ((leaseHolder(db)?.pid ?? process.pid) !== process.pid) return { ran: false, problems };
   if (!tryLease(db, now)) return { ran: false, problems };
   const r = newRun(db, { now, deadline: Infinity, problems });
   try {

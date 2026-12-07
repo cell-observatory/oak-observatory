@@ -11,7 +11,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
-import { EditStatus, EditRecord, readLog, minOf, maxOf, logPath, readScopeOverrides, rootDir, isSafeSessionId } from './store';
+import { EditStatus, EditRecord, readLog, minOf, maxOf, logPath, readScopeOverrides, rootDir, isSafeSessionId, hiddenSessions } from './store';
 import { canonPath } from './paths';
 import { graphemeHead } from './graphemes';
 import { fileExt, fileCategory, type FileCategory } from './filetype';
@@ -1425,14 +1425,62 @@ function siblingSlot(cwd: string, session: string, opts: { root: string; bins?: 
   return { p: mapCachePath(session, key), stamp };
 }
 
-function readSiblingSlot(slot: { p: string; stamp: string }): SiblingOverview | null {
+function readSiblingFile(slot: { p: string; stamp: string }): { view: SiblingOverview; chars: number } | null {
   try {
-    const hit = JSON.parse(fs.readFileSync(slot.p, 'utf8')) as { stamp: string; view: SiblingOverview };
-    if (hit && hit.stamp === slot.stamp && hit.view && hit.view.map) return hit.view;
+    const text = fs.readFileSync(slot.p, 'utf8');
+    const hit = JSON.parse(text) as { stamp: string; view: SiblingOverview };
+    if (hit && hit.stamp === slot.stamp && hit.view && hit.view.map) return { view: hit.view, chars: text.length };
   } catch {
     /* absent or unreadable */
   }
   return null;
+}
+
+function readSiblingSlot(slot: { p: string; stamp: string }): SiblingOverview | null {
+  return readSiblingFile(slot)?.view ?? null;
+}
+
+/**
+ * Sibling payloads this PROCESS already built or read, under the disk slot's own path and stamp.
+ *
+ * Without it, a long-lived host re-read the disk slot, or for a sibling with no copy rebuilt it, on
+ * every call, because the transcript-facts memo beneath it holds about two big transcripts
+ * (MEMORY_BYTES in derived-transcript.ts) and a fleet of them evicts each other in turn. Measured on
+ * 13 siblings of 74 MB each with no store log: 6.1 s per warm `views --serve` change map, all of it
+ * re-folding unchanged transcripts. This keeps the finished answer instead, revalidated by the same
+ * stamp the disk copy carries, so an unchanged sibling costs its stats and anything the stamp covers
+ * changing rebuilds it.
+ *
+ * Bounded by retained bytes (charged at 2 per JSON character), least-recently-used first. Returned BY
+ * REFERENCE, like a `cachedByFiles` value: callers must treat it as immutable. `siblingOverviewCached`
+ * deliberately reads only the disk, so a folded row is "loaded" in a long-lived host exactly when it is
+ * in a fresh CLI process.
+ */
+const SIBLING_MEMORY_BYTES = 64 * 1024 * 1024;
+const siblingMemory = new Map<string, { stamp: string; view: SiblingOverview; bytes: number }>();
+let siblingMemoryBytes = 0;
+
+function rememberSibling(slot: { p: string; stamp: string }, view: SiblingOverview, chars: number): void {
+  const old = siblingMemory.get(slot.p);
+  if (old) {
+    siblingMemoryBytes -= old.bytes;
+    siblingMemory.delete(slot.p);
+  }
+  const bytes = 2 * chars;
+  if (bytes > SIBLING_MEMORY_BYTES) return;
+  for (const [k, e] of siblingMemory) {
+    if (siblingMemoryBytes + bytes <= SIBLING_MEMORY_BYTES) break;
+    siblingMemory.delete(k);
+    siblingMemoryBytes -= e.bytes;
+  }
+  siblingMemory.set(slot.p, { stamp: slot.stamp, view, bytes });
+  siblingMemoryBytes += bytes;
+}
+
+/** Drop every remembered sibling payload (a long-lived host releasing memory; tests re-pointing the store). */
+export function clearSiblingMemory(): void {
+  siblingMemory.clear();
+  siblingMemoryBytes = 0;
 }
 
 /**
@@ -1445,29 +1493,55 @@ function readSiblingSlot(slot: { p: string; stamp: string }): SiblingOverview | 
  */
 export function siblingOverviewCached(cwd: string, session: string, opts: { root: string; bins?: number }): SiblingOverview | null {
   const slot = siblingSlot(cwd, session, opts);
-  return slot ? readSiblingSlot(slot) : null;
+  // Beside a store log only: the copy `siblingOverview` saves for a session with none serves the live path, and a
+  // folded row without a log reads "not built" as it did before such copies were saved.
+  return slot && fs.existsSync(logPath(session)) ? readSiblingSlot(slot) : null;
 }
 
 export function siblingOverview(cwd: string, session: string, opts: { root: string; bins?: number }): SiblingOverview {
   const slot = siblingSlot(cwd, session, opts);
-  const hit = slot ? readSiblingSlot(slot) : null;
-  if (hit) return hit;
-  const view: SiblingOverview = {
-    map: buildChangeMap(cwd, session, opts),
-    sparkline: activityBins(parseActions(cwd, session).map((a) => a.ts), opts.bins ?? 20),
-    todos: transcriptInsights(cwd, session).todos,
-  };
-  if (slot && fs.existsSync(logPath(session))) {
+  if (!slot) return buildSiblingOverview(cwd, session, opts);
+  const held = siblingMemory.get(slot.p);
+  if (held && held.stamp === slot.stamp) {
+    siblingMemory.delete(slot.p); // re-insert: least-RECENTLY-used eviction
+    siblingMemory.set(slot.p, held);
+    return held.view;
+  }
+  const hit = readSiblingFile(slot);
+  if (hit) {
+    rememberSibling(slot, hit.view, hit.chars);
+    return hit.view;
+  }
+  const view = buildSiblingOverview(cwd, session, opts);
+  const text = JSON.stringify({ stamp: slot.stamp, view });
+  rememberSibling(slot, view, text.length);
+  // Saved for a session with no store log too, which a fresh process (a CLI call, a JetBrains batch) otherwise
+  // re-derived from its whole transcript on every call. Never for a session the user deleted, and a delete racing the
+  // write wins: it hides the session before it removes the cache folder (deleteSession), so this either sees it
+  // hidden and takes the file back, or wrote before the folder went.
+  if (!hiddenSessions().has(session)) {
     try {
       fs.mkdirSync(path.dirname(slot.p), { recursive: true, mode: 0o700 });
       const tmp = `${slot.p}.${process.pid}.tmp`; // pid-scoped so concurrent CLI processes can't collide
-      fs.writeFileSync(tmp, JSON.stringify({ stamp: slot.stamp, view }), { mode: 0o600 });
+      fs.writeFileSync(tmp, text, { mode: 0o600 });
       fs.renameSync(tmp, slot.p); // atomic: a concurrent reader sees old-or-new, never a torn view
+      if (hiddenSessions().has(session)) {
+        fs.rmSync(slot.p, { force: true });
+        try { fs.rmdirSync(path.dirname(slot.p)); } catch { /* only an empty folder */ }
+      }
     } catch {
       /* cache is best-effort */
     }
   }
   return view;
+}
+
+function buildSiblingOverview(cwd: string, session: string, opts: { root: string; bins?: number }): SiblingOverview {
+  return {
+    map: buildChangeMap(cwd, session, opts),
+    sparkline: activityBins(parseActions(cwd, session).map((a) => a.ts), opts.bins ?? 20),
+    todos: transcriptInsights(cwd, session).todos,
+  };
 }
 
 /**

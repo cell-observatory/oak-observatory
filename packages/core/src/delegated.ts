@@ -197,7 +197,13 @@ export function deriveDelegatedState(rec: Pick<DelegatedAgent, 'state' | 'since'
     ({ state, since: rec.state === state ? rec.since : Math.round(Math.min(now, Math.max(rec.startedMs, at ?? now))) });
   if (TERMINAL.has(rec.state)) return { state: rec.state, since: rec.since };
   if (rec.state === 'queued') return { state: rec.state, since: rec.since };
-  if (e.report && e.report.size > 0 && e.report.mtimeMs >= rec.startedMs) return keep('done', e.report.mtimeMs);
+  // A report is the end of the work once the turn that wrote it has ended (or the agent has): one still being written
+  // read as done, so `oak agent wait` and `--after` went on and a parent closing on done cut it off (2026-12-07). With
+  // no word on the turn at all, the report is all there is.
+  if (e.report && e.report.size > 0 && e.report.mtimeMs >= rec.startedMs) {
+    const busy = e.alive !== false && (e.native === 'busy' || (e.native !== 'idle' && e.hand?.kind !== 'idle-done' && e.turn === 'open'));
+    if (!busy) return keep('done', e.report.mtimeMs);
+  }
   if (e.alive === false) return keep('gone');
   if (e.hand && HAND_BLOCKS.has(e.hand.kind)) return keep('blocked', e.hand.ts);
   if (e.turnError) return { ...keep('errored', e.turnError.ts), error: e.turnError.message };
