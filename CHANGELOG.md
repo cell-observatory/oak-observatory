@@ -15,6 +15,22 @@ the release notes.
   per IP address, and machines that share one address ran out during a round of `oak update`; a rate-limited read
   now says to set one. The token goes to the release list only; saved machines read it with their own.
 
+### Performance
+
+- The Overview's change map, the Workers view and the view batches built on them no longer re-derive a sibling
+  session whose transcript has not changed. The terminal app's background worker and the VS Code extension keep each
+  sibling's result in memory, checked against the same file stamps as the copy on disk and limited to 64 MiB, so a
+  sibling that never captured an edit, which has no copy on disk, is no longer read again on every refresh. Listing a
+  repository's sessions no longer scans the prompts of a session with no captured edits. On 13 synthetic 74 MB
+  sessions in one repository, a change map in the terminal app's worker went from 5.9 s to 0.08 s, its batch from
+  12.0 s to 0.19 s, and the JetBrains batch from 16.9 s to 7.8 s, with identical output.
+- The memory a long-lived process keeps for transcript facts grows from 64 MiB to 256 MiB. At 64 MiB two large
+  transcripts filled it, so with more large sessions than that active at once each refresh read them again in full.
+- The Bash capture hook walks the working tree faster and records exactly what it did before. It builds each path
+  without normalizing it again, and looks up `.gitignore` and `.observatoryignore` rules once per directory instead
+  of once per file. On a 3,500-file tree the two hooks of a Bash command take about 25 ms less in all, and about
+  36 ms less on a deeper tree with a `.gitignore`.
+
 ### Fixed
 
 - Inside WSL, when the only VS Code-family editor is Windows' own `code` reached through interop, `oak install-extensions`

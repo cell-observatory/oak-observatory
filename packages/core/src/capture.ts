@@ -375,6 +375,10 @@ function walkCandidates(root: string, onFile: (abs: string) => void, excluded: s
   // One matcher for the whole walk, so each directory's `.observatoryignore` (and, here only, its
   // `.gitignore`) is read once rather than once per file under it.
   const ignore = ignoreContext({ gitignore: true });
+  // `path.join(dir, name)` without its normalize pass: a directory entry's name holds no separator and is never `.` or
+  // `..`, so once the root is spelled the way `path.join` spells it, appending a separator and the name is the same
+  // string. The join cost ~7 ms of a 3,500-file walk.
+  const rootPrefix = path.join(root, '_').slice(0, -1);
   while (stack.length) {
     const dir = stack.pop() as string;
     let entries: fs.Dirent[];
@@ -384,15 +388,17 @@ function walkCandidates(root: string, onFile: (abs: string) => void, excluded: s
       excluded.push(dir);
       continue; // unreadable dir — skip
     }
+    const prefix = dir === root ? rootPrefix : dir + path.sep;
+    const ignored = ignore.ignoredIn(dir);
     for (const e of entries) {
-      const full = path.join(dir, e.name);
+      const full = prefix + e.name;
       if (e.isDirectory()) {
         // An ignored directory is never descended — the same shape as BASH_SKIP_DIRS, so a rule on
         // `dist/` costs nothing rather than costing a walk of everything inside it.
-        if (!BASH_SKIP_DIRS.has(e.name) && !ignore.ignored(full, true)) stack.push(full);
+        if (!BASH_SKIP_DIRS.has(e.name) && !ignored(e.name, true)) stack.push(full);
         else excluded.push(full);
       } else if (e.isFile()) {
-        if (ignore.ignored(full)) { excluded.push(full); continue; }
+        if (ignored(e.name, false)) { excluded.push(full); continue; }
         if (files.push(full) > BASH_MAX_FILES) {
           lastWalkOverflow = { root, heaviest: heaviestSubtree(root, files) };
           return false;
