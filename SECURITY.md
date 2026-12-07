@@ -22,7 +22,12 @@ connection and permissions. OAK’s network paths are:
   from nodejs.org unless it has them already.
 - **Update checks** *(automatic)* — these read
   `https://api.github.com/repos/cell-observatory/oak-observatory/releases` to learn
-  whether a newer version exists. The request carries no session data.
+  whether a newer version exists. The request carries no session data. When `GH_TOKEN`
+  or `GITHUB_TOKEN` is set, the CLI's reads of this list (`oak update`,
+  `install-extensions`, `oak version --check` and its daily check) carry that token,
+  which raises GitHub's limit of 60 reads an hour per IP address. Nothing else carries
+  it: not the asset downloads, not the VS Code extension's own reads, and not the
+  saved machines, which read the list with their own environment.
   - The CLI checks at most once a day, and only in an interactive terminal;
     `CLAUDE_OBSERVATORY_NO_UPDATE_CHECK=1` turns it off.
   - The VS Code extension's update notifier checks when a window opens, at most once a

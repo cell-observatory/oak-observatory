@@ -8,6 +8,13 @@ the release notes.
 
 ## [Unreleased]
 
+### Added
+
+- The CLI sends `GH_TOKEN`, or else `GITHUB_TOKEN`, with its reads of the GitHub release list (`oak update`,
+  `install-extensions`, `oak version --check` and its daily check). Without a token GitHub allows 60 reads an hour
+  per IP address, and machines that share one address ran out during a round of `oak update`; a rate-limited read
+  now says to set one. The token goes to the release list only; saved machines read it with their own.
+
 ### Fixed
 
 - Inside WSL, when the only VS Code-family editor is Windows' own `code` reached through interop, `oak install-extensions`

@@ -449,6 +449,9 @@ leaves alone: that machine's row names the `oak machine add` that updates it. `o
 plan and one result table, leaves what is already current alone, and exits non-zero when anything it
 found could not be updated. `--here` stops at this machine, `--check` prints the plan without
 installing, and `--json` returns it as data.
+Without a token, GitHub allows 60 release-list reads an hour per IP address, which machines that share
+one address use up together; with `GH_TOKEN` or `GITHUB_TOKEN` set, the CLI sends that token with its
+release-list reads. Each saved machine reads the list itself, with its own token if it has one.
 It never replaces a status line that is not OAK's, and it leaves an extension a marketplace installed
 to that marketplace on the stable channel. It also leaves alone a CLI linked to a source checkout
 (`npm link`, `npm i -g ./packages/cli` or `./install.sh`), on this machine and on a saved machine:

@@ -16877,6 +16877,41 @@ test('cli: on the dev channel, a stable release that outranks the pre-release is
   }
 });
 
+test('cli: the release feed carries GH_TOKEN, else GITHUB_TOKEN, and a rate-limited feed says how to raise the limit', async () => {
+  // Without a token GitHub allows 60 calls an hour per IP address; four machines behind one address ran out during a
+  // round of `oak update`s (2026-12-05), and `oak update` had no way to use a token.
+  const home = freshHome();
+  const http = require('http');
+  const seen = [];
+  let status = 200;
+  const srv = http.createServer((req, res) => {
+    seen.push(req.headers.authorization ?? null);
+    res.statusCode = status;
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify(status === 200 ? [{ tag_name: 'v9.9.9', name: 'OAK v9.9.9', prerelease: false, assets: [] }] : { message: 'API rate limit exceeded' }));
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const base = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_OBSERVATORY_RELEASES_API: `http://127.0.0.1:${srv.address().port}/repos/o/r`, CLAUDE_OBSERVATORY_NO_UPDATE_CHECK: '1' };
+  delete base.GH_TOKEN;
+  delete base.GITHUB_TOKEN;
+  const check = (env) => new Promise((resolve) => cp.execFile('node', [CLI, 'update', '--check', '--cli-only'], { env, encoding: 'utf8' },
+    (err, stdout, stderr) => resolve({ code: err ? err.code : 0, out: stdout + stderr })));
+  try {
+    await check(base);
+    await check({ ...base, GITHUB_TOKEN: 'from-actions' });
+    await check({ ...base, GITHUB_TOKEN: 'from-actions', GH_TOKEN: 'from-gh' });
+    assert.deepEqual(seen, [null, 'Bearer from-actions', 'Bearer from-gh'], 'none without a token; GH_TOKEN wins over GITHUB_TOKEN');
+    status = 403;
+    const limited = await check(base);
+    assert.notEqual(limited.code, 0);
+    assert.match(limited.out, /HTTP 403 .*set GH_TOKEN or GITHUB_TOKEN/);
+    status = 401;
+    assert.match((await check({ ...base, GH_TOKEN: 'stale' })).out, /HTTP 401 .*GitHub refused the token/);
+  } finally {
+    srv.close();
+  }
+});
+
 test('update: assetFor decides exactly what the regexes did, in linear time (0.9.5)', () => {
   // `/jetbrains.*\.zip$/i` is polynomial — an unanchored literal, then `.*`, then a suffix, so the
   // engine retries from every starting position and a name like `jetbrainsjetbrains…` costs
