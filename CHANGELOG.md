@@ -8,6 +8,13 @@ the release notes.
 
 ## [Unreleased]
 
+### Performance
+
+- The Bash capture hook walks the working tree faster and records exactly what it did before. It builds each path
+  without normalizing it again, and looks up `.gitignore` and `.observatoryignore` rules once per directory instead
+  of once per file. On a 3,500-file tree the two hooks of a Bash command take about 25 ms less in all, and about
+  36 ms less on a deeper tree with a `.gitignore`.
+
 ### Fixed
 
 - Inside WSL, when the only VS Code-family editor is Windows' own `code` reached through interop, `oak install-extensions`
