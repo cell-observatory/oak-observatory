@@ -766,6 +766,11 @@ attaches connect to that server instead of starting another. A logind drop-in in
 `/etc/systemd/logind.conf.d/` with `KillUserProcesses=no` (root required) keeps every login's
 processes, including servers started by herdr's client.
 
+On Windows, Windows OpenSSH ends every process an SSH connection started when that connection
+closes, whether or not it was detached. `oak doctor --fix` and `install.ps1` therefore start the
+server the way herdr does when it brings up a server on another machine, through
+`herdr remote-client-bridge`, and that server keeps running after the connection closes.
+
 No process runs while a Mac sleeps, and a MacBook sleeps when its lid closes unless it is in
 closed-display mode (connected to power and an external display). Run agents that must keep
 working on an always-on machine and attach to it from the laptop.

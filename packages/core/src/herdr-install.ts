@@ -76,8 +76,8 @@ export interface EnsureHerdrOptions {
   env?: NodeJS.ProcessEnv;
   run?: HerdrRun;
   download?: (url: string) => Promise<Buffer>;
-  /** Detached server launch; injected only by tests that must not leave a process behind. */
-  spawnDetached?: (file: string, args: string[], logFile: string, env: NodeJS.ProcessEnv) => void;
+  /** Server launch; injected only by tests that must not leave a process behind. Returns why it failed, if it knows. */
+  spawnDetached?: (file: string, args: string[], logFile: string, env: NodeJS.ProcessEnv) => string | void;
   /** What decides whether the server must leave this login's scope (see [planHerdrServerLaunch]).
    *  Defaults to probing this host; tests inject it. */
   loginSession?: (env: NodeJS.ProcessEnv, platform: NodeJS.Platform) => LoginSessionFacts;
@@ -717,11 +717,17 @@ export async function ensureHerdr(opts: EnsureHerdrOptions = {}): Promise<HerdrR
     // CLAUDE_CODE_SESSION_ID, every `claude` a pane starts thinks it is a child of that session —
     // transcript saving off, Remote Control refused. CLAUDE_CONFIG_DIR (config, not identity) stays.
     const serverEnv = stripSessionIdentity(env);
-    // Detached is not enough on a systemd host: see [planHerdrServerLaunch].
-    const launch = planHerdrServerLaunch(bin, ['server'], (opts.loginSession ?? probeLoginSession)(serverEnv, platform));
+    // Detached is not enough on a systemd host: see [planHerdrServerLaunch]. Nor on Windows, where an ssh login runs
+    // in a job that ends every process left in it when the connection closes, and Node cannot start one outside it:
+    // herdr's own remote start can. Its bridge, with nothing to relay, starts the server outside the job and ends
+    // (measured on Windows OpenSSH 2026-12-07: a detached `herdr server` died with the login, this one did not).
+    const launch: { file: string; args: string[]; warning?: string } = platform === 'win32'
+      ? { file: bin, args: ['remote-client-bridge'] }
+      : planHerdrServerLaunch(bin, ['server'], (opts.loginSession ?? probeLoginSession)(serverEnv, platform));
     if (launch.warning) report.warnings.push(launch.warning);
-    (opts.spawnDetached ?? spawnHerdrServer)(launch.file, launch.args, logFile, serverEnv);
-    report.serverStarted = true;
+    const failed = (opts.spawnDetached ?? (platform === 'win32' ? startHerdrServerWindows : spawnHerdrServer))(launch.file, launch.args, logFile, serverEnv);
+    if (failed) report.warnings.push(`herdr's server did not start: ${failed}`);
+    else report.serverStarted = true;
   }
   return report;
 }
@@ -734,6 +740,18 @@ function spawnHerdrServer(bin: string, args: string[], logFile: string, env: Nod
   try {
     const child = spawnTool(bin, args, { detached: true, stdio: ['ignore', fd, fd], env });
     child.unref();
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** Windows: run herdr's bridge with nothing on its stdin and wait for it; it leaves the server running. */
+function startHerdrServerWindows(bin: string, args: string[], logFile: string, env: NodeJS.ProcessEnv): string | void {
+  const fd = fs.openSync(logFile, 'a');
+  try {
+    const r = spawnToolSync(bin, args, { stdio: ['ignore', fd, fd], env, timeout: 30_000, killSignal: 'SIGKILL' });
+    if (r.error) return r.error.message;
+    if (r.status !== 0) return `\`herdr ${args.join(' ')}\` exited ${r.status ?? 'on a signal'} (its output is in ${logFile})`;
   } finally {
     fs.closeSync(fd);
   }
