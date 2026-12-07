@@ -2332,7 +2332,7 @@ test('sync rollouts: a copy pulled here and compressed by Codex here is still th
   assert.deepEqual(await rowsOf(), theirs, 'and once the other is compressed here too');
 });
 
-test('sync rollouts: a compressed rollout cut short lands as the whole lines of what of it decodes, and one of several zstd frames as its first, which is all node:zlib reads of it; neither conflicts', async (t) => {
+test('sync rollouts: a compressed rollout cut short lands as the whole lines of what of it decodes, and one of several zstd frames as node:zlib reads it; neither conflicts', async (t) => {
   const w = await rolloutWorld(t);
   // One frame cut short, its header stating more than is there: what decodes of it is its whole blocks (at most 128 KiB of
   // content each), as the read layer and the fetch see it.
@@ -2341,7 +2341,7 @@ test('sync rollouts: a compressed rollout cut short lands as the whole lines of 
   fs.writeFileSync(`${cut}.zst`, whole.subarray(0, Math.floor(whole.length * 0.6)));
   fs.utimesSync(`${cut}.zst`, cutSt.atimeMs / 1000, cutSt.mtimeMs / 1000);
   fs.rmSync(cut);
-  const decoded = zlib.zstdDecompressSync(fs.readFileSync(`${cut}.zst`));
+  const decoded = zlib.zstdDecompressSync(fs.readFileSync(`${cut}.zst`), { finishFlush: zlib.constants.ZSTD_e_flush }); // decoded as far as it goes, as OAK reads it
   assert.ok(decoded.length > 0 && decoded.length < cutSt.size, `control: node:zlib decodes part of it (${decoded.length} of ${cutSt.size})`);
   // Two frames, split at a line (pzstd writes such files; Codex writes one frame).
   const text = rolloutText(13, 0, 30);
@@ -2351,11 +2351,13 @@ test('sync rollouts: a compressed rollout cut short lands as the whole lines of 
   fs.writeFileSync(`${file}.zst`, Buffer.concat([zlib.zstdCompressSync(buf.subarray(0, split)), zlib.zstdCompressSync(buf.subarray(split))]));
   fs.utimesSync(`${file}.zst`, st.atimeMs / 1000, st.mtimeMs / 1000);
   fs.rmSync(file);
-  assert.equal(zlib.zstdDecompressSync(fs.readFileSync(`${file}.zst`)).length, split, 'control: node:zlib reads its first frame alone');
+  // Node 24.18 and before read the first frame alone, Node 24.22 reads both.
+  const frames = zlib.zstdDecompressSync(fs.readFileSync(`${file}.zst`)).length;
+  assert.ok(frames === split || frames === buf.length, `control: node:zlib reads the first frame or both (${frames})`);
   assert.deepEqual((await listedRollouts(w.a)).map((f) => f.name), [ROLL(13), ROLL(14)]);
   const lines = decoded.lastIndexOf(10) + 1; // an append family takes whole lines
-  assert.deepEqual(rolloutsDone(await as(w.b, () => core.syncNow(inProcess({ a: w.a })))), [['create', ROLL(13), split], ['create', ROLL(14), lines]]);
-  assert.equal(fs.readFileSync(plainOf(w.b, 13), 'utf8'), text.slice(0, split));
+  assert.deepEqual(rolloutsDone(await as(w.b, () => core.syncNow(inProcess({ a: w.a })))), [['create', ROLL(13), frames], ['create', ROLL(14), lines]]);
+  assert.equal(fs.readFileSync(plainOf(w.b, 13), 'utf8'), text.slice(0, frames));
   assert.ok(fs.readFileSync(plainOf(w.b, 14)).equals(decoded.subarray(0, lines)), 'the whole lines of what decodes');
   // Its torn last line waits for the rest, as a plain file's does.
   assert.deepEqual(rolloutsDone(await as(w.b, () => core.syncNow(inProcess({ a: w.a })))), [['skipped', ROLL(14), 0]]);

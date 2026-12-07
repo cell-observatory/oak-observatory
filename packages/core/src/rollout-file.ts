@@ -225,7 +225,8 @@ export function rolloutReadError(file: string): string | null {
 
 /** A compressed rollout's content size: as its zstd frame states it, read from the frame's header alone (Codex's always
  *  states it), else decompressed; null when it cannot be read. What sync lists it at (sync.ts), the size of the plain
- *  file it stands for. node:zlib reads the first frame of a file alone, as this sizes it. */
+ *  file it stands for. A file of several frames (pzstd writes them; Codex writes one) lists at its first frame's size:
+ *  what Node 24.18 and before decode of it, while Node 24.22 decodes every frame. */
 export function compressedRolloutSize(file: string): number | null {
   try {
     // The longest frame header: magic number, descriptor, window, dictionary id and content size.
