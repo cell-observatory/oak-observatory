@@ -89,7 +89,7 @@ oak agent start --kind codex --brief /work/briefs/check-parser.md --after parser
 <tr><td><code>waiting</code></td><td>The turn ended without a completion report.</td></tr>
 <tr><td><code>blocked</code></td><td>A permission prompt, question or input wait needs a person.</td></tr>
 <tr><td><code>errored</code></td><td>The last turn stopped on an error; the row includes its message.</td></tr>
-<tr><td><code>done</code></td><td>A nonempty report was written since the agent started.</td></tr>
+<tr><td><code>done</code></td><td>A nonempty report was written since the agent started, and the turn that wrote it has ended (or the agent has).</td></tr>
 <tr><td><code>gone</code></td><td>The process or pane ended without that report.</td></tr>
 </tbody></table>
 <p>A report marks completion, not approval of the changes. Read and review it before merging. The terminal Observatory lists delegated agents and their workers; selecting an agent pins its conversation, and <code>t</code> opens its native tab on its machine. VS Code and JetBrains list delegated agents in Workers. Every session’s in-process workers have their own log and no herdr tab.</p>
