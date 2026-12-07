@@ -69,6 +69,15 @@ test('delegated: derivation — done outranks gone outranks blocked; starting un
   assert.equal(core.deriveDelegatedState(rec, { ...e, session: 's', hand: { kind: 'question', ts: 1 }, alive: false }, 5000).state, 'gone');
   assert.deepEqual(core.deriveDelegatedState(rec, { ...e, alive: false, report: { mtimeMs: 4800, size: 9 } }, 5000), { state: 'done', since: 4800 }, 'the report written is done, ended or not');
   assert.equal(core.deriveDelegatedState(rec, { ...e, report: { mtimeMs: 500, size: 9 } }, 5000).state, 'starting', 'a report from before it started is not its own');
+  // A report still being written is not done while its turn runs (2026-12-07: two agents read done mid-report).
+  const report = { mtimeMs: 4800, size: 9 };
+  assert.equal(core.deriveDelegatedState(rec, { ...e, session: 's', report, turn: 'open' }, 5000).state, 'working', 'a turn still open keeps it working');
+  assert.equal(core.deriveDelegatedState(rec, { ...e, session: 's', report, turn: 'ended', native: 'busy' }, 5000).state, 'working', "Claude Code's busy keeps it working");
+  assert.equal(core.deriveDelegatedState(rec, { ...e, session: 's', report, hand: { kind: 'permission', ts: 4900 }, turn: 'open' }, 5000).state, 'blocked', 'a prompt part way is blocked, not done');
+  assert.deepEqual(core.deriveDelegatedState(rec, { ...e, session: 's', report, turn: 'ended' }, 5000), { state: 'done', since: 4800 }, 'the turn ended: done');
+  assert.equal(core.deriveDelegatedState(rec, { ...e, session: 's', report, turn: 'open', hand: { kind: 'idle-done', ts: 4900 } }, 5000).state, 'done', 'the Stop hook ended the turn');
+  assert.equal(core.deriveDelegatedState(rec, { ...e, session: 's', report, turn: 'open', native: 'idle' }, 5000).state, 'done', "Claude Code's idle ended it");
+  assert.equal(core.deriveDelegatedState(rec, { ...e, session: 's', report }, 5000).state, 'done', 'no word on the turn: the report is all there is');
   assert.equal(core.deriveDelegatedState(rec, { ...e, report: { mtimeMs: 4800.8633, size: 9 } }, 5000).since, 4801, 'a whole millisecond, as every other time');
   assert.equal(core.deriveDelegatedState(rec, { ...e, report: { mtimeMs: 4800, size: 0 } }, 5000).state, 'starting', 'an empty report is not written yet');
   assert.deepEqual(core.deriveDelegatedState({ ...rec, state: 'done', since: 2000 }, { ...e, alive: false }, 5000), { state: 'done', since: 2000 }, 'done is final');

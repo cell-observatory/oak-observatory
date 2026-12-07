@@ -52,6 +52,10 @@ the release notes.
   in memory: 1,368 image writes of 12 MB each took `oak fleet` past 4 GB in 16 seconds and past 30 GB in 190
   seconds. A binary record now counts as a change to the whole file without its contents being read, and a block
   over 32 KB is no longer kept in memory between records.
+- A delegated agent no longer reads as `done` while it is still writing its report. A nonempty report counted as
+  completion at once, so `oak agent wait` and `--after` went on while the agent was still working, and a parent that
+  closed the agent on `done` could cut its report off. The report now counts once the turn that wrote it has ended,
+  or the agent has.
 
 ## [0.12.0] — 2026-12-03
 
