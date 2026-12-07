@@ -28,9 +28,9 @@ import { activeWorkers, ActiveWorker } from './subagents';
 // load. `test/core.test.js` requires each module first in a child process to keep that true.
 import { sessionUsage, sessionVitals } from './metrics';
 import { captureEventsPath, readCaptureEvents } from './capture-events';
-import { findCodexRollout, readCodexAgentMeta, readCodexRollout, codexSessionTitle, codexTurnOpen, codexTitleInputs } from './codex';
+import { findCodexRollout, readCodexAgentMeta, readCodexRollout, codexSessionTitle, codexTurnOpen, codexTitleInputs, codexRolloutSessionIds } from './codex';
 import { codexSessionSources, type CodexSessionSource } from './codex';
-import { codexTranscriptFile, codexPromptText, isCodexTranscriptFile, codexDerivedTurnOpen } from './codex-events';
+import { codexTranscriptFile, codexPromptText, isCodexTranscriptFile, codexDerivedTurnOpen, pruneCodexDerivedCache } from './codex-events';
 import { openRollout, type RolloutReader } from './rollout-file';
 import { remoteSessionTitle } from './remote-titles';
 import { pidAlive } from './daemon';
@@ -1540,6 +1540,104 @@ function deleteSessionLocked(sessionId: string, confirmed: number, seenThrough: 
   // surface deleted it (the terminal app and VS Code delete in place). Nothing happens where the index is unavailable:
   // the next catch-up by a CLI purges it.
   try { storeIndexHooks()?.forget(sessionId); } catch { /* the next catch-up purges it */ }
+}
+
+/**
+ * The sessions with a conversation on this machine, in every form OAK reads one: a Claude Code transcript in any project
+ * folder (the session's own, a copy oak sync landed or fetched, a mirrored copy, a bridge pointer), the session's folder
+ * of subagent and workflow transcripts (their caches are the session's), and a Codex rollout under `sessions` or
+ * `archived_sessions`, plain or compressed. Directories are read, and no file but the head of a rollout whose name does
+ * not carry its id.
+ */
+export function sessionIdsWithConversation(): Set<string> {
+  const out = codexRolloutSessionIds();
+  for (const w of listWorkspaces()) {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(w.dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries) {
+      const id = e.name.endsWith('.jsonl') ? e.name.slice(0, -'.jsonl'.length) : e.isDirectory() || e.isSymbolicLink() ? e.name : '';
+      if (isSafeSessionId(id)) out.add(id);
+    }
+  }
+  return out;
+}
+
+/**
+ * Remove the derived caches of the sessions gone from this machine (`oak clean`): of each session with neither a folder in
+ * the store nor a conversation here (sessionIdsWithConversation), as Claude Code's retention leaves one when it deletes a
+ * transcript, or Codex when its rollout goes. `all` (`oak uninstall --all --purge-store`): of every session with no folder
+ * in the store, conversation or not, and the caches every session's transcript has by its path: the usage cursors, the
+ * provenance sidecars and Codex's derived transcripts (each one no parser holds). A session with a folder in the store
+ * keeps them: removeSession takes them with it.
+ *
+ * A session's derived caches are its folder among them (`changemap-cache/<id>/`: the search index, the change map's
+ * payloads, the transcript facts, the asks scan, every other file there) and its sidecar (`session-meta/<id>.json`), the
+ * same that removeSession removes, one rule for all of them. A `comments.json` there, where versions before 0.11.0 kept a
+ * session's review comments, stays: a person wrote it, and oak sync puts it back. The caches are listed before the
+ * conversations are looked for, so a session that begins meanwhile is not taken for a gone one. Never on the read path.
+ */
+export function reapSessionCaches(opts: { all?: boolean } = {}): { sessions: number; removed: number; bytes: number } {
+  const out = { sessions: 0, removed: 0, bytes: 0 };
+  const root = rootDir();
+  const ids = new Set<string>();
+  try {
+    for (const e of fs.readdirSync(path.join(root, 'changemap-cache'), { withFileTypes: true })) if (e.isDirectory() && isSafeSessionId(e.name)) ids.add(e.name);
+  } catch {
+    /* no cache folders */
+  }
+  try {
+    for (const n of fs.readdirSync(path.join(root, 'session-meta'))) if (n.endsWith('.json') && isSafeSessionId(n.slice(0, -'.json'.length))) ids.add(n.slice(0, -'.json'.length));
+  } catch {
+    /* no sidecars */
+  }
+  const take = (p: string): void => {
+    try {
+      const st = fs.lstatSync(p);
+      fs.rmSync(p, { recursive: true, force: true });
+      out.removed++;
+      out.bytes += st.isDirectory() ? 0 : st.size;
+    } catch {
+      /* gone already */
+    }
+  };
+  if (opts.all) {
+    for (const dir of [path.join(root, 'usage-cursors'), path.join(root, 'session-meta', 'provenance')]) {
+      try {
+        for (const n of fs.readdirSync(dir)) take(path.join(dir, n));
+      } catch {
+        /* none */
+      }
+    }
+    const codex = pruneCodexDerivedCache(0, -Infinity);
+    out.removed += codex.removed;
+    out.bytes += codex.bytes;
+  }
+  if (!ids.size) return out;
+  const here = opts.all ? new Set<string>() : sessionIdsWithConversation();
+  for (const id of ids) {
+    if (here.has(id) || isReservedStoreDir(id) || fs.existsSync(storeDir(id))) continue;
+    const before = out.removed;
+    const dir = path.join(root, 'changemap-cache', id);
+    let names: string[] = [];
+    try {
+      names = fs.readdirSync(dir);
+    } catch {
+      /* a sidecar alone */
+    }
+    for (const n of names) if (n !== 'comments.json') take(path.join(dir, n));
+    try {
+      fs.rmdirSync(dir); // only when empty: a kept comments.json keeps its folder
+    } catch {
+      /* kept, or none */
+    }
+    take(path.join(root, 'session-meta', `${id}.json`));
+    if (out.removed > before) out.sessions++;
+  }
+  return out;
 }
 
 /** Bump when the stored shape changes. */

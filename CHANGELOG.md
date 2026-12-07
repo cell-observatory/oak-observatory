@@ -10,6 +10,14 @@ the release notes.
 
 ### Fixed
 
+- A session's derived caches no longer outlive it. `oak clean` removes the caches of a session that has neither a folder
+  in the store nor a conversation on this machine, as when Claude Code's retention deleted its transcript or Codex's
+  rollout, plain or compressed, is gone: the search index, the change map's payloads, the sibling summary, the
+  transcript facts and the session's sidecar, and the derived transcript of a Codex rollout no longer at its path. A
+  transcript in any project folder, a copy oak sync landed or fetched, a session's subagent folder, or a Codex rollout
+  in either tree keeps them. `oak clean --json` reports the count as `goneSessions`. `oak uninstall --all --purge-store`
+  now also removes the derived caches of sessions OAK only read, and the usage cursors, provenance sidecars and Codex
+  derived transcripts. Review comments kept among the caches by versions before 0.11.0 stay.
 - Codex sessions whose rollouts Codex has compressed (`rollout-….jsonl.zst`, which Codex writes for a rollout idle 7
   days or more) are listed and read again: the session list, conversation, prompts, usage, search, breakdown, the
   local database, both editors and the terminal app. A session OAK's hooks had not captured was missing before, and a

@@ -78,6 +78,15 @@ enumerator from mistaking one for a session):
 <root>/stats-cache-v<N>.json                     Stats' per-transcript aggregates (`stats-cache-claude-v<N>.json`: Claude's alone)
 ```
 
+A session's derived caches (its `changemap-cache/<id>/` folder and its `session-meta/<id>.json`) go with the session: a
+drop removes them with its store (`removeSession`), and `oak clean` removes those of a session with neither a store
+folder nor a conversation on this machine (no Claude Code transcript in any project folder, no session folder of
+subagent transcripts, no Codex rollout, plain or compressed), as Claude Code's retention or Codex leaves one
+(`reapSessionCaches`). A `comments.json` that a version before 0.11.0 kept there stays: a person wrote it. The caches kept
+by a transcript's path go once nothing is at that path: the usage cursors and Codex's derived transcripts at `oak clean`
+(the provenance sidecars record no path). `oak uninstall --all --purge-store` removes every session's, and every one kept
+by a path.
+
 The record log (`<root>/records/<machine id>/`, see [The local database](#the-local-database)) is kept beside them under the
 same reservation. It is not a cache: it is what this machine published of its sessions, and the copies oak sync keeps of
 every other machine's. The record logs' folder and oak sync's state (`<root>/sync/`) each hold `blobs/README`: OAK

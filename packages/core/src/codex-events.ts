@@ -340,19 +340,39 @@ export function codexUsageState(source: string): { title: string; firstPrompt: s
   try { const c: Cursor = JSON.parse(fs.readFileSync(path.join(path.dirname(file), 'cursor.json'), 'utf8')); return c.preview ?? c; } catch { return null; }
 }
 
-/** Explicit cache maintenance: raw Codex history and authoritative edit stores are never removed. */
+/** Whether the rollout a cursor names is gone from its path. Its seen-id lists can make a cursor megabytes, so only its
+ *  head is read: `source` follows the 64 user-copy keys, the title and the first prompt. Not found there (a first prompt
+ *  that long), it is not taken for gone. */
+function derivedSourceGone(cursor: string): boolean {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(cursor, 'r');
+    const buf = Buffer.alloc(65536);
+    const m = /"source":("(?:[^"\\]|\\.)*")/.exec(buf.toString('utf8', 0, fs.readSync(fd, buf, 0, buf.length, 0)));
+    const source = m ? JSON.parse(m[1]) : null;
+    return typeof source === 'string' && !fs.existsSync(source);
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+/** Explicit cache maintenance: raw Codex history and authoritative edit stores are never removed. A derived transcript
+ *  goes once the rollout it was derived from is gone from its path (it is named for that path: one Codex compressed,
+ *  archived or removed is read again from where it is now, if anywhere), and the rest past 30 idle days or the budget. */
 export function pruneCodexDerivedCache(maxBytes = 1024 * 1024 * 1024, maxAgeMs = 30 * 86400000): { removed: number; bytes: number } {
   const root = path.join(rootDir(), 'runtime-transcripts', 'codex');
-  const rows: { dir: string; bytes: number; at: number }[] = [];
+  const rows: { dir: string; bytes: number; at: number; gone: boolean }[] = [];
   try { for (const n of fs.readdirSync(root)) {
     if (!/^[a-f0-9]{64}$/.test(n)) continue;
     const dir = path.join(root, n); if (fs.existsSync(path.join(dir, '.lock'))) continue;
     try { const s = fs.statSync(path.join(dir, 'cursor.json')), e = fs.statSync(path.join(dir, 'events.jsonl'));
-      rows.push({ dir, bytes: s.size + e.size, at: s.mtimeMs }); } catch {}
+      rows.push({ dir, bytes: s.size + e.size, at: s.mtimeMs, gone: derivedSourceGone(path.join(dir, 'cursor.json')) }); } catch {}
   } } catch {}
   rows.sort((a,b) => a.at - b.at);
   let total = rows.reduce((n,r) => n + r.bytes, 0), removed = 0, bytes = 0;
-  for (const r of rows) if (total > maxBytes || Date.now() - r.at > maxAgeMs) {
+  for (const r of rows) if (r.gone || total > maxBytes || Date.now() - r.at > maxAgeMs) {
     const lock = path.join(r.dir, '.lock'); let fd: number | undefined;
     try {
       fd = fs.openSync(lock, 'wx', 0o600); fs.writeSync(fd, String(process.pid));

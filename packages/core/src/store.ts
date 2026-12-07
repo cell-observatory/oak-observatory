@@ -2971,8 +2971,8 @@ function removeSessionUnguarded(sessionId: string, evict: boolean): void {
   fs.rmSync(dir, { recursive: true, force: true });
   // The derived caches hold the session's own content — its prompt text, its title, its file list — so
   // they go with it. Anything that deletes a session (clean --drop/--all/--older-than, demo --clean,
-  // uninstall --purge-store, both editors' Drop action) comes through here, so this is the one place
-  // that has to remember them.
+  // uninstall --purge-store, both editors' Drop action) comes through here. Those of a session with no
+  // store folder, whose conversation is gone, `oak clean` removes (observe.ts reapSessionCaches): the same two.
   fs.rmSync(path.join(root, 'changemap-cache', sessionId), { recursive: true, force: true });
   fs.rmSync(path.join(root, 'session-meta', `${sessionId}.json`), { force: true });
 }

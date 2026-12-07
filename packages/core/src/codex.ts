@@ -966,6 +966,20 @@ export function codexUnreadableRollouts(): { file: string; reason: string }[] {
   });
 }
 
+/** The session id of every rollout under codex's two trees, plain or compressed: from its name, which carries it, and from
+ *  its head for a name that does not (`oak clean` asks whether a session's conversation is still here). */
+export function codexRolloutSessionIds(): Set<string> {
+  const out = new Set<string>();
+  const tree = rolloutNames();
+  tree.names.forEach((n, i) => {
+    const named = CODEX_ROLLOUT_NAME.test(n) ? /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl(?:\.zst)?$/i.exec(n)?.[1] : undefined;
+    const meta = named ? null : codexRolloutHead(tree.files[i])?.meta;
+    const id = named ?? meta?.id ?? meta?.session_id;
+    if (typeof id === 'string') out.add(id);
+  });
+  return out;
+}
+
 /** Forget the rollout walk and the sources read from it before their 1 s window ends. The index's parity check lists
  *  twice over one state of the files, and a window that ended between the two gave them different Codex clocks. */
 export function forgetCodexSources(): void {
