@@ -293,7 +293,8 @@ class TranscriptWatcher(private val project: Project) : Disposable {
             for (root in listOf(home.resolve("sessions"), home.resolve("archived_sessions"))) {
                 if (!Files.isDirectory(root)) continue
                 runCatching { Files.walk(root, 6).use { paths ->
-                    paths.filter { it.name.endsWith(".jsonl") && Files.isRegularFile(it) }.forEach { stamp += fileStamp(it) }
+                    // `.jsonl.zst`: a rollout Codex compressed; its appearing (and the plain one's going) is a change too.
+                    paths.filter { (it.name.endsWith(".jsonl") || it.name.endsWith(".jsonl.zst")) && Files.isRegularFile(it) }.forEach { stamp += fileStamp(it) }
                 } }
             }
             return stamp

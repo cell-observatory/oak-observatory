@@ -5834,7 +5834,7 @@ else if (all.includes('--machine lab-a')) {
     // below it, the session under review wherever it ran, and one the index does not hold yet, do.
     {
       const settleUp = async (cond) => { for (let i = 0; i < 300 && !cond(); i++) await new Promise((r) => setTimeout(r, 10)); };
-      const codex = fsWatchers.find((w) => String(w.pattern) === '{sessions,archived_sessions}/**/*.jsonl' && !w.disposed);
+      const codex = fsWatchers.find((w) => String(w.pattern) === '{sessions,archived_sessions}/**/*.{jsonl,jsonl.zst}' && !w.disposed);
       assert.ok(codex && codex.change.length, 'control: the Codex watcher is registered');
       const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-ext-other-'));
       tmpDirs.push(elsewhere);

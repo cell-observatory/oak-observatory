@@ -9,6 +9,7 @@ import { rootDir } from './store';
 import { fileWithinLast } from './stamp';
 import { cachedByFiles, clearFsCache, readLines } from './fscache';
 import type { UsageSplit } from './pricing';
+import { isCompressedRollout, openRollout, type RolloutReader } from './rollout-file';
 
 const VERSION = 7;
 const CHUNK = 1024 * 1024;
@@ -20,6 +21,8 @@ interface Cursor {
   preview?: Cursor;
   title: string; firstPrompt: string;
   version: number; source: string; ino: number; offset: number; sourceSize: number; mtime: number;
+  /** A compressed rollout's size on disk, which dates it with `ino` and `mtime`: `sourceSize` is its content's. */
+  packed?: number;
   outputBytes: number; anchor: string; sessionId: string; cwd: string; originator: string;
   model: string; provider: string; effort: string; turnId: string; tokens: number[] | null;
   seenUsage: string[]; seenMessages: string[]; unsupported: number; malformed: number;
@@ -42,8 +45,8 @@ function loadCursor(file: string, source: string, ino: number): Cursor {
   } catch { /* derived state is disposable; raw history remains authoritative */ }
   return initial(source, ino);
 }
-function anchor(fd: number, offset: number): string {
-  const n = Math.min(256, offset); const b = Buffer.alloc(n); fs.readSync(fd, b, 0, n, offset - n); return digest(b);
+function anchor(r: RolloutReader, offset: number): string {
+  const n = Math.min(256, offset); const b = Buffer.alloc(n); r.read(b, offset - n); return digest(b);
 }
 function safeAtomic(file: string, text: string): void {
   const tmp = `${file}.${process.pid}.tmp`; fs.writeFileSync(tmp, text, { mode: 0o600 }); fs.renameSync(tmp, file);
@@ -220,7 +223,10 @@ export function codexTranscriptFile(source: string): string | null {
   const output = path.join(dir, 'events.jsonl'), statePath = path.join(dir, 'cursor.json'), lock = path.join(dir, '.lock');
   let c = loadCursor(statePath, source, st.ino);
   keepTurn(source, c);
-  if (c.version === VERSION && c.source === source && c.ino === st.ino && c.sourceSize === st.size && c.mtime === st.mtimeMs && fs.existsSync(output) && !fs.existsSync(lock)) return output;
+  // A compressed rollout is dated by its size on disk, so an unchanged one is not decompressed to be found unchanged.
+  const packed = isCompressedRollout(source);
+  if (c.version === VERSION && c.source === source && c.ino === st.ino && (packed ? c.packed === st.size : c.sourceSize === st.size) && c.mtime === st.mtimeMs &&
+      fs.existsSync(output) && !fs.existsSync(lock)) return output;
   let owner: number;
   try { owner = fs.openSync(lock, 'wx', 0o600); fs.writeSync(owner, String(process.pid)); }
   catch {
@@ -236,20 +242,22 @@ export function codexTranscriptFile(source: string): string | null {
     clearFsCache();
     return fs.existsSync(output) ? output : null;
   }
-  let fd: number | undefined;
+  let r: RolloutReader | undefined;
   try {
     // Reload after acquiring ownership: another process may have advanced the cursor.
     c = loadCursor(statePath, source, st.ino);
     delete c.preview;
-    fd = fs.openSync(source, 'r'); st = fs.fstatSync(fd);
-    if (c.version !== VERSION || c.ino !== st.ino || c.offset > st.size ||
-        (c.offset && c.anchor !== anchor(fd, c.offset)) || !fs.existsSync(output) ||
-        (c.sourceSize === st.size && c.mtime !== st.mtimeMs)) c = initial(source, st.ino);
+    try { r = openRollout(source); } catch (e) { if (packed) return null; throw e; } // one that will not decompress has none
+    st = r.stat;
+    const size = r.size;
+    if (c.version !== VERSION || c.ino !== st.ino || c.offset > size ||
+        (c.offset && c.anchor !== anchor(r, c.offset)) || !fs.existsSync(output) ||
+        (c.sourceSize === size && c.mtime !== st.mtimeMs)) c = initial(source, st.ino);
     if (!fs.existsSync(output)) fs.writeFileSync(output, '', { mode: 0o600 });
     fs.truncateSync(output, c.outputBytes);
     let carry = Buffer.alloc(0), readAt = c.offset;
-    while (readAt < st.size) {
-      const buf = Buffer.alloc(Math.min(CHUNK, st.size - readAt)); const n = fs.readSync(fd, buf, 0, buf.length, readAt); if (!n) break;
+    while (readAt < size) {
+      const buf = Buffer.alloc(Math.min(CHUNK, size - readAt)); const n = r.read(buf, readAt); if (!n) break;
       readAt += n; carry = Buffer.concat([carry, buf.subarray(0, n)]);
       let start = 0, end: number; const rows: string[] = [];
       while ((end = carry.indexOf(10, start)) >= 0) {
@@ -279,13 +287,14 @@ export function codexTranscriptFile(source: string): string | null {
         c.preview = preview;
       } catch { /* a partial UTF-8/JSON tail remains pending */ }
     }
-    c.sourceSize = st.size; c.mtime = st.mtimeMs; c.anchor = anchor(fd, c.offset);
+    c.sourceSize = size; c.mtime = st.mtimeMs; c.anchor = anchor(r, c.offset);
+    if (packed) c.packed = st.size; else delete c.packed;
     safeAtomic(statePath, JSON.stringify(c));
     keepTurn(source, c);
     // Derived refresh timestamps track source activity, never the time an idle view was opened.
     fs.utimesSync(output, st.atime, st.mtime);
     return output;
-  } finally { if (fd !== undefined) fs.closeSync(fd); fs.closeSync(owner); try { fs.unlinkSync(lock); } catch {} }
+  } finally { r?.close(); fs.closeSync(owner); try { fs.unlinkSync(lock); } catch {} }
 }
 
 export interface CodexUsageDelta { id: string; ts: number; model: string; provider: string | null; usage: UsageSplit; reset: boolean }

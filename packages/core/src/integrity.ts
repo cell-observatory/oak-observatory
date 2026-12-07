@@ -6,6 +6,7 @@ import { readLog, readSkips, storeDir, maxOf, uncertainCreation, type EditRecord
 import { readCaptureEvents } from './capture-events';
 import { findCodexRollout } from './codex';
 import { codexParserHealth } from './codex-events';
+import { rolloutReadError } from './rollout-file';
 export { uncertainCreation } from './store';
 /** Whether a snapshot is there to read: a file this account may open. A stat and an access check, never a read (reading
  *  every snapshot in full to learn that it exists cost the whole store's bytes), and not existence alone, which passed
@@ -49,6 +50,9 @@ export function captureIntegrity(session: string): { session: string; records: n
     message:`Turn ${d.promptId} has ${d.toolCallIds.length} unfinished tool(s); its retained baseline awaits completion`, recordIds:[] });
   let inFlight=0; try { inFlight=fs.readdirSync(path.join(storeDir(session),'staging')).filter(n=>n.endsWith('.json')).length; } catch {}
   const raw=findCodexRollout(session), parser=raw ? codexParserHealth(raw) : null;
+  const unread=raw ? rolloutReadError(raw) : null;
+  if (unread) issues.push({severity:'warning',code:'codex-rollout-unreadable',recordIds:[],
+    message:`Codex rollout ${path.basename(raw!)} could not be read in full (${unread}); the session shows only what OAK read of it and captured`});
   const skips=readSkips(session);
   const skipped=skips.length;
   // By reason, most frequent first: "1,391 capture gaps" says nothing to act on; "1,391 × Bash

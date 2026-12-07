@@ -19,20 +19,28 @@ import kotlin.io.path.readText
  */
 object StoreReader {
 
-    /** Native rollout inventory used only to check whether a persisted pin still exists. */
+    /** The id in the name Codex gives a rollout it has compressed (`rollout-<timestamp>-<uuid>.jsonl.zst`). */
+    private val COMPRESSED_ROLLOUT = Regex("""^rollout-.+-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl\.zst$""", RegexOption.IGNORE_CASE)
+
+    /** Native rollout inventory used only to check whether a persisted pin still exists. A rollout Codex has compressed
+     *  (idle 7 days) is known by the id in its name, with no folder: its head is zstd, which the JVM does not read. */
     internal fun codexSessions(includeArchived: Boolean = false, home: Path = Paths.get(
         System.getenv("CODEX_HOME")?.takeIf { it.isNotBlank() } ?: Paths.get(System.getProperty("user.home"), ".codex").toString()
-    )): List<Pair<String, Pair<Path, Long>>> = (if (includeArchived) listOf("sessions", "archived_sessions") else listOf("sessions")).flatMap { name ->
+    )): List<Pair<String, Pair<Path?, Long>>> = (if (includeArchived) listOf("sessions", "archived_sessions") else listOf("sessions")).flatMap { name ->
         val root = home.resolve(name)
         if (!Files.isDirectory(root)) emptyList() else runCatching {
-            Files.walk(root, 5).use { files -> files.filter { Files.isRegularFile(it) && it.toString().endsWith(".jsonl") }.map { file ->
+            Files.walk(root, 5).use { files -> files.filter { Files.isRegularFile(it) && (it.toString().endsWith(".jsonl") || it.toString().endsWith(".jsonl.zst")) }.map { file ->
                 runCatching {
+                    if (file.fileName.toString().endsWith(".zst")) {
+                        val id = COMPRESSED_ROLLOUT.find(file.fileName.toString())?.groupValues?.get(1)
+                        return@runCatching id?.let { it to (null to Files.getLastModifiedTime(file).toMillis()) }
+                    }
                     val text = Files.newInputStream(file).use { String(it.readNBytes(65536), Charsets.UTF_8) }
                     val meta = text.lineSequence().mapNotNull { line -> runCatching { JsonParser.parseString(line).asJsonObject }.getOrNull() }
                         .firstOrNull { it.get("type")?.asString == "session_meta" }?.getAsJsonObject("payload")
                     val id = meta?.get("id")?.asString ?: meta?.get("session_id")?.asString
                     val cwd = meta?.get("cwd")?.asString
-                    if (id != null && cwd != null) id to (Paths.get(cwd).toAbsolutePath().normalize() to Files.getLastModifiedTime(file).toMillis()) else null
+                    if (id != null && cwd != null) id to (Paths.get(cwd).toAbsolutePath().normalize() as Path? to Files.getLastModifiedTime(file).toMillis()) else null
                 }.getOrNull()
             }.toList().filterNotNull() }
         }.getOrDefault(emptyList())

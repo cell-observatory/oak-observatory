@@ -15300,7 +15300,8 @@ export function activate(context: vscode.ExtensionContext): void {
   transcriptWatcher.onDidCreate(scheduleTxRefresh);
   context.subscriptions.push(transcriptWatcher);
   const codexWatcher = vscode.workspace.createFileSystemWatcher(
-    new vscode.RelativePattern(vscode.Uri.file(core.codexHome()), '{sessions,archived_sessions}/**/*.jsonl')
+    // `.jsonl.zst`: Codex compresses a rollout idle for 7 days, and deletes a compressed one with its thread.
+    new vscode.RelativePattern(vscode.Uri.file(core.codexHome()), '{sessions,archived_sessions}/**/*.{jsonl,jsonl.zst}')
   );
   // Codex paths are sharded by date, not workspace, so every rollout written anywhere on the machine woke this window for
   // a full refresh. The local index knows each rollout's session and the folder it ran in (core.indexedRollouts), read

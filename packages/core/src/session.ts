@@ -692,7 +692,10 @@ function transcriptProvenance(file: string, refreshCwd = true): TranscriptProven
  * (the latest cwd when no record names the folder, and for a file outside a project folder).
  */
 export function isMirroredTranscript(transcriptPath: string, refreshCwd = true): { mirrored: boolean; recordedCwd?: string } {
-  const { cwd: latestCwd, launchCwd, homeCwd } = transcriptProvenance(transcriptPath, refreshCwd);
+  // A compressed Codex rollout is read through its head's session_meta, the cwd a plain one's scan finds in it.
+  const { cwd: latestCwd, launchCwd, homeCwd } = transcriptPath.endsWith('.jsonl.zst')
+    ? { cwd: (require('./codex') as typeof import('./codex')).codexRolloutHead(transcriptPath)?.meta?.cwd, launchCwd: undefined, homeCwd: undefined }
+    : transcriptProvenance(transcriptPath, refreshCwd);
   const recordedCwd = homeCwd ?? latestCwd;
   if (!recordedCwd) return { mirrored: false };
   const parent = path.dirname(transcriptPath);
