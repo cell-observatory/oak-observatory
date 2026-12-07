@@ -16,7 +16,8 @@ the release notes.
   captured one listed without its conversation, prompts or tokens. OAK decompresses a rollout in memory (Node 22.15 or
   later) and never writes it back; when a rollout exists both plain and compressed, OAK reads the plain one, as Codex
   does. A compressed rollout that cannot be read in full is named, with the reason, in the session's integrity report
-  and in `oak doctor`. `oak sync` does not yet back up compressed rollouts.
+  and in `oak doctor`. `oak sync` backs a compressed rollout up as its content, under its plain name: the backup holds it
+  as the plain file, and a compressed copy a run extends is first written back plain, as Codex does when a session resumes.
 - Inside WSL, when the only VS Code-family editor is Windows' own `code` reached through interop, `oak install-extensions`
   no longer says every detected editor is already current. Unscoped it says no editor was detected and exits 0;
   `--vscode-only` exits 1, as when no editor is found.

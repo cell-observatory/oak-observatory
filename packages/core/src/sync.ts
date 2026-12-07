@@ -19,6 +19,7 @@ import * as path from 'path';
 import { createHash } from 'crypto';
 import { claudeConfigDir, claudeJsonPath } from './paths';
 import { codexHome } from './codex';
+import { isCompressedRollout, isRolloutName, plainRolloutPath, rolloutHead, compressedRolloutSize, existingRollout } from './rollout-file';
 import { mangleCwd, latestCwdLine } from './session';
 import { machineHostTag } from './machine-usage';
 import { identityKey, readMountTable, type SyncIdentity, type SyncShare } from './sync-identity';
@@ -336,9 +337,25 @@ function recordCwd(line: string): string | null {
 /**
  * The working directory the first complete record of a transcript or rollout names (`cwd`, or a Codex
  * `session_meta` payload's). Read from the start in chunks that double from 4 KB, stopping at the first record
- * that names one, and never past SYNC_HEAD_BYTES: a first record longer than that names none.
+ * that names one, and never past SYNC_HEAD_BYTES: a first record longer than that names none. A rollout Codex
+ * compressed is read as its content, only as far as it must be decompressed (rollout-file.ts rolloutHead).
  */
 export function headCwd(file: string, max = SYNC_HEAD_BYTES): string | null {
+  if (isCompressedRollout(file)) {
+    let head: { bytes: Buffer; whole: boolean };
+    try {
+      head = rolloutHead(file, max);
+    } catch {
+      return null;
+    }
+    let at = 0;
+    for (let nl = head.bytes.indexOf(10); nl !== -1; nl = head.bytes.indexOf(10, at)) {
+      const cwd = recordCwd(head.bytes.toString('utf8', at, nl));
+      if (cwd) return cwd;
+      at = nl + 1;
+    }
+    return head.whole ? recordCwd(head.bytes.toString('utf8', at)) : null; // all of it: a last record with no newline is whole
+  }
   let fd: number;
   try {
     fd = fs.openSync(file, 'r');
@@ -618,6 +635,10 @@ registerSyncFamily(claudeTextFamily('plans', 'plans', true));
 registerSyncFamily(claudeTextFamily('skills', 'skills', false, (rel) => rel === 'synced' || rel.startsWith('synced/')));
 registerSyncFamily(claudeTextFamily('agents', 'agents', false));
 registerSyncFamily(claudeTextFamily('commands', 'commands', false));
+// A rollout is its content, under its plain name, whichever of its two forms holds it: the plain file, or the one Codex
+// compressed it into once idle for 7 days (rollout-file.ts). A compressed one is listed by its plain name with the size of
+// its content, sent decompressed, and lands here as the plain file; where both are here, the plain one is the rollout, as
+// Codex reads it. So its compressed and plain forms are never two files to sync, and never conflict.
 registerSyncFamily({
   id: 'rollouts', agent: 'codex', strategy: 'append', placement: 'backup', projectScoped: false, retention: false,
   root: () => codexHome(),
@@ -625,15 +646,35 @@ registerSyncFamily({
   list: (ctx) => {
     const out: SyncFile[] = [];
     for (const top of ['sessions', 'archived_sessions']) {
-      for (const f of walkFiles(path.join(ctx.codex, top), ctx.allowed, { depth: 4 })) {
-        const name = `${top}/${f.name}`;
-        if (!ROLLOUT_NAME.test(name)) continue;
-        out.push({ ...f, name, cwd: headCwd(path.join(ctx.codex, name)) });
+      const files = walkFiles(path.join(ctx.codex, top), ctx.allowed, { depth: 4 });
+      const names = new Set(files.map((f) => f.name));
+      for (const f of files) {
+        const name = `${top}/${plainRolloutPath(f.name)}`;
+        if (!isRolloutName(f.name, (n) => names.has(n)) || !ROLLOUT_NAME.test(name)) continue;
+        const abs = path.join(ctx.codex, top, ...f.name.split('/'));
+        const size = isCompressedRollout(f.name) ? compressedRolloutSize(abs) : f.size;
+        if (size === null) continue; // a compressed file that cannot be read: integrity and the doctor say why
+        out.push({ ...f, name, size, cwd: headCwd(abs) });
       }
     }
     return out;
   },
 });
+
+/** A Codex rollout as it is here (`plain`: its plain file's path): the plain file, else the one Codex compressed it into,
+ *  with its time and the size of its content, which the rollouts family lists it at; null when neither is here, or the
+ *  compressed one cannot be read. */
+export function rolloutHere(plain: string): { file: string; size: number; mtimeMs: number } | null {
+  const file = existingRollout(plain);
+  if (!file) return null;
+  try {
+    const st = fs.statSync(file);
+    const size = isCompressedRollout(file) ? compressedRolloutSize(file) : st.size;
+    return size === null ? null : { file, size, mtimeMs: st.mtimeMs };
+  } catch {
+    return null;
+  }
+}
 
 /** The name this machine's user goes by (its account, not the environment's USER), or null when it has none. */
 export function localUserName(): string | null {

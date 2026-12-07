@@ -27,7 +27,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
 import {
-  syncInventory, parseSyncInventory, planSync, syncFamily, syncFamilies, neverRead, syncLocalPath, folderMapper, localUserName, sessionOf, newestSyncTranscripts,
+  syncInventory, parseSyncInventory, planSync, syncFamily, syncFamilies, neverRead, syncLocalPath, folderMapper, localUserName, sessionOf, newestSyncTranscripts, rolloutHere,
   CLAUDE_DEFAULT_RETENTION_DAYS, localSyncLabel, SYNC_HASH_MAX_BYTES, SYNC_TOMBSTONE_AHEAD_MS,
   type SyncInventory, type SyncNode, type SyncPlanItem, type SyncFamily, type SyncFile, type SyncPlacement, type SyncChannel,
   type SyncAskFailure, type SyncMachineStatus,
@@ -43,6 +43,7 @@ import { upkeepStoreReplicas, noteLandedGenerations } from './sync-store';
 import { readSyncKey, keyFingerprint } from './sync-crypto';
 import type { HerdrMachine } from './herdr';
 import type { Check } from './diagnose';
+import { existingRollout, isCompressedRollout, openRollout, plainRolloutPath, rolloutReadError } from './rollout-file';
 
 export const SYNC_FETCH_VERSION = 1;
 /** The on-demand copies a machine keeps, in megabytes, unless prefs.json `sync.cacheMB` says otherwise. */
@@ -398,7 +399,9 @@ export async function serveSyncFetch(requestText: string, user: string, write: (
     // The simulator's sessions are never listed, so never sent either, whoever asks (syncInventory).
     if (isDemoSession(sessionOf(fam.id, name) ?? '')) return 'missing';
     const root = fam.root();
-    const abs = path.join(root, ...name.split('/'));
+    let abs = path.join(root, ...name.split('/'));
+    // A Codex rollout is sent as its content from the file that holds it: the plain one, else the one Codex compressed.
+    if (fam.id === 'rollouts') abs = existingRollout(abs) ?? abs;
     let fd: number;
     let st: fs.Stats;
     try {
@@ -418,6 +421,16 @@ export async function serveSyncFetch(requestText: string, user: string, write: (
       }
     } catch {
       return 'missing';
+    }
+    if (isCompressedRollout(abs)) {
+      fs.closeSync(fd);
+      try {
+        const r = openRollout(abs);
+        return { size: r.size, mtime: Math.floor(r.stat.mtimeMs), read: (buf, off, len, pos) => r.read(buf.subarray(off, off + len), pos), close: () => r.close() };
+      } catch (e) {
+        // Gone since, or one that does not decompress (its integrity report and the doctor here say why).
+        return (e as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'refused';
+      }
     }
     return { size: st.size, mtime: Math.floor(st.mtimeMs), read: (buf, off, len, pos) => fs.readSync(fd, buf, off, len, pos), close: () => fs.closeSync(fd) };
   };
@@ -1339,6 +1352,7 @@ function requestItem(ctx: RunContext, fam: SyncFamily, item: SyncPlanItem): Item
     }
     return { req: { family: fam.id, name: item.name }, expect, target };
   }
+  if (fam.id === 'rollouts') plainRolloutHere(ctx, fam, item.to, target);
   let st: fs.Stats;
   try {
     st = fs.statSync(target);
@@ -1362,6 +1376,48 @@ function requestItem(ctx: RunContext, fam: SyncFamily, item: SyncPlanItem): Item
     ctx.manifest.set(key, { ...was, family: fam.id, name: item.to, size: st.size, mtime, sha256: sha });
   }
   return { req: { family: fam.id, name: item.name, offset: st.size, sha256: sha }, expect: { size: st.size, mtime }, target };
+}
+
+/**
+ * A rollout Codex compressed here, put back as its plain file before a pull extends it, as Codex does when a session
+ * resumes (rollout-file.ts): its content written beside it and linked into place only while no plain file is there (one
+ * Codex wrote meanwhile stands), with its time and mode, and the compressed file moved to sync's trash. Left beside the
+ * plain file, it would stop Codex here compressing the rollout again, which it does only where no compressed file is. The
+ * pull then asks for what follows the bytes here, checked against them, as for a plain file; a version that went
+ * another way is a conflict copy. One that does not decompress whole is left as it is.
+ */
+function plainRolloutHere(ctx: RunContext, fam: SyncFamily, name: string, target: string): void {
+  const zst = `${target}.zst`;
+  if (fs.existsSync(target) || !fs.existsSync(zst) || rolloutReadError(zst) !== null) return;
+  const r = openRollout(zst);
+  const { fd, tmp } = tempBeside(target);
+  let linked = false;
+  try {
+    try {
+      const buf = Buffer.alloc(Math.min(CHUNK, Math.max(1, r.size)));
+      for (let pos = 0; pos < r.size;) {
+        const n = r.read(buf, pos);
+        if (n === 0) throw new Error('its compressed file ended early');
+        fs.writeSync(fd, buf, 0, n);
+        pos += n;
+      }
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+      r.close();
+    }
+    fs.chmodSync(tmp, r.stat.mode & 0o777);
+    setTimes(tmp, Math.floor(r.stat.mtimeMs));
+    fs.linkSync(tmp, target);
+    linked = true;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+  if (!linked) return;
+  const trash = state.moveToTrash(fam.id, `${name}.zst`, zst, ctx.now);
+  state.audit({ op: 'replace', family: fam.id, name, bytes: r.size, trash, detail: 'put back as its plain file from the one Codex compressed it into, before a pull extends it, as Codex does when a session resumes' });
 }
 
 /** The most bytes an answer may carry for an item: what its inventory listed, and as much again or 64 MB more, what a
@@ -1533,11 +1589,14 @@ function evictCache(ctx: RunContext, capMB: number, index: Map<string, SyncInven
   const live: { e: state.SyncManifestEntry; fam: SyncFamily; size: number; file: string }[] = [];
   for (const e of cached) {
     const fam = syncFamily(e.family);
-    const file = fam && syncLocalPath(fam, e.name, ctx.refuse);
+    let file = fam && syncLocalPath(fam, e.name, ctx.refuse);
     if (!fam || !file) continue;
-    let st: fs.Stats;
+    // A rollout Codex compressed here since it was fetched is the same copy: the file it is in now, its content as long.
+    const rollout = fam.id === 'rollouts' ? rolloutHere(file) : null;
+    if (rollout) file = rollout.file;
+    let st: { size: number; mtimeMs: number };
     try {
-      st = fs.statSync(file);
+      st = rollout ?? fs.statSync(file);
     } catch {
       ctx.manifest.delete(state.manifestKey(e.family, e.name));
       continue;
@@ -1560,6 +1619,9 @@ function evictCache(ctx: RunContext, capMB: number, index: Map<string, SyncInven
     if (!held) continue;
     try {
       fs.rmSync(file, { force: true });
+      // A compressed form left beside a rollout's plain one (an earlier build fetched the plain file again beside it) is
+      // an older state of the same copy: left alone, it would list as this machine's own.
+      if (fam.id === 'rollouts') fs.rmSync(`${plainRolloutPath(file)}.zst`, { force: true });
     } catch (err) {
       ctx.warnings.push(`the on-demand copy ${e.name} could not be evicted: ${String((err as Error)?.message || err)}`);
       continue;
@@ -2017,7 +2079,7 @@ export async function syncFetchSession(transport: SyncTransport, session: string
       for (const id of [...FETCH_MAIN].reverse()) {
         const fam = syncFamily(id);
         const f = fam && holds(me).find((h) => h.fam.id === id);
-        if (fam && f) result.path = familyPath(fam, f.f.name);
+        if (fam && f) result.path = id === 'rollouts' ? existingRollout(familyPath(fam, f.f.name)) ?? familyPath(fam, f.f.name) : familyPath(fam, f.f.name);
       }
     }
     result.done = ctx.done;
