@@ -2078,3 +2078,290 @@ test('sync: the capture hook\'s bundle carries none of the sync engine (a store 
   assert.match(fs.readFileSync(path.resolve(__dirname, '..', '..', 'cli', 'dist', 'cli.js'), 'utf8'), /^\/\/ \.\.\/core\/dist\/sync-engine\.js$/m, 'positive control: the CLI bundle does');
   for (const m of ['sync-engine', 'sync-store', 'sync-folder', 'sync']) assert.doesNotMatch(capture, new RegExp(`^// \\.\\./core/dist/${m}\\.js$`, 'm'), m);
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// Codex's compressed rollouts (rollout-file.ts). Codex compresses a rollout idle for 7 days into `….jsonl.zst` (one
+// zstd frame that states its size, the plain file's time kept) and removes the plain file; a resumed session first writes
+// the plain file back and removes the `.zst`, then appends to the plain one. Sync takes a rollout as its content, under its
+// plain name, whichever form holds it. Synthetic rollouts only; zstd from node:zlib.
+// ---------------------------------------------------------------------------------------------------------------
+
+const zlib = require('node:zlib');
+const RID = (n) => `019a0000-0000-7000-8000-${String(n).padStart(12, '0')}`;
+const ROLL = (n) => `sessions/2026/11/13/rollout-2026-11-13T09-00-00-${RID(n)}.jsonl`;
+const ROLL_CWD = '/home/u/heron';
+/** Eight days back, to the whole second: idle long enough for Codex to have compressed it. */
+const IDLE = Math.floor((Date.now() - 8 * DAY) / 1000) * 1000;
+/** A rollout's records: its session_meta first when `from` is 0, then one agent message per record up to `to`. */
+function rolloutText(n, from, to, tag = '', cwd = ROLL_CWD) {
+  let out = from === 0 ? `${JSON.stringify({ timestamp: '2026-11-13T09:00:00Z', type: 'session_meta', payload: { id: RID(n), cwd, originator: 'codex_cli_rs' } })}\n`
+    + `${JSON.stringify({ timestamp: '2026-11-13T09:00:01Z', type: 'event_msg', payload: { type: 'user_message', message: `Port the heron importer ${n}`, images: [] } })}\n` : '';
+  for (let i = Math.max(1, from); i < to; i++) out += `${JSON.stringify({ timestamp: '2026-11-13T09:00:01Z', type: 'event_msg', payload: { type: 'agent_message', message: `heron step ${i}${tag}` } })}\n`;
+  return out;
+}
+const plainOf = (home, n) => path.join(home, '.codex', ...ROLL(n).split('/'));
+/** Write (or append to) a rollout's plain file, dated `mtime`. */
+function writeRollout(home, n, text, { append = false, mtime = IDLE } = {}) {
+  const file = plainOf(home, n);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  (append ? fs.appendFileSync : fs.writeFileSync)(file, text);
+  fs.utimesSync(file, new Date(mtime), new Date(mtime));
+  return file;
+}
+/** Codex compressing a rollout: the `.zst` written, given the plain file's time, and the plain file removed (unless
+ *  `keepPlain`: between the two steps). */
+function compressRollout(home, n, { keepPlain = false } = {}) {
+  const file = plainOf(home, n);
+  const st = fs.statSync(file);
+  fs.writeFileSync(`${file}.zst`, zlib.zstdCompressSync(fs.readFileSync(file)));
+  // Its time to the full precision Codex copies it at (std File::set_times): a Date would round it to the millisecond.
+  fs.utimesSync(`${file}.zst`, st.atimeMs / 1000, st.mtimeMs / 1000);
+  if (!keepPlain) fs.rmSync(file);
+  return `${file}.zst`;
+}
+/** Codex resuming a compressed rollout: the plain file written back from the `.zst` (unless `keepZst`: between the two
+ *  steps), the `.zst` removed, and `more` appended. */
+function resumeRollout(home, n, more, { keepZst = false } = {}) {
+  const file = plainOf(home, n);
+  fs.writeFileSync(file, zlib.zstdDecompressSync(fs.readFileSync(`${file}.zst`)));
+  if (!keepZst) fs.rmSync(`${file}.zst`);
+  writeRollout(home, n, more, { append: true });
+}
+/** The content of a rollout in either form; null when neither is there. */
+function rolloutContent(home, n) {
+  const file = plainOf(home, n);
+  if (fs.existsSync(file)) return fs.readFileSync(file, 'utf8');
+  return fs.existsSync(`${file}.zst`) ? zlib.zstdDecompressSync(fs.readFileSync(`${file}.zst`)).toString('utf8') : null;
+}
+/** Two machines: `a` makes the rollouts, `b` is the backup. */
+async function rolloutWorld(t, extra = []) {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-sync-zst-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const homes = Object.fromEntries(['a', 'b', ...extra].map((m) => [m, path.join(base, m)]));
+  for (const h of Object.values(homes)) fs.mkdirSync(path.join(h, '.codex'), { recursive: true });
+  await as(homes.b, () => core.writePrefs({ ...core.readPrefs(), sync: { backup: { kind: 'machine', label: 'b' } } }));
+  return { base, ...homes, hostA: await as(homes.a, () => core.machineHostTag()) };
+}
+const rolloutsDone = (r) => r.done.filter((d) => d.family === 'rollouts').map((d) => [d.action, d.to, d.bytes]);
+const listedRollouts = (home) => as(home, () => core.syncInventory({ user: core.localUserName() }).families.rollouts);
+const conflictsOf = (home) => as(home, () => core.readConflicts().filter((c) => c.family === 'rollouts'));
+
+test('sync rollouts: one Codex compressed before its first sync is listed by its plain name as its content, backed up whole, and restores its machine from a backup that compressed its own copy', async (t) => {
+  const w = await rolloutWorld(t);
+  const text = rolloutText(1, 0, 40);
+  writeRollout(w.a, 1, text);
+  compressRollout(w.a, 1);
+  assert.ok(!fs.existsSync(plainOf(w.a, 1)), 'control: only the compressed file is there');
+  assert.deepEqual((await listedRollouts(w.a)).map((f) => [f.name, f.size, f.mtime, f.cwd]), [[ROLL(1), Buffer.byteLength(text), IDLE, ROLL_CWD]],
+    'listed once, by its plain name, with the size of its content, its time and its working directory');
+  const r = await as(w.b, () => core.syncNow(inProcess({ a: w.a })));
+  assert.deepEqual(rolloutsDone(r), [['create', ROLL(1), Buffer.byteLength(text)]]);
+  assert.equal(fs.readFileSync(plainOf(w.b, 1), 'utf8'), text, 'the backup holds its content as the plain file');
+  assert.equal(Math.floor(fs.statSync(plainOf(w.b, 1)).mtimeMs), IDLE, 'with its machine\'s time, so Codex there compresses it once idle');
+  assert.deepEqual(rolloutsDone(await as(w.b, () => core.syncNow(inProcess({ a: w.a })))), [], 'then nothing to do');
+  // The backup's own Codex compresses its copy: still the same copy, still a's.
+  compressRollout(w.b, 1);
+  assert.deepEqual((await listedRollouts(w.b)).map((f) => [f.name, f.size, f.mtime, f.origin]), [[ROLL(1), Buffer.byteLength(text), IDLE, w.hostA]]);
+  assert.deepEqual(rolloutsDone(await as(w.b, () => core.syncNow(inProcess({ a: w.a })))), [], 'nothing to pull again');
+  // a loses its Codex folder: its run puts the rollout back from the backup's compressed copy, as the plain file.
+  fs.rmSync(path.join(w.a, '.codex'), { recursive: true });
+  const back = await as(w.a, () => core.syncNow(inProcess({ b: w.b })));
+  assert.deepEqual(rolloutsDone(back), [['create', ROLL(1), Buffer.byteLength(text)]]);
+  assert.equal(fs.readFileSync(plainOf(w.a, 1), 'utf8'), text, 'restored byte for byte');
+  assert.ok(fs.existsSync(`${plainOf(w.b, 1)}.zst`) && !fs.existsSync(plainOf(w.b, 1)), 'the backup\'s copy is left as its Codex left it');
+});
+
+test('sync rollouts: a rollout backed up plain, grown and compressed at its machine before the next run, extends the backup\'s copy from the compressed file, and nothing conflicts', async (t) => {
+  const w = await rolloutWorld(t);
+  const c0 = rolloutText(2, 0, 20), c1 = rolloutText(2, 20, 35);
+  writeRollout(w.a, 2, c0);
+  assert.deepEqual(rolloutsDone(await as(w.b, () => core.syncNow(inProcess({ a: w.a })))), [['create', ROLL(2), Buffer.byteLength(c0)]]);
+  writeRollout(w.a, 2, c1, { append: true });
+  compressRollout(w.a, 2);
+  const r = await as(w.b, () => core.syncNow(inProcess({ a: w.a })));
+  assert.deepEqual(rolloutsDone(r), [['append', ROLL(2), Buffer.byteLength(c1)]], 'only what it grew by, checked against the backup\'s bytes');
+  assert.equal(fs.readFileSync(plainOf(w.b, 2), 'utf8'), c0 + c1);
+  assert.deepEqual(await conflictsOf(w.b), []);
+  assert.deepEqual(rolloutsDone(await as(w.b, () => core.syncNow(inProcess({ a: w.a })))), [], 'compressed and unchanged: nothing moves');
+});
+
+test('sync rollouts: a compressed rollout backed up, then resumed at its machine, extends the backup\'s copy; one the backup\'s Codex compressed is put back plain first, as Codex does, its compressed file to sync\'s trash', async (t) => {
+  const w = await rolloutWorld(t);
+  const c1 = rolloutText(3, 0, 25), c2 = rolloutText(3, 25, 30), c3 = rolloutText(3, 30, 44);
+  writeRollout(w.a, 3, c1);
+  compressRollout(w.a, 3);
+  assert.deepEqual(rolloutsDone(await as(w.b, () => core.syncNow(inProcess({ a: w.a })))), [['create', ROLL(3), Buffer.byteLength(c1)]]);
+  compressRollout(w.b, 3); // the backup's own Codex, once the copy is idle there
+  resumeRollout(w.a, 3, c2);
+  const r = await as(w.b, () => core.syncNow(inProcess({ a: w.a })));
+  assert.deepEqual(rolloutsDone(r), [['append', ROLL(3), Buffer.byteLength(c2)]], 'a tail onto the content the backup holds, not the whole file again');
+  assert.equal(fs.readFileSync(plainOf(w.b, 3), 'utf8'), c1 + c2);
+  assert.ok(!fs.existsSync(`${plainOf(w.b, 3)}.zst`), 'no compressed file is left beside the plain one, which would stop Codex compressing it again');
+  const trashed = filesBelow(path.join(w.b, '.claude', 'claude-observatory', 'sync', 'trash')).filter((f) => f.endsWith(`${RID(3)}.jsonl.zst`));
+  assert.equal(trashed.length, 1, 'the compressed file is in sync\'s trash');
+  assert.equal(zlib.zstdDecompressSync(fs.readFileSync(trashed[0])).toString('utf8'), c1);
+  // Grown and compressed again at a, and the backup's copy compressed again: two compressed files whose bytes differ, the
+  // content of one the start of the other's.
+  writeRollout(w.a, 3, c3, { append: true });
+  compressRollout(w.a, 3);
+  compressRollout(w.b, 3);
+  assert.deepEqual(rolloutsDone(await as(w.b, () => core.syncNow(inProcess({ a: w.a })))), [['append', ROLL(3), Buffer.byteLength(c3)]]);
+  assert.equal(fs.readFileSync(plainOf(w.b, 3), 'utf8'), c1 + c2 + c3);
+  assert.deepEqual(await conflictsOf(w.b), []);
+});
+
+test('sync rollouts: both forms at once (between Codex\'s two steps) list once, as the plain file Codex reads, and never conflict', async (t) => {
+  const w = await rolloutWorld(t);
+  const c = rolloutText(4, 0, 18), d = rolloutText(4, 18, 26);
+  writeRollout(w.a, 4, c);
+  compressRollout(w.a, 4, { keepPlain: true });
+  assert.deepEqual((await listedRollouts(w.a)).map((f) => [f.name, f.size]), [[ROLL(4), Buffer.byteLength(c)]]);
+  assert.deepEqual(rolloutsDone(await as(w.b, () => core.syncNow(inProcess({ a: w.a })))), [['create', ROLL(4), Buffer.byteLength(c)]]);
+  fs.rmSync(plainOf(w.a, 4)); // the compression finishes
+  assert.deepEqual(rolloutsDone(await as(w.b, () => core.syncNow(inProcess({ a: w.a })))), []);
+  // Resumed: the plain file back and appended to, the `.zst` not removed yet.
+  resumeRollout(w.a, 4, d, { keepZst: true });
+  assert.deepEqual((await listedRollouts(w.a)).map((f) => [f.name, f.size]), [[ROLL(4), Buffer.byteLength(c + d)]], 'the plain one, the newer');
+  assert.deepEqual(rolloutsDone(await as(w.b, () => core.syncNow(inProcess({ a: w.a })))), [['append', ROLL(4), Buffer.byteLength(d)]]);
+  assert.equal(fs.readFileSync(plainOf(w.b, 4), 'utf8'), c + d);
+  assert.deepEqual(await conflictsOf(w.b), []);
+});
+
+test('sync rollouts: a backup\'s compressed copy that went another way than its machine\'s is kept, and the other version is a conflict copy', async (t) => {
+  const w = await rolloutWorld(t);
+  const c1 = rolloutText(5, 0, 12), mine = rolloutText(5, 12, 15, ' on b'), theirs = rolloutText(5, 12, 30, ' on a');
+  writeRollout(w.a, 5, c1);
+  await as(w.b, () => core.syncNow(inProcess({ a: w.a })));
+  // Resumed on the backup machine, then idle there and compressed by its Codex; resumed at a too, and further.
+  writeRollout(w.b, 5, mine, { append: true });
+  compressRollout(w.b, 5);
+  writeRollout(w.a, 5, theirs, { append: true });
+  const r = await as(w.b, () => core.syncNow(inProcess({ a: w.a })));
+  assert.deepEqual(rolloutsDone(r).map((d) => d[0]), ['conflict'], JSON.stringify(r.done));
+  assert.equal(rolloutContent(w.b, 5), c1 + mine, 'the backup\'s own turn is kept');
+  const [conflict] = await conflictsOf(w.b);
+  assert.equal(fs.readFileSync(conflict.copy, 'utf8'), c1 + theirs, 'and a\'s, whole, as the conflict copy');
+});
+
+test('sync rollouts: a compressed rollout reaches a backup folder as its content and comes back as the plain file; compressed again unchanged, nothing is written', async (t) => {
+  const w = await rolloutWorld(t);
+  const share = path.join(w.base, 'share');
+  await folderBackup(w.a, share, core.newSyncKey());
+  const text = rolloutText(6, 0, 30);
+  writeRollout(w.a, 6, text);
+  compressRollout(w.a, 6);
+  const backupLine = (r) => r.machines.find((m) => m.label.startsWith('backup'));
+  const first = await as(w.a, () => core.syncNow(noMachine()));
+  assert.equal(backupLine(first)?.status, 'ok', JSON.stringify(first.machines));
+  assert.deepEqual((await recordOf(w.a, share, 'rollouts')).map((f) => [f.name, f.size]), [[ROLL(6), Buffer.byteLength(text)]]);
+  assert.deepEqual(backupLine(await as(w.a, () => core.syncNow(noMachine()))).pushed, { files: 0, bytes: 0 }, 'unchanged: nothing pushed');
+  fs.rmSync(path.join(w.a, '.codex'), { recursive: true });
+  await as(w.a, () => core.syncNow(noMachine()));
+  assert.equal(fs.readFileSync(plainOf(w.a, 6), 'utf8'), text, 'restored as the plain file');
+});
+
+test('sync rollouts: an on-demand copy Codex compressed here keeps its machine, is found by a fetch where it is, and is evicted whole', async (t) => {
+  const w = await rolloutWorld(t, ['c']);
+  const text = rolloutText(7, 0, 22);
+  writeRollout(w.a, 7, text);
+  writeRollout(w.a, 12, rolloutText(12, 0, 10));
+  await as(w.c, () => core.syncNow(inProcess({ a: w.a })));
+  assert.equal((await as(w.c, () => core.syncFetchSession(inProcess({ a: w.a }), RID(7)))).from, 'a');
+  assert.equal(fs.readFileSync(plainOf(w.c, 7), 'utf8'), text, 'control: fetched');
+  const zst = compressRollout(w.c, 7);
+  assert.deepEqual((await listedRollouts(w.c)).map((f) => [f.name, f.size, f.origin]), [[ROLL(7), Buffer.byteLength(text), w.hostA]], 'a\'s copy still');
+  const again = await as(w.c, () => core.syncFetchSession(inProcess({ a: w.a }), RID(7)));
+  assert.deepEqual([again.from, again.done, again.path], [null, [], zst], 'already here: where it is');
+  // Another copy holds both forms, as an earlier build left one: it fetched the plain file again beside the compressed one.
+  await as(w.c, () => core.syncFetchSession(inProcess({ a: w.a }), RID(12)));
+  const stale = compressRollout(w.c, 12, { keepPlain: true });
+  await as(w.c, () => core.writePrefs({ ...core.readPrefs(), sync: { cacheMB: 0 } }));
+  await as(w.c, () => core.syncNow(inProcess({ a: w.a })));
+  assert.ok(!fs.existsSync(zst) && !fs.existsSync(plainOf(w.c, 7)), 'evicted, compressed file and all');
+  assert.ok(!fs.existsSync(plainOf(w.c, 12)) && !fs.existsSync(stale), 'both forms evicted: the compressed one left alone would list as this machine\'s own');
+  assert.deepEqual(await listedRollouts(w.c), []);
+  assert.ok(fs.readFileSync(path.join(w.c, '.claude', 'claude-observatory', 'sync', 'audit.jsonl'), 'utf8').includes('"evict"'));
+});
+
+test('sync rollouts: the inventory lists a compressed rollout whose frame states no size by its decompressed size, and leaves out one that is not zstd; the fetch command sends the content, a tail of it, and refuses the broken one alone', async (t) => {
+  const w = await rolloutWorld(t);
+  // Streamed, as another tool may write one: its frame states no size.
+  const text = rolloutText(8, 0, 16);
+  const streamed = await new Promise((resolve) => {
+    const z = zlib.createZstdCompress();
+    const out = [];
+    z.on('data', (b) => out.push(b));
+    z.on('end', () => resolve(Buffer.concat(out)));
+    z.end(Buffer.from(text));
+  });
+  assert.equal(streamed[4] >> 6, 0, 'control: no content size in its frame header');
+  fs.mkdirSync(path.dirname(plainOf(w.a, 8)), { recursive: true });
+  fs.writeFileSync(`${plainOf(w.a, 8)}.zst`, streamed);
+  fs.writeFileSync(`${plainOf(w.a, 9)}.zst`, 'not zstd at all\n');
+  assert.deepEqual((await listedRollouts(w.a)).map((f) => [f.name, f.size, f.cwd]), [[ROLL(8), Buffer.byteLength(text), ROLL_CWD]]);
+  const h = (s) => require('crypto').createHash('sha256').update(s).digest('hex');
+  const head = rolloutText(8, 0, 6);
+  const out = [];
+  await as(w.a, () => core.serveSyncFetch(JSON.stringify({ fetch: 1, items: [
+    { family: 'rollouts', name: ROLL(9) }, { family: 'rollouts', name: ROLL(8) }, { family: 'rollouts', name: ROLL(8), offset: Buffer.byteLength(head), sha256: h(head) },
+  ] }), core.localUserName(), async (b) => { out.push(Buffer.from(b)); }));
+  const frames = [];
+  new core.SyncFrameReader({ header: (hd) => frames.push({ ...hd, body: '' }), body: (i, c) => { frames.find((f) => f.i === i).body += c.toString(); }, end: () => {} }).push(Buffer.concat(out));
+  assert.deepEqual(frames.map((f) => [f.i, f.status, f.body]), [[0, 'refused', ''], [1, 'whole', text], [2, 'tail', text.slice(head.length)]]);
+});
+
+test('sync rollouts: a copy pulled here and compressed by Codex here is still the other machine\'s session in the local index, though the index never saw it plain', async (t) => {
+  const w = await rolloutWorld(t);
+  // A working directory that exists here: one in another platform's home form that is missing here (/home/ on macOS and
+  // Windows) makes the copy another machine's mirrored session (isMirroredTranscript), which the index files nowhere.
+  writeRollout(w.a, 10, rolloutText(10, 0, 12, '', w.base));
+  writeRollout(w.a, 11, rolloutText(11, 0, 9, '', w.base));
+  await as(w.b, () => core.syncNow(inProcess({ a: w.a })));
+  compressRollout(w.b, 11); // before the index here first reads it
+  const rowsOf = () => as(w.b, () => {
+    core.buildIndex();
+    const ix = core.openIndex();
+    assert.equal(ix.ok, true, ix.reason);
+    try {
+      return ix.db.prepare('SELECT session_id AS id, machine_id AS machine, origin FROM sessions WHERE session_id IN (?, ?) ORDER BY session_id').all(RID(10), RID(11)).map((r) => ({ ...r }));
+    } finally {
+      ix.close();
+    }
+  });
+  const theirs = [{ id: RID(10), machine: w.hostA, origin: 'pulled' }, { id: RID(11), machine: w.hostA, origin: 'pulled' }];
+  assert.deepEqual(await rowsOf(), theirs, 'a\'s, the plain copy and the compressed one alike');
+  compressRollout(w.b, 10);
+  assert.deepEqual(await rowsOf(), theirs, 'and once the other is compressed here too');
+});
+
+test('sync rollouts: a compressed rollout cut short lands as the whole lines of what of it decodes, and one of several zstd frames as node:zlib reads it; neither conflicts', async (t) => {
+  const w = await rolloutWorld(t);
+  // One frame cut short, its header stating more than is there: what decodes of it is its whole blocks (at most 128 KiB of
+  // content each), as the read layer and the fetch see it.
+  writeRollout(w.a, 14, rolloutText(14, 0, 3000));
+  const cut = plainOf(w.a, 14), cutSt = fs.statSync(cut), whole = zlib.zstdCompressSync(fs.readFileSync(cut));
+  fs.writeFileSync(`${cut}.zst`, whole.subarray(0, Math.floor(whole.length * 0.6)));
+  fs.utimesSync(`${cut}.zst`, cutSt.atimeMs / 1000, cutSt.mtimeMs / 1000);
+  fs.rmSync(cut);
+  const decoded = zlib.zstdDecompressSync(fs.readFileSync(`${cut}.zst`), { finishFlush: zlib.constants.ZSTD_e_flush }); // decoded as far as it goes, as OAK reads it
+  assert.ok(decoded.length > 0 && decoded.length < cutSt.size, `control: node:zlib decodes part of it (${decoded.length} of ${cutSt.size})`);
+  // Two frames, split at a line (pzstd writes such files; Codex writes one frame).
+  const text = rolloutText(13, 0, 30);
+  const buf = Buffer.from(text);
+  writeRollout(w.a, 13, text);
+  const file = plainOf(w.a, 13), st = fs.statSync(file), split = buf.indexOf(10, buf.length >> 1) + 1;
+  fs.writeFileSync(`${file}.zst`, Buffer.concat([zlib.zstdCompressSync(buf.subarray(0, split)), zlib.zstdCompressSync(buf.subarray(split))]));
+  fs.utimesSync(`${file}.zst`, st.atimeMs / 1000, st.mtimeMs / 1000);
+  fs.rmSync(file);
+  // Node 24.18 and before read the first frame alone, Node 24.22 reads both.
+  const frames = zlib.zstdDecompressSync(fs.readFileSync(`${file}.zst`)).length;
+  assert.ok(frames === split || frames === buf.length, `control: node:zlib reads the first frame or both (${frames})`);
+  assert.deepEqual((await listedRollouts(w.a)).map((f) => f.name), [ROLL(13), ROLL(14)]);
+  const lines = decoded.lastIndexOf(10) + 1; // an append family takes whole lines
+  assert.deepEqual(rolloutsDone(await as(w.b, () => core.syncNow(inProcess({ a: w.a })))), [['create', ROLL(13), frames], ['create', ROLL(14), lines]]);
+  assert.equal(fs.readFileSync(plainOf(w.b, 13), 'utf8'), text.slice(0, frames));
+  assert.ok(fs.readFileSync(plainOf(w.b, 14)).equals(decoded.subarray(0, lines)), 'the whole lines of what decodes');
+  // Its torn last line waits for the rest, as a plain file's does.
+  assert.deepEqual(rolloutsDone(await as(w.b, () => core.syncNow(inProcess({ a: w.a })))), [['skipped', ROLL(14), 0]]);
+  assert.deepEqual(await conflictsOf(w.b), []);
+});

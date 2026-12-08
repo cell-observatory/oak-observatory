@@ -54,7 +54,8 @@ the release notes.
   captured one listed without its conversation, prompts or tokens. OAK decompresses a rollout in memory (Node 22.15 or
   later) and never writes it back; when a rollout exists both plain and compressed, OAK reads the plain one, as Codex
   does. A compressed rollout that cannot be read in full is named, with the reason, in the session's integrity report
-  and in `oak doctor`. `oak sync` does not yet back up compressed rollouts.
+  and in `oak doctor`. `oak sync` backs a compressed rollout up as its content, under its plain name: the backup holds it
+  as the plain file, and a compressed copy a run extends is first written back plain, as Codex does when a session resumes.
 - A session deleted with `oak sessions --delete` no longer stays in the Overview's change map, the Workers view and
   the multitask view as a sibling of the sessions beside it; it already left the session listing. The session in view
   stays even if it is deleted.

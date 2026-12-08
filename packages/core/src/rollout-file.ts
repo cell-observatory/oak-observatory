@@ -226,3 +226,24 @@ export function rolloutReadError(file: string): string | null {
     return (e as NodeJS.ErrnoException).code === 'ENOENT' ? null : (e as Error).message;
   }
 }
+
+/** A compressed rollout's content size: as its zstd frame states it, read from the frame's header alone (Codex's always
+ *  states it), else decompressed; null when it cannot be read. What sync lists it at (sync.ts), the size of the plain
+ *  file it stands for. A file of several frames (pzstd writes them; Codex writes one) lists at its first frame's size:
+ *  what Node 24.18 and before decode of it, while Node 24.22 decodes every frame. */
+export function compressedRolloutSize(file: string): number | null {
+  try {
+    // The longest frame header: magic number, descriptor, window, dictionary id and content size.
+    const head = Buffer.alloc(18);
+    const fd = fs.openSync(file, 'r');
+    let n: number;
+    try {
+      n = fs.readSync(fd, head, 0, head.length, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
+    return frameContentSize(head.subarray(0, n)) ?? openRollout(file).size;
+  } catch {
+    return null;
+  }
+}

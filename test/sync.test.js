@@ -4046,3 +4046,29 @@ test('sync remote shell: npm PATH with spaces, quote mangling, inventory, binary
   const localBin = w.json('linux-a', ['sync', 'plan'], { SSH_MANGLE_QUOTES: '1' });
   assert.equal(localBin.machines.find(m => m.label === 'linux-b').status, 'ok');
 });
+
+test('sync: a Codex rollout compressed before any run is backed up as its content, and restores the machine that made it, through the CLI', { skip: POSIX }, (t) => {
+  const zlib = require('node:zlib');
+  const w = world(t);
+  const s = seed(w);
+  for (const m of ['linux-a', 'linux-b', 'mac']) w.syncPrefs(m, { backup: { kind: 'machine', label: 'linux-b' } });
+  const name = 'sessions/2026/10/29/rollout-2026-10-29T10-00-00-00000000-0000-7000-8000-000000000010.jsonl';
+  const plain = (home) => path.join(home, '.codex', ...name.split('/'));
+  // The Mac's rollout, longer, as Codex leaves it once idle for 7 days: compressed, its time kept, the plain file gone.
+  const text = fs.readFileSync(plain(s.M), 'utf8') + Array.from({ length: 30 }, (_, i) => line({ type: 'event_msg', payload: { type: 'agent_message', message: `step ${i}` } })).join('');
+  write(plain(s.M), text, Date.now() - 8 * DAY);
+  const st = fs.statSync(plain(s.M));
+  fs.writeFileSync(`${plain(s.M)}.zst`, zlib.zstdCompressSync(Buffer.from(text)));
+  fs.utimesSync(`${plain(s.M)}.zst`, st.atimeMs / 1000, st.mtimeMs / 1000);
+  fs.rmSync(plain(s.M));
+  const inv = w.json('mac', ['__sync-inventory', '--user', me]);
+  assert.deepEqual(inv.families.rollouts.map((f) => [f.name, f.size, f.mtime, f.cwd]), [[name, Buffer.byteLength(text), Math.floor(st.mtimeMs), s.appM]]);
+  const r = w.json('linux-b', ['sync', 'now']);
+  assert.deepEqual(r.done.filter((d) => d.family === 'rollouts').map((d) => [d.action, d.to, d.from]), [['create', name, 'mac']]);
+  assert.equal(fs.readFileSync(plain(s.B), 'utf8'), text, 'the backup holds its content as the plain file');
+  // The Mac loses its Codex folder: one run puts the rollout back from the backup.
+  fs.rmSync(path.join(s.M, '.codex'), { recursive: true, force: true });
+  const back = w.json('mac', ['sync', 'now']);
+  assert.deepEqual(back.done.filter((d) => d.family === 'rollouts').map((d) => [d.action, d.to, d.from]), [['create', name, 'linux-b']]);
+  assert.equal(fs.readFileSync(plain(s.M), 'utf8'), text, 'restored byte for byte');
+});

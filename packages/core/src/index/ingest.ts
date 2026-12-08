@@ -38,7 +38,7 @@ import {
 import { announceDelayMs } from '../notify';
 import { codexHome, codexSessionSources, codexRolloutHead, codexTurnOpen, codexUsage, type CodexRolloutHead } from '../codex';
 import { codexDerivedTurnOpen, codexUnsettledReads, codexUsageDeltas } from '../codex-events';
-import { isCompressedRollout, preferPlainRollouts } from '../rollout-file';
+import { isCompressedRollout, preferPlainRollouts, plainRolloutPath, compressedRolloutSize } from '../rollout-file';
 import { foldSearchDocs, type SearchDoc } from '../search';
 import { PromptReader, PromptReaderState } from '../asks';
 import { sessionPrompts, promptId } from '../prompts';
@@ -662,8 +662,13 @@ function originOf(r: Run, f: SessionListingFacts | null): string | null {
   // A resumed copy can now have a local cwd. A write since sync's recorded snapshot belongs here.
   const entry = file ? manifestEntry(r, file) : null;
   const st = file && entry?.sha256 ? stat(file) : null;
-  if (st && entry && (entry.size !== st.size || entry.mtime !== Math.floor(st.mtimeMs))) return null;
+  if (st && entry && (entry.size !== syncedSize(file!, st) || entry.mtime !== Math.floor(st.mtimeMs))) return null;
   return file ? fileOrigin(r, file) : null;
+}
+
+/** A file's size as oak sync records it: a rollout Codex compressed here, the size of its content (sync.ts lists it so). */
+function syncedSize(file: string, st: fs.Stats): number | null {
+  return isCompressedRollout(file) ? compressedRolloutSize(file) : st.size;
 }
 
 /** The machine a session here is a copy of: every transcript and rollout of it is as oak sync landed it from another
@@ -674,7 +679,7 @@ function copyOrigin(r: Run, s: SessionSources): string | null {
   if (s.store) return null;
   const from = [...s.transcripts.map((x) => ({ file: x.t.file, st: x.st })), ...s.rollouts].map(({ file, st }) => {
     const e = manifestEntry(r, file);
-    return e?.origin && e.origin !== r.me && e.sha256 && e.size === st.size && e.mtime === Math.floor(st.mtimeMs) ? e.origin : null;
+    return e?.origin && e.origin !== r.me && e.sha256 && e.mtime === Math.floor(st.mtimeMs) && e.size === syncedSize(file, st) ? e.origin : null;
   });
   return from.length && from.every(Boolean) ? from[0] : null;
 }
@@ -693,7 +698,8 @@ function capturedHere(r: Run, id: string, machine: string): boolean {
     .get({ '?1': machine, '?2': id }) !== undefined; // Node 22.16 binds numbered parameters by name
 }
 
-/** oak sync's manifest entry of a transcript or rollout here, if it has one. */
+/** oak sync's manifest entry of a transcript or rollout here, if it has one: a rollout Codex compressed, under the plain
+ *  name sync keeps it by. */
 function manifestEntry(r: Run, file: string): SyncManifestEntry | null {
   r.manifest ??= readManifest();
   const claudeRoot = path.join(claudeConfigDir(), 'projects');
@@ -703,7 +709,7 @@ function manifestEntry(r: Run, file: string): SyncManifestEntry | null {
   };
   const asTranscript = rel(claudeRoot);
   const asRollout = rel(codexHome());
-  return (asTranscript && r.manifest.get(manifestKey('transcripts', asTranscript))) || (asRollout && r.manifest.get(manifestKey('rollouts', asRollout))) || null;
+  return (asTranscript && r.manifest.get(manifestKey('transcripts', asTranscript))) || (asRollout && r.manifest.get(manifestKey('rollouts', plainRolloutPath(asRollout)))) || null;
 }
 
 function factsTitleOf(f: SessionListingFacts): string | null {
