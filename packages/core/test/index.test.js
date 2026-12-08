@@ -1843,6 +1843,73 @@ test('index: a reader that finds another catching up answers at once, not caught
   whole.close();
 });
 
+// A build's last step (compactRecords) writes this machine's record base in one write transaction: 3.7 s on 521 synthetic
+// sessions. A listing that found the build holding the lease still asked for the write lock (tryLease), waited out that
+// transaction, and was refused the lease after it: 2.5-3.6 s instead of the old way's answer at once.
+test('index: a reader that finds another process holding the lease does not wait out its write transaction', { skip }, async (t) => {
+  const f = indexFixture(t, core);
+  f.claude('fixture-held', f.work, [ask('One'), reply('h1', [text('x')])]);
+  withIndex(() => {});
+  const holder = core.openIndex();
+  assert.ok(core.tryLease(holder.db, Date.now(), 'another-process'));
+  holder.db.prepare('UPDATE lease SET pid = ? WHERE id = 1').run(process.ppid);
+  const locked = path.join(f.dir, 'locked');
+  const writer = cp.spawn(process.execPath, ['-e', `const { DatabaseSync } = require('node:sqlite'); const d = new DatabaseSync(${JSON.stringify(core.indexFile())});
+d.exec('BEGIN IMMEDIATE'); require('fs').writeFileSync(${JSON.stringify(locked)}, ''); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000); d.exec('COMMIT');`], { env: process.env });
+  const ended = new Promise((resolve) => writer.on('close', resolve));
+  try {
+    while (!fs.existsSync(locked)) await new Promise((resolve) => setTimeout(resolve, 20));
+    const t0 = Date.now();
+    const ix = core.useIndex({});
+    const ms = Date.now() - t0;
+    assert.equal(ix.ok, true, ix.reason);
+    ix.close();
+    assert.deepEqual([ix.catchUp.ran, ix.catchUp.caughtUp], [false, false], 'the holder catches up; this reader answers from what is there');
+    assert.ok(ms < 1500, `answered in ${ms} ms, not after the holder's 3 s transaction`);
+  } finally {
+    await ended;
+    core.releaseLease(holder.db, 'another-process');
+    holder.close();
+  }
+  const after = core.useIndex({});
+  assert.equal(after.catchUp.caughtUp, true, 'positive control: with the lease free, the reader catches up');
+  after.close();
+});
+
+// The usage totals (the status line's `oak usage`, the terminal app's usage bar, read as it paints) take the same lease.
+test('index: a usage read that finds another process holding the lease does not wait out its write transaction', { skip }, async (t) => {
+  const f = indexFixture(t, core);
+  const id = 'fixture-usage-held';
+  const file = f.claude(id, f.work, [ask('One'), reply('u1', [text('x')])]);
+  withIndex(() => {});
+  fs.appendFileSync(file, JSON.stringify({ cwd: f.work, sessionId: id, ...ask('Two') }) + '\n');
+  const holder = core.openIndex();
+  assert.ok(core.tryLease(holder.db, Date.now(), 'another-process'));
+  holder.db.prepare('UPDATE lease SET pid = ? WHERE id = 1').run(process.ppid);
+  const locked = path.join(f.dir, 'locked');
+  const writer = cp.spawn(process.execPath, ['-e', `const { DatabaseSync } = require('node:sqlite'); const d = new DatabaseSync(${JSON.stringify(core.indexFile())});
+d.exec('BEGIN IMMEDIATE'); require('fs').writeFileSync(${JSON.stringify(locked)}, ''); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000); d.exec('COMMIT');`], { env: process.env });
+  const ended = new Promise((resolve) => writer.on('close', resolve));
+  const o = core.openIndex();
+  try {
+    while (!fs.existsSync(locked)) await new Promise((resolve) => setTimeout(resolve, 20));
+    const t0 = Date.now();
+    const r = core.catchUpUsage(o.db, { session: id, transcript: file });
+    const ms = Date.now() - t0;
+    assert.equal(r.ran, false, 'the holder catches up; this read takes what is there');
+    assert.ok(ms < 1500, `answered in ${ms} ms, not after the holder's 3 s transaction`);
+  } finally {
+    await ended;
+    core.releaseLease(holder.db, 'another-process');
+    holder.close();
+  }
+  try {
+    assert.equal(core.catchUpUsage(o.db, { session: id, transcript: file }).ran, true, 'positive control: with the lease free, it reads the new line');
+  } finally {
+    o.close();
+  }
+});
+
 // Opening the index took the write lock to check its schema, so every reader waited out another process's write
 // transaction (a catch-up's) before it could even read.
 test('index: opening the index never waits for another process\'s write transaction', { skip }, async (t) => {

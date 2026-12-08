@@ -67,6 +67,29 @@ test('backend: a session on this machine reads through the warm worker with its 
   assert.deepEqual(b.data, [{ payload: { list: { edits: [] } }, err: null, session: 's', machine: undefined }]);
 });
 
+test('backend: the filesystem watcher is armed after the caller paints, not inside createBackend', async (t) => {
+  // On Linux the watcher's fanout lists the folders of every session of the workspace's repository (watch.ts
+  // relevantProjectDirs), measured at ~350 ms with 521 sessions, and the app paints its first frame only once
+  // createBackend has returned.
+  let armed = 0;
+  const b = backendFor(t, { createWatcher: () => { armed++; return { stats: () => [{ mode: 'fanout' }], close() {} }; } });
+  assert.equal(armed, 0, 'createBackend returns before the watcher arms');
+  assert.equal(b.backend.watcherMode(), 'native', 'a mode that shows nothing on the status row meanwhile');
+  b.backend.request(['list'], 's');
+  await tick();
+  assert.equal(armed, 1, 'armed on the next turn of the event loop');
+  assert.equal(b.backend.watcherMode(), 'fanout');
+  assert.equal(b.calls.length, 1, 'the first read did not wait for it');
+});
+
+test('backend: a backend closed before its watcher armed never arms it', async () => {
+  let armed = 0;
+  const f = fakeCore({ createWatcher: () => { armed++; return { stats: () => [{ mode: 'fanout' }], close() {} }; } });
+  createBackend({ core: f.core, cwd: '/workspace', session: 's', onDegrade() {} }).close();
+  await tick();
+  assert.equal(armed, 0);
+});
+
 test('backend: behind an identical read in flight, a poll is coalesced but a read after a write still runs', async (t) => {
   const b = backendFor(t);
   b.backend.request(['list'], 's');

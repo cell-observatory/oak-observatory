@@ -121,7 +121,7 @@ bumped schema, addresses a different file instead of serving a stale hit, and th
 file name, which is how `oak clean` reclaims the generation a bump supersedes. The record is checksummed
 and written tmp+rename at `0600` under a `0700` directory, and it is accepted only while the transcript's
 `(dev, ino, size, mtime, ctime)` and the sampled guard windows over the parsed region all still match.
-Retained facts are capped at 64 MiB in memory, and `withoutTranscriptFactsCache` re-runs the same folds
+Retained facts are capped at 256 MiB in memory, and `withoutTranscriptFactsCache` re-runs the same folds
 from byte zero with no cache I/O — the seam the equality tests compare the cached answer against.
 
 `conversation.json` is the same idea for the conversation reader: the parser state that its byte
@@ -994,7 +994,7 @@ Where the surfaces read it:
 
 Both editors list saved machines through `oak sessions --machine <label>` and review a selected remote session on its machine. Timeline and Overview reads, keep, undo, redo, comments, quotes and prompts use that machine's CLI. Opening a remote edit shows its patch. Workspace decorations, inlays and the Review tree still use local files. A session known only through synced records, with no saved machine to contact, opens as a read-only record with an offer to fetch it here.
 
-Agents started with `oak agent start --brief` keep their control record in `delegated/<id>.json`; the first capture hook links the native session through `<id>.session`. OAK derives starting, working, waiting, blocked, errored, done or gone from the report, process and pane, raised hand, transcript or rollout and `claude agents --json`, independently of herdr's status. A nonempty report written since the start marks completion. `agent list`, `wait` and `close` use these records; in-process workers keep their own log and have no tab.
+Agents started with `oak agent start --brief` keep their control record in `delegated/<id>.json`; the first capture hook links the native session through `<id>.session`. OAK derives starting, working, waiting, blocked, errored, done or gone from the report, process and pane, raised hand, transcript or rollout and `claude agents --json`, independently of herdr's status. A nonempty report written since the start marks completion once the turn that wrote it has ended, or the agent has. `agent list`, `wait` and `close` use these records; in-process workers keep their own log and have no tab.
 
 **The editors' floor.** VS Code's `engines.vscode` stays `^1.85`, and the Node inside its older hosts has no
 `node:sqlite`. Core feature-detects in-process (`indexRuntime`), so an extension host without it loads core as before,

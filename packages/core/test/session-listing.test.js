@@ -94,6 +94,18 @@ test('oak siblings leaves out a copy a file sync brought of a session at the sam
  assert.deepEqual(ids(core.listSiblings(f.work)),['fixture-local','fixture-stored']);
  assert.deepEqual(ids(core.listRepoSiblings(f.work)),['fixture-local','fixture-stored']);
 });
+test('a session deleted with oak sessions --delete is no sibling, as it is in no listing, unless it is the one in view',t=>{
+ const f=fixture(t); gitRepo(f.work);
+ f.claude('fixture-kept',f.work,[user('Kept'),answer]);
+ f.claude('fixture-deleted',f.work,[user('Deleted'),answer]);
+ assert.deepEqual(ids(core.listRepoSiblings(f.work)),['fixture-deleted','fixture-kept'],'control: both are siblings before the delete');
+ core.hideSession('fixture-deleted');
+ assert.deepEqual(ids(core.sessionMeta(f.work).sessions),['fixture-kept'],'control: the session listing leaves it out');
+ assert.deepEqual(ids(core.listSiblings(f.work)),['fixture-kept']);
+ assert.deepEqual(ids(core.listRepoSiblings(f.work)),['fixture-kept']);
+ assert.deepEqual(core.overviewChangeMap(f.work,'fixture-kept',{root:f.work}).agents.map(a=>a.session),['fixture-kept'],'the Overview has no row for it');
+ assert.deepEqual(ids(core.listRepoSiblings(f.work,'fixture-deleted')),['fixture-deleted','fixture-kept'],'the session in view stays');
+});
 test('a session resumed in another project folder is a sibling of that folder only',t=>{
  const f=fixture(t),id='fixture-resumed',before=gitRepo(path.join(f.dir,'before')),after=gitRepo(path.join(f.dir,'after'));
  const stamp=Date.now()-60_000;

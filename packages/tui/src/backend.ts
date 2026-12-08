@@ -227,22 +227,28 @@ export function createBackend(opts: {
 
   let lastRequest: { views: string[]; session: string; extra: string[]; machine?: string } | null = null;
 
-  const watcher = core.createWatcher({
-    roots: core.observatoryRoots({ cwd: opts.cwd, session: opts.session }),
-    onChange: () => {
-      if (closed || !lastRequest) return;
-      // Back off to twice the last build when that is slower than the floor: a cold six-second read on
-      // a fixed three-second tick queues children faster than they finish.
-      const floor = Math.max(MIN_TICK_MS, lastDuration * 2);
-      if (Date.now() - lastStart < floor) return;
-      void run(lastRequest.views, lastRequest.session, lastRequest.extra, false, lastRequest.machine);
-    },
-    onDegrade: (dir, why) => {
-      mode = 'poll';
-      opts.onDegrade(`watching ${path.basename(dir)} degraded: ${why}`);
-    },
+  // Armed on the next turn, after the app's first paint: on Linux the activity root's fanout lists the folders of every
+  // session of the workspace's repository (watch.ts relevantProjectDirs), measured at ~350 ms with 521 sessions, and the
+  // terminal stayed blank for it. A change before it arms is read by the first request or the app's next tick.
+  let watcher: ReturnType<Core['createWatcher']> | null = null;
+  const arming = setImmediate(() => {
+    watcher = core.createWatcher({
+      roots: core.observatoryRoots({ cwd: opts.cwd, session: opts.session }),
+      onChange: () => {
+        if (closed || !lastRequest) return;
+        // Back off to twice the last build when that is slower than the floor: a cold six-second read on
+        // a fixed three-second tick queues children faster than they finish.
+        const floor = Math.max(MIN_TICK_MS, lastDuration * 2);
+        if (Date.now() - lastStart < floor) return;
+        void run(lastRequest.views, lastRequest.session, lastRequest.extra, false, lastRequest.machine);
+      },
+      onDegrade: (dir, why) => {
+        mode = 'poll';
+        opts.onDegrade(`watching ${path.basename(dir)} degraded: ${why}`);
+      },
+    });
+    mode = watcher.stats().every((s) => s.mode === 'poll') ? 'poll' : watcher.stats()[0]?.mode ?? 'native';
   });
-  mode = watcher.stats().every((s) => s.mode === 'poll') ? 'poll' : watcher.stats()[0]?.mode ?? 'native';
 
   return {
     request(views, session, extra = [], force = false, machine) {
@@ -400,7 +406,8 @@ export function createBackend(opts: {
     },
     close() {
       closed = true;
-      watcher.close();
+      clearImmediate(arming);
+      watcher?.close();
       worker.close(); // the warm worker dies with the dashboard — never an orphan
     },
   };

@@ -77,6 +77,9 @@ function transcript(f, id, records) {
   return file;
 }
 const pendingCall = { type: 'assistant', message: { id: 'm1', role: 'assistant', content: [{ type: 'tool_use', id: 'tu1', name: 'Bash', input: {} }] } };
+/** The call answered and the turn's last word said: the turn has ended. */
+const endedTurn = [{ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu1', content: 'ok' }] } },
+  { type: 'assistant', message: { id: 'm2', role: 'assistant', content: [{ type: 'text', text: 'DONE' }] } }];
 
 /** Run `oak agent wait …` in the background; resolves with its exit status, output and when it ended. */
 function waitInBackground(f, args, env = {}) {
@@ -156,12 +159,16 @@ test('oak agent wait/list: a report written shows as done within seconds — wat
   const f = fixture(t);
   const agent = liveAgent(t, 'claude');
   const rec = record(f, { id: 'w1', pid: agent.pid, session: 's-w1' });
-  transcript(f, 's-w1', [{ type: 'user', message: { role: 'user', content: 'brief' } }, pendingCall]);
+  const head = [{ type: 'user', message: { role: 'user', content: 'brief' } }, pendingCall];
+  transcript(f, 's-w1', head);
   // The poll fallback a minute away: only the watch can end this wait in time.
   const waiting = waitInBackground(f, ['w1', '--until', 'done', '--json'], { OAK_AGENT_WAIT_MS: '60000' });
   await sleep(2500);
-  const written = Date.now();
+  // A report written while its turn still runs is not done yet: the agent may still be writing it (2026-12-07).
   fs.writeFileSync(rec.report, '# Report\nDONE\n');
+  assert.equal(JSON.parse(run(f, ['agent', 'list', '--json']).stdout).agents[0].state, 'working', 'a report part way is not done');
+  const written = Date.now();
+  transcript(f, 's-w1', [...head, ...endedTurn]);
   const listed = run(f, ['agent', 'list', '--json']);
   const listMs = Date.now() - written;
   assert.equal(JSON.parse(listed.stdout).agents[0].state, 'done', 'list derives it on the spot');
@@ -169,8 +176,8 @@ test('oak agent wait/list: a report written shows as done within seconds — wat
   const waitMs = w.at - written;
   assert.equal(w.code, 0, w.stderr);
   assert.deepEqual(JSON.parse(w.stdout).agents.map((a) => a.state), ['done']);
-  t.diagnostic(`report written → list says done: ${listMs} ms; → wait returned: ${waitMs} ms`);
-  assert.ok(waitMs <= 5000, `wait saw the report ${waitMs} ms after it was written`);
+  t.diagnostic(`turn ended after the report → list says done: ${listMs} ms; → wait returned: ${waitMs} ms`);
+  assert.ok(waitMs <= 5000, `wait saw the turn end ${waitMs} ms after it was written`);
 });
 
 test('oak agent wait --until any: a Codex turn ended (task_complete) shows as waiting within seconds; one stopped on a provider error as errored', { skip: posix }, async (t) => {
@@ -227,7 +234,7 @@ test('oak agent wait: every state has the documented exit for done, blocked and 
     if (session) transcript(f, session, [{ type: 'user', message: { role: 'user', content: 'brief' } },
       state === 'waiting' ? { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'paused' }] } }
         : state === 'errored' ? { type: 'assistant', isApiErrorMessage: true, message: { role: 'assistant', content: [{ type: 'text', text: 'API Error: overloaded' }] } }
-          : pendingCall]);
+          : state === 'done' ? endedTurn[1] : pendingCall]);
     if (state === 'done') fs.writeFileSync(rec.report, 'done\n');
     if (state === 'blocked') {
       fs.mkdirSync(path.join(f.store, session), { recursive: true });
@@ -325,6 +332,7 @@ test('oak agent across machines: start on a saved machine in its herdr, list and
   assert.deepEqual(listed.map((a) => [a.id, a.machine, a.state, a.session, a.remote.via]), [['rb1', 'build-box', 'working', session, 'ssh']]);
   assert.equal(m.sshCalls(), before + 1, 'one ssh read of that machine');
   // oak sync brought that machine's records here and reached it a minute ago: read from the index, no ssh.
+  fs.appendFileSync(rollout, JSON.stringify({ timestamp: new Date().toISOString(), type: 'event_msg', payload: { type: 'task_complete', turn_id: 'a' } }) + '\n');
   fs.writeFileSync(path.join(m.remote, 'work', 'rb1-out', 'report.md'), 'DONE\n');
   // That machine's side of an oak sync run: its agents derived again, then its records published.
   const published = await m.onRemote(['__sync-inventory', '--json', '--publish', '--user', os.userInfo().username]);
