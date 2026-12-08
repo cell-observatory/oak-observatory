@@ -2093,8 +2093,8 @@ const ROLL_CWD = '/home/u/heron';
 /** Eight days back, to the whole second: idle long enough for Codex to have compressed it. */
 const IDLE = Math.floor((Date.now() - 8 * DAY) / 1000) * 1000;
 /** A rollout's records: its session_meta first when `from` is 0, then one agent message per record up to `to`. */
-function rolloutText(n, from, to, tag = '') {
-  let out = from === 0 ? `${JSON.stringify({ timestamp: '2026-11-13T09:00:00Z', type: 'session_meta', payload: { id: RID(n), cwd: ROLL_CWD, originator: 'codex_cli_rs' } })}\n`
+function rolloutText(n, from, to, tag = '', cwd = ROLL_CWD) {
+  let out = from === 0 ? `${JSON.stringify({ timestamp: '2026-11-13T09:00:00Z', type: 'session_meta', payload: { id: RID(n), cwd, originator: 'codex_cli_rs' } })}\n`
     + `${JSON.stringify({ timestamp: '2026-11-13T09:00:01Z', type: 'event_msg', payload: { type: 'user_message', message: `Port the heron importer ${n}`, images: [] } })}\n` : '';
   for (let i = Math.max(1, from); i < to; i++) out += `${JSON.stringify({ timestamp: '2026-11-13T09:00:01Z', type: 'event_msg', payload: { type: 'agent_message', message: `heron step ${i}${tag}` } })}\n`;
   return out;
@@ -2312,8 +2312,10 @@ test('sync rollouts: the inventory lists a compressed rollout whose frame states
 
 test('sync rollouts: a copy pulled here and compressed by Codex here is still the other machine\'s session in the local index, though the index never saw it plain', async (t) => {
   const w = await rolloutWorld(t);
-  writeRollout(w.a, 10, rolloutText(10, 0, 12));
-  writeRollout(w.a, 11, rolloutText(11, 0, 9));
+  // A working directory that exists here: one in another platform's home form that is missing here (/home/ on macOS and
+  // Windows) makes the copy another machine's mirrored session (isMirroredTranscript), which the index files nowhere.
+  writeRollout(w.a, 10, rolloutText(10, 0, 12, '', w.base));
+  writeRollout(w.a, 11, rolloutText(11, 0, 9, '', w.base));
   await as(w.b, () => core.syncNow(inProcess({ a: w.a })));
   compressRollout(w.b, 11); // before the index here first reads it
   const rowsOf = () => as(w.b, () => {
