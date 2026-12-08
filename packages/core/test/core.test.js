@@ -16072,6 +16072,9 @@ test('cli: clean reaches the GC blind spots — ghost cache dirs, orphaned curso
   //    must survive — a transcript-only session's warm cache is a working cache, not garbage.
   const cd = path.join(root, 'changemap-cache', 'ghostSess');
   fs.mkdirSync(cd, { recursive: true });
+  const gcwd = fs.realpathSync(tmpWork()); // its transcript is here: a session OAK only read, not one gone from this machine
+  fs.mkdirSync(core.projectDir(gcwd), { recursive: true });
+  fs.writeFileSync(path.join(core.projectDir(gcwd), 'ghostSess.jsonl'), JSON.stringify({ type: 'user', message: { role: 'user', content: 'go' } }) + '\n');
   fs.writeFileSync(path.join(cd, '0123456789abcdef.json'), JSON.stringify({ stamp: '1|old', map: {} }));
   // The live version comes from the product, not a literal: hardcoding it made this test fail on
   // the next legitimate MAP_CACHE_VERSION bump, which says nothing about whether clean works.
@@ -16147,6 +16150,7 @@ test('cli: clean takes the caches an earlier version left — usage cursors and 
   const own = [...fs.readdirSync(cache).map((n) => path.join(cache, n)), ...fs.readdirSync(cursors).map((n) => path.join(cursors, n)),
     ...fs.readdirSync(root).filter((n) => n.startsWith('stats-cache')).map((n) => path.join(root, n))];
   const ghost = path.join(root, 'changemap-cache', 'ghostOfOld'); // the caches of a session with no store folder
+  fs.writeFileSync(path.join(core.projectDir(cwd), 'ghostOfOld.jsonl'), ''); // …whose transcript is here: one OAK only read
   const key = cursor.n.slice(0, 16);
   // What earlier versions left: the names before a version was in them, and versions before this build's.
   const superseded = [

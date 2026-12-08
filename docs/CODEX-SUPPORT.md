@@ -61,7 +61,7 @@ Raw rollouts under `CODEX_HOME/sessions` and `CODEX_HOME/archived_sessions` rema
 
 The parser reads 1 MiB chunks and caps individual native JSONL records at 4 MiB. Oversized/malformed records are counted, while surrounding records remain readable. Seen-message/usage identity windows are bounded at 20,000 entries each. On a warm append, raw I/O is incremental; derived view aggregation and source directory census still scale with the history they inspect. This is not a promise that every UI operation is constant time.
 
-Unscoped `oak clean` prunes disposable Codex caches older than 30 days or beyond a combined 1 GiB budget, skipping active parser locks. This is explicit maintenance, not a background deletion policy. Raw Codex logs and authoritative edit records are outside this cache policy. Existing store cleanup commands retain their own documented behavior.
+Unscoped `oak clean` prunes disposable Codex caches whose rollout is no longer at its path, older than 30 days, or beyond a combined 1 GiB budget, skipping active parser locks; `oak uninstall --all --purge-store` removes every one no parser holds. This is explicit maintenance, not a background deletion policy. Raw Codex logs and authoritative edit records are outside this cache policy. Existing store cleanup commands retain their own documented behavior.
 
 Hook journals and derived files use restrictive permissions. Path-bearing hook payloads for `.observatoryignore` matches are redacted before journaling; large event strings, arrays, and nesting are bounded. Prompts, replies, and arbitrary shell output can still contain private data. This is path-aware capture exclusion, not a general secret scrubber. Existing raw runtime logs remain governed by the runtime's storage and retention settings.
 

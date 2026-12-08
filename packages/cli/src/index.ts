@@ -532,6 +532,9 @@ function cmdUninstall(args: string[]): void {
     // stub, a demo of the simulator's): the store's own folders (oak sync's state, the record logs) are no session.
     const sessions = core.allStoreSessionIds().map((id) => ({ id }));
     for (const s of sessions) core.removeSession(s.id, { archive: false });
+    // …and every other session's derived caches (of sessions with no store folder, conversation or not), with those kept
+    // by a transcript's path: the usage cursors, the provenance sidecars and Codex's derived transcripts.
+    const read = core.reapSessionCaches({ all: true });
     // Forgotten as a deliberate delete forgets them: their rows and full-text entries in the local index, and in this
     // machine's record log, whose purge oak sync carries to the other machines. Wherever an index file or this machine's
     // record log is left (the index may have been moved aside, as `oak doctor` advises for a damaged one); a machine that
@@ -546,7 +549,7 @@ function cmdUninstall(args: string[]): void {
     } catch {
       /* no sync state */
     }
-    process.stdout.write(c.green('✓ ') + `purged the store (${sessions.length} session(s))\n`);
+    process.stdout.write(c.green('✓ ') + `purged the store (${sessions.length} session(s))` + (read.sessions ? `, and the caches of ${read.sessions} session(s) with no stored edits` : '') + '\n');
   }
   // We can't remove the global CLI or the editor extensions from here — print the exact steps. oak sync's state and the
   // record logs are no session, so neither `oak clean --all` nor `--purge-store` removes them: name them where they are.
@@ -5752,7 +5755,13 @@ function cmdClean(args: string[]): void {
   let maps = 0;
   let cursors = 0;
   let indexFiles = 0;
+  let gone = 0;
   if (!only) {
+    // The derived caches of the sessions gone from this machine (no store folder, and no transcript or rollout left: Claude
+    // Code's retention or Codex removed it). First, so the sweeps below do not visit what goes.
+    const reaped = core.reapSessionCaches();
+    gone = reaped.sessions;
+    bytes += reaped.bytes;
     const normalized = core.pruneCodexDerivedCache();
     bytes += normalized.bytes;
     // The Stats caches of an earlier version (`stats-cache.json` and the like), which nothing in this build reads.
@@ -5813,7 +5822,7 @@ function cmdClean(args: string[]): void {
     if (core.pruneEmptySession(id)) pruned++;
   }
   if (json) {
-    emitJson({ removed, bytes, pruned, staleMaps: maps, cursors, indexFiles });
+    emitJson({ removed, bytes, pruned, staleMaps: maps, cursors, indexFiles, goneSessions: gone });
     return;
   }
   process.stdout.write(
@@ -5821,6 +5830,7 @@ function cmdClean(args: string[]): void {
       `garbage-collected ${removed} orphaned blob(s), freed ${fmtBytes(bytes)}` +
       (maps ? `, dropped ${maps} superseded cache file(s)` : '') +
       (cursors ? `, reaped ${cursors} orphaned usage cursor(s)` : '') +
+      (gone ? `, removed the caches of ${gone} session(s) gone from this machine` : '') +
       (indexFiles ? `, removed ${indexFiles} superseded database file(s)` : '') +
       (pruned ? `, pruned ${pruned} empty stub session(s)` : '') +
       '\n'
