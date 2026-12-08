@@ -38,6 +38,7 @@ import {
 import { announceDelayMs } from '../notify';
 import { codexHome, codexSessionSources, codexRolloutHead, codexTurnOpen, codexUsage, type CodexRolloutHead } from '../codex';
 import { codexDerivedTurnOpen, codexUnsettledReads, codexUsageDeltas } from '../codex-events';
+import { isCompressedRollout, preferPlainRollouts } from '../rollout-file';
 import { foldSearchDocs, type SearchDoc } from '../search';
 import { PromptReader, PromptReaderState } from '../asks';
 import { sessionPrompts, promptId } from '../prompts';
@@ -124,8 +125,9 @@ interface SessionSources {
 
 const STORE_FILES = ['log.jsonl', 'capture-events.jsonl', 'agent.json', 'attention.json', 'attention-log.jsonl', 'blobs', 'staging', 'capture-skips'] as const;
 
-/** A rollout's session id from its name (`rollout-<time>-<uuid>.jsonl`), as Codex names every rollout. */
-const ROLLOUT_ID = /^rollout-.+-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
+/** A rollout's session id from its name (`rollout-<time>-<uuid>.jsonl`, or `.jsonl.zst` compressed), as Codex names every
+ *  rollout. */
+const ROLLOUT_ID = /^rollout-.+-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl(?:\.zst)?$/i;
 
 /** Everything a catch-up compares, from listings and stats alone. */
 interface Discovery {
@@ -212,10 +214,11 @@ function discover(db: DatabaseSync, only?: Set<string>): Discovery {
       }
     }
   }
-  const rollouts: { file: string; st: fs.Stats }[] = [];
-  const isJsonl = (n: string): boolean => n.endsWith('.jsonl');
-  walkFiles(path.join(codexHome(), 'sessions'), 5, isJsonl, rollouts);
-  walkFiles(path.join(codexHome(), 'archived_sessions'), 5, isJsonl, rollouts);
+  let rollouts: { file: string; st: fs.Stats }[] = [];
+  const isRollout = (n: string): boolean => n.endsWith('.jsonl') || isCompressedRollout(n);
+  walkFiles(path.join(codexHome(), 'sessions'), 5, isRollout, rollouts);
+  walkFiles(path.join(codexHome(), 'archived_sessions'), 5, isRollout, rollouts);
+  rollouts = preferPlainRollouts(rollouts, (r) => r.file); // Codex reads the plain one of a rollout that is both
   rollouts.sort((a, b) => b.st.mtimeMs - a.st.mtimeMs);
   const place = (): void => {
     for (const r of rollouts) {

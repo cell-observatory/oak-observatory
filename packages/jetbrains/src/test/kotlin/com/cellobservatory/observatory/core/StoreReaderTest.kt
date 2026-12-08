@@ -194,4 +194,20 @@ class StoreReaderTest {
         assertEquals(setOf("live", "archived"), StoreReader.codexSessions(true, home).map { it.first }.toSet())
     }
 
+    @Test
+    fun `Codex census knows a compressed rollout by the id in its name, and a stamp moves when one appears`() {
+        val home = cfg.resolve("codex-zst")
+        val day = home.resolve("sessions/2026/09/01")
+        Files.createDirectories(day)
+        Files.writeString(day.resolve("rollout-2026-09-01T10-00-00-0199aaaa-0000-7000-8000-00000000000a.jsonl"),
+            """{"type":"session_meta","payload":{"id":"0199aaaa-0000-7000-8000-00000000000a","cwd":"/tmp/work"}}""")
+        val before = TranscriptWatcher.codexTranscriptStamp(home)
+        // Not zstd: the census must take the id from the name and never read the bytes.
+        Files.write(day.resolve("rollout-2026-09-01T09-00-00-0199aaaa-0000-7000-8000-00000000000b.jsonl.zst"), byteArrayOf(0x28, -0x4b, 0x2f, -0x3, 1, 2, 3))
+        Files.write(day.resolve("notes.jsonl.zst"), byteArrayOf(1, 2, 3))
+        assertEquals(setOf("0199aaaa-0000-7000-8000-00000000000a", "0199aaaa-0000-7000-8000-00000000000b"),
+            StoreReader.codexSessions(home = home).map { it.first }.toSet())
+        assertTrue("a compressed rollout appearing moves the stamp", before != TranscriptWatcher.codexTranscriptStamp(home))
+    }
+
 }

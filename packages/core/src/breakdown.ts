@@ -20,6 +20,7 @@ import { graphemeHead } from './graphemes';
 import { priceUsage, UsageSplit } from './pricing';
 import { codexUsageDeltas } from './codex-events';
 import { codexHome } from './codex';
+import { isRolloutName, plainRolloutPath } from './rollout-file';
 
 export interface BreakdownBucket {
   key: string; // "2026-08-31" (week start) / "2026-08" (month) / model id / session file
@@ -267,10 +268,11 @@ export function codexBreakdown(
     } catch {
       return outp;
     }
+    const here = new Set(ents.map((e) => e.name));
     for (const e of ents) {
       const fp = path.join(dir, e.name);
       if (e.isDirectory() && depth < 5) outp.push(...walk(fp, depth + 1));
-      else if (e.isFile() && e.name.endsWith('.jsonl')) outp.push(fp);
+      else if (e.isFile() && isRolloutName(e.name, (n) => here.has(n))) outp.push(fp);
     }
     return outp;
   };
@@ -283,7 +285,7 @@ export function codexBreakdown(
       if (by === 'week') key = weekKey(d.ts, weekAnchorMs);
       else if (by === 'month') key = monthKey(d.ts, billDay);
       else if (by === 'model') key = d.model || '(unknown model)';
-      else { key = path.basename(fp, '.jsonl'); sessLabel.set(key, new Date(d.ts).toISOString().slice(0,10)); }
+      else { key = path.basename(plainRolloutPath(fp), '.jsonl'); sessLabel.set(key, new Date(d.ts).toISOString().slice(0,10)); }
       accInto(map, key, d.usage, d.provider && d.provider !== 'openai' ? `provider:${d.provider}/${d.model}` : d.model);
     }
   }

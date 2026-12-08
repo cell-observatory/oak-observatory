@@ -40,6 +40,13 @@ the release notes.
 
 ### Fixed
 
+- Codex sessions whose rollouts Codex has compressed (`rollout-….jsonl.zst`, which Codex writes for a rollout idle 7
+  days or more) are listed and read again: the session list, conversation, prompts, usage, search, breakdown, the
+  local database, both editors and the terminal app. A session OAK's hooks had not captured was missing before, and a
+  captured one listed without its conversation, prompts or tokens. OAK decompresses a rollout in memory (Node 22.15 or
+  later) and never writes it back; when a rollout exists both plain and compressed, OAK reads the plain one, as Codex
+  does. A compressed rollout that cannot be read in full is named, with the reason, in the session's integrity report
+  and in `oak doctor`. `oak sync` does not yet back up compressed rollouts.
 - A session deleted with `oak sessions --delete` no longer stays in the Overview's change map, the Workers view and
   the multitask view as a sibling of the sessions beside it; it already left the session listing. The session in view
   stays even if it is deleted.

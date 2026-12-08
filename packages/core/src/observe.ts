@@ -31,6 +31,7 @@ import { captureEventsPath, readCaptureEvents } from './capture-events';
 import { findCodexRollout, readCodexAgentMeta, readCodexRollout, codexSessionTitle, codexTurnOpen, codexTitleInputs } from './codex';
 import { codexSessionSources, type CodexSessionSource } from './codex';
 import { codexTranscriptFile, codexPromptText, isCodexTranscriptFile, codexDerivedTurnOpen } from './codex-events';
+import { openRollout, type RolloutReader } from './rollout-file';
 import { remoteSessionTitle } from './remote-titles';
 import { pidAlive } from './daemon';
 import { claudeRanHere, oakSyncOrigin } from './ran-here';
@@ -404,17 +405,17 @@ const TURN_OF = {
  */
 export function lastTurnMs(file: string, agent: keyof typeof TURN_OF): number | null {
   return cachedByFiles(`last-turn-${agent}`, [file], (): number | null => {
-    let fd: number;
-    try { fd = fs.openSync(file, 'r'); } catch { return null; }
+    let r: RolloutReader;
+    try { r = openRollout(file); } catch { return null; } // a compressed Codex rollout reads decompressed
     try {
-      const size = fs.fstatSync(fd).size;
+      const size = r.size;
       let end = size;
       // The start of the line cut at `end`, read in earlier steps, in file order: it runs on to a line break.
       let pieces: Buffer[] = [];
       while (end > 0 && size - end < TURN_TAIL_LIMIT) {
         const start = Math.max(0, end - TURN_TAIL_CHUNK);
         const chunk = Buffer.alloc(end - start);
-        fs.readSync(fd, chunk, 0, chunk.length, start);
+        r.read(chunk, start);
         // The first line of the step may begin before `start`: only what follows its line break is whole.
         const cut = start > 0 ? chunk.indexOf(0x0a) : -1;
         if (start > 0 && cut === -1) { pieces.unshift(chunk); end = start; continue; }
@@ -434,7 +435,7 @@ export function lastTurnMs(file: string, agent: keyof typeof TURN_OF): number | 
     } catch {
       return null;
     } finally {
-      fs.closeSync(fd);
+      r.close();
     }
   });
 }

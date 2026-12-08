@@ -31,6 +31,7 @@ import { appendCaptureEvent } from './capture-events';
 import { priceUsage } from './pricing';
 import { codexPromptText, codexTranscriptFile, codexUsageDeltas } from './codex-events';
 import { cachedByFiles, readLines } from './fscache';
+import { existingRollout, isCompressedRollout, isRolloutName, openRollout, rolloutHead, rolloutReadError, type RolloutReader } from './rollout-file';
 import { plainTitle } from './format';
 import { canonPath } from './paths';
 import { graphemeHead } from './graphemes';
@@ -293,14 +294,14 @@ const TURN_NEEDLES = [Buffer.from('"type":"task_'), Buffer.from('"type":"turn_ab
  * `lineStart`: a line begins at `floor`; otherwise the line cut there is not read. The first chunk is small, as a
  * finished turn's end is the last record or close to it; each one after doubles, up to SCAN_CHUNK.
  */
-function lastTurnBoundary(fd: number, size: number, floor: number, lineStart: boolean): { boundary?: boolean; whole: number } {
+function lastTurnBoundary(r: RolloutReader, size: number, floor: number, lineStart: boolean): { boundary?: boolean; whole: number } {
   let whole = -1;
   // The start of the line cut at `end`, read in the step before: it runs on to a line break.
   let carry = Buffer.alloc(0);
   for (let end = size, step = 64 << 10; end > floor; step = Math.min(SCAN_CHUNK, step * 2)) {
     const start = Math.max(floor, end - step);
     const chunk = Buffer.alloc(end - start);
-    fs.readSync(fd, chunk, 0, chunk.length, start);
+    r.read(chunk, start);
     const block = carry.length ? Buffer.concat([chunk, carry]) : chunk;
     if (whole < 0) {
       const nl = block.lastIndexOf(0x0a);
@@ -335,9 +336,9 @@ function lastTurnBoundary(fd: number, size: number, floor: number, lineStart: bo
 const turnScans = new Map<string, { ino: number; size: number; mtimeMs: number; whole: number; anchor: Buffer; open: boolean | null }>();
 
 /** The bytes just before `at`: unchanged at a later read, the file was only appended to since. */
-function anchorAt(fd: number, at: number): Buffer {
+function anchorAt(r: RolloutReader, at: number): Buffer {
   const bytes = Buffer.alloc(Math.min(64, at));
-  fs.readSync(fd, bytes, 0, bytes.length, at - bytes.length);
+  r.read(bytes, at - bytes.length);
   return bytes;
 }
 
@@ -349,29 +350,30 @@ function anchorAt(fd: number, at: number): Buffer {
  * when that is unknown: the file cannot be read, or its last boundary lies past the scan.
  */
 export function codexTurnOpen(file: string): boolean | null {
-  let fd: number;
+  let r: RolloutReader;
   try {
-    fd = fs.openSync(file, 'r');
+    r = openRollout(file);
   } catch {
     return null;
   }
   try {
-    const { ino, size, mtimeMs } = fs.fstatSync(fd);
+    const { size } = r;
+    const { ino, mtimeMs } = r.stat;
     const last = turnScans.get(file);
     if (last && last.ino === ino && last.size === size && last.mtimeMs === mtimeMs) return last.open;
     const window = Math.max(0, size - ROLLOUT_SCAN_BYTES);
-    const grew = last && last.ino === ino && size > last.size && last.whole >= window && anchorAt(fd, last.whole).equals(last.anchor) ? last : undefined;
+    const grew = last && last.ino === ino && size > last.size && last.whole >= window && anchorAt(r, last.whole).equals(last.anchor) ? last : undefined;
     const floor = grew ? grew.whole : window;
-    const scan = lastTurnBoundary(fd, size, floor, !!grew || floor === 0);
+    const scan = lastTurnBoundary(r, size, floor, !!grew || floor === 0);
     const open = scan.boundary ?? (grew ? grew.open : floor > 0 ? null : false);
     turnScans.delete(file);
     if (turnScans.size >= 1024) turnScans.delete(turnScans.keys().next().value!);
-    turnScans.set(file, { ino, size, mtimeMs, whole: scan.whole, anchor: anchorAt(fd, scan.whole), open });
+    turnScans.set(file, { ino, size, mtimeMs, whole: scan.whole, anchor: anchorAt(r, scan.whole), open });
     return open;
   } catch {
     return null;
   } finally {
-    fs.closeSync(fd);
+    r.close();
   }
 }
 
@@ -845,23 +847,20 @@ export interface CodexRolloutHead { meta: CodexSessionMeta | null; userMsg: bool
 export function codexRolloutHead(file: string): CodexRolloutHead | null {
   try {
     return cachedByFiles('codex-head', [file], () => {
-      const fd = fs.openSync(file, 'r');
-      try {
-        const b = Buffer.alloc(65536); const n = fs.readSync(fd, b, 0, b.length, 0);
-        let meta: CodexSessionMeta | null = null, userMsg = false;
-        for (const line of b.toString('utf8', 0, n).split('\n')) {
-          try {
-            const o = JSON.parse(line); const p = o.payload ?? o;
-            if (!meta && o.type === 'session_meta') meta = o.payload;
-            if (p && (p.type === 'user_message' || (o.type === 'response_item' && p.type === 'message' && p.role === 'user'))) userMsg = true;
-          } catch { /* torn line */ }
-          if (meta && userMsg) break; // nothing later can change the answer; the listing reads every head
-        }
-        return { meta, userMsg, whole: n < b.length };
-      } finally { fs.closeSync(fd); }
+      const { bytes, whole } = rolloutHead(file, 65536);
+      let meta: CodexSessionMeta | null = null, userMsg = false;
+      for (const line of bytes.toString('utf8').split('\n')) {
+        try {
+          const o = JSON.parse(line); const p = o.payload ?? o;
+          if (!meta && o.type === 'session_meta') meta = o.payload;
+          if (p && (p.type === 'user_message' || (o.type === 'response_item' && p.type === 'message' && p.role === 'user'))) userMsg = true;
+        } catch { /* torn line */ }
+        if (meta && userMsg) break; // nothing later can change the answer; the listing reads every head
+      }
+      return { meta, userMsg, whole };
     });
   } catch {
-    return null; // raced with deletion, or no rollout at all
+    return null; // raced with deletion, no rollout at all, or a compressed one that will not decompress (rollout-file.ts)
   }
 }
 
@@ -917,16 +916,16 @@ export function codexSessionSources(reader?: CodexSourceReader): CodexSessionSou
 }
 
 /**
- * Every `.jsonl` name under codex's two trees, in the order a lookup prefers them: the live `sessions`
- * tree before `archived_sessions`, newest shard first within each. ONE walk per burst of lookups (the
- * window `codexSessionSources` uses), reading directories only: a listing looks up every NON-Codex
- * session id as well, and each of those misses used to walk and stat the whole tree again — 256 ms of a
- * 537 ms `oak sessions --json` on 51 rollouts, and 5 s of 5.6 s with 1,000 more.
+ * Every rollout name under codex's two trees (a `.jsonl`, or a `.jsonl.zst` with no plain one beside it), in the order a
+ * lookup prefers them: the live `sessions` tree before `archived_sessions`, newest shard first within each. ONE walk per
+ * burst of lookups (the window `codexSessionSources` uses), reading directories only: a listing looks up every NON-Codex
+ * session id as well, and each of those misses used to walk and stat the whole tree again — 256 ms of a 537 ms
+ * `oak sessions --json` on 51 rollouts, and 5 s of 5.6 s with 1,000 more.
  */
 let rolloutNamesMemo: { at: number; home: string; names: string[]; files: string[]; foreign: boolean } | null = null;
 /** The name Codex gives a rollout, which carries its session id (checked against every session_meta
- *  on two machines, 2026-09-26): `rollout-<timestamp>-<uuid>.jsonl`. */
-const CODEX_ROLLOUT_NAME = /^rollout-.+-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$/i;
+ *  on two machines, 2026-09-26): `rollout-<timestamp>-<uuid>.jsonl`, or `….jsonl.zst` compressed. */
+const CODEX_ROLLOUT_NAME = /^rollout-.+-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl(?:\.zst)?$/i;
 function rolloutNames(): { names: string[]; files: string[]; foreign: boolean } {
   const home = codexHome();
   const now = Date.now();
@@ -942,10 +941,11 @@ function rolloutNames(): { names: string[]; files: string[]; foreign: boolean } 
     } catch {
       return;
     }
+    const here = new Set(entries.map((e) => e.name));
     // Newest shards first: the target is almost always today's directory.
     for (const e of entries.sort((a, b) => (a.name < b.name ? 1 : a.name > b.name ? -1 : 0))) {
       const full = path.join(dir, e.name);
-      if (e.name.endsWith('.jsonl')) { names.push(e.name); files.push(full); foreign ||= !CODEX_ROLLOUT_NAME.test(e.name); }
+      if (isRolloutName(e.name, (n) => here.has(n))) { names.push(e.name); files.push(full); foreign ||= !CODEX_ROLLOUT_NAME.test(e.name); }
       let dirent = e.isDirectory();
       if (!dirent && e.isSymbolicLink()) try { dirent = fs.statSync(full).isDirectory(); } catch { /* dangling */ }
       if (dirent) walk(full, depth + 1);
@@ -955,6 +955,15 @@ function rolloutNames(): { names: string[]; files: string[]; foreign: boolean } 
   walk(path.join(home, 'archived_sessions'), 0);
   rolloutNamesMemo = { at: now, home, names, files, foreign };
   return rolloutNamesMemo;
+}
+
+/** The compressed rollouts under Codex's trees that cannot be read, each with why (rollout-file.ts). A session no hook
+ *  captured has only its rollout to list it by, so `oak doctor` names them. Reads each one this process has not. */
+export function codexUnreadableRollouts(): { file: string; reason: string }[] {
+  return rolloutNames().files.filter(isCompressedRollout).flatMap((file) => {
+    const reason = rolloutReadError(file);
+    return reason ? [{ file, reason }] : [];
+  });
 }
 
 /** Forget the rollout walk and the sources read from it before their 1 s window ends. The index's parity check lists
@@ -972,13 +981,16 @@ const rolloutPaths = new Map<string, string>();
 export function findCodexRollout(session: string): string | null {
   if (!session) return null;
   const key = `${codexHome()}:${session}`;
+  // As it is on disk now: Codex compresses a rollout idle for 7 days, and writes a resumed one back plain.
   const cached = rolloutPaths.get(key);
-  if (cached && fs.existsSync(cached)) return cached;
+  const live = cached && existingRollout(cached);
+  if (live) return live;
   const meta = readCodexAgentMeta(session);
-  if (meta?.transcriptPath && fs.existsSync(meta.transcriptPath)) return meta.transcriptPath;
+  const hooked = meta?.transcriptPath && existingRollout(meta.transcriptPath);
+  if (hooked) return hooked;
   const suffix = `-${session}.jsonl`;
   const tree = rolloutNames();
-  const at = tree.names.findIndex((n) => n.endsWith(suffix));
+  const at = tree.names.findIndex((n) => n.endsWith(suffix) || n.endsWith(`${suffix}.zst`));
   // When every name is Codex's own, a miss is final. The head scan reads every rollout, and a Claude
   // session is a miss every time: the statusline asks for one on each render.
   const result = (at >= 0 ? tree.files[at] : null)
@@ -1758,10 +1770,11 @@ export function recentCodexRollouts(limit = 8): string[] {
     } catch {
       return;
     }
+    const here = new Set(entries.map((e) => e.name));
     for (const e of entries) {
       const p = path.join(dir, e.name);
       if (e.isDirectory()) walk(p, depth + 1);
-      else if (e.name.endsWith('.jsonl')) {
+      else if (isRolloutName(e.name, (n) => here.has(n))) {
         try {
           all.push({ file: p, mtime: fs.statSync(p).mtimeMs });
         } catch {
@@ -1850,10 +1863,11 @@ export function newestCodexRollout(): string | null {
     } catch {
       return;
     }
+    const here = new Set(entries.map((e) => e.name));
     for (const e of entries) {
       const p = path.join(dir, e.name);
       if (e.isDirectory()) walk(p, depth + 1);
-      else if (e.name.endsWith('.jsonl')) {
+      else if (isRolloutName(e.name, (n) => here.has(n))) {
         try {
           const st = fs.statSync(p);
           keep(p, st.mtimeMs);

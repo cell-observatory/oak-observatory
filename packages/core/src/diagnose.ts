@@ -340,6 +340,14 @@ export function diagnose(input: DiagnoseInput): Check[] {
       detail: `${health.records} records; ${health.issues.length} integrity findings; ${health.skipped} capture gaps${top ? ` (${top.count} × ${top.reason})` : ''}; ${health.inFlight} pending snapshots`,
       ...(health.healthy ? {} : { fix: `oak integrity --session ${session} --json` }) });
   }
+  // A compressed Codex rollout OAK cannot read in full (no zstd in this Node, or a damaged file) shows only what it read.
+  const unreadable = (require('./codex') as typeof import('./codex')).codexUnreadableRollouts();
+  if (unreadable.length) {
+    const first = unreadable[0];
+    checks.push({ id: 'codex-rollouts', label: 'Codex compressed rollouts', level: 'warn',
+      detail: `${unreadable.length} compressed rollout${unreadable.length === 1 ? '' : 's'} could not be read in full, so ${unreadable.length === 1 ? 'its session shows' : 'their sessions show'} only what OAK read of ${unreadable.length === 1 ? 'it' : 'them'} and captured, if anything. ${path.basename(first.file)}: ${first.reason}.`,
+      fix: /cannot decompress zstd/.test(first.reason) ? 'Run OAK on Node 22.15 or later.' : 'Codex cannot resume a damaged rollout either; restore it from a backup, or move it out of Codex\'s sessions folder.' });
+  }
   if (session && (require('./session') as typeof import('./session')).describeSession(session).runtime.includes('codex')) {
     const { codexHooksStatus } = require('./codex') as typeof import('./codex');
     const { usageLine } = require('./observe') as typeof import('./observe');
