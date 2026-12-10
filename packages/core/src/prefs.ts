@@ -184,6 +184,9 @@ export interface Prefs {
   /** Read the Claude account's usage from saved machines over ssh in the background (machine-usage.ts; see
    *  SECURITY.md). Absent means ON; `false` turns it off, and the readouts show this machine's readings only. */
   machineUsage?: boolean;
+  /** Open the session docs pane beside an agent's herdr pane when it takes focus (session-docs.ts). Absent means ON;
+   *  `false` turns the automatic opening off, and herdr's "Show session docs" action still opens it. */
+  docsAutoOpen?: boolean;
   /** oak sync on this machine (sync-engine.ts), each field set by `oak sync …` or by hand. */
   sync?: SyncPrefs;
   /** What `oak agent start --brief` starts each CLI with, unless a flag says otherwise (delegated.ts); set by hand. */
@@ -676,6 +679,7 @@ export function parsePrefs(raw: unknown): Prefs {
   if (typeof d.syntax === 'boolean') out.syntax = d.syntax;
   if (typeof d.remoteTitles === 'boolean') out.remoteTitles = d.remoteTitles;
   if (typeof d.machineUsage === 'boolean') out.machineUsage = d.machineUsage;
+  if (typeof d.docsAutoOpen === 'boolean') out.docsAutoOpen = d.docsAutoOpen;
   const sync = parseSyncPrefs(d.sync);
   if (sync) out.sync = sync;
   const agents = parseAgentPrefs(d.agents);
@@ -877,6 +881,7 @@ function writePrefsLocked(p: Prefs, file: string): void {
   if (p.syntax === false) clean.syntax = false;
   if (p.remoteTitles === false) clean.remoteTitles = false; // on is the default, so only off is stored
   if (p.machineUsage === false) clean.machineUsage = false; // likewise
+  if (p.docsAutoOpen === false) clean.docsAutoOpen = false; // likewise
   const sync = parseSyncPrefs(p.sync);
   if (sync) clean.sync = sync;
   // Notifications: only what differs from the defaults (on · no sound · the three waits · 30s).

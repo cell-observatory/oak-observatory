@@ -218,6 +218,17 @@ whenever it is missing, and OAK types the monitor's command only into the monito
 herdr's server restarts, so OAK's herdr plugin starts the monitor again as the server starts, wherever
 the installers, `oak update` or `oak doctor --fix` linked it ([herdr tab](https://cell-observatory.github.io/oak-observatory/tui-herdr.html#tab-names-and-the-btop-tab)).
 
+**Session docs.** On Linux and macOS, OAK's herdr plugin shows the markdown files an agent's session wrote in a pane
+beside that agent's pane. The pane opens on its own when an agent pane at least 120 columns wide takes focus and its
+session has written markdown, or when the session writes its first markdown file; it takes half the agent pane,
+leaves focus on the agent, follows focus to another agent with markdown, and closes on anything else. `e` edits the
+shown file in a terminal editor, and the pane reloads a file that changes on disk. `prefix+f` opens a path selected
+in herdr's copy mode (prefix, `[`, move, `v`, extend, `prefix+f`), or without a selection offers the paths on the
+agent's screen; a mouse selection does not reach herdr plugins. Ctrl+click opens `file://` links where a program
+prints them. `oak docs auto-open off` stops it opening on its own; herdr's **Show session docs** action opens it on
+demand. Not in the VS Code or JetBrains extensions, or on Windows
+([plugin README](packages/herdr-plugin/README.md#session-docs-pane)).
+
 **Other machines.** From a plain terminal, `oak attach [machine]` hands the terminal to herdr the way
 `tmux attach` does (detach with `ctrl+b` then `q`), `oak agent start --kind claude|codex [--machine <label>]`
 starts an agent in a herdr pane (on a remote it provisions herdr, copies OAK to `~/.local/lib/oak`,

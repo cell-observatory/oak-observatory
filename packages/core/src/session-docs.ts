@@ -1,0 +1,555 @@
+/**
+ * The session docs pane's core, for the herdr plugin and the pane the terminal app draws: which markdown files a
+ * session wrote, when an opener may open the pane beside an agent, what the pane does when focus moves, the lock that
+ * keeps one pane per tab, and how a path selected in an agent's pane is resolved.
+ *
+ * Openers (the plugin's `pane.focused` hook, the capture hook on a session's first markdown write, the on-demand and
+ * link actions) only ever open. The pane's own process is the one that retargets or ends it, and never while its
+ * editor runs. Nothing here closes a pane by an id read from stored state.
+ */
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import type { DatabaseSync } from 'node:sqlite';
+// The index modules are required where a listing reads them: the focus hook's opener, which loads this module, decides most
+// focuses from the "no markdown" cache without them.
+import { logPath } from './store';
+import { editorKind, editorBin } from './prefs';
+import { DOCS_EXTS, isDocFile } from './doc-file';
+
+/** The narrowest agent pane an opener splits on its own: the split is always half the pane, so each half gets 60. */
+export const DOCS_MIN_COLS = 120;
+/** How long focus must rest on a pane before an opener opens beside it, re-read at the end. */
+export const DOCS_DWELL_MS = 250;
+/** The most of a file the pane reads. */
+export const DOCS_MAX_BYTES = 1024 * 1024;
+/** An `opening` lock whose opener has exited is the pane process starting: live this long after it was written. */
+export const DOCS_OPENING_MS = 5000;
+/** The plugin pane's title in herdr-plugin.toml, which herdr shows as its label (the startup hook matches it). */
+export const DOCS_PANE_LABEL = 'OAK docs';
+
+export { DOCS_EXTS, isDocFile };
+
+export interface SessionDoc {
+  file: string;
+  /** The newest write, ms. */
+  ts: number;
+}
+
+const regularFile = (file: string): boolean => {
+  try { return fs.statSync(file).isFile(); } catch { return false; }
+};
+
+/**
+ * The markdown files `session` wrote on this machine, newest write first, then by path: its captured edits (a
+ * subagent's sit under the parent session, and a Codex apply_patch is one edit per file) and the transcript's edit
+ * calls that succeeded (files capture did not record). Never a read, a failed call or another machine's row; a file
+ * that is gone or is not a regular file is left out.
+ */
+export function sessionDocsFrom(db: DatabaseSync, session: string, isFile: (file: string) => boolean = regularFile): SessionDoc[] {
+  const self = 'SELECT machine_id FROM machines WHERE is_self = 1';
+  const rows = db.prepare(`SELECT file, MAX(ts) AS ts FROM (
+      SELECT file, ts FROM edits WHERE session_id = ? AND ext IN ('.md', '.markdown') AND machine_id IN (${self})
+      UNION ALL
+      SELECT path_abs AS file, ts FROM actions WHERE session_id = ? AND category = 'edit' AND is_error = 0 AND path_abs IS NOT NULL
+        AND (lower(path_abs) LIKE '%.md' OR lower(path_abs) LIKE '%.markdown') AND machine_id IN (${self})
+    ) GROUP BY file ORDER BY ts DESC, file ASC`).all(session, session) as { file: string; ts: number }[];
+  return rows.filter((r) => path.isAbsolute(r.file) && isFile(r.file)).map((r) => ({ file: r.file, ts: Number(r.ts) || 0 }));
+}
+
+export type DocsListing =
+  | { ok: true; files: SessionDoc[]; behind: boolean; agent: string | null; title: string | null; cwd: string | null; sources: string[] }
+  | { ok: false; reason: string };
+
+/** The files a session's facts come from: its transcript or rollout, and OAK's record of its edits. */
+function sessionSources(db: DatabaseSync, session: string): string[] {
+  const row = db.prepare(`SELECT transcript_path, rollout_path FROM sessions WHERE session_id = ? AND machine_id IN (SELECT machine_id FROM machines WHERE is_self = 1)`).get(session) as
+    { transcript_path: string | null; rollout_path: string | null } | undefined;
+  return [row?.transcript_path, row?.rollout_path, logPath(session)].filter((f): f is string => !!f);
+}
+
+/** The newest change to any of `files`, ms. */
+function newestChange(files: string[]): number {
+  let newest = 0;
+  for (const f of files) {
+    try { newest = Math.max(newest, fs.statSync(f).mtimeMs); } catch { /* not there */ }
+  }
+  return newest;
+}
+
+/**
+ * The session's markdown files from the index. Read-only and without catching up unless `catchUp` (the docs pane's
+ * process catches up; an opener never does). `behind` says a file of the session changed after the index last caught up,
+ * so the list may be short. An index that cannot be read is said, never shown as an empty list.
+ */
+export function listSessionDocs(session: string, opts: { catchUp?: boolean; budgetMs?: number } = {}): DocsListing {
+  const { openIndexReadOnly, getMeta } = require('./index/db') as typeof import('./index/db');
+  const opened = opts.catchUp ? (require('./index/api') as typeof import('./index/api')).useIndex({ budgetMs: opts.budgetMs, kick: true }) : openIndexReadOnly();
+  if (!opened.ok) return { ok: false, reason: opened.reason };
+  try {
+    const files = sessionDocsFrom(opened.db, session);
+    const meta = opened.db.prepare(`SELECT agent, title, cwd FROM sessions WHERE session_id = ? AND machine_id IN (SELECT machine_id FROM machines WHERE is_self = 1)`).get(session) as
+      { agent: string; title: string | null; cwd: string | null } | undefined;
+    const caughtUp = (opened as { catchUp?: { caughtUp: boolean } }).catchUp?.caughtUp;
+    const sources = sessionSources(opened.db, session);
+    const behind = caughtUp !== undefined ? !caughtUp : newestChange(sources) > Number(getMeta(opened.db, 'caught_up_ms') ?? 0);
+    return { ok: true, files, behind, agent: meta?.agent ?? null, title: meta?.title ?? null, cwd: meta?.cwd ?? null, sources };
+  } catch (e) {
+    return { ok: false, reason: `the index could not be read: ${String((e as Error)?.message || e)}` };
+  } finally {
+    opened.close();
+  }
+}
+
+// --- "this session has no markdown", remembered ----------------------------------------------------------------------
+
+/** At most this many sessions are remembered (one small file each); the oldest go first. */
+export const DOCS_NO_MD_CACHE = 256;
+
+const stampsOf = (files: string[]): string => files.map((f) => {
+  try { const st = fs.statSync(f); return `${f}\t${st.size}\t${st.mtimeMs}`; } catch { return `${f}\t-`; }
+}).join('\n');
+
+const noMdFile = (dir: string, session: string): string => path.join(dir, 'docs', 'no-md', safeId(session, 'session'));
+
+/** The opener's shortcut: the session had no markdown file when its sources were exactly as they are now. */
+export function docsNoMarkdownCached(dir: string, session: string): boolean {
+  let text: string;
+  try { text = fs.readFileSync(noMdFile(dir, session), 'utf8'); } catch { return false; }
+  const files = text.split('\n').map((l) => l.split('\t')[0]).filter(Boolean);
+  return files.length > 0 && stampsOf(files) === text;
+}
+
+/** Remember that `session` has no markdown file while `sources` are unchanged. Only for a listing that was not behind. */
+export function noteDocsNoMarkdown(dir: string, session: string, sources: string[]): void {
+  if (!sources.length) return;
+  const file = noMdFile(dir, session);
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${process.pid}`;
+  fs.writeFileSync(tmp, stampsOf(sources), { mode: 0o600 });
+  fs.renameSync(tmp, file);
+  const names = fs.readdirSync(path.dirname(file));
+  if (names.length <= DOCS_NO_MD_CACHE) return;
+  const aged = names.map((n) => { const f = path.join(path.dirname(file), n); try { return { f, t: fs.statSync(f).mtimeMs }; } catch { return { f, t: 0 }; } }).sort((a, b) => a.t - b.t);
+  for (const { f } of aged.slice(0, names.length - DOCS_NO_MD_CACHE)) fs.rmSync(f, { force: true });
+}
+
+// --- when an opener opens ---------------------------------------------------------------------------------------------
+
+export type DocsOpenReason = 'focus' | 'capture' | 'demand' | 'link';
+
+export interface DocsOpenFacts {
+  reason: DocsOpenReason;
+  /** prefs.json's `docsAutoOpen` (absent is on). */
+  autoOpen: boolean;
+  /** The pane the opener is for. */
+  target: string;
+  /** The focused pane, read again after the dwell. */
+  focused: string | null;
+  /** The target is an agent pane: herdr knows its agent session. */
+  agent: boolean;
+  /** Its session's markdown files (a capture counts the file it just wrote). */
+  files: number;
+  /** A live docs pane holds this tab's lock. */
+  live: boolean;
+  /** The target pane's width in columns. */
+  cols: number;
+  zoomed: boolean;
+  /** The user closed the docs pane beside this agent pane by hand. */
+  handClosed: boolean;
+}
+export type DocsOpenDecision = { open: true } | { open: false; why: string };
+
+/**
+ * Whether an opener opens. The automatic openers (focus, capture) need every condition; the on-demand action and a link
+ * open whatever auto-open, the width, the files or a hand close say. None opens a second pane in a tab.
+ */
+export function decideDocsOpen(f: DocsOpenFacts): DocsOpenDecision {
+  const no = (why: string): DocsOpenDecision => ({ open: false, why });
+  if (f.reason === 'demand' || f.reason === 'link') return f.live ? no('a docs pane is open in this tab') : { open: true };
+  if (!f.autoOpen) return no('auto-open is off');
+  if (f.focused !== f.target) return no('focus moved');
+  if (!f.agent) return no('not an agent pane');
+  if (f.files < 1) return no('no markdown files');
+  if (f.live) return no('a docs pane is open in this tab');
+  if (f.zoomed) return no('the tab is zoomed');
+  if (f.cols < DOCS_MIN_COLS) return no(`the pane is narrower than ${DOCS_MIN_COLS} columns`);
+  if (f.handClosed) return no('closed by hand');
+  return { open: true };
+}
+
+// --- what the pane does when focus moves -------------------------------------------------------------------------------
+
+export interface DocsPaneFacts {
+  /** The docs pane, and the agent pane it shows. */
+  self: string;
+  agent: string;
+  focused: string;
+  focusedAgent: boolean;
+  focusedFiles: number;
+  /** The docs pane is the focused pane's right-hand neighbour in its tab. */
+  neighbour: boolean;
+  /** Its editor is running. */
+  editing: boolean;
+  /** Its agent pane closed. */
+  agentGone?: boolean;
+}
+export type DocsPaneAction = 'stay' | 'retarget' | 'end' | 'defer';
+
+export function decideDocsPane(f: DocsPaneFacts): DocsPaneAction {
+  if (f.agentGone) return f.editing ? 'defer' : 'end';
+  if (f.focused === f.self || f.focused === f.agent) return 'stay';
+  if (f.editing) return 'defer';
+  if (f.focusedAgent && f.focusedFiles > 0) return f.neighbour ? 'retarget' : 'end';
+  return 'end';
+}
+
+export interface DocsPaneIo {
+  /** What decideDocsPane needs to know about a newly focused pane. */
+  facts(focused: string): Promise<Pick<DocsPaneFacts, 'focusedAgent' | 'focusedFiles' | 'neighbour'> & { agentGone?: boolean }>;
+  editing(): boolean;
+  retarget(pane: string): void;
+  /** End the pane; `handoff` names an agent with files that took focus, beside which an opener may place a new one. */
+  end(handoff?: string): void;
+}
+
+/**
+ * The docs pane's reaction to focus: one decision at a time, on the newest focus only. A lookup that answers after a
+ * newer focus arrived is dropped, so an answer that comes back out of order never moves or ends the pane. While the
+ * editor runs nothing moves; the requests are coalesced and decided once, on the newest focus, when it exits.
+ */
+export function docsPaneController(self: string, agent: string, io: DocsPaneIo): {
+  focus(pane: string, agentGone?: boolean): void; editorDone(): void; agent(): string; ended(): boolean;
+} {
+  let gen = 0;
+  let latest: string | null = null;
+  let gone = false;
+  let waiting = false;
+  let done = false;
+  const decide = async (pane: string): Promise<void> => {
+    const mine = ++gen;
+    if (done) return;
+    if (!gone && (pane === self || pane === agent)) {
+      waiting = false;
+      return;
+    }
+    let facts;
+    try { facts = await io.facts(pane); } catch { return; /* herdr did not answer: the next focus decides */ }
+    if (mine !== gen || done) return;
+    if (facts.agentGone) gone = true;
+    const action = decideDocsPane({ self, agent, focused: pane, editing: io.editing(), ...facts, agentGone: gone });
+    if (action === 'defer') { waiting = true; return; }
+    waiting = false;
+    if (action === 'retarget') { agent = pane; gone = false; io.retarget(pane); }
+    else if (action === 'end') { done = true; io.end(facts.focusedAgent && facts.focusedFiles > 0 && !gone ? pane : undefined); }
+  };
+  return {
+    focus(pane, agentGone = false) {
+      if (agentGone) gone = true;
+      latest = pane;
+      void decide(pane);
+    },
+    editorDone() {
+      if (waiting && latest) {
+        waiting = false;
+        void decide(latest);
+      }
+    },
+    agent: () => agent,
+    ended: () => done,
+  };
+}
+
+// --- the lock: one docs pane per tab ------------------------------------------------------------------------------------
+
+export interface DocsLock {
+  /** The pane process (`open`, `ended`) or the opener that took it (`opening`). */
+  pid: number;
+  state: 'opening' | 'open' | 'ended';
+  /** The docs pane and its herdr terminal ('-' until the pane process claims the lock). */
+  pane: string;
+  terminal: string;
+  /** The agent pane it shows, and that pane's terminal. */
+  agent: string;
+  agentTerminal: string;
+  mtimeMs?: number;
+}
+
+const SAFE_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+const safeId = (id: string, what: string): string => {
+  if (!SAFE_ID.test(id) || id === '.' || id === '..') throw new Error(`unusable ${what} id: ${JSON.stringify(id)}`);
+  return id;
+};
+
+/** herdr's state directory for OAK's plugin: herdr gives it to the plugin's commands; others (the capture hook) find it as
+ *  herdr places it, under XDG_STATE_HOME or ~/.local/state. */
+export function docsStateDir(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.HERDR_PLUGIN_STATE_DIR) return env.HERDR_PLUGIN_STATE_DIR;
+  const state = env.XDG_STATE_HOME || path.join(env.HOME || os.homedir(), '.local', 'state');
+  return path.join(state, 'herdr', 'plugins', 'oak.observatory');
+}
+
+export function docsLockFile(dir: string, tab: string): string {
+  return path.join(dir, 'docs', `${safeId(tab, 'tab')}.lock`);
+}
+
+export function readDocsLock(dir: string, tab: string): DocsLock | null {
+  const file = docsLockFile(dir, tab);
+  let text: string, mtimeMs: number;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+    mtimeMs = fs.statSync(file).mtimeMs;
+  } catch { return null; }
+  const [pid, state, pane, terminal, agent, agentTerminal] = text.trim().split(/\s+/);
+  if (!/^\d+$/.test(pid ?? '') || !['opening', 'open', 'ended'].includes(state)) return { pid: 0, state: 'ended', pane: '-', terminal: '-', agent: '-', agentTerminal: '-', mtimeMs };
+  return { pid: Number(pid), state: state as DocsLock['state'], pane, terminal, agent, agentTerminal, mtimeMs };
+}
+
+const line = (l: DocsLock): string => `${l.pid} ${l.state} ${l.pane} ${l.terminal} ${l.agent} ${l.agentTerminal}\n`;
+
+/** Replace the lock whole (the pane process claiming it, retargeting, or recording that it ended itself). */
+export function writeDocsLock(dir: string, tab: string, l: DocsLock): void {
+  const file = docsLockFile(dir, tab);
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}`;
+  fs.writeFileSync(tmp, line(l), { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
+const alive = (pid: number): boolean => {
+  if (!pid) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; }
+};
+
+/** A pane holds the lock: its process is alive and has not ended itself, or an opener took it a moment ago. */
+export function docsLockLive(l: DocsLock | null, now = Date.now(), isAlive: (pid: number) => boolean = alive): boolean {
+  if (!l || l.state === 'ended') return false;
+  if (l.state === 'opening') return isAlive(l.pid) || now - (l.mtimeMs ?? 0) < DOCS_OPENING_MS;
+  return isAlive(l.pid);
+}
+
+const closedFile = (dir: string, agent: string, terminal: string): string =>
+  path.join(dir, 'docs', 'closed', `${safeId(agent, 'pane')}@${safeId(terminal, 'terminal')}`);
+
+export function docsHandClosed(dir: string, agent: string, terminal: string): boolean {
+  try { return fs.existsSync(closedFile(dir, agent, terminal)); } catch { return false; }
+}
+export function markDocsHandClosed(dir: string, agent: string, terminal: string): void {
+  const file = closedFile(dir, agent, terminal);
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, '', { mode: 0o600 });
+}
+export function clearDocsHandClosed(dir: string, agent: string, terminal: string): void {
+  try { fs.rmSync(closedFile(dir, agent, terminal), { force: true }); } catch { /* an unusable id was never marked */ }
+}
+
+/**
+ * Take the tab's lock for an opener, exclusively. A lock a live pane holds refuses. A stale one is taken over: when its
+ * pane had claimed it and died without recording that it ended itself, the user closed it by hand, and its agent pane is
+ * marked so automatic openers leave it closed.
+ */
+export function takeDocsLock(dir: string, tab: string, entry: DocsLock, now = Date.now()): boolean {
+  const file = docsLockFile(dir, tab);
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = fs.openSync(file, 'wx', 0o600);
+      try { fs.writeSync(fd, line(entry)); } finally { fs.closeSync(fd); }
+      return true;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+    }
+    const held = readDocsLock(dir, tab);
+    if (held && docsLockLive(held, now)) return false;
+    // Stale: one opener moves it aside (rename is atomic, so two cannot both), and a hand close is recorded once.
+    const aside = `${file}.stale.${process.pid}.${Math.random().toString(36).slice(2)}`;
+    try { fs.renameSync(file, aside); } catch { continue; }
+    try {
+      if (held?.state === 'open' && held.agent !== '-' && held.agentTerminal !== '-') markDocsHandClosed(dir, held.agent, held.agentTerminal);
+    } catch { /* an unusable id: nothing to mark */ }
+    fs.rmSync(aside, { force: true });
+  }
+  return false;
+}
+
+export function releaseDocsLock(dir: string, tab: string, pid = process.pid): void {
+  const held = readDocsLock(dir, tab);
+  if (held && held.pid === pid && held.state === 'opening') fs.rmSync(docsLockFile(dir, tab), { force: true });
+}
+
+// --- the opener -----------------------------------------------------------------------------------------------------------
+
+export interface DocsOpenerIo {
+  sleep(ms: number): Promise<void>;
+  /** The pane focused now. */
+  focused(): Promise<string | null>;
+  /** The target pane as herdr has it. */
+  target(): Promise<{ agent: boolean; session: string | null; terminal: string; tab: string; cols: number; zoomed: boolean }>;
+  /** How many markdown files its session has. */
+  files(session: string | null): Promise<number>;
+  open(): Promise<void>;
+}
+
+/**
+ * One opener run: the cheap facts first, then the dwell and a fresh read of focus, then the tab's lock, taken
+ * exclusively, before the pane is opened. A failed open frees the lock. The on-demand action and a link skip the dwell
+ * and clear a hand close.
+ */
+export async function runDocsOpener(o: { reason: DocsOpenReason; target: string; autoOpen: boolean; stateDir: string; io: DocsOpenerIo; files?: number }): Promise<DocsOpenDecision> {
+  const auto = o.reason === 'focus' || o.reason === 'capture';
+  if (auto && !o.autoOpen) return { open: false, why: 'auto-open is off' };
+  const t = await o.io.target();
+  const facts = (focused: string | null, files: number): DocsOpenFacts => ({
+    reason: o.reason, autoOpen: o.autoOpen, target: o.target, focused, agent: t.agent, files, cols: t.cols, zoomed: t.zoomed,
+    live: docsLockLive(readDocsLock(o.stateDir, t.tab)), handClosed: docsHandClosed(o.stateDir, o.target, t.terminal),
+  });
+  if (!auto) clearDocsHandClosed(o.stateDir, o.target, t.terminal);
+  const files = o.files ?? (auto ? await o.io.files(t.session) : 0);
+  // Everything but focus first, so a pane that will not open costs no dwell.
+  let decision = decideDocsOpen(facts(o.target, files));
+  if (!decision.open) return decision;
+  if (auto) {
+    await o.io.sleep(DOCS_DWELL_MS);
+    decision = decideDocsOpen(facts(await o.io.focused(), files));
+    if (!decision.open) return decision;
+  }
+  const entry: DocsLock = { pid: process.pid, state: 'opening', pane: '-', terminal: '-', agent: o.target, agentTerminal: t.terminal };
+  if (!takeDocsLock(o.stateDir, t.tab, entry)) return { open: false, why: 'a docs pane is open in this tab' };
+  try {
+    // The hand-close mark a stale lock left is read again now that the lock is ours.
+    if (auto && docsHandClosed(o.stateDir, o.target, t.terminal)) {
+      releaseDocsLock(o.stateDir, t.tab);
+      return { open: false, why: 'closed by hand' };
+    }
+    await o.io.open();
+  } catch (e) {
+    releaseDocsLock(o.stateDir, t.tab);
+    throw e;
+  }
+  return { open: true };
+}
+
+// --- a selected path -----------------------------------------------------------------------------------------------------
+
+export type DocsLink = { ok: true; file: string; line?: number; col?: number } | { ok: false; error: string };
+
+const unwrap = (s: string): string => {
+  let t = s.trim();
+  for (let i = 0; i < 4; i++) {
+    const before = t;
+    t = t.replace(/[.,;:!?]+$/, '');
+    const pairs: Record<string, string> = { '"': '"', "'": "'", '`': '`', '(': ')', '[': ']', '<': '>', '{': '}' };
+    const close = pairs[t[0]];
+    if (close && t.length > 1 && t.endsWith(close)) t = t.slice(1, -1).trim();
+    if (t === before) break;
+  }
+  return t;
+};
+
+function fromFileUrl(url: string): { file: string } | { error: string } {
+  const m = /^file:\/\/([^/]*)(\/.*)$/.exec(url);
+  if (!m) return { error: 'not a file link' };
+  const host = m[1].toLowerCase();
+  if (host && host !== 'localhost' && host !== os.hostname().toLowerCase()) return { error: `the link names a file on another machine (${m[1]})` };
+  try { return { file: decodeURIComponent(m[2]) }; } catch { return { error: 'the link is not a valid file URL' }; }
+}
+
+/**
+ * The file a selection names: the text as written (absolute, `~/…`, or relative to the agent pane's cwd), then without
+ * surrounding quotes, backticks or brackets and trailing punctuation, then without a `:line` or `:line:col` suffix.
+ * Internal spaces are kept. Several lines, or several paths, open nothing. A URL is herdr's to open, except a file:// one
+ * (a link handler's click), which must name a file on this machine.
+ */
+export function resolveDocsLink(text: string, o: { cwd: string; home?: string; isFile?: (file: string) => boolean }): DocsLink {
+  const isFile = o.isFile ?? regularFile;
+  const home = o.home ?? os.homedir();
+  const raw = text.replace(/^\s*\n|\n\s*$/g, '');
+  if (!raw.trim()) return { ok: false, error: 'nothing selected' };
+  if (raw.trim().includes('\n')) return { ok: false, error: 'select one line: the selection spans several' };
+  if (/^\s*file:\/\//i.test(raw)) {
+    const r = fromFileUrl(raw.trim());
+    if ('error' in r) return { ok: false, error: r.error };
+    return isFile(r.file) ? { ok: true, file: r.file } : { ok: false, error: `not an existing file: ${r.file}` };
+  }
+  if (/^\s*[a-z][a-z0-9+.-]*:\/\//i.test(raw)) return { ok: false, error: 'a URL: herdr opens those itself' };
+  const abs = (p: string): string => (p === '~' || p.startsWith('~/') ? path.join(home, p.slice(1)) : path.resolve(o.cwd, p));
+  const tryOne = (p: string): DocsLink | null => {
+    if (!p) return null;
+    if (isFile(abs(p))) return { ok: true, file: abs(p) };
+    const m = /^(.*?):(\d+)(?::(\d+))?$/.exec(p);
+    if (m && m[1] && isFile(abs(m[1]))) return { ok: true, file: abs(m[1]), line: Number(m[2]), ...(m[3] ? { col: Number(m[3]) } : {}) };
+    return null;
+  };
+  // As written, then trimmed, then unwrapped; each also without a line suffix.
+  for (const p of [raw, raw.trim(), unwrap(raw)]) {
+    const hit = tryOne(p);
+    if (hit) return hit;
+  }
+  const tokens = raw.trim().split(/\s+/).map(unwrap).filter((p) => tryOne(p));
+  if (tokens.length > 1) return { ok: false, error: 'several paths selected: select one' };
+  return { ok: false, error: `not an existing file: ${unwrap(raw)}` };
+}
+
+/**
+ * The picker's choices: the whole tokens on the agent pane's screen that name an existing file (a path wrapped or clipped
+ * at the edge is offered only if what is shown resolves), bottom of the screen first, then the session's own files.
+ */
+export function docsPickerChoices(screen: string, o: { cwd: string; home?: string; files?: string[]; isFile?: (file: string) => boolean }): { file: string; line?: number }[] {
+  const out: { file: string; line?: number }[] = [];
+  const seen = new Set<string>();
+  const add = (file: string, line?: number): void => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    out.push(line ? { file, line } : { file });
+  };
+  const lines = screen.split('\n').reverse();
+  for (const l of lines) {
+    const found: { file: string; line?: number }[] = [];
+    for (const token of l.split(/\s+/)) {
+      if (!/[/.]/.test(token)) continue;
+      const r = resolveDocsLink(token, o);
+      if (r.ok) found.push({ file: r.file, ...(r.line ? { line: r.line } : {}) });
+    }
+    for (const f of found) add(f.file, f.line);
+  }
+  for (const f of o.files ?? []) add(f);
+  return out;
+}
+
+// --- the editor --------------------------------------------------------------------------------------------------------------
+
+const VI_FAMILY = new Set(['vi', 'vim', 'nvim', 'gvim', 'view', 'vim.basic', 'vim.tiny', 'nvi', 'elvis', 'vis']);
+
+/**
+ * The terminal editor the docs pane runs: OAK's editor setting when it is a terminal editor, else $VISUAL, else $EDITOR
+ * (each passed over when it names a GUI editor, which would return at once and leave the pane unable to tell when
+ * editing ends), else the first of nvim, vim, vi and nano that `which` finds. Null when there is none.
+ */
+export function docsEditor(prefsEditor: string | undefined, env: NodeJS.ProcessEnv, which: (bin: string) => string | null): string | null {
+  for (const ed of [prefsEditor, env.VISUAL, env.EDITOR]) {
+    if (ed && ed.trim() && editorKind(ed) === 'tty') return ed.trim();
+  }
+  for (const bin of ['nvim', 'vim', 'vi', 'nano']) {
+    const found = which(bin);
+    if (found) return found;
+  }
+  return null;
+}
+
+/** The editor's arguments for `file`: `+N` first for the vi family only. */
+export function docsEditorArgs(editor: string, file: string, line?: number): string[] {
+  return line && VI_FAMILY.has(editorBin(editor)) ? [`+${line}`, file] : [file];
+}
+
+/** The first executable called `bin` on `PATH`. */
+export function whichOnPath(bin: string, PATH = process.env.PATH ?? ''): string | null {
+  for (const dir of PATH.split(path.delimiter)) {
+    if (!dir) continue;
+    const file = path.join(dir, bin);
+    try {
+      fs.accessSync(file, fs.constants.X_OK);
+      if (fs.statSync(file).isFile()) return file;
+    } catch { /* not here */ }
+  }
+  return null;
+}

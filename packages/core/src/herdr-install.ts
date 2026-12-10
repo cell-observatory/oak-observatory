@@ -112,6 +112,8 @@ export interface HerdrReport {
   python3: boolean;
   /** True when this call started the server (false when one was already running). */
   serverStarted: boolean;
+  /** True when this call bound OAK's session docs key in herdr's config (see [planHerdrDocsKey]). */
+  docsKeyConfigured?: boolean;
   /** True when this call wrote OAK's sidebar widths into herdr's config (see [ensureHerdrSidebarConfig]). */
   sidebarConfigured: boolean;
   /** True when this call set gruvbox because no theme name was chosen. */
@@ -673,7 +675,20 @@ export async function ensureHerdr(opts: EnsureHerdrOptions = {}): Promise<HerdrR
     const before = fs.existsSync(configFile) ? fs.readFileSync(configFile, 'utf8') : null;
     const sidebar = sidebarWidthsAbsent(before ?? '');
     const theme = themeNameAbsent(before ?? '');
-    const defaults = [sidebar ? 'sidebar widths' : '', theme ? 'gruvbox theme' : ''].filter(Boolean).join(' and ');
+    // The session docs key (prefix+f), only where it is free, and only once: a mark beside the file records that the
+    // binding was there, so one the person removes stays removed. A `keys` table this cannot append to gets the snippet instead.
+    const keyMark = `${configFile}.oak-docs-key`;
+    const docsKey: HerdrDocsKeyPlan = fs.existsSync(keyMark) ? { kind: 'present' } : planHerdrDocsKey(before ?? '');
+    const markKey = (): void => {
+      try {
+        fs.writeFileSync(keyMark, `OAK bound ${HERDR_DOCS_KEY} to ${HERDR_DOCS_ACTION} in ${path.basename(configFile)}, or found the action bound, and does not add it again. Delete this file to have OAK add it again.\n`);
+      } catch { /* without the mark, a binding the person removes comes back on the next run */ }
+    };
+    if (docsKey.kind === 'present' && !fs.existsSync(keyMark)) markKey();
+    if (docsKey.kind === 'manual') report.warnings.push(`OAK did not add its session docs key to ${configFile} (${docsKey.why}); to use ${HERDR_DOCS_KEY} for it, add:\n${herdrDocsKeySnippet()}`);
+    else if (docsKey.kind === 'taken') report.warnings.push(`${HERDR_DOCS_KEY} is bound to ${docsKey.by} in herdr, so OAK left it; bind ${HERDR_DOCS_ACTION} to a free key to open selected paths in the session docs pane`);
+    const keyAdd = docsKey.kind === 'add';
+    const defaults = [sidebar ? 'sidebar widths' : '', theme ? 'gruvbox theme' : '', keyAdd ? `session docs key (${HERDR_DOCS_KEY})` : ''].filter(Boolean).join(' and ');
     const check = (): { ok: boolean; said: string } => {
       const r = run(bin, ['config', 'check']);
       // herdr prints `config: issues found` first, on stdout, and its reason on the next line.
@@ -687,6 +702,7 @@ export async function ensureHerdr(opts: EnsureHerdrOptions = {}): Promise<HerdrR
     } else if (defaults) {
       const sidebarSet = ensureHerdrSidebarConfig(configFile) === 'set';
       const themeSet = ensureHerdrThemeConfig(configFile) === 'set';
+      const keySet = keyAdd && ensureHerdrDocsKeyConfig(configFile) === 'set';
       const after = check();
       if (after.ok) {
         // The pre-touch copy is written only once the edit is known good: a rejected edit is restored
@@ -694,11 +710,13 @@ export async function ensureHerdr(opts: EnsureHerdrOptions = {}): Promise<HerdrR
         if (before !== null) fs.writeFileSync(`${configFile}.bak-oak-${Date.now()}`, before, { mode: fs.statSync(configFile).mode & 0o777 });
         report.sidebarConfigured = sidebarSet;
         report.themeConfigured = themeSet;
+        report.docsKeyConfigured = keySet;
+        if (keySet) markKey();
         if (running) run(bin, ['server', 'reload-config']);
       } else {
         if (before === null) fs.unlinkSync(configFile);
         else fs.writeFileSync(configFile, before);
-        report.warnings.push(`herdr rejected the ${defaults} OAK added to ${configFile}${after.said ? ` (${after.said})` : ''} — restored it; set ${[sidebar ? 'ui.sidebar_min_width and ui.sidebar_max_width' : '', theme ? 'theme.name' : ''].filter(Boolean).join(' and ')} yourself`);
+        report.warnings.push(`herdr rejected the ${defaults} OAK added to ${configFile}${after.said ? ` (${after.said})` : ''} — restored it; set ${[sidebar ? 'ui.sidebar_min_width and ui.sidebar_max_width' : '', theme ? 'theme.name' : '', keyAdd ? `a [[keys.command]] for ${HERDR_DOCS_ACTION}` : ''].filter(Boolean).join(' and ')} yourself`);
       }
     }
   } catch (error) {
@@ -954,6 +972,67 @@ export function ensureHerdrSidebarConfig(file: string): 'set' | 'kept' {
   const next = addTableKeys(text, 'ui', [['sidebar_min_width', HERDR_SIDEBAR_MIN_WIDTH], ['sidebar_max_width', HERDR_SIDEBAR_MAX_WIDTH]]);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, next);
+  return 'set';
+}
+
+/** The key OAK binds after herdr's prefix to its session docs link action: free in herdr 0.9.5's defaults (checked against
+ *  `herdr --default-config`), and not one of OAK's own prefix or tab keys (herdr-keys.ts). */
+export const HERDR_DOCS_KEY = 'prefix+f';
+export const HERDR_DOCS_ACTION = 'oak.observatory.docs-link';
+
+/** The binding, as a person adds it to herdr's config.toml by hand. */
+export function herdrDocsKeySnippet(eol = '\n'): string {
+  return [`[[keys.command]]`, `key = "${HERDR_DOCS_KEY}"`, `type = "plugin_action"`, `command = "${HERDR_DOCS_ACTION}"`,
+    `description = "open a path in OAK's session docs"`].join(eol) + eol;
+}
+
+export type HerdrDocsKeyPlan = { kind: 'add'; text: string } | { kind: 'present' } | { kind: 'taken'; by: string } | { kind: 'manual'; why: string } | { kind: 'unparsed' };
+
+/**
+ * What to do about OAK's docs key in herdr's config `text`: add it (`text` then holds the whole new file: the binding
+ * appended as one `[[keys.command]]` table, nothing else touched), leave it (bound to the action already, at any key),
+ * leave it because the key is herdr's or the user's (`taken`), or leave the file to the user (`manual`): a `keys` written
+ * inline or as dotted keys, where a table appended after it is not valid TOML. A file that does not parse is `unparsed`:
+ * herdr's own check reports it.
+ */
+export function planHerdrDocsKey(text: string, version?: string): HerdrDocsKeyPlan {
+  let before: Record<string, unknown>;
+  try { before = parseToml(text) as Record<string, unknown>; } catch { return { kind: 'unparsed' }; }
+  const keys = before.keys;
+  if (keys !== undefined) {
+    if (!keys || typeof keys !== 'object' || Array.isArray(keys)) return { kind: 'manual', why: '`keys` is not a table' };
+    if (!/^\uFEFF?[ \t]*\[\[?[ \t]*(?:keys|"keys"|'keys')[ \t]*[.\]]/m.test(text)) return { kind: 'manual', why: '`keys` is written inline or as dotted keys' };
+    const commands = (keys as Record<string, unknown>).command;
+    if (commands !== undefined && !Array.isArray(commands)) return { kind: 'manual', why: '`keys.command` is not a list of tables' };
+    if (Array.isArray(commands) && commands.some((c) => c && typeof c === 'object' && (c as Record<string, unknown>).command === HERDR_DOCS_ACTION)) return { kind: 'present' };
+  }
+  const { herdrPrefixFrom } = require('./herdr-keys') as typeof import('./herdr-keys');
+  const by = herdrPrefixFrom(text, version).bound[HERDR_DOCS_KEY.slice('prefix+'.length)];
+  if (by) return { kind: 'taken', by };
+  const nl = text.indexOf('\n');
+  const eol = nl > 0 && text[nl - 1] === '\r' ? '\r\n' : '\n';
+  const next = `${text}${text && !text.endsWith('\n') ? eol : ''}${text ? eol : ''}# OAK: open a file path selected in copy mode, or pick one on the pane's screen, in the session docs pane.${eol}${herdrDocsKeySnippet(eol)}`;
+  // Kept only when it means the file's own TOML plus exactly this binding.
+  try {
+    const after = parseToml(next) as Record<string, unknown>;
+    const ours = { key: HERDR_DOCS_KEY, type: 'plugin_action', command: HERDR_DOCS_ACTION, description: "open a path in OAK's session docs" };
+    const own = (before.keys ?? {}) as Record<string, unknown>;
+    const expected = { ...before, keys: { ...own, command: [...((own.command as unknown[]) ?? []), ours] } };
+    if (!isDeepStrictEqual(canonToml(after), canonToml(expected))) return { kind: 'manual', why: 'the binding would not read back as written' };
+  } catch {
+    return { kind: 'manual', why: 'the file would not parse with the binding appended' };
+  }
+  return { kind: 'add', text: next };
+}
+
+/** Write OAK's docs key into herdr's config when `planHerdrDocsKey` says to add it. Like the sidebar widths, the caller has
+ *  herdr check the file, keeps a backup only when it passes, and restores it otherwise. */
+export function ensureHerdrDocsKeyConfig(file: string, version?: string): 'set' | 'kept' {
+  const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  const plan = planHerdrDocsKey(text, version);
+  if (plan.kind !== 'add') return 'kept';
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, plan.text);
   return 'set';
 }
 

@@ -1865,7 +1865,7 @@ async function cmdMachine(args: string[]): Promise<void> {
  * (core INDEX_NODES) is OAK's only extra remote runtime need; without it we WARN and leave herdr working rather than
  * fail the add.
  * `distDir` is this bundle's own directory (`__dirname`), which holds the index.js launcher, cli.js
- * (this CLI), capture.js + the sidecar assets.
+ * (this CLI), capture.js, docs-open.js (the session docs opener) + the sidecar assets.
  */
 async function installOakStack(target: string, distDir: string, win: import('@oak-observatory/core').WindowsProbe | null): Promise<void> {
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
@@ -1927,7 +1927,7 @@ async function installOakStack(target: string, distDir: string, win: import('@oa
     };
     const mk = ssh(`mkdir -p "$HOME/${stage}/herdr-plugin" "$HOME/.local/bin"`);
     if (mk.status !== 0) { clean(); fail(`could not create ~/.local on ${target}: ${why(mk)}`); }
-    for (const f of ['cli.js', 'capture.js', 'THIRD_PARTY_NOTICES.md', 'index.js']) {
+    for (const f of ['cli.js', 'capture.js', 'docs-open.js', 'THIRD_PARTY_NOTICES.md', 'index.js']) {
       const cp = scp([path.join(distDir, f), `${target}:${stage}/${f}`]);
       if (cp.status !== 0) { clean(); fail(`could not copy oak/${f} to ${target}: ${why(cp)}`); }
     }
@@ -9141,6 +9141,9 @@ function usage(): void {
       `                       default is a draft; --send explicitly submits it through herdr (75: kept as a draft)\n` +
       `  focus --session <id> --tab observatory|review|herdr  select a conversation in an attached OAK TUI\n` +
       `                       --pane <id> resolves a live herdr pane to its session\n` +
+      `  docs --session <id> [--json]  the markdown files a session wrote on this machine, newest first\n` +
+      `                       (--pane <id> names the session by its herdr pane); the session docs pane in\n` +
+      `                       herdr shows them beside the agent. docs auto-open on|off turns its opening on focus\n` +
       `  server start|stop|status [--json]  local focus endpoint; herdr owns terminals and agents\n` +
       `  inbox [--json]       every session waiting on you, most urgent first — permission prompts, questions\n` +
       `                       (with their options), input waits, then finished turns; --next [--after <id>]\n` +
@@ -9576,7 +9579,7 @@ function sayKeptPrefsAtExit(cmd: string): void {
  *  to tell a swallowed command apart from a flag's argument at the front door. Derived from
  *  the same switch that runs them, so the two cannot drift. */
 const KNOWN_VERBS = new Set([
-  'actions', 'agent', 'agents', 'analyze', 'assign', 'attach', 'blob', 'capabilities', 'capture', 'changemap', 'chat-context', 'clean', 'comment', 'conversation', 'quote', 'demo', 'diff', 'doctor', 'editor-review', 'egress', 'export', 'feed', 'fleet', 'footprint', 'focus', 'help', 'ignore', 'inbox', 'init', 'integrity', 'insights', 'install-extensions', 'keep', 'list', 'locate', 'machine', 'metrics', 'models', 'multitask', 'notify', 'observations', 'observe', 'oplog', 'processes', 'prompt', 'prompts', 'query', 'recap', 'review', 'store', 'redo', 'resolve', 'risk', 'search', 'server', 'sessions', 'siblings', 'stats', 'status', 'statusline', 'subagents', 'sync', 'tui', 'suggest', 'summary', 'task-clear', 'task-keep', 'task-undo', 'tasklog', 'timeline', 'titles', 'trace', 'tree', 'undo', 'uninstall', 'update', 'usage', 'version', 'views', 'warm',
+  'actions', 'agent', 'agents', 'analyze', 'assign', 'attach', 'blob', 'capabilities', 'capture', 'changemap', 'chat-context', 'clean', 'comment', 'conversation', 'quote', 'demo', 'diff', 'docs', 'doctor', 'editor-review', 'egress', 'export', 'feed', 'fleet', 'footprint', 'focus', 'help', 'ignore', 'inbox', 'init', 'integrity', 'insights', 'install-extensions', 'keep', 'list', 'locate', 'machine', 'metrics', 'models', 'multitask', 'notify', 'observations', 'observe', 'oplog', 'processes', 'prompt', 'prompts', 'query', 'recap', 'review', 'store', 'redo', 'resolve', 'risk', 'search', 'server', 'sessions', 'siblings', 'stats', 'status', 'statusline', 'subagents', 'sync', 'tui', 'suggest', 'summary', 'task-clear', 'task-keep', 'task-undo', 'tasklog', 'timeline', 'titles', 'trace', 'tree', 'undo', 'uninstall', 'update', 'usage', 'version', 'views', 'warm',
 ]);
 // NOTE: this is the SECOND list of value-taking flags in this file (see `VALUE_FLAGS` above). They
 // serve different parsers — that one strips flag/value pairs, this one decides whether a bare token
@@ -9659,7 +9662,9 @@ function main(): void {
     require('@oak-observatory/tui').runTui(require('@oak-observatory/core'), argv, getTuiSessionId);
     return;
   }
-  if (!RAW_OUTPUT_VERBS.has(cmd) || (cmd === 'views' && isTTY())) {
+  // The session docs pane is a terminal app of its own, which cleans every file line it draws (tui docs-pane.ts).
+  const docsPane = cmd === 'docs' && rest[0] === '__pane';
+  if (!docsPane && (!RAW_OUTPUT_VERBS.has(cmd) || (cmd === 'views' && isTTY()))) {
     // `--json`, a patch and git's NUL-separated check-ignore format are for programs, byte for byte —
     // but printed to a terminal they are read by a person, and filtered like any other output.
     const exact = !isTTY() && (rest.includes('--json') || (cmd === 'diff' && rest.includes('--patch')) || (cmd === 'ignore' && rest.includes('-z')));
@@ -10044,6 +10049,10 @@ function main(): void {
     case '__tab-sync':
       // Internal, hidden: started detached by the capture hooks and the status line (core kickTabSync).
       cmdTabSync(rest);
+      break;
+    case 'docs':
+      // The session docs pane beside an agent's herdr pane (docs.ts); `__open` and `__pane` are the plugin's.
+      require('./docs').cmdDocs(rest, { fail, json: (v: unknown) => emitJson(v), flag: flagValue }).catch((e: Error) => fail(String(e?.message || e)));
       break;
     case 'suggest':
       cmdSuggest(rest).catch((e) => fail(String(e?.message || e)));

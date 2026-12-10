@@ -32,8 +32,8 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "bundle": "esbuild cli=src/index.ts src/capture.ts --bundle --platform=node --format=cjs --outdir=dist --external:node-pty --banner:js=\"#!/usr/bin/env node\" && esbuild src/launch.ts --platform=node --format=cjs --outfile=dist/index.js --banner:js=\"#!/usr/bin/env node\" && node -e \"require('fs').chmodSync('dist/index.js',0o755)\"",
-    "stage:herdr": "node -e \"const f=require('fs');f.rmSync('dist/herdr.lock',{force:true});f.copyFileSync('../../THIRD_PARTY_NOTICES.md','dist/THIRD_PARTY_NOTICES.md');f.rmSync('dist/herdr-plugin',{recursive:true,force:true});f.cpSync('../herdr-plugin','dist/herdr-plugin',{recursive:true})\"",
+    "bundle": "esbuild cli=src/index.ts src/capture.ts docs-open=src/docs-open-main.ts --bundle --platform=node --format=cjs --outdir=dist --external:node-pty --banner:js=\"#!/usr/bin/env node\" && esbuild src/launch.ts --platform=node --format=cjs --outfile=dist/index.js --banner:js=\"#!/usr/bin/env node\" && node -e \"require('fs').chmodSync('dist/index.js',0o755)\"",
+    "stage:herdr": "node -e \"const f=require('fs');f.rmSync('dist/herdr.lock',{force:true});f.copyFileSync('../../THIRD_PARTY_NOTICES.md','dist/THIRD_PARTY_NOTICES.md');\" && node ../../scripts/stage-herdr-plugin.mjs",
     "build": "npm run typecheck && npm run bundle && npm run stage:herdr",
     "prepublishOnly": "cd ../.. && npm run build"
   },

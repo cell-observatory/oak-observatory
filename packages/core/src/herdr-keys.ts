@@ -29,7 +29,7 @@ export interface HerdrKey {
   hyper?: boolean;
 }
 
-/** herdr 0.9.1's prefix-mode defaults (`herdr --default-config`), as the key after the prefix. */
+/** herdr 0.9.1's prefix-mode defaults (`herdr --default-config`), as the key after the prefix; 0.9.5's are the same. */
 export const HERDR_DEFAULT_PREFIX_BINDINGS: Readonly<Record<string, string>> = {
   help: '?', settings: 's', detach: 'q', reload_config: 'R', open_notification_target: 'o', workspace_picker: 'w',
   goto: 'g', new_workspace: 'N', new_worktree: 'G', rename_workspace: 'W', close_workspace: 'D', new_tab: 'c',
@@ -194,6 +194,8 @@ export interface HerdrPrefix {
   /** OAK's tab keys that herdr's config binds on their own, and to what (its prefix among them): on the herdr tab
    *  herdr keeps them. */
   tabTaken: Partial<Record<OakTabKey, string>>;
+  /** Every key herdr binds after the prefix, and to what (an action, or 'a custom command'). */
+  bound: Record<string, string>;
 }
 
 /** Read herdr's prefix and its prefix bindings from config.toml text (defaults where the text is silent), as the herdr
@@ -292,7 +294,7 @@ export function herdrPrefixFrom(toml: string, version?: string): HerdrPrefix {
     const after = /^prefix\+(.+)$/.exec(detachSpec.trim())?.[1], first = everywhere[0] ?? prefixes[0];
     detach = after !== undefined ? `${first ? herdrKeyLabel(first) : label} ${specLabel(after)}` : specLabel(detachSpec);
   }
-  return { prefix: everywhere[0] ?? null, prefixes, label, detach, oak: OAK_PREFIX_KEYS.filter((k) => !taken[k]), taken, tabTaken };
+  return { prefix: everywhere[0] ?? null, prefixes, label, detach, oak: OAK_PREFIX_KEYS.filter((k) => !taken[k]), taken, tabTaken, bound: Object.fromEntries(bound) };
 }
 
 let cached: { file: string; mtimeMs: number; version?: string; value: HerdrPrefix } | null = null;

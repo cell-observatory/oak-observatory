@@ -1,7 +1,8 @@
 /**
  * The `oak` bin (built unbundled to dist/index.js). The capture hooks run `oak capture` around every
  * tool call, so that command loads only the capture bundle instead of compiling the whole CLI,
- * terminal app included: 40 ms per hook against 77 ms (measured 2026-09-26). Everything else, and
+ * terminal app included: 40 ms per hook against 77 ms (measured 2026-09-26). `oak docs __open`, which
+ * herdr's focus hook runs, loads only its own bundle the same way (dist/docs-open.js). Everything else, and
  * `oak capture --help`, is the full CLI in dist/cli.js. The installed hook command is unchanged.
  *
  * Node's compile cache keeps what V8 compiled of either bundle, in this user's cache folder (never the store, and never
@@ -35,4 +36,6 @@ if (!old) try {
 } catch {
   /* no cache folder here (a home that cannot be written, or none at all): every start compiles, as before */
 }
-require(capture ? './capture.js' : './cli.js');
+// `oak docs __open`, which herdr's focus hook runs, loads its own bundle the same way (docs-open.ts). An old Node has
+// already exited above for anything but capture.
+require(capture ? './capture.js' : process.argv[2] === 'docs' && process.argv[3] === '__open' ? './docs-open.js' : './cli.js');
