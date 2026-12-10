@@ -34,7 +34,13 @@ function fixture(t) {
   const factsFiles = () => fs.existsSync(cacheDir) ? fs.readdirSync(cacheDir).filter(n => n.startsWith('transcript-facts-') && n.endsWith('.json')).map(n => path.join(cacheDir, n)) : [];
   const facts = () => ({ actions: core.parseTranscriptActions(file), names: core.taskNamings(file), snaps: core.taskSnaps(file), insights: core.transcriptInsights(cwd, session) });
   const full = () => cache.withoutTranscriptFactsCache(facts);
-  t.after(() => { cache.clearTranscriptFactsMemory(); process.env = previous; fs.rmSync(base, { recursive: true, force: true }); });
+  // Restore in place: since Node 24.23 a replaced process.env object no longer reaches child processes.
+  t.after(() => {
+    cache.clearTranscriptFactsMemory();
+    for (const k of Object.keys(process.env)) if (!(k in previous)) delete process.env[k];
+    Object.assign(process.env, previous);
+    fs.rmSync(base, { recursive: true, force: true });
+  });
   return { base, cwd, session, file, cacheDir, row, call, result, jsonl, factsFiles, facts, full };
 }
 function child(f, args = [f.file], env = {}) {
