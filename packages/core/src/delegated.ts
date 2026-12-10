@@ -4,7 +4,8 @@
  *
  * Each agent is one record, `<store>/delegated/<id>.json`, which the index mirrors (its `delegated` table). The agent's
  * session id arrives by the agent's own hooks: the tab's shell exports `OAK_DELEGATED=<id>`, the agent inherits it, and
- * the first hook its session runs writes `<id>.session` (linkDelegated), first one wins.
+ * the first hook its session runs writes `<id>.session` (linkDelegated), first one wins. A Codex agent whose thread OAK
+ * made on the shared Codex server (codex-server.ts) runs its hooks in that server, outside the tab: OAK writes the link.
  *
  * The state is never herdr's `agent_status` (it said `unknown` for Codex agents that had finished and for one still
  * working). It comes from what OAK reads already (deriveDelegatedState):
@@ -25,7 +26,7 @@ import { createHash, randomBytes } from 'crypto';
 import { keepFromOldClean, isSafeSessionId, rootDir, withFileMutation, withPrefsMutation } from './store';
 import { claudeConfigDir } from './paths';
 import { graphemeHead } from './graphemes';
-import { delegatedDir, delegatedSessionPath, isDelegatedId } from './delegated-link';
+import { delegatedDir, delegatedSessionPath, isDelegatedId, linkDelegated } from './delegated-link';
 import type { HerdrOptions } from './herdr';
 export { linkDelegated, delegatedDir, isDelegatedId } from './delegated-link';
 import type { PaneProcessInfo, SessionSnapshot } from './herdr-api';
@@ -83,6 +84,8 @@ export interface DelegatedAgent {
    *  (from this machine's index when oak sync keeps that machine current, else over ssh), and when. */
   remoteId?: string;
   remote?: { via: 'index' | 'ssh'; readMs: number; tokens: number | null; cost: number | null; workers: DelegatedWorker[] };
+  /** A Codex agent whose thread is on the shared Codex server: its control socket, and the thread. */
+  codexServer?: { socket: string; thread: string };
 }
 
 /** What deriveDelegatedState reads. Each field is null when it cannot be told. */
@@ -360,9 +363,13 @@ function fileEvidence(rec: DelegatedAgent): Omit<DelegatedEvidence, 'native' | '
   const hand = capture.readAttention(rec.session);
   if (hand) e.hand = { kind: hand.kind, ts: hand.ts };
   if (rec.kind === 'codex') {
-    const { findCodexRollout, codexTurnOpen } = require('./codex') as typeof import('./codex');
+    const { findCodexRollout, codexTurnOpen, codexRolloutHead } = require('./codex') as typeof import('./codex');
     const rollout = findCodexRollout(rec.session);
-    if (rollout) {
+    // A thread made on the shared server before its brief went over holds no turn yet: it is starting (or waits on the
+    // user), not waiting.
+    const head = rollout && rec.codexServer ? codexRolloutHead(rollout) : null;
+    if (head?.whole && !head.userMsg) e.session = null;
+    else if (rollout) {
       const open = codexTurnOpen(rollout);
       e.turn = open === null ? null : open ? 'open' : 'ended';
       e.turnError = turnError(rollout, 'codex');
@@ -467,6 +474,11 @@ export function delegatedDefaults(kind: DelegatedKind, cwd = process.cwd()): imp
   return { ...prefs.readPrefs().agents?.[kind], ...local };
 }
 
+/** The folders a Codex workspace-write sandbox may write besides its workspace: the extra ones, and the output folder. */
+function codexWritableRoots(o: { out?: string; cwd?: string; writableRoots?: string[] }): string[] {
+  return [...new Set([...(o.writableRoots ?? []), ...(o.out ? [o.out] : [])].map(p => path.resolve(o.cwd ?? process.cwd(), p.startsWith('~/') || p.startsWith('~\\') ? path.join(require('os').homedir(), p.slice(2)) : p)))];
+}
+
 /** The arguments herdr starts each CLI with. */
 export function delegatedArgs(kind: DelegatedKind, o: { model?: string | null; effort?: string | null; sandbox?: string | null; permissionMode?: string | null; agentType?: string | null; out?: string; cwd?: string; args?: string[]; writableRoots?: string[] }): string[] {
   const args: string[] = [];
@@ -481,7 +493,7 @@ export function delegatedArgs(kind: DelegatedKind, o: { model?: string | null; e
     args.push('-c', 'check_for_update_on_startup=false');
     if (o.sandbox) args.push('-s', o.sandbox);
     // The output folder is outside the tree: a sandbox that writes only the workspace must be let write it too.
-    const roots = [...new Set([...(o.writableRoots ?? []), ...(o.out ? [o.out] : [])].map(p => path.resolve(o.cwd ?? process.cwd(), p.startsWith('~/') || p.startsWith('~\\') ? path.join(require('os').homedir(), p.slice(2)) : p)))];
+    const roots = codexWritableRoots(o);
     if (roots.length) args.push('-c', `sandbox_workspace_write.writable_roots=${JSON.stringify(roots)}`);
   }
   return [...args, ...(o.args ?? [])];
@@ -651,6 +663,36 @@ export async function tellDelegatedAgent(id: string, text: string, from: string,
   return latest;
 }
 
+/** The Codex agent's thread, made on the shared Codex server with every permission the embedded launch's flags give, or
+ *  null for the embedded launch, with one line saying why: no shared server runs, Codex does not trust the folder yet
+ *  (thread/start would record it trusted without asking), or the server did not save the thread. Never on Windows. */
+async function codexServerThread(rec: DelegatedAgent, o: DelegatedStartOptions, log: (line: string) => void): Promise<{ socket: string; thread: string } | null> {
+  if (process.platform === 'win32') return null;
+  const server = require('./codex-server') as typeof import('./codex-server');
+  const socket = server.codexSharedServer();
+  const embedded = 'Codex runs embedded in its tab, out of the phone\'s reach';
+  if (!socket) { log(`${rec.id}: ${embedded}: phone access needs the shared Codex server (codex remote-control start)`); return null; }
+  if (!server.codexFolderTrusted(rec.cwd)) { log(`${rec.id}: Codex does not trust ${rec.cwd} yet: answer its folder-trust prompt in the tab; ${embedded}`); return null; }
+  const roots = codexWritableRoots({ ...o, out: rec.out, cwd: rec.cwd });
+  try {
+    const [started] = await server.codexServerCall(socket, [{ method: 'thread/start', params: {
+      cwd: rec.cwd, ...(o.sandbox ? { sandbox: o.sandbox } : {}), ...(o.model ? { model: o.model } : {}),
+      config: { ...(o.effort ? { model_reasoning_effort: o.effort } : {}), ...(roots.length ? { 'sandbox_workspace_write.writable_roots': roots } : {}),
+        // Its tool calls' shells, as the tab's shell gave them before: `oak finding add`, a nested `oak agent start`.
+        'shell_environment_policy.set.OAK_DELEGATED': rec.id },
+    } }]) as [{ thread?: { id?: string; path?: string } }];
+    const thread = started?.thread?.id, rollout = started?.thread?.path;
+    if (!thread || !isSafeSessionId(thread)) throw new Error('thread/start named no thread');
+    // A thread is saved with its first turn or its name; the TUI can resume only a saved one. Named as its tab.
+    await server.codexServerCall(socket, [{ method: 'thread/name/set', params: { threadId: thread, name: `${rec.id}: ${rec.title}` } }]);
+    if (!rollout || !fs.existsSync(rollout)) throw new Error('no rollout after thread/name/set');
+    return { socket, thread };
+  } catch (error) {
+    log(`${rec.id}: the shared Codex server did not save the new thread (${String((error as Error).message || error)}); ${embedded}`);
+    return null;
+  }
+}
+
 /**
  * Start an agent from a brief in a new herdr tab on this machine, and record it:
  * 1. The tab, labelled `<id>: <title>`, with `DISABLE_AUTO_UPDATE=true` (oh-my-zsh's update prompt ate the first keys)
@@ -681,6 +723,7 @@ export async function startDelegatedAgent(o: DelegatedStartOptions, queued?: Del
   const trees = require('./agent-worktree') as typeof import('./agent-worktree');
   const worktree = o.worktree ? trees.createAgentWorktree(cwd, id, typeof o.worktree === 'string' ? o.worktree : 'HEAD') : trees.detectAgentWorktree(cwd);
   if (worktree) { rec.worktree = worktree; cwd = rec.cwd = worktree.path; }
+  const thread = o.kind === 'codex' ? await codexServerThread(rec, o, log) : null;
   const created = await req('tab.create', {
     cwd, label: `${id}: ${title}`, focus: false, env: { DISABLE_AUTO_UPDATE: 'true', OAK_DELEGATED: id },
     ...(o.workspace ? { workspace_id: o.workspace } : {}),
@@ -694,7 +737,11 @@ export async function startDelegatedAgent(o: DelegatedStartOptions, queued?: Del
   Object.assign(rec, { workspace: created.tab.workspace_id ?? null, tab: created.tab.tab_id ?? null, pane,
     startedMs: Date.now(), since: Date.now(), state: 'starting' });
   delete rec.launch;
+  // Its hooks run in the server, where no OAK_DELEGATED reaches them: OAK links its session (it reads as starting until
+  // its first turn, fileEvidence).
+  if (thread) { rec.codexServer = thread; rec.session = thread.thread; }
   writeDelegated(rec);
+  if (thread) linkDelegated(thread.thread, { OAK_DELEGATED: id });
   const info = async () => (await req('pane.process_info', { pane_id: pane }).catch(() => null))?.process_info ?? null;
   const screen = async () => (await req('pane.read', { pane_id: pane, source: 'visible', format: 'text', strip_ansi: true }).catch(() => null))?.read.text ?? '';
   const giveUp = (why: string): never => {
@@ -705,8 +752,10 @@ export async function startDelegatedAgent(o: DelegatedStartOptions, queued?: Del
   const { paneForeground } = require('./herdr-tabs') as typeof import('./herdr-tabs');
   // 1. The shell, at its prompt.
   for (let i = 0; i < 60 * patience && paneForeground(await info()) !== 'idle'; i++) await sleep(500);
-  // 2. The CLI.
-  const args = delegatedArgs(o.kind, { ...o, out, cwd });
+  // 2. The CLI. On the shared server, the TUI resumes the thread with the same flags, which it applies to every turn; the
+  //    thread holds the writable folders.
+  const args = thread ? ['--remote', `unix://${thread.socket}`, ...delegatedArgs('codex', { ...o, out: undefined, writableRoots: undefined, cwd }), 'resume', thread.thread]
+    : delegatedArgs(o.kind, { ...o, out, cwd });
   try {
     await req('agent.start', { kind: o.kind, name: rec.herdrName!, pane_id: pane, args, timeout_ms: 90000 }, 95000);
   } catch (error) {
@@ -716,6 +765,12 @@ export async function startDelegatedAgent(o: DelegatedStartOptions, queued?: Del
     log(`herdr's start said "${String((error as Error).message || error)}", but ${o.kind} runs in the pane`);
   }
   rec.pid = agentPid(await info(), o.kind);
+  if (thread) {
+    const socketPath = o.herdr?.socketPath ?? herdr.herdrSocketPath(o.herdr?.env);
+    const { recordCodexRemotePane } = require('./codex-server') as typeof import('./codex-server');
+    const refused = await recordCodexRemotePane(thread.thread, { paneId: pane, socketPath }, ['codex', ...args], o.herdr, sleep);
+    if (refused) log(`${id}: herdr did not take the session's report (${refused}); its tab follows the screen`);
+  }
   // 3. The composer. A prompt the user answers is theirs: OAK sends it nothing, and the brief waits for them apart from
   //    this command, which returns (the parent that ran it may have a deadline of its own, and asks the user meanwhile).
   const cli = o.kind === 'claude' ? 'Claude Code' : 'Codex';
@@ -851,7 +906,8 @@ export async function deliverDelegatedBrief(id: string, o: { herdr?: HerdrOption
   }
 }
 
-/** Close an agent's herdr tab and keep its row, marked closed (its state then follows: done with its report, else gone). */
+/** Close an agent's herdr tab and keep its row, marked closed (its state then follows: done with its report, else gone).
+ *  A Codex agent on the shared Codex server has its turn at work there interrupted first. */
 export async function closeDelegatedAgent(id: string, opts: HerdrOptions & { removeWorktree?: boolean } = {}): Promise<DelegatedAgent> {
   let rec = readDelegated(id);
   if (!rec && opts.removeWorktree) {
@@ -869,6 +925,11 @@ export async function closeDelegatedAgent(id: string, opts: HerdrOptions & { rem
     return rec;
   }
   if (rec.machine) throw new Error(`${id} runs on ${rec.machine}: its tab is closed there (oak agent close does that)`);
+  // A turn on the shared server goes on without its tab: it is stopped first, and the thread stays.
+  if (rec.codexServer) {
+    try { await (require('./codex-server') as typeof import('./codex-server')).interruptCodexTurn(rec.codexServer.socket, rec.codexServer.thread); }
+    catch (error) { throw new Error(`${id}: could not stop its turn on the shared Codex server: ${String((error as Error).message || error)}; its tab stays open (try again, or stop the turn in its tab)`); }
+  }
   if (rec.tab) {
     const herdr = require('./herdr') as typeof import('./herdr');
     try {

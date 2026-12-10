@@ -28,7 +28,8 @@ test('retired runtime and transport symbols do not survive in package sources', 
 
 // `oak query --serve` (the local index's one-request-per-line mode) is current; every other `--serve`
 // (the retired remote bridge's `views --serve`) is not, so the exception is that exact spelling.
-const retired = /oak (?:drive|send|wait|remotes)\b|(?<!oak query )--serve\b|--bridge\b|--remote |manageRemotes|DriveController|DriveService|Agent tab/;
+// Likewise `codex --remote` (Codex's own flag for its shared app server) is current; OAK's retired `--remote host` is not.
+const retired = /oak (?:drive|send|wait|remotes)\b|(?<!oak query )--serve\b|--bridge\b|(?<!codex )--remote |manageRemotes|DriveController|DriveService|Agent tab/;
 
 function retiredLines(relative, text) {
   let historicalRelease = false;
@@ -53,6 +54,9 @@ test('retirement guard detects every retired documentation symbol and limits his
   }
   assert.deepEqual(retiredLines('README.md', 'use `oak query --serve` for one request per line'), [], 'oak query --serve is current');
   for (const line of ['use `views --serve`', 'use `query --serve`', 'use oak query sessions --serve', 'the `--serve` mode'])
+    assert.equal(retiredLines('README.md', line).length, 1, `${line} is still retired`);
+  assert.deepEqual(retiredLines('README.md', 'the tab runs `codex --remote unix:// resume <id>`'), [], 'Codex\'s own --remote is current');
+  for (const line of ['use `oak --remote build-box`', 'pass `--remote host`'])
     assert.equal(retiredLines('README.md', line).length, 1, `${line} is still retired`);
   const removal = '- Removed `oak drive` (use `oak agent start` and `oak prompt`), `oak remotes` (use `oak machine`).';
   assert.deepEqual(retiredLines('CHANGELOG.md', removal), []);

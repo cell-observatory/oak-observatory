@@ -1,0 +1,387 @@
+// Codex agents on the shared Codex server (core src/codex-server.ts, delegated.ts): OAK finds the server the phone's
+// remote control reaches (never starts one), makes each Codex agent's thread there with every permission the embedded
+// launch's flags give, and runs `codex --remote … resume <id>` in the herdr tab; it falls back to the embedded launch
+// where no server runs or Codex does not trust the folder yet. Against a fake server and a fake herdr; synthetic data.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const cp = require('node:child_process');
+const core = require('../dist');
+const { indexFixture } = require('./fixtures/index-fixture.cjs');
+const { fakeHerdr, processInfo } = require('./fake-herdr');
+const { fakeCodexServer } = require('./fake-codex-server');
+
+const POSIX = process.platform === 'win32' && 'the shared server is not used on Windows';
+const git = (cwd, ...args) => cp.execFileSync('git', args, { cwd, stdio: 'pipe', env: { ...process.env, GIT_AUTHOR_NAME: 'fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' } }).toString().trim();
+/** Codex's config.toml with these folders' trust levels. */
+function trust(levels) {
+  fs.mkdirSync(process.env.CODEX_HOME, { recursive: true });
+  fs.writeFileSync(path.join(process.env.CODEX_HOME, 'config.toml'), Object.entries(levels).map(([dir, level]) => `[projects.${JSON.stringify(dir)}]\ntrust_level = "${level}"\n`).join('\n'));
+}
+/** A fake herdr whose new pane (p5) starts Codex and shows its composer; it takes the brief and a session report. */
+async function codexHerdr(t) {
+  let infos = 0;
+  return fakeHerdr(t, {
+    'tab.create': () => ({ type: 'tab_created', tab: { tab_id: 't5', workspace_id: 'w2' }, root_pane: { pane_id: 'p5' } }),
+    'pane.process_info': ({ pane_id }) => ({ type: 'pane_process_info', process_info: infos++ < 1 ? processInfo.idle(pane_id)
+      : { pane_id, shell_pid: 100, foreground_process_group_id: 300, foreground_processes: [{ pid: 300, name: 'codex', argv: ['codex'] }] } }),
+    'agent.start': ({ args }) => ({ type: 'agent_started', agent: {}, argv: ['codex', ...args] }),
+    'pane.read': () => ({ type: 'pane_read', read: { pane_id: 'p5', text: '› Ask Codex to do anything\n\n  ? for shortcuts', format: 'text', source: 'visible' } }),
+    'agent.prompt': () => ({ type: 'agent_prompted', agent: {} }),
+    'agent.send_keys': () => ({ type: 'ok' }),
+    'pane.report_agent_session': () => ({ type: 'ok' }),
+    'tab.close': () => ({ type: 'ok' }),
+  });
+}
+const start = (f, herdr, o = {}) => core.startDelegatedAgent({ kind: 'codex', cwd: f.work, herdr: { socketPath: herdr.socketPath }, sleep: async () => {}, patience: 0.1, ...o });
+/** The embedded launch's arguments OAK gave Codex before this change, for this start. */
+const embedded = (o) => core.delegatedArgs('codex', o);
+
+test('codex server: found through `codex app-server daemon version`, never started; none when it says none runs, when there is no codex, or on Windows', { skip: POSIX }, async (t) => {
+  const codex = await fakeCodexServer(t);
+  if (!codex) return;
+  assert.equal(core.codexSharedServer(), codex.socketPath);
+  assert.deepEqual(codex.ran(), [['app-server', 'daemon', 'version']], 'only asked, never `start`');
+  codex.setDown(true);
+  assert.equal(core.codexSharedServer(), null, 'no server running');
+  assert.equal(core.codexSharedServer('win32'), null, 'Windows keeps the embedded launch');
+  assert.equal(codex.ran().length, 2, 'Windows does not even ask');
+  process.env.CODEX_PATH = path.join(os.tmpdir(), 'no-such-codex');
+  assert.equal(core.codexSharedServer(), null, 'no codex at all');
+});
+
+test('codex server: JSON-RPC over the control socket\'s WebSocket — initialize, initialized, then each call in order; an error answer rejects with its text', { skip: POSIX }, async (t) => {
+  const codex = await fakeCodexServer(t, { 'thread/read': () => { throw new Error('thread not found'); } });
+  if (!codex) return;
+  codex.turn = { id: 'turn-1', status: 'completed' };
+  const [list] = await core.codexServerCall(codex.socketPath, [{ method: 'thread/turns/list', params: { threadId: 'th-1', limit: 1 } }]);
+  assert.deepEqual(list.data, [{ id: 'turn-1', status: 'completed' }]);
+  assert.deepEqual(codex.methods(), ['initialize', 'initialized', 'thread/turns/list']);
+  assert.equal(codex.calls('initialize')[0].clientInfo.name, 'oak_agent');
+  await assert.rejects(core.codexServerCall(codex.socketPath, [{ method: 'thread/read', params: { threadId: 'x' } }]), /thread\/read: thread not found/);
+  await assert.rejects(core.codexServerCall(path.join(os.tmpdir(), 'no-such-codex.sock'), [{ method: 'thread/read', params: {} }]), (e) => e.code === 'ENOENT');
+  // A large answer arrives in a 64-bit-length frame, split across reads.
+  const big = 'x'.repeat(200_000);
+  const codex2 = await fakeCodexServer(t, { 'thread/read': () => ({ big }) });
+  const [read] = await core.codexServerCall(codex2.socketPath, [{ method: 'thread/read', params: {} }]);
+  assert.equal(read.big.length, big.length);
+});
+
+test('codex trust: the folder\'s own entry decides; else its repository\'s main checkout, as Codex resolves a worktree or a subfolder; nothing else is trusted', { skip: POSIX }, (t) => {
+  const f = indexFixture(t, core);
+  const repo = path.join(f.dir, 'repo');
+  fs.mkdirSync(path.join(repo, 'sub'), { recursive: true });
+  git(repo, 'init', '-q');
+  git(repo, 'commit', '-q', '--allow-empty', '-m', 'init');
+  const tree = path.join(f.dir, 'repo-agent');
+  git(repo, 'worktree', 'add', '-q', tree);
+  const declined = path.join(repo, 'declined');
+  fs.mkdirSync(declined);
+  const other = path.join(f.dir, 'other');
+  fs.mkdirSync(other);
+  git(other, 'init', '-q');
+  assert.equal(core.codexFolderTrusted(repo), false, 'no config at all');
+  trust({ [repo]: 'trusted', [declined]: 'untrusted' });
+  assert.equal(core.codexFolderTrusted(repo), true);
+  assert.equal(core.codexFolderTrusted(path.join(repo, 'sub')), true, 'a subfolder of a trusted repository');
+  assert.equal(core.codexFolderTrusted(tree), true, 'a worktree of a trusted repository (an agent\'s --worktree)');
+  assert.equal(core.codexFolderTrusted(declined), false, 'the folder\'s own entry decides, though its repository is trusted');
+  assert.equal(core.codexFolderTrusted(other), false, 'a repository Codex has no word on');
+  assert.equal(core.codexFolderTrusted(f.dir), false, 'a folder outside any repository');
+  fs.writeFileSync(path.join(process.env.CODEX_HOME, 'config.toml'), '[projects\n');
+  assert.equal(core.codexFolderTrusted(repo), false, 'an unreadable config trusts nothing');
+});
+
+test('codex remote start: the thread is made on the shared server with the model, effort, sandbox, writable folders (the output folder too) and OAK_DELEGATED for its shells; herdr runs `codex --remote … resume <id>` with the same flags but the roots, knows the session and how to resume it; the brief goes over as today, and then the session is linked', { skip: POSIX, timeout: 30_000 }, async (t) => {
+  const f = indexFixture(t, core);
+  const herdr = await codexHerdr(t);
+  const codex = herdr && await fakeCodexServer(t);
+  if (!codex) return;
+  herdr.snapshot = {};
+  trust({ [f.work]: 'trusted' });
+  const before = fs.readFileSync(path.join(process.env.CODEX_HOME, 'config.toml'), 'utf8');
+  const brief = path.join(f.dir, 'cx1-brief.md');
+  fs.writeFileSync(brief, '# Port the exporter\n\nDo it.\n');
+  const out = path.join(f.dir, 'cx1-out'), extra = path.join(f.dir, 'shared');
+  const logs = [];
+  const o = { brief, name: 'cx1', out, model: 'gpt-x', effort: 'xhigh', sandbox: 'workspace-write', writableRoots: [extra], args: ['-a', 'never'], log: (l) => logs.push(l) };
+  const rec = await start(f, herdr, o);
+  const [threadStart] = codex.calls('thread/start');
+  assert.deepEqual(threadStart, { cwd: f.work, sandbox: 'workspace-write', model: 'gpt-x', config: { model_reasoning_effort: 'xhigh',
+    'sandbox_workspace_write.writable_roots': [extra, out], 'shell_environment_policy.set.OAK_DELEGATED': 'cx1' } });
+  const thread = '01fake00-0000-7000-8000-000000000001';
+  assert.deepEqual(codex.calls('thread/name/set'), [{ threadId: thread, name: 'cx1: Port the exporter' }], 'named as its tab, which also saves the thread to resume');
+  // The TUI's flags win over the thread's on every turn (verified with Codex 0.174): the same model, effort, sandbox and
+  // approval as the embedded launch's; the writable folders stay with the thread.
+  const args = ['--remote', `unix://${codex.socketPath}`, '-c', 'model="gpt-x"', '-c', 'model_reasoning_effort="xhigh"', '-c', 'check_for_update_on_startup=false',
+    '-s', 'workspace-write', '-a', 'never', 'resume', thread];
+  assert.deepEqual(herdr.calls('agent.start')[0], { kind: 'codex', name: 'oak-cx1', pane_id: 'p5', args, timeout_ms: 90000 });
+  assert.deepEqual(embedded({ ...o, cwd: f.work }).slice(0, 8), args.slice(2, 10), 'control: the embedded launch\'s flags, the same');
+  assert.deepEqual(herdr.calls('tab.create')[0].env, { DISABLE_AUTO_UPDATE: 'true', OAK_DELEGATED: 'cx1' }, 'the tab is as before');
+  const [report] = herdr.calls('pane.report_agent_session');
+  assert.equal(typeof report.seq, 'number');
+  assert.deepEqual({ ...report, seq: 0 }, { pane_id: 'p5', source: 'herdr:codex', agent: 'codex', agent_session_id: thread, seq: 0, session_start_source: 'resume',
+    resume_argv: ['codex', ...args] }, 'herdr knows the session, and resumes it through the server after a restart');
+  const link = core.readHerdrPaneLink(thread);
+  assert.deepEqual([link.paneId, link.socketPath, link.remote, link.reported], ['p5', herdr.socketPath, true, true], 'the pane link the hooks in the server cannot write');
+  const order = herdr.requests.map((r) => r.method).filter((m) => m !== 'pane.read' && m !== 'pane.process_info');
+  assert.deepEqual(order, ['session.snapshot', 'tab.create', 'agent.start', 'pane.report_agent_session', 'agent.prompt', 'agent.send_keys']);
+  assert.match(herdr.calls('agent.prompt')[0].text, /^# cx1: Port the exporter\n\nYour brief is /, 'the brief, typed at the composer as today');
+  assert.deepEqual([rec.session, rec.codexServer, rec.pid], [thread, { socket: codex.socketPath, thread }, 300]);
+  assert.equal(fs.readFileSync(path.join(core.delegatedDir(), 'cx1.session'), 'utf8'), thread, 'the delegation link the hooks in the server cannot write');
+  assert.equal(core.readDelegated('cx1').session, thread);
+  // What a shell of the agent's has (CODEX_THREAD_ID from Codex, OAK_DELEGATED from the thread's shell policy) finds it.
+  assert.equal(core.findingSession({ OAK_DELEGATED: 'cx1' }), thread);
+  assert.equal(core.findingSession({ CODEX_THREAD_ID: thread, OAK_DELEGATED: 'cx1' }), thread);
+  assert.deepEqual(logs.filter((l) => /embedded|phone/.test(l)), [], 'no fallback');
+  assert.equal(fs.readFileSync(path.join(process.env.CODEX_HOME, 'config.toml'), 'utf8'), before, 'OAK wrote nothing to Codex\'s config');
+});
+
+test('codex remote start: a thread with no turn yet reads as starting, or blocked while the brief waits on the user, not waiting (`oak agent wait --until any` would return); its first turn reads as usual', { skip: POSIX, timeout: 30_000 }, async (t) => {
+  const f = indexFixture(t, core);
+  const codex = await fakeCodexServer(t);
+  if (!codex) return;
+  trust({ [f.work]: 'trusted' });
+  // herdr refuses the brief (it sees Codex at a prompt of its own): the start hands the brief to its job.
+  const herdr = await fakeHerdr(t, {
+    'tab.create': () => ({ type: 'tab_created', tab: { tab_id: 't6', workspace_id: 'w2' }, root_pane: { pane_id: 'p6' } }),
+    'pane.process_info': ({ pane_id }) => ({ type: 'pane_process_info', process_info: { pane_id, shell_pid: 100, foreground_process_group_id: 100, foreground_processes: [{ pid: 100, name: 'zsh', argv: ['zsh'] }] } }),
+    'agent.start': () => ({ type: 'agent_started', agent: {} }),
+    'pane.read': () => ({ type: 'pane_read', read: { pane_id: 'p6', text: '› Ask Codex to do anything\n? for shortcuts', format: 'text', source: 'visible' } }),
+    'agent.prompt': () => { throw Object.assign(new Error('agent is blocked and requires interactive input'), { code: 'agent_blocked' }); },
+    'pane.report_agent_session': () => ({ type: 'ok' }),
+  });
+  if (!herdr) return;
+  herdr.snapshot = {};
+  const brief = path.join(f.dir, 'cx3-brief.md');
+  fs.writeFileSync(brief, '# Wait\n');
+  const handed = [];
+  const rec = await core.startDelegatedAgent({ kind: 'codex', cwd: f.work, brief, name: 'cx3', herdr: { socketPath: herdr.socketPath }, sleep: async () => {}, patience: 0.05, handOff: (id) => { handed.push(id); } });
+  assert.deepEqual(handed, ['cx3']);
+  const thread = rec.codexServer.thread;
+  assert.equal(core.readDelegated('cx3').session, thread, 'linked at once');
+  const state = () => core.refreshDelegated({ native: () => new Map() }).find((r) => r.id === 'cx3').state;
+  assert.equal(state(), 'blocked', 'waiting on the user, as the embedded launch does');
+  core.writeDelegated({ ...core.readDelegated('cx3'), state: 'starting', since: Date.now() }); // the brief went over
+  assert.equal(state(), 'starting', 'no turn yet: starting, not waiting');
+  // Control: the same rollout with a turn that ended reads waiting; one at work reads working.
+  const rollout = codex.rollouts[thread];
+  fs.appendFileSync(rollout, [{ type: 'event_msg', payload: { type: 'task_started', turn_id: 'turn-1' } }, { type: 'event_msg', payload: { type: 'user_message', message: 'Your brief is …' } }].map((r) => JSON.stringify({ timestamp: new Date().toISOString(), ...r }) + '\n').join(''));
+  assert.equal(state(), 'working');
+  fs.appendFileSync(rollout, JSON.stringify({ timestamp: new Date().toISOString(), type: 'event_msg', payload: { type: 'task_complete', turn_id: 'turn-1' } }) + '\n');
+  assert.equal(state(), 'waiting');
+});
+
+test('codex remote start: falls back to the embedded launch, saying so once, where no shared server runs, where Codex does not trust the folder yet (thread/start would trust it without asking), or where the server did not save the thread', { skip: POSIX, timeout: 30_000 }, async (t) => {
+  const f = indexFixture(t, core);
+  const codex = await fakeCodexServer(t);
+  if (!codex) return;
+  const cases = [
+    ['no server', () => { codex.setDown(true); trust({ [f.work]: 'trusted' }); }, /phone access needs the shared Codex server \(codex remote-control start\)/],
+    ['untrusted', () => { codex.setDown(false); trust({}); }, /Codex does not trust .* yet: answer its folder-trust prompt/],
+    ['not saved', () => { codex.materialize = false; trust({ [f.work]: 'trusted' }); }, /the shared Codex server did not save the new thread/],
+  ];
+  for (const [name, setup, said] of cases) {
+    const herdr = await codexHerdr(t);
+    herdr.snapshot = {};
+    setup();
+    const brief = path.join(f.dir, `${name.replace(/ /g, '-')}-brief.md`);
+    fs.writeFileSync(brief, `# ${name}\n`);
+    const logs = [];
+    const before = codex.calls('thread/start').length;
+    const rec = await start(f, herdr, { brief, sandbox: 'workspace-write', log: (l) => logs.push(l) });
+    assert.equal(logs.filter((l) => said.test(l)).length, 1, `${name}: one line says why (${JSON.stringify(logs)})`);
+    assert.deepEqual(herdr.calls('agent.start')[0].args, embedded({ sandbox: 'workspace-write', out: rec.out, cwd: f.work }), `${name}: today's embedded launch, roots and all`);
+    assert.deepEqual(herdr.calls('pane.report_agent_session'), [], `${name}: herdr's own hook reports the embedded session`);
+    assert.equal(rec.codexServer, undefined);
+    assert.equal(codex.calls('thread/start').length - before, name === 'not saved' ? 1 : 0, `${name}: thread/start ${name === 'not saved' ? 'tried' : 'never called'}`);
+  }
+});
+
+test('codex remote start: in an agent worktree of a trusted repository, the thread works in the worktree', { skip: POSIX, timeout: 30_000 }, async (t) => {
+  const f = indexFixture(t, core);
+  git(f.work, 'init', '-q');
+  fs.writeFileSync(path.join(f.work, 'a.txt'), 'a\n');
+  git(f.work, 'add', 'a.txt');
+  git(f.work, 'commit', '-q', '-m', 'init');
+  const herdr = await codexHerdr(t);
+  const codex = herdr && await fakeCodexServer(t);
+  if (!codex) return;
+  herdr.snapshot = {};
+  trust({ [f.work]: 'trusted' });
+  const brief = path.join(f.dir, 'wt1-brief.md');
+  fs.writeFileSync(brief, '# In a tree\n');
+  const rec = await start(f, herdr, { brief, name: 'wt1', worktree: true });
+  assert.ok(rec.worktree && rec.cwd === rec.worktree.path && rec.cwd !== f.work, 'a worktree was made');
+  assert.equal(codex.calls('thread/start')[0].cwd, rec.cwd, 'the thread works there');
+  assert.equal(herdr.calls('tab.create')[0].cwd, rec.cwd);
+  assert.ok(herdr.calls('agent.start')[0].args.includes('--remote'));
+});
+
+test('codex remote close: the turn at work on the server is interrupted, then the tab closed; an idle thread, or a server that is gone, closes as before; one that cannot answer keeps the tab open', { skip: POSIX }, async (t) => {
+  const f = indexFixture(t, core);
+  const herdr = await fakeHerdr(t, { 'tab.close': () => ({ type: 'ok' }) });
+  const codex = herdr && await fakeCodexServer(t);
+  if (!codex) return;
+  const rec = (id, over = {}) => {
+    const now = Date.now();
+    const r = { id, title: id, brief: path.join(f.dir, 'b.md'), cwd: f.work, out: f.dir, report: path.join(f.dir, `${id}.md`), kind: 'codex', agentType: null, model: null,
+      effort: null, sandbox: null, machine: null, workspace: 'w1', tab: `t-${id}`, pane: `p-${id}`, herdrName: `oak-${id}`, pid: null, session: `th-${id}`, parent: null,
+      startedMs: now, endedMs: null, closedMs: null, state: 'working', since: now, codexServer: { socket: codex.socketPath, thread: `th-${id}` }, ...over };
+    core.writeDelegated(r);
+    return r;
+  };
+  rec('c1');
+  codex.turn = { id: 'turn-9', status: 'inProgress' };
+  await core.closeDelegatedAgent('c1', { socketPath: herdr.socketPath });
+  assert.deepEqual(codex.calls('thread/turns/list'), [{ threadId: 'th-c1', limit: 1 }]);
+  assert.deepEqual(codex.calls('turn/interrupt'), [{ threadId: 'th-c1', turnId: 'turn-9' }]);
+  assert.deepEqual(herdr.calls('tab.close'), [{ tab_id: 't-c1' }]);
+  assert.equal(typeof core.readDelegated('c1').closedMs, 'number');
+  rec('c2');
+  codex.turn = { id: 'turn-8', status: 'completed' };
+  await core.closeDelegatedAgent('c2', { socketPath: herdr.socketPath });
+  assert.equal(codex.calls('turn/interrupt').length, 1, 'an ended turn is left alone');
+  assert.equal(herdr.calls('tab.close').length, 2);
+  rec('c3', { codexServer: { socket: path.join(f.dir, 'gone.sock'), thread: 'th-c3' } });
+  await core.closeDelegatedAgent('c3', { socketPath: herdr.socketPath });
+  assert.equal(herdr.calls('tab.close').length, 3, 'no server: no turn runs; the tab closes');
+  rec('c4');
+  const broken = await fakeCodexServer(t, { 'thread/turns/list': () => { throw new Error('busy'); } });
+  core.writeDelegated({ ...core.readDelegated('c4'), codexServer: { socket: broken.socketPath, thread: 'th-c4' } });
+  await assert.rejects(core.closeDelegatedAgent('c4', { socketPath: herdr.socketPath }), /could not stop its turn on the shared Codex server: .*busy/);
+  assert.equal(herdr.calls('tab.close').length, 3, 'its tab stays open to retry');
+  assert.equal(core.readDelegated('c4').closedMs, null);
+  // An embedded agent (no codexServer) closes as before, asking no server.
+  rec('c5', { codexServer: undefined });
+  const asked = codex.requests.length;
+  await core.closeDelegatedAgent('c5', { socketPath: herdr.socketPath });
+  assert.equal(codex.requests.length, asked);
+});
+
+test('codex remote hooks: a hook in the server (no herdr pane in its env) keeps the pane link OAK recorded and still starts the tab sync from it; without such a link nothing starts', (t) => {
+  const keys = ['HERDR_PANE_ID', 'HERDR_SOCKET_PATH', 'CODEX_THREAD_ID', 'OAK_TAB', 'OAK_NO_BACKGROUND', 'OAK_DELEGATED'];
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  for (const k of keys) delete process.env[k];
+  t.after(() => { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
+  const spawn = require('../dist/spawn');
+  const spawned = [];
+  t.mock.method(spawn, 'spawnTool', (file, args) => { spawned.push(args); return Object.assign(new (require('node:events').EventEmitter)(), { unref() {} }); });
+  t.mock.method(spawn, 'spawnToolSync', () => { throw new Error('no process may run: the pane check needs HERDR_PANE_ID'); });
+  const { setOakCliEntry } = require('../dist/cli-entry');
+  setOakCliEntry('/fixture/oak/dist/cli.js');
+  t.after(() => setOakCliEntry(undefined));
+  const { handleCodexHookPayload } = require('../dist/codex');
+  const session = '01fake00-0000-7000-8000-0000000000aa';
+  const stored = { paneId: 'w1:p5', socketPath: '/fixture/herdr.sock', at: 1000, reported: true, remote: true };
+  fs.mkdirSync(core.storeDir(session), { recursive: true });
+  fs.writeFileSync(path.join(core.storeDir(session), 'herdr.json'), JSON.stringify(stored));
+  const hook = (id, event, extra = {}) => handleCodexHookPayload({ session_id: id, cwd: os.tmpdir(), hook_event_name: event, model: 'fixture-model', ...extra });
+  hook(session, 'SessionStart', { source: 'startup' });
+  hook(session, 'UserPromptSubmit', { turn_id: 'turn-1', prompt: 'Port the exporter' });
+  assert.deepEqual(spawned, [['/fixture/oak/dist/cli.js', '__tab-sync', session]], 'the tab follows the session, by the link OAK recorded');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(core.storeDir(session), 'herdr.json'), 'utf8')), stored, 'the hook leaves the link as recorded');
+  // Control: a session with an embedded link (written by a hook inside a pane) run outside herdr starts nothing.
+  const other = '01fake00-0000-7000-8000-0000000000bb';
+  fs.mkdirSync(core.storeDir(other), { recursive: true });
+  fs.writeFileSync(path.join(core.storeDir(other), 'herdr.json'), JSON.stringify({ ...stored, remote: undefined }));
+  hook(other, 'UserPromptSubmit', { turn_id: 'turn-1', prompt: 'x' });
+  assert.equal(spawned.length, 1, 'outside herdr, without a remote link, as before');
+});
+
+test('codex remote hooks: a session on the shared server opens the session docs pane on its first markdown write, beside the pane OAK linked and on that pane\'s herdr socket; without such a link nothing opens', { skip: POSIX }, (t) => {
+  const keys = ['HERDR_PANE_ID', 'HERDR_SOCKET_PATH', 'CODEX_THREAD_ID', 'OAK_TAB', 'OAK_NO_BACKGROUND', 'OAK_DELEGATED'];
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  for (const k of keys) delete process.env[k];
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-remote-docs-'));
+  t.after(() => { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } fs.rmSync(work, { recursive: true, force: true }); });
+  const spawn = require('../dist/spawn');
+  const opened = [];
+  t.mock.method(spawn, 'spawnTool', (file, args, options) => {
+    if (args[1] === 'docs') opened.push({ args: args.slice(1), socket: options?.env?.HERDR_SOCKET_PATH });
+    return Object.assign(new (require('node:events').EventEmitter)(), { unref() {} });
+  });
+  t.mock.method(spawn, 'spawnToolSync', () => { throw new Error('no process may run: the pane check needs HERDR_PANE_ID'); });
+  const { setOakCliEntry } = require('../dist/cli-entry');
+  setOakCliEntry('/fixture/oak/dist/cli.js');
+  t.after(() => setOakCliEntry(undefined));
+  const { handleCodexHookPayload } = require('../dist/codex');
+  const link = (id, remote) => {
+    fs.mkdirSync(core.storeDir(id), { recursive: true });
+    fs.writeFileSync(path.join(core.storeDir(id), 'herdr.json'), JSON.stringify({ paneId: 'w1:p5', socketPath: '/fixture/herdr.sock', at: 1000, reported: true, ...(remote ? { remote: true } : {}) }));
+  };
+  const patchDoc = (id, name) => {
+    const file = path.join(work, name);
+    fs.writeFileSync(file, 'before\n');
+    const hook = (event) => handleCodexHookPayload({ session_id: id, cwd: work, hook_event_name: event, tool_use_id: `p-${name}`, tool_name: 'apply_patch', turn_id: 'turn',
+      tool_input: { command: `*** Begin Patch\n*** Update File: ${file}\n@@\n-before\n+after\n*** End Patch` } });
+    hook('PreToolUse');
+    fs.writeFileSync(file, 'after\n');
+    hook('PostToolUse');
+    return file;
+  };
+  const session = '01fake00-0000-7000-8000-0000000000dd';
+  link(session, true);
+  const plan = patchDoc(session, 'plan.md');
+  assert.deepEqual(opened, [{ args: ['docs', '__open', '--reason', 'capture', '--pane', 'w1:p5', '--session', session, '--file', plan], socket: '/fixture/herdr.sock' }]);
+  // Control: a link a hook wrote inside a pane, read by a hook outside herdr, opens nothing, as before.
+  const other = '01fake00-0000-7000-8000-0000000000ee';
+  link(other, false);
+  patchDoc(other, 'notes.md');
+  assert.equal(opened.length, 1);
+});
+
+test('codex remote resume: the terminal app resumes a Codex session through the shared server when one runs, else as before; Claude is unchanged', { skip: POSIX }, async (t) => {
+  const f = indexFixture(t, core);
+  const codex = await fakeCodexServer(t);
+  if (!codex) return;
+  const id = '01fake00-0000-7000-8000-0000000000cc';
+  f.rollout(id, f.work, [{ type: 'event_msg', timestamp: '2026-10-01T10:00:01Z', payload: { type: 'user_message', message: 'Port the exporter' } }], { source: 'vscode', originator: 'oak_agent' });
+  assert.deepEqual(core.nativeSessionCommand(id), { command: 'codex', args: ['--remote', `unix://${codex.socketPath}`, 'resume', id], cwd: f.work, remote: codex.socketPath });
+  codex.setDown(true);
+  assert.deepEqual(core.nativeSessionCommand(id), { command: 'codex', args: ['resume', id], cwd: f.work });
+});
+
+test('codex remote resume: the terminal app records the pane it runs in for a remote resume, and tells herdr the session and how to resume it', { skip: POSIX }, async (t) => {
+  indexFixture(t, core);
+  // herdr 0.9.5 takes a resume command only once it holds the pane, which it does when its screen detection has seen
+  // Codex there (verified live: a report made as the TUI starts was refused with this text).
+  let refusals = 2;
+  const herdr = await fakeHerdr(t, { 'pane.report_agent_session': () => {
+    if (refusals-- > 0) throw Object.assign(new Error('resume_argv requires the reporter to hold the pane; report its state with pane.report_agent first'), { code: 'invalid_request' });
+    return { type: 'ok' };
+  } });
+  if (!herdr) return;
+  const id = '01fake00-0000-7000-8000-0000000000dd';
+  const waits = [];
+  assert.equal(await core.recordCodexRemotePane(id, { paneId: 'w3:p1', socketPath: herdr.socketPath }, ['codex', '--remote', 'unix:///fixture.sock', 'resume', id], {}, async (ms) => { waits.push(ms); }), null);
+  assert.deepEqual(waits, [500, 500], 'asked again until herdr held the pane');
+  const link = core.readHerdrPaneLink(id);
+  assert.deepEqual([link.paneId, link.socketPath, link.remote, link.reported], ['w3:p1', herdr.socketPath, true, true]);
+  const report = { pane_id: 'w3:p1', source: 'herdr:codex', agent: 'codex', agent_session_id: id, seq: 'number', session_start_source: 'resume', resume_argv: ['codex', '--remote', 'unix:///fixture.sock', 'resume', id] };
+  assert.deepEqual(herdr.calls('pane.report_agent_session').map((r) => ({ ...r, seq: typeof r.seq })), [report, report, report], 'sequenced as a session start: it replaces the session the pane held');
+  // Any other refusal is not retried: it is said.
+  const other = await fakeHerdr(t, { 'pane.report_agent_session': () => { throw Object.assign(new Error('pane not found'), { code: 'pane_not_found' }); } });
+  const said = await core.recordCodexRemotePane(id, { paneId: 'w3:p9', socketPath: other.socketPath }, ['codex'], {}, async () => { throw new Error('no wait expected'); });
+  assert.match(said, /pane not found/);
+  assert.equal(core.readHerdrPaneLink(id).reported, undefined, 'not reported');
+});
+
+test('codex remote: a thread made through the server (session_meta source "vscode") is a root session, not an Auto-review thread', (t) => {
+  const f = indexFixture(t, core);
+  const id = '01fake00-0000-7000-8000-0000000000ee';
+  f.rollout(id, f.work, [{ type: 'event_msg', timestamp: '2026-10-01T10:00:01Z', payload: { type: 'user_message', message: 'Port the exporter' } }], { source: 'vscode', originator: 'oak_agent' });
+  const review = '01fake00-0000-7000-8000-0000000000ef';
+  f.rollout(review, f.work, [{ type: 'event_msg', timestamp: '2026-10-01T10:00:01Z', payload: { type: 'user_message', message: 'Assess the request' } }], { source: { subagent: { other: 'guardian' } } });
+  const sources = core.codexSessionSources();
+  assert.equal(sources.find((s) => s.id === id)?.review, false);
+  assert.equal(sources.find((s) => s.id === review)?.review, true, 'control: an Auto-review thread is told apart');
+  if (!core.indexRuntime().ok) return;
+  const ix = core.useIndex({ budgetMs: Infinity, inlineBytes: Infinity });
+  try {
+    const row = ix.db.prepare('SELECT parent_session, review FROM sessions WHERE session_id = ?').get(id);
+    assert.deepEqual({ ...row }, { parent_session: '', review: 0 }, 'indexed as a root session');
+  } finally { ix.close(); }
+});

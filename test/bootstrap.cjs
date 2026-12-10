@@ -47,6 +47,9 @@ process.env.CLAUDE_CONFIG_DIR = path.join(temporaryRoot, 'claude');
 fs.mkdirSync(process.env.CLAUDE_CONFIG_DIR, { recursive: true });
 // Codex's home too: an Observatory test read the developer's real rollouts through the real reader.
 process.env.CODEX_HOME = path.join(temporaryRoot, 'codex');
+// And no Codex binary of the developer's: a Codex agent's start asks `codex app-server daemon version` for the shared
+// server (core codex-server.ts). A test that wants one points CODEX_PATH at its fake.
+if (!process.env.CODEX_PATH) process.env.CODEX_PATH = path.join(temporaryRoot, 'no-codex');
 // herdr's config dir decides its default socket, so a test that drops HERDR_SOCKET_PATH still lands in
 // the private root, never on the live server under the real ~/.config.
 if (process.env.OAK_LIVE_HERDR !== '1') {

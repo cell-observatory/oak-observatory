@@ -38,6 +38,19 @@ the release notes.
   per IP address, and machines that share one address ran out during a round of `oak update`; a rate-limited read
   now says to set one. The token goes to the release list only; saved machines read it with their own.
 
+### Changed
+
+- A Codex agent from `oak agent start` now runs on the shared Codex server that `codex remote-control start` runs,
+  so Codex remote control on your phone can follow and drive it; before, the agent's own Codex held its thread, and
+  the phone was refused with "already has an active writer". OAK makes the agent's thread on that server with the
+  model, effort, sandbox and writable folders (the output folder among them) the agent was given, and its tab runs
+  `codex --remote … resume <id>` with the same flags. `oak agent close` stops the agent's turn on the server before it
+  closes the tab; the thread stays. The terminal app resumes a Codex session through the shared server as well, when
+  one runs. OAK never starts the server. When none runs, when Codex does not trust the agent's folder yet, or when the
+  server does not save the new thread, the agent starts as before, in its tab's own Codex, and `oak agent start` says
+  why in one line (for a missing server: phone access needs the shared Codex server, `codex remote-control start`).
+  On Windows Codex agents and resumes keep their own Codex, as before.
+
 ### Performance
 
 - A request to herdr's socket is sent as the connection opens. herdr 0.9.5 reads a new connection once as it accepts
