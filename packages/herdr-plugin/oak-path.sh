@@ -35,3 +35,20 @@ else
     fail 'neither oak nor claude-observatory was found on the augmented PATH'
 fi
 
+
+# Run OAK with the Node it was installed with. npm puts a global CLI's link in the directory that holds `node`, and an
+# older Node earlier on the server's PATH (a system package in /usr/bin) would otherwise run it, and OAK would refuse
+# to start. Follow $oak's links a few hops; the first directory on the way that holds node goes first on PATH.
+link=$oak
+hops=0
+while [ "$hops" -lt 8 ]; do
+    dir=${link%/*}
+    if [ -x "$dir/node" ]; then
+        PATH="$dir:$PATH"
+        break
+    fi
+    next=$(readlink "$link" 2>/dev/null) || break
+    case $next in /*) link=$next ;; *) link=$dir/$next ;; esac
+    hops=$((hops + 1))
+done
+export PATH

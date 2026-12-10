@@ -82,6 +82,10 @@ the release notes.
 
 ### Fixed
 
+- OAK's herdr plugin starts OAK with the Node it was installed with. On a machine whose system Node is older than OAK
+  needs (a `/usr/bin/node` ahead of a newer one under `~/.local`), every plugin action failed with "needs Node.js 24 or
+  newer", so **Open in OAK**, `prefix+f` and the docs pane did nothing; herdr runs plugins with its server's PATH,
+  where the system directories come first.
 - A session's derived caches no longer outlive it. `oak clean` removes the caches of a session that has neither a folder
   in the store nor a conversation on this machine, as when Claude Code's retention deleted its transcript or Codex's
   rollout, plain or compressed, is gone: the search index, the change map's payloads, the sibling summary, the

@@ -107,6 +107,19 @@ test('herdr plugin: minimal PATH discovers oak in a temporary HOME, prefers it t
   assert.equal(fs.existsSync(path.join(b.home, 'herdr-argv')), false);
 });
 
+test('herdr plugin: runs oak with the node installed beside it, not an older one earlier on PATH', NO_GLOBAL_OAK, t => {
+  const b = fixture(t);
+  // An npm install under ~/.local/node, linked from ~/.local/bin, as on a machine whose system Node is too old.
+  b.write('.local/node/bin/oak', `#!/usr/bin/env node\nprintf '%s\\n' "$@" > "$HOME/oak-argv"\n`);
+  fs.mkdirSync(path.join(b.home, '.local/bin'), { recursive: true });
+  fs.symlinkSync('../node/bin/oak', path.join(b.home, '.local/bin/oak'));
+  const node = name => `#!/bin/sh\necho ${name} > "$HOME/node-ran"\nexec /bin/sh "$@"\n`;
+  b.write('.local/node/bin/node', node('installed'));
+  b.write('system/node', node('system'));
+  success(b, b.run({ session_id: session }, { PATH: `${path.join(b.home, 'system')}:/usr/bin:/bin` }));
+  assert.equal(fs.readFileSync(path.join(b.home, 'node-ran'), 'utf8'), 'installed\n');
+});
+
 test('herdr plugin: falls back to claude-observatory', NO_GLOBAL_OAK, t => {
   const b = fixture(t);
   b.oak('.local/bin/claude-observatory');
