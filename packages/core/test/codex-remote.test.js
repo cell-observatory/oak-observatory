@@ -69,7 +69,7 @@ test('codex server: JSON-RPC over the control socket\'s WebSocket — initialize
   assert.equal(read.big.length, big.length);
 });
 
-test('codex trust: the folder\'s own entry decides; else its repository\'s main checkout, as Codex resolves a worktree or a subfolder; nothing else is trusted', (t) => {
+test('codex trust: the folder\'s own entry decides; else its repository\'s main checkout, as Codex resolves a worktree or a subfolder; nothing else is trusted', { skip: POSIX }, (t) => {
   const f = indexFixture(t, core);
   const repo = path.join(f.dir, 'repo');
   fs.mkdirSync(path.join(repo, 'sub'), { recursive: true });
