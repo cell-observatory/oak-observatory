@@ -9141,9 +9141,16 @@ function usage(): void {
       `                       default is a draft; --send explicitly submits it through herdr (75: kept as a draft)\n` +
       `  focus --session <id> --tab observatory|review|herdr  select a conversation in an attached OAK TUI\n` +
       `                       --pane <id> resolves a live herdr pane to its session\n` +
-      `  docs --session <id> [--json]  the markdown files a session wrote on this machine, newest first\n` +
+      `  docs --session <id> [--json]  the files a session wrote, read or cited on this machine\n` +
+      `                       including Markdown discovered within each shell command’s time window\n` +
       `                       (--pane <id> names the session by its herdr pane); the session docs pane in\n` +
-      `                       herdr shows them beside the agent. docs auto-open on|off turns its opening on focus\n` +
+      `                       herdr shows them beside the agent. --json also lists its subagents (Claude Code and\n` +
+      `                       Codex), each with its status, and a Codex session's saved side chats; the pane lists\n` +
+      `                       them below the files and opens each one's transcript in a tab. The pane draws\n` +
+      `                       markdown as Codex's sidebar does (tables, task lists, footnotes, math, Mermaid)\n` +
+      `                       and PNG, JPEG, GIF and WebP images; a click opens a local file link in it.\n` +
+      `                       docs auto-open on|off controls automatic opening\n` +
+      `  docs open <path>[:L[-M]]  open a file beside the current agent from inside its herdr pane\n` +
       `  server start|stop|status [--json]  local focus endpoint; herdr owns terminals and agents\n` +
       `  inbox [--json]       every session waiting on you, most urgent first — permission prompts, questions\n` +
       `                       (with their options), input waits, then finished turns; --next [--after <id>]\n` +

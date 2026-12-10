@@ -9,9 +9,12 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "@jsquash/webp": "^1.5.0",
     "@oak-observatory/core": "0.13.0-dev.0",
     "@xterm/headless": "^6.0.0",
-    "diff": "^9.0.0"
+    "diff": "^9.0.0",
+    "markdown-it": "^15.0.3",
+    "markdown-it-footnote": "^4.0.0"
   },
   "license": "Apache-2.0"
 }

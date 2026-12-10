@@ -1,0 +1,512 @@
+import * as os from 'os';
+import * as path from 'path';
+import type { DocsLocation, SessionDoc, SessionTranscript } from '@oak-observatory/core';
+import type { RenderedDoc } from './docs-pane';
+import { linkLocation } from './doc-markdown';
+import type { KeyEvent, MouseEvent } from './input';
+import { displayWidth, fuzzyMatch, reverseVisibleSpan, sanitizeCell, sliceVisible, stripSgr, wrapVisible } from './textwidth';
+
+export interface DocsEntry extends Pick<SessionDoc, 'file' | 'ts'> {
+  access?: SessionDoc['access'];
+  byHand?: boolean;
+}
+
+export type DocsTabView =
+  | { kind: 'chooser'; title: string }
+  | ({ kind: 'file'; title: string } & DocsLocation)
+  | { kind: 'diff'; title: string; file?: string }
+  /** A subagent's or side chat's transcript, by its id in `DocsView.transcripts`. */
+  | { kind: 'transcript'; title: string; id: string };
+
+interface DocsSearch { query: string; match: number }
+
+export interface DocsTab {
+  id: string;
+  view: DocsTabView;
+  scroll: number;
+  search?: DocsSearch;
+}
+
+export interface DocsView {
+  title: string;
+  cwd: string | null;
+  home: string;
+  entries: DocsEntry[];
+  /** The session's subagents (running first, each followed by its own) and then its side chats, listed under the files. */
+  transcripts: SessionTranscript[];
+  tabs: DocsTab[];
+  active: number;
+  lastTab: number;
+  filter: string;
+  cursor: number;
+  top: number | null;
+  picker: { choices: DocsLocation[]; filter: string; cursor: number; top: number | null } | null;
+  hover: string;
+  message: string;
+  notice: string;
+}
+
+export function emptyDocsView(title = '', cwd: string | null = null, home = os.homedir()): DocsView {
+  return { title, cwd, home, entries: [], transcripts: [], tabs: [{ id: 'files', view: { kind: 'chooser', title: 'Files' }, scroll: 0 }],
+    active: 0, lastTab: 0, filter: '', cursor: 0, top: null, picker: null, hover: '', message: '', notice: '' };
+}
+
+export const activeDocsTab = (v: DocsView): DocsTab => v.tabs[v.active];
+export const clamp = (n: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, n));
+
+function selectTab(v: DocsView, active: number): DocsView {
+  return { ...v, active, lastTab: active || v.lastTab, picker: null, hover: '', message: '' };
+}
+
+function closeTab(v: DocsView, at: number): DocsView {
+  if (at === 0) return v;
+  const tabs = v.tabs.filter((_, i) => i !== at);
+  const active = v.active === at ? at - 1 : v.active - Number(v.active > at);
+  const lastTab = v.lastTab === at ? tabs.length - 1 : v.lastTab - Number(v.lastTab > at);
+  return selectTab({ ...v, tabs, lastTab }, active);
+}
+
+export function setDocsTab(v: DocsView, tab: DocsTab): DocsView {
+  return { ...v, tabs: v.tabs.map((old, i) => i === v.active ? tab : old) };
+}
+
+export function showDocsTab(v: DocsView, view: Exclude<DocsTabView, { kind: 'chooser' }>,
+  id = `${view.kind}:${'id' in view ? view.id : 'file' in view ? view.file ?? '' : ''}`): DocsView {
+  const at = v.tabs.findIndex((tab) => tab.id === id);
+  if (at < 0) return selectTab({ ...v, tabs: [...v.tabs, { id, view, scroll: 0 }] }, v.tabs.length);
+  const next = selectTab(v, at);
+  return view.kind === 'file' && view.line ? setDocsTab(next, { id, view, scroll: 0 }) : next;
+}
+
+export function scrollToDocsCitation(v: DocsView, doc: RenderedDoc, page: number): DocsView {
+  const tab = activeDocsTab(v);
+  if (tab.view.kind !== 'file' || !tab.view.line || !doc.src.length) return v;
+  const row = doc.src[Math.min(tab.view.line, doc.src.length) - 1];
+  return setDocsTab(v, { ...tab, scroll: clamp(row, 0, Math.max(0, doc.rows.length - page)) });
+}
+
+export function docsDisplayPath(file: string, cwd: string | null, home: string): string {
+  if (cwd && (file === cwd || file.startsWith(cwd.endsWith(path.sep) ? cwd : cwd + path.sep))) return path.relative(cwd, file) || path.basename(file);
+  if (home && file.startsWith(home + path.sep)) return '~' + file.slice(home.length);
+  return file;
+}
+
+export function visibleEntries(v: DocsView): DocsEntry[] {
+  return v.filter ? v.entries.filter((e) => fuzzyMatch(docsDisplayPath(e.file, v.cwd, v.home), v.filter) !== null) : v.entries;
+}
+
+/** What the Files chooser lists, in its order: the files, then the subagents, then the side chats. The filter matches a
+ *  file's path and a transcript's title. */
+export type DocsItem = { kind: 'file'; entry: DocsEntry } | { kind: 'transcript'; transcript: SessionTranscript };
+
+export function chooserItems(v: DocsView): DocsItem[] {
+  const files = visibleEntries(v).map((entry): DocsItem => ({ kind: 'file', entry }));
+  const transcripts = v.filter ? v.transcripts.filter((t) => fuzzyMatch(t.title, v.filter) !== null) : v.transcripts;
+  return [...files, ...transcripts.map((transcript): DocsItem => ({ kind: 'transcript', transcript }))];
+}
+
+/** Codex's sidebar marks: a turn at work, the last one done or stopped, or failed. */
+const STATUS_MARK: Record<SessionTranscript['status'], string> = { running: '●', done: '○', stopped: '○', failed: '!' };
+
+/**
+ * A tab whose view reached the end of its rows stays at the end when rows are added (a running agent's transcript
+ * follows its tail); one scrolled up stays where it is. A first read (`before` 0) starts at the end.
+ */
+export function followDocsTail(v: DocsView, id: string, before: number, after: number, page: number): DocsView {
+  const at = v.tabs.findIndex((tab) => tab.id === id);
+  if (at < 0 || v.tabs[at].scroll < Math.max(0, before - page)) return v;
+  return { ...v, tabs: v.tabs.map((tab, i) => i === at ? { ...tab, scroll: Math.max(0, after - page) } : tab) };
+}
+
+const pickerChoices = (v: DocsView): DocsLocation[] =>
+  !v.picker ? [] : v.picker.filter ? v.picker.choices.filter((c) => fuzzyMatch(docsDisplayPath(c.file, v.cwd, v.home), v.picker!.filter) !== null) : v.picker.choices;
+
+export type DocsEffect = ({ t: 'show'; byHand?: boolean } & DocsLocation) | { t: 'edit' } | { t: 'quit' }
+  | { t: 'copy'; file: string } | { t: 'diff'; file?: string } | { t: 'transcript'; id: string } | null;
+
+interface DocsAction { v: DocsView; effect: DocsEffect }
+interface MatchSpan { from: number; to: number; match: number }
+interface SearchPiece { row: number; start: number; end: number; indent: number }
+
+const openItem = (item: DocsItem | undefined): DocsEffect =>
+  !item ? null : item.kind === 'file' ? { t: 'show', file: item.entry.file } : { t: 'transcript', id: item.transcript.id };
+
+const printable = (k: KeyEvent): boolean => !k.ctrl && !k.alt && [...k.key].length === 1 && k.key >= ' ';
+const removeLast = (text: string): string => [...text].slice(0, -1).join('');
+
+let matchCache: { doc: RenderedDoc; query: string; matches: number[]; byRow: Map<number, MatchSpan[]> } | undefined;
+function docMatches(doc: RenderedDoc | null, query: string): typeof matchCache {
+  if (!doc || !query) return undefined;
+  if (matchCache?.doc === doc && matchCache.query === query) return matchCache;
+  const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
+  const matches: number[] = [];
+  const byRow = new Map<number, MatchSpan[]>();
+  const scan = (text: string, pieces: SearchPiece[]): void => {
+    let piece = 0;
+    for (const m of text.matchAll(pattern)) {
+      const end = m.index + m[0].length;
+      while (piece < pieces.length && pieces[piece].end <= m.index) piece++;
+      const index = matches.length;
+      for (let p = piece; p < pieces.length && pieces[p].start < end; p++) {
+        const { row, start, end: stop, indent } = pieces[p];
+        if (matches.length === index) matches.push(row);
+        const span = { from: Math.max(0, m.index - start) + indent, to: Math.min(stop, end) - start + indent, match: index };
+        const spans = byRow.get(row);
+        if (spans) spans.push(span);
+        else byRow.set(row, [span]);
+      }
+    }
+  };
+  const scanRow = (row: number): void => {
+    const text = stripSgr(doc.rows[row]);
+    scan(text, [{ row, start: 0, end: text.length, indent: 0 }]);
+  };
+  if (!doc.logicalRows?.length) doc.rows.forEach((_, i) => scanRow(i));
+  else doc.logicalRows.forEach((line, i) => {
+    const text = stripSgr(line);
+    const first = doc.src[i];
+    const end = doc.src[i + 1] ?? doc.rows.length;
+    const pieces: SearchPiece[] = [];
+    let at = 0;
+    for (let row = first; row < end; row++) {
+      const plain = stripSgr(doc.rows[row]);
+      // A continuation row's prefix (a list's hanging indent, a quote's `> `) is not part of its line's text.
+      const content = row === first ? plain : doc.indents ? plain.slice(doc.indents[row] ?? 0) : plain.trimStart();
+      const start = text.indexOf(content, at);
+      if (start < 0) {
+        for (let j = first; j < end; j++) scanRow(j);
+        return;
+      }
+      at = start + content.length;
+      pieces.push({ row, start, end: at, indent: plain.length - content.length });
+    }
+    scan(text, pieces);
+  });
+  return (matchCache = { doc, query, matches, byRow });
+}
+
+export function docsKey(v0: DocsView, k: KeyEvent, page: number, doc: RenderedDoc | null): DocsAction {
+  let v = { ...v0, message: '', hover: '' };
+  const ret = (effect: DocsEffect = null): DocsAction => ({ v, effect });
+  if (k.ctrl && (k.key === 'c' || k.key === 'q')) return ret({ t: 'quit' });
+  if (v.picker) {
+    const p = v.picker = { ...v.picker };
+    const list = pickerChoices(v);
+    if (k.key === 'escape') v.picker = null;
+    else if (k.key === 'enter' && list[p.cursor]) return ret({ t: 'show', ...list[p.cursor], byHand: true });
+    else if (k.key === 'up' || (k.ctrl && k.key === 'p')) { p.cursor = clamp(p.cursor - 1, 0, list.length - 1); p.top = null; }
+    else if (k.key === 'down' || (k.ctrl && k.key === 'n')) { p.cursor = clamp(p.cursor + 1, 0, list.length - 1); p.top = null; }
+    else if (k.key === 'backspace') { p.filter = removeLast(p.filter); p.cursor = 0; p.top = null; }
+    else if (printable(k)) { p.filter += k.key; p.cursor = 0; p.top = null; }
+    return ret();
+  }
+  if (k.ctrl && (k.key === 'pgup' || k.key === 'pgdn')) {
+    v = selectTab(v, (v.active + (k.key === 'pgup' ? -1 : 1) + v.tabs.length) % v.tabs.length);
+    return ret();
+  }
+  if (k.key === 'right' && !k.ctrl && !k.alt && !activeDocsTab(v).search) {
+    v = selectTab(v, (v.active + 1) % v.tabs.length);
+    return ret();
+  }
+  if (k.ctrl && k.key === 'w') { v = closeTab(v, v.active); return ret(); }
+  if (k.ctrl && k.key === 'd') return ret({ t: 'diff' });
+  const tab = activeDocsTab(v);
+  const list = visibleEntries(v);
+  if (tab.view.kind === 'chooser') {
+    const items = chooserItems(v);
+    if (k.key === 'enter') return ret(openItem(items[v.cursor]));
+    if (k.key === 'escape' || k.key === 'tab') {
+      if (k.key === 'escape' && v.filter) { v.filter = ''; v.cursor = 0; v.top = null; }
+      else if (v.lastTab) v = selectTab(v, v.lastTab);
+      return ret();
+    }
+    // Codex's list keys too where the filter does not take them: Ctrl+K, Ctrl+F, Home and End (its Ctrl+B is herdr's prefix).
+    let delta = 0;
+    if (k.key === 'up' || (k.ctrl && (k.key === 'p' || k.key === 'k'))) delta = -1;
+    else if (k.key === 'down' || (k.ctrl && k.key === 'n')) delta = 1;
+    else if (k.key === 'pgup') delta = -page;
+    else if (k.key === 'pgdn' || (k.ctrl && k.key === 'f')) delta = page;
+    else if (k.key === 'home') delta = -items.length;
+    else if (k.key === 'end') delta = items.length;
+    else if (k.ctrl && k.key === 'e') return ret(items[v.cursor]?.kind === 'file' ? { t: 'edit' } : null);
+    else if (k.key === 'backspace') { v.filter = removeLast(v.filter); v.cursor = 0; v.top = null; }
+    else if (printable(k)) { v.filter += k.key; v.cursor = 0; v.top = null; }
+    if (delta) { v.cursor = clamp(v.cursor + delta, 0, items.length - 1); v.top = null; }
+    return ret();
+  }
+
+  const max = Math.max(0, (doc?.rows.length ?? 0) - page);
+  const scroll = (n: number): void => { v = setDocsTab(v, { ...tab, scroll: clamp(n, 0, max) }); };
+  if ((k.ctrl && k.key === 'f') || (k.key === 'f3' && !tab.search)) {
+    v = setDocsTab(v, { ...tab, search: tab.search ?? { query: '', match: -1 } });
+    return ret();
+  }
+  if (tab.search) {
+    if (k.key === 'escape') { v = setDocsTab(v, { ...tab, search: undefined }); return ret(); }
+    const { query, match } = tab.search;
+    const editing = printable(k) || k.key === 'backspace';
+    const next = editing ? k.key === 'backspace' ? removeLast(query) : query + k.key : query;
+    const matches = docMatches(doc, next)?.matches ?? [];
+    const step = k.key === 'up' || (k.shift && (k.key === 'enter' || k.key === 'f3')) ? -1
+      : ['enter', 'down', 'f3'].includes(k.key) ? 1 : 0;
+    if (!editing && !step) return ret();
+    let at = -1;
+    if (matches.length) {
+      const first = matches.findIndex((row) => row >= tab.scroll);
+      at = editing ? (first < 0 ? 0 : first)
+        : (clamp(match, 0, matches.length - 1) + step + matches.length) % matches.length;
+    }
+    v = setDocsTab(v, { ...tab, search: { query: next, match: at }, scroll: at < 0 ? tab.scroll : clamp(matches[at], 0, max) });
+    return ret();
+  }
+  // Codex's pager key where the pane's own leave it free: Ctrl+U, half a page up.
+  if (k.ctrl && !k.alt && k.key === 'u') { scroll(tab.scroll - Math.max(1, Math.floor(page / 2))); return ret(); }
+  if (k.ctrl || k.alt) return ret();
+  const file = tab.view.kind === 'file' ? tab.view.file : null;
+  switch (k.key) {
+    case 'j': case 'down': scroll(tab.scroll + 1); break;
+    case 'k': case 'up': scroll(tab.scroll - 1); break;
+    case ' ': case 'pgdn': scroll(tab.scroll + Math.max(1, page - 1)); break;
+    case 'b': case 'pgup': scroll(tab.scroll - Math.max(1, page - 1)); break;
+    case 'g': case 'home': scroll(0); break;
+    case 'G': case 'end': scroll(max); break;
+    case 'n': case ']': case 'p': case '[': {
+      if (tab.view.kind === 'transcript') {
+        // The next or previous subagent or side chat in the list.
+        const shown = chooserItems(v).filter((item) => item.kind === 'transcript');
+        if (!shown.length) break;
+        const id = tab.view.id;
+        const at = shown.findIndex((item) => item.kind === 'transcript' && item.transcript.id === id);
+        const next = k.key === 'n' || k.key === ']';
+        const to = ((at < 0 ? (next ? -1 : 0) : at) + (next ? 1 : -1) + shown.length) % shown.length;
+        v.cursor = list.length + to;
+        v.top = null;
+        return ret(openItem(shown[to]));
+      }
+      if (!file || !list.length) break;
+      const next = k.key === 'n' || k.key === ']';
+      const at = list.findIndex((e) => e.file === file);
+      v.cursor = ((at < 0 ? (next ? -1 : 0) : at) + (next ? 1 : -1) + list.length) % list.length;
+      v.top = null;
+      return ret({ t: 'show', file: list[v.cursor].file });
+    }
+    case 'e': if (file) return ret({ t: 'edit' }); break;
+    case 'c': if (file) return ret({ t: 'copy', file }); break;
+    case 'd': if (file) return ret({ t: 'diff', file }); break;
+    case '/': v.filter = ''; v.cursor = 0; v.top = null; v = selectTab(v, 0); break;
+    case 'q': case 'escape': case 'backspace': case 'h': case 'left': v = selectTab(v, 0); break;
+  }
+  return ret();
+}
+
+const fit = (s: string, cols: number): string[] => s ? wrapVisible(s, cols) : [''];
+const dim = (s: string, depth: string): string => depth === 'none' ? s : `\x1b[2m${s}\x1b[22m`;
+const bold = (s: string, depth: string): string => depth === 'none' ? s : `\x1b[1m${s}\x1b[22m`;
+const inverse = (s: string): string => `\x1b[7m${s}\x1b[27m`;
+const hover = (s: string): string => `\x1b[4m${s}\x1b[24m`;
+const clip = (s: string, cols: number): string => displayWidth(s) <= cols ? s : sliceVisible(s, 0, cols - 1) + '…';
+
+interface DocsHit { row: number; from: number; to: number; kind: 'tab' | 'close' | 'item' | 'link'; index: number; url?: string }
+export interface DocsLayout { lines: string[]; hits: DocsHit[]; page: number; top: number }
+
+const hitId = (hit: DocsHit): string => `${hit.kind}:${hit.index}`;
+const paintHit = (s: string, v: DocsView, hit: DocsHit): string => v.hover === hitId(hit) ? hover(s) : s;
+
+/** Layout and hit boxes are built together, using display cells for wrapped paths and wide tab titles. */
+export function docsLayout(v: DocsView, cols: number, rows: number, doc: RenderedDoc | null, depth: string): DocsLayout {
+  const hits: DocsHit[] = [];
+  const tab = activeDocsTab(v);
+  let strip = '', col = 0;
+  const addTab = (index: number, space: number): void => {
+    const label = clip(sanitizeCell(v.tabs[index].view.title), space - (index ? 3 : 1));
+    const end = col + displayWidth(label);
+    const hit: DocsHit = { row: 0, from: col, to: end, kind: 'tab', index };
+    hits.push(hit);
+    let piece = paintHit(label, v, hit);
+    col = end;
+    if (index) {
+      const close: DocsHit = { row: 0, from: end + 1, to: end + 2, kind: 'close', index };
+      hits.push(close);
+      piece += ' ' + paintHit('×', v, close);
+      col += 2;
+    }
+    strip += (index === v.active ? inverse(piece) : piece) + ' ';
+    col++;
+  };
+  if (cols > 0) addTab(0, cols);
+  const labels = v.tabs.slice(1).map((t) => (displayWidth(sanitizeCell(t.view.title)) || 1) + 3);
+  // Keep the active tab visible when the strip is full, with the permanent chooser at the left.
+  let start = 1;
+  let need = labels.slice(0, v.active).reduce((sum, w) => sum + w, 0);
+  while (start < v.active && col + need > cols) need -= labels[start++ - 1];
+  for (let i = start; i < v.tabs.length && cols - col >= 4; i++) {
+    if (i > start && col + labels[i - 1] > cols) break;
+    addTab(i, Math.min(cols - col, labels[i - 1]));
+  }
+
+  const list = visibleEntries(v);
+  const listed = chooserItems(v);
+  const choices = pickerChoices(v);
+  const location = tab.view.kind === 'file' ? tab.view : null;
+  const file = 'file' in tab.view ? tab.view.file : undefined;
+  const at = location ? list.findIndex((e) => e.file === location.file) : -1;
+  const id = tab.view.kind === 'transcript' ? tab.view.id : '';
+  const transcript = v.transcripts.find((t) => t.id === id);
+  const sub = v.picker ? `open: ${v.picker.filter}▏  ${choices.length} paths · enter open · esc cancel`
+    : tab.view.kind === 'chooser' ? `filter: ${v.filter}▏  ${listed.length} of ${v.entries.length + v.transcripts.length}`
+    : tab.view.kind === 'transcript' ? (transcript ? `${transcript.kind === 'side-chat' ? 'Side chat' : 'Subagent'} · ${transcript.status}` : 'No longer listed')
+    : file ? `${file}${at >= 0 ? `  ${at + 1}/${list.length}` : ''}` : 'Working tree';
+  const out = [strip, ...fit(bold(sanitizeCell(`OAK docs · ${v.title}`), depth), cols).slice(0, 2),
+    ...fit(dim(sanitizeCell(sub), depth), cols).slice(0, 2)];
+  const search = tab.search && !v.picker ? docMatches(doc, tab.search.query) : undefined;
+  const count = search?.matches.length ?? 0;
+  const selected = count ? clamp(tab.search!.match, 0, count - 1) : -1;
+  if (tab.search && !v.picker) {
+    out.push(clip(`Find: ${sanitizeCell(tab.search.query)}▏  ${count ? `${selected + 1}/${count}` : '0 matches'}`, cols));
+  }
+  const keys = v.picker ? '' : tab.search ? '↑/↓ next/prev · esc close find'
+    : tab.view.kind === 'file' ? 'j/k scroll · n/p next/prev · e edit · c copy path · d file diff · ctrl+f find · q list'
+    : tab.view.kind === 'diff' ? 'j/k scroll · ctrl+f find · q list'
+    : tab.view.kind === 'transcript' ? 'j/k scroll · G follow · n/p next/prev · ctrl+f find · q list'
+    : 'type to filter · ↑/↓ · enter read · ctrl+e edit · ctrl+d diff';
+  const footer = fit(v.message ? sanitizeCell(v.message) : dim(`${keys}${keys ? ' · ' : ''}ctrl+pgup/pgdn tabs · ctrl+w close tab · ctrl+q close`, depth), cols);
+  const page = Math.max(0, rows - out.length - footer.length);
+  const body: string[] = [];
+  let top = 0;
+  if (!v.picker && tab.view.kind !== 'chooser') {
+    const first = location?.line && doc ? doc.src[location.line - 1] : undefined;
+    const last = location?.line && doc ? doc.src[location.endLine ?? location.line] ?? doc.rows.length : undefined;
+    for (let i = tab.scroll; doc && i < doc.rows.length && body.length < page; i++) {
+      let s = doc.rows[i];
+      const plain = stripSgr(doc.rows[i]);
+      for (const { from, to, match } of search?.byRow.get(i) ?? []) {
+        const left = displayWidth(plain.slice(0, from));
+        if (match === selected) {
+          // Bold the current result without changing the cells used by the other matches.
+          s = reverseVisibleSpan(s, left, displayWidth(plain.slice(0, to)) - 1, depth === 'none' ? undefined : '\x1b[1;30;43m');
+        } else s = reverseVisibleSpan(s, left, displayWidth(plain.slice(0, to)) - 1);
+      }
+      if (first !== undefined && last !== undefined && i >= first && i < last) {
+        s = depth === 'none' ? hover(s) : `\x1b[44m${s.replace(/\x1b\[0m/g, '\x1b[0m\x1b[44m')}${' '.repeat(Math.max(0, cols - displayWidth(plain)))}\x1b[49m`;
+      }
+      const links = doc.links?.get(i);
+      // A local file link opens in the pane when clicked, as a document link does in Codex's sidebar.
+      for (const l of links ?? []) if (/^file:/i.test(l.url)) hits.push({ row: out.length + body.length, from: l.from, to: l.to, kind: 'link', index: i, url: l.url });
+      body.push(links ? hyperlinks(s, links) : s);
+    }
+  } else {
+    const items = v.picker ? choices.map((c) => {
+      const loc = c.line ? `:${c.line}${c.endLine ? `-${c.endLine}` : c.col ? `:${c.col}` : ''}` : '';
+      return docsDisplayPath(c.file, v.cwd, v.home) + loc;
+    }) : listed.map((item) => item.kind === 'file'
+      ? docsDisplayPath(item.entry.file, v.cwd, v.home) + (item.entry.byHand ? ' (opened)' : item.entry.access === 'read' ? ' (read)' : '')
+      : `${STATUS_MARK[item.transcript.status]} ${item.transcript.title} · ${item.transcript.status}`);
+    const cursor = v.picker?.cursor ?? v.cursor;
+    // A section's heading rides on its first row's block, so scrolling and the cursor still count items.
+    const heads = (v.picker ? [] : listed).map((item, i): string[] => {
+      const before = listed[i - 1];
+      if (item.kind === 'file' || (before?.kind === 'transcript' && before.transcript.kind === item.transcript.kind)) return [];
+      return fit(bold(item.transcript.kind === 'side-chat' ? 'Side chats' : 'Subagents', depth), cols);
+    });
+    // A subagent's own subagents are indented under it (wrapping starts each row bare, so the indent is added after).
+    const blocks = items.map((label, i) => {
+      const item = v.picker ? undefined : listed[i];
+      const indent = item?.kind === 'transcript' ? '  '.repeat(clamp(item.transcript.depth - 1, 0, Math.max(0, Math.floor((cols - 8) / 2)))) : '';
+      return [...(heads[i] ?? []), ...fit(sanitizeCell(label), cols - 2 - indent.length).map((line) => indent + line)];
+    });
+    const manualTop = v.picker ? v.picker.top : v.top;
+    if (manualTop !== null) top = clamp(manualTop, 0, items.length - 1);
+    else {
+      top = clamp(cursor, 0, blocks.length - 1);
+      let used = blocks[top]?.length ?? 0;
+      while (top > 0 && used + blocks[top - 1].length <= page) used += blocks[--top].length;
+    }
+    for (let i = top; i < blocks.length && body.length < page; i++) {
+      blocks[i].forEach((line, j) => {
+        if (body.length >= page) return;
+        const head = heads[i]?.length ?? 0;
+        if (j < head) return void body.push(line);
+        const text = (j === head && i === cursor ? '› ' : '  ') + line;
+        const hit: DocsHit = { row: out.length + body.length, from: 0, to: cols, kind: 'item', index: i };
+        hits.push(hit);
+        body.push(paintHit(i === cursor ? inverse(text) : text, v, hit));
+      });
+    }
+    if (!items.length) {
+      const empty = v.picker ? "No file paths on the agent's screen or in this session." : v.filter ? 'Nothing matches the filter.' : 'No files from this session yet.';
+      body.push(...fit(empty, cols).slice(0, page));
+    }
+    if (v.notice) body.push(...fit(dim(sanitizeCell(v.notice), depth), cols).slice(0, page - body.length));
+  }
+  while (body.length < page) body.push('');
+  return { lines: [...out, ...body, ...footer].slice(0, rows), hits, page, top };
+}
+
+/**
+ * A row with its links as OSC 8 hyperlinks, opened and closed at their display columns: herdr opens a Ctrl+clicked
+ * `http`/`https` link itself and sends a `file://` link to the docs pane (`[[link_handlers]]`). Added last, after find
+ * and citation highlighting, since nothing that measures a row reads OSC.
+ */
+export function hyperlinks(s: string, links: { from: number; to: number; url: string }[]): string {
+  const marks = links.filter((l) => /^(https?|file):/i.test(l.url) && !/[\x00-\x1f\x7f]/.test(l.url) && l.to > l.from)
+    .flatMap((l) => [{ col: l.from, seq: `\x1b]8;;${l.url}\x1b\\` }, { col: l.to, seq: '\x1b]8;;\x1b\\' }]).sort((a, b) => a.col - b.col);
+  if (!marks.length) return s;
+  let out = '';
+  let col = 0;
+  let m = 0;
+  for (let i = 0; i < s.length;) {
+    if (s[i] === '\x1b') {
+      const sgr = /^\x1b\[[0-9;]*m/.exec(s.slice(i, i + 32));
+      if (sgr) { out += sgr[0]; i += sgr[0].length; continue; }
+    }
+    while (m < marks.length && marks[m].col <= col) out += marks[m++].seq;
+    const cp = s.codePointAt(i)!;
+    const ch = String.fromCodePoint(cp);
+    out += ch;
+    col += displayWidth(ch);
+    i += ch.length;
+  }
+  while (m < marks.length) out += marks[m++].seq;
+  return out;
+}
+
+export function docsFrame(v: DocsView, cols: number, rows: number, doc: RenderedDoc | null, depth: string): string[] {
+  return docsLayout(v, cols, rows, doc, depth).lines;
+}
+
+export function docsMouse(v0: DocsView, m: MouseEvent, layout: DocsLayout, doc: RenderedDoc | null): DocsAction {
+  let v = v0;
+  const hit = layout.hits.find((h) => h.row === m.row && h.from <= m.col && m.col < h.to);
+  if (m.kind === 'move') {
+    const hovered = hit && hit.kind !== 'link' ? hitId(hit) : '';
+    if (hovered !== v.hover) v = { ...v, hover: hovered };
+  }
+  else if (m.kind === 'wheel-up' || m.kind === 'wheel-down') {
+    const d = m.kind === 'wheel-up' ? -3 : 3;
+    if (m.row === 0) return { v: selectTab(v, (v.active + Math.sign(d) + v.tabs.length) % v.tabs.length), effect: null };
+    const tab = activeDocsTab(v);
+    const list = v.picker ? pickerChoices(v) : chooserItems(v);
+    const top = clamp(layout.top + d, 0, list.length - 1);
+    v = { ...v, hover: '' };
+    if (v.picker) v.picker = { ...v.picker, top };
+    else if (tab.view.kind === 'chooser') v.top = top;
+    else v = setDocsTab(v, { ...tab, scroll: clamp(tab.scroll + d, 0, Math.max(0, (doc?.rows.length ?? 0) - layout.page)) });
+  } else if (m.kind === 'down' && m.button === 0 && !m.alt && !m.shift && hit?.kind === 'link') {
+    // A plain click, or a Ctrl+click that herdr passed on instead of opening the link itself.
+    const location = linkLocation(hit.url!);
+    if (location) return { v, effect: { t: 'show', ...location, byHand: true } };
+  } else if (m.kind === 'down' && m.button === 0 && !m.ctrl && !m.alt && !m.shift && hit) {
+    if (hit.kind === 'tab') v = selectTab(v, hit.index);
+    else if (hit.kind === 'close') v = closeTab(v, hit.index);
+    else if (v.picker) {
+      const choice = pickerChoices(v)[hit.index];
+      if (choice) return { v, effect: { t: 'show', ...choice, byHand: true } };
+    } else {
+      const item = chooserItems(v)[hit.index];
+      if (item) return { v: { ...v, cursor: hit.index }, effect: openItem(item) };
+    }
+  }
+  return { v, effect: null };
+}
+
+export const docsPathCopy = (file: string): string => `\x1b]52;c;${Buffer.from(path.resolve(file)).toString('base64')}\x07`;

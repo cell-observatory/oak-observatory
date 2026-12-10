@@ -649,9 +649,10 @@ export function codexSessionTitle(file: string, id: string): string | null {
   return codexTitle(file, id, true);
 }
 
-function codexTitle(file: string, id: string, followReview: boolean): string | null {
+/** The names in session_index.jsonl, by thread id (the last record for an id wins). */
+export function codexThreadNames(): Map<string, string> {
   const index = path.join(codexHome(), 'session_index.jsonl');
-  const titles = cachedByFiles('codex-thread-titles', [index], () => {
+  return cachedByFiles('codex-thread-titles', [index], () => {
     const out = new Map<string, string>();
     try { for (const line of readLines(index)) {
       try { const r = JSON.parse(line); const name = r.thread_name ?? r.title;
@@ -660,6 +661,10 @@ function codexTitle(file: string, id: string, followReview: boolean): string | n
     } } catch { /* older Codex has no index */ }
     return out;
   });
+}
+
+function codexTitle(file: string, id: string, followReview: boolean): string | null {
+  const titles = codexThreadNames();
   const meta = codexRolloutHead(file)?.meta;
   // Codex's Auto-review sends each approval to a `guardian` subagent thread with a rollout of its own,
   // whose one prompt is Codex's assessment request wrapped around the reviewed session's transcript.

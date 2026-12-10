@@ -3,6 +3,12 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const core = require('../dist');
+
+test('agent setup: both installed guides show how an agent opens a file in the docs pane', () => {
+  for (const guide of [core.OAK_DELEGATE_SKILL, core.OAK_CODEX_BLOCK]) {
+    assert.ok(guide.includes('oak docs open <path>[:L[-M]]'));
+  }
+});
 const { indexFixture } = require('./fixtures/index-fixture.cjs');
 
 test('agent setup: exact plan, idempotence, documented permission, defaults and surgical removal', (t) => {

@@ -84,6 +84,7 @@ export * from './herdr-link';
 export * from './herdr-context';
 export * from './herdr-tabs';
 export * from './session-docs';
+export * from './session-transcripts';
 export * from './delegated';
 export * from './sync';
 export * from './sync-state';

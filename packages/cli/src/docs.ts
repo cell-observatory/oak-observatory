@@ -1,5 +1,6 @@
 /**
- * `oak docs`: the session docs pane's verbs. The listing (`oak docs --session <id> [--json]`) and the auto-open switch
+ * `oak docs`: the session docs pane's verbs. The listing (`oak docs --session <id> [--json]`: the files, and with --json
+ * the session's subagents and side chats) and the auto-open switch
  * are for people and scripts; `__open` (the openers: herdr's focus hook and actions, the capture hook) and `__pane` (the
  * pane herdr runs) are internal, started by OAK's herdr plugin (packages/herdr-plugin).
  */
@@ -17,7 +18,12 @@ export async function cmdDocs(args: string[], cli: DocsCli): Promise<void> {
   if (sub === '__open') return openDocs(args.slice(1), cli);
   if (sub === '__pane') return require('@oak-observatory/tui').runDocsPane({ cli: process.argv[1] });
   if (sub === 'auto-open') return autoOpen(args.slice(1), cli);
-  if (sub && !sub.startsWith('-')) cli.fail(`unknown docs command: ${sub} (expected auto-open, or --session <id>)`);
+  if (sub === 'open') {
+    const paths = args[1] === '--' ? args.slice(2) : args.slice(1);
+    if (paths.length !== 1 || !paths[0].trim()) cli.fail('oak docs open <path>[:L[-M]]');
+    return openDocs([], cli, paths[0]);
+  }
+  if (sub && !sub.startsWith('-')) cli.fail(`unknown docs command: ${sub} (expected open, auto-open, or --session <id>)`);
   let session = cli.flag(args, '--session');
   const pane = cli.flag(args, '--pane');
   if (!session && pane) {
@@ -28,15 +34,21 @@ export async function cmdDocs(args: string[], cli: DocsCli): Promise<void> {
   }
   if (!session) cli.fail('name a session: oak docs --session <id> (or --pane <herdr pane id>)');
   const listed = core.listSessionDocs(session, { catchUp: true });
+  // The other conversations the pane lists beside the files. Text output stays one path per line, for scripts.
+  const others = listed.ok ? core.listSessionTranscripts(session, { agent: listed.agent ?? '', cwd: listed.cwd }) : null;
   if (args.includes('--json')) {
-    cli.json(listed.ok ? { session, files: listed.files, behind: listed.behind } : { session, error: listed.reason });
+    cli.json(listed.ok ? { session, files: listed.files, behind: listed.behind, subagents: others!.subagents, sideChats: others!.sideChats } : { session, error: listed.reason });
     if (!listed.ok) process.exitCode = 1;
     return;
   }
   if (!listed.ok) cli.fail(listed.reason);
   for (const f of listed.files) process.stdout.write(`${f.file}\n`);
-  if (!listed.files.length) process.stderr.write('oak: no markdown files from this session\n');
-  if (listed.behind) process.stderr.write('oak: the index is still catching up; recent files may be missing\n');
+  if (!listed.files.length) process.stderr.write('oak: no files from this session\n');
+  if (listed.behind) process.stderr.write('oak: the session file listing is incomplete\n');
+  const count = (n: number, one: string): string => `${n} ${one}${n === 1 ? '' : 's'}`;
+  if (others!.subagents.length || others!.sideChats.length) {
+    process.stderr.write(`oak: ${[others!.subagents.length ? count(others!.subagents.length, 'subagent') : '', others!.sideChats.length ? count(others!.sideChats.length, 'side chat') : ''].filter(Boolean).join(' and ')}; --json lists them\n`);
+  }
 }
 
 function autoOpen(args: string[], cli: DocsCli): void {

@@ -46,6 +46,8 @@ Use OAK for independent work, parallel work, and long tasks that need their own 
 
 If you are already a delegated agent (OAK_DELEGATED is set), do not delegate again. Otherwise, start agents of your own kind (${kind}), unless the brief or an explicit flag specifies another kind.
 
+Inside an agent's herdr pane, run \`oak docs open <path>[:L[-M]]\` to show the user a file or a cited line range beside the agent.
+
 Write a brief whose first line is # Title; this title names the tab. Follow it with the goal, scope, constraints, required proof and deliverables. Keep the brief outside the clean repository used to create a worktree.
 
 1. Run oak agent start --kind ${kind} --brief <file> --worktree. Save the returned id, worktree and output paths. Flags override the model and effort saved by oak agent setup.

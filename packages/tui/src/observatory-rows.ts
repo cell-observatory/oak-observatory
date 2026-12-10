@@ -416,7 +416,7 @@ const bodyMemo = new WeakMap<ConversationEvent[], Map<string, { open: ReadonlySe
 /** Draft/caret/focus changes repaint only the reply row, not thousands of transcript rows. */
 function sameBody(a: ObservatoryConversation | undefined, b: ObservatoryConversation | undefined): boolean {
   return a?.processes === b?.processes && a?.processError === b?.processError && a?.feed === b?.feed && a?.events === b?.events && a?.previews === b?.previews && a?.optimistic === b?.optimistic
-    && a?.selection === b?.selection && a?.cursor === b?.cursor && a?.loadedAt === b?.loadedAt;
+    && a?.selection === b?.selection && a?.cursor === b?.cursor && a?.loadedAt === b?.loadedAt && a?.from === b?.from;
 }
 
 /** Fixed one-line input. A horizontal caret window retains the entire editable draft. */
@@ -614,6 +614,8 @@ interface UnitRows {
   day: string;
   syntax: boolean;
   selection: ObservatoryConversation['selection'];
+  /** Who a prompt's box names: "You", or the agent that sent it. */
+  who: string;
   rows: DashRow[];
 }
 /**
@@ -675,8 +677,9 @@ export function conversationRows(state: DashState, detail: ObservatoryConversati
     const open = fold !== '' && state.open.has(fold);
     const previews = tool ? [detail.previews[tool.editId]]
       : u.sessionUpdate === 'turn_end' ? u.records.slice(0, 8).map(r => detail.previews[r.id]) : [];
+    const who = detail.from?.event === first ? `From ${detail.from.name}` : 'You';
     const memo = units.get(first);
-    if (memo && memo.parts === parts && memo.open === open && memo.day === day && memo.syntax === syntax
+    if (memo && memo.parts === parts && memo.open === open && memo.day === day && memo.syntax === syntax && memo.who === who
       && memo.selection === detail.selection && memo.previews.length === previews.length && memo.previews.every((p, n) => p === previews[n])) {
       for (const row of memo.rows) rows.push(row);
       continue;
@@ -695,10 +698,10 @@ export function conversationRows(state: DashState, detail: ObservatoryConversati
       // does. A drag copies the words, not the box (`copy`).
       const inner = width - 2;
       const at = ts ? relTime(ts, detail.loadedAt) : '';
-      const stamp = at && displayWidth(`${g.box.tl}${g.box.h} You  ${at} ${g.box.tr}`) <= width ? at : '';
+      const stamp = at && displayWidth(`${g.box.tl}${g.box.h} ${who}  ${at} ${g.box.tr}`) <= width ? at : '';
       const words = wrapRows(stripSgr(u.content.text), inner).map(line =>
         ground ? `${ground}${line}${' '.repeat(Math.max(0, inner - displayWidth(line)))}\x1b[0m` : line);
-      const box = boxAround(tint('You', 'accent', depth), words, width, false, g, depth,
+      const box = boxAround(tint(sanitizeCell(who), 'accent', depth), words, width, false, g, depth,
         stamp && depth !== 'none' ? `\x1b[2m${stamp}\x1b[0m` : stamp, true);
       box.forEach((line, n) => add(line, { copy: n === 0 || n === box.length - 1 ? null : [1, inner] }));
     } else if (u.sessionUpdate === 'agent_message_chunk' || u.sessionUpdate === 'agent_thought_chunk') {
@@ -743,7 +746,7 @@ export function conversationRows(state: DashState, detail: ObservatoryConversati
       const more = u.records.length - 8;
       if (more > 0) text(`${more} more edit${more === 1 ? '' : 's'} · ⌕ review shows all`);
     }
-    units.set(first, { parts, open, previews, day, syntax, selection: detail.selection, rows: unit });
+    units.set(first, { parts, open, previews, day, syntax, selection: detail.selection, who, rows: unit });
     for (const row of unit) rows.push(row);
   }
   cache.set(key, { open: state.open, detail, rows });

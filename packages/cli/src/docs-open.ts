@@ -6,7 +6,7 @@
  */
 import * as fs from 'fs';
 import * as os from 'os';
-import { clearDocsHandClosed, docsLockFile, docsLockLive, docsNoMarkdownCached, docsStateDir, listSessionDocs, noteDocsNoMarkdown, readDocsLock, releaseDocsLock, resolveDocsLink, runDocsOpener, takeDocsLock } from '@oak-observatory/core/dist/session-docs';
+import { clearDocsHandClosed, docsLockFile, docsLockLive, docsNoMarkdownCached, docsStateDir, isDocFile, listSessionDocs, noteDocsNoMarkdown, readDocsLock, releaseDocsLock, resolveDocsLink, runDocsOpener, takeDocsLock, type DocsLocation } from '@oak-observatory/core/dist/session-docs';
 import { herdrRequest } from '@oak-observatory/core/dist/herdr';
 import type { HerdrApi, Method, Params, Result } from '@oak-observatory/core/dist/herdr';
 import { readPrefs } from '@oak-observatory/core/dist/prefs';
@@ -23,12 +23,15 @@ type Reason = (typeof REASONS)[number];
 
 const say = (msg: string): void => { process.stderr.write(`OAK docs: ${msg}\n`); };
 
-export async function openDocs(args: string[], cli: OpenCli): Promise<void> {
-  const reason = cli.flag(args, '--reason') as Reason | undefined;
+export async function openDocs(args: string[], cli: OpenCli, explicitPath?: string): Promise<void> {
+  const reason = explicitPath === undefined ? cli.flag(args, '--reason') as Reason | undefined : 'link';
   if (!reason || !REASONS.includes(reason)) cli.fail(`--reason ${REASONS.join('|')}`);
   let ctx: Record<string, unknown> = {};
   try { ctx = JSON.parse(process.env.HERDR_PLUGIN_CONTEXT_JSON || '{}') ?? {}; } catch { /* none */ }
-  const target = cli.flag(args, '--pane') || (typeof ctx.focused_pane_id === 'string' ? ctx.focused_pane_id : '') || process.env.HERDR_PANE_ID || '';
+  const target = explicitPath === undefined
+    ? cli.flag(args, '--pane') || (typeof ctx.focused_pane_id === 'string' ? ctx.focused_pane_id : '') || process.env.HERDR_PANE_ID || ''
+    : process.env.HERDR_PANE_ID || '';
+  if (!target && explicitPath !== undefined) cli.fail('oak docs open must run inside an agent’s herdr pane');
   if (!target) cli.fail('no pane: run from OAK\'s herdr plugin, or pass --pane');
   const stateDir = docsStateDir();
   let requests = 0;
@@ -44,21 +47,27 @@ export async function openDocs(args: string[], cli: OpenCli): Promise<void> {
   };
 
   /** The live docs pane in the target's tab, checked against herdr (its terminal is the one that claimed the lock). */
-  const livePane = async (): Promise<string | null> => {
+  const liveLock = async () => {
     const tab = (await pane()).tab_id;
     const held = readDocsLock(stateDir, tab);
     if (!docsLockLive(held) || !held || held.pane === '-') return null;
     const p = await req('pane.get', { pane_id: held.pane }).then((r) => r.pane, () => null);
-    return p && p.terminal_id === held.terminal ? held.pane : null;
+    return p && p.terminal_id === held.terminal ? held : null;
+  };
+  const livePane = async (): Promise<string | null> => (await liveLock())?.pane ?? null;
+
+  const queue = (tab: string, request: Record<string, unknown>): string => {
+    const file = docsLockFile(stateDir, tab).replace(/\.lock$/, `.request.${Date.now()}-${process.pid}`);
+    fs.writeFileSync(`${file}.tmp`, JSON.stringify(request), { mode: 0o600 });
+    fs.renameSync(`${file}.tmp`, file);
+    return file;
   };
 
   /** Hand a request to the live pane: it polls for it. */
   const tell = async (request: Record<string, unknown>): Promise<boolean> => {
-    const live = await livePane();
+    const live = await liveLock();
     if (!live) return false;
-    const file = docsLockFile(stateDir, (await pane()).tab_id).replace(/\.lock$/, '.request');
-    fs.writeFileSync(`${file}.tmp${process.pid}`, JSON.stringify(request), { mode: 0o600 });
-    fs.renameSync(`${file}.tmp${process.pid}`, file);
+    queue((await pane()).tab_id, request);
     return true;
   };
 
@@ -70,20 +79,42 @@ export async function openDocs(args: string[], cli: OpenCli): Promise<void> {
   };
 
   /** Show `file` in the tab's docs pane, opening one when there is none. */
-  const showFile = async (file: string, line?: number): Promise<void> => {
-    if (await tell({ kind: 'show', file, ...(line ? { line } : {}) })) return;
+  const showFile = async ({ file, line, endLine }: DocsLocation): Promise<void> => {
     const p = await pane();
+    const request = { kind: 'show', file, line, endLine };
+    const live = await liveLock();
+    if (live && (explicitPath === undefined || live.agent === target)) {
+      queue(p.tab_id, request);
+      return;
+    }
+    if (live) {
+      // There is only one docs pane per tab. Let its process yield when its editor is done.
+      const pending = queue(p.tab_id, { kind: 'yield', terminal: live.terminal, agent: live.agent });
+      const until = Date.now() + 4000;
+      for (;;) {
+        const held = readDocsLock(stateDir, p.tab_id);
+        if (!docsLockLive(held)) break;
+        if (held?.agent === target) { queue(p.tab_id, request); return; }
+        if (Date.now() >= until) {
+          fs.rmSync(pending, { force: true });
+          cli.fail('the existing docs pane has not finished; try again after its editor closes');
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
     if (!takeDocsLock(stateDir, p.tab_id, { pid: process.pid, state: 'opening', pane: '-', terminal: '-', agent: target, agentTerminal: p.terminal_id })) {
+      const held = readDocsLock(stateDir, p.tab_id);
+      if (held?.agent === target && held.state === 'opening') { queue(p.tab_id, request); return; }
       return notify('a docs pane is opening in this tab; try again');
     }
     clearDocsHandClosed(stateDir, target, p.terminal_id);
-    try { await open({ OAK_DOCS_FILE: file, ...(line ? { OAK_DOCS_LINE: String(line) } : {}) }, false); }
+    try { await open({ OAK_DOCS_FILE: file, ...(line ? { OAK_DOCS_LINE: String(line) } : {}), ...(endLine ? { OAK_DOCS_END_LINE: String(endLine) } : {}) }, false); }
     catch (e) { releaseDocsLock(stateDir, p.tab_id); throw e; }
   };
 
   try {
     if (reason === 'link' || reason === 'click') {
-      const text = reason === 'click' ? String(ctx.clicked_url ?? process.env.HERDR_PLUGIN_CLICKED_URL ?? '') : typeof ctx.selected_text === 'string' ? ctx.selected_text : '';
+      const text = explicitPath ?? (reason === 'click' ? String(ctx.clicked_url ?? process.env.HERDR_PLUGIN_CLICKED_URL ?? '') : typeof ctx.selected_text === 'string' ? ctx.selected_text : '');
       if (reason === 'link' && !text.trim()) {
         // No selection: the picker of paths on the agent's screen, in a focused docs pane.
         if (await tell({ kind: 'picker' })) {
@@ -98,15 +129,20 @@ export async function openDocs(args: string[], cli: OpenCli): Promise<void> {
         return;
       }
       const p = await pane();
-      const r = resolveDocsLink(text, { cwd: p.foreground_cwd || p.cwd || os.homedir() });
-      if (!r.ok) return notify(r.error);
-      return showFile(r.file, r.line);
+      if (explicitPath !== undefined && !sessionOf(p)) cli.fail('this herdr pane has no agent session');
+      const r = resolveDocsLink(text, { cwd: p.foreground_cwd || p.cwd || os.homedir(), allowMissing: explicitPath !== undefined });
+      if (!r.ok) {
+        if (explicitPath !== undefined) cli.fail(r.error);
+        return notify(r.error);
+      }
+      return showFile(r);
     }
     if (reason === 'demand') {
       const live = await livePane();
       if (live) { await req('plugin.pane.focus', { pane_id: live }); return; }
     }
-    const file = cli.flag(args, '--file');
+    const suppliedFile = cli.flag(args, '--file');
+    const file = suppliedFile && isDocFile(suppliedFile) ? suppliedFile : undefined;
     const session = reason === 'capture' ? cli.flag(args, '--session') : undefined;
     const prefs = readPrefs();
     const decision = await runDocsOpener({
@@ -125,7 +161,7 @@ export async function openDocs(args: string[], cli: OpenCli): Promise<void> {
         async files(session) {
           if (!session) return 0;
           if (docsNoMarkdownCached(stateDir, session)) return 0;
-          const listed = listSessionDocs(session);
+          const listed = listSessionDocs(session, { markdownOnly: true });
           if (!listed.ok) { say(listed.reason); return 0; }
           if (!listed.files.length && !listed.behind) { try { noteDocsNoMarkdown(stateDir, session, listed.sources); } catch { /* a cache only */ } }
           return listed.files.length;

@@ -1,9 +1,14 @@
 import * as path from 'path';
 
-/** The files the session docs pane lists: markdown. Apart from session-docs.ts so the capture hook's own bundle, which
- *  checks every write it records, does not carry the index code that module needs. */
+/** Markdown writes trigger the opener. Keep the extension check in the small capture bundle. */
 export const DOCS_EXTS: readonly string[] = ['.md', '.markdown'];
 
 export function isDocFile(file: string): boolean {
   return DOCS_EXTS.includes(path.extname(file).toLowerCase());
+}
+
+const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.tif', '.tiff', '.svg', '.avif', '.heic', '.ico']);
+
+export function docFileKind(file: string): 'markdown' | 'image' | 'file' {
+  return isDocFile(file) ? 'markdown' : IMAGE_EXTS.has(path.extname(file).toLowerCase()) ? 'image' : 'file';
 }

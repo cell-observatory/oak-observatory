@@ -32,18 +32,21 @@ function put(f, rel, body = '# doc\n') {
 const call = (id, name, input, s) => reply(`m-${id}`, [{ type: 'tool_use', id, name, input }], s);
 const result = (id, isError, s) => ({ type: 'user', timestamp: `2026-10-01T11:00:${String(s).padStart(2, '0')}.000Z`, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: isError ? 'failed' : 'ok', ...(isError ? { is_error: true } : {}) }] } });
 
-test('session docs: the markdown files a session wrote, newest first, from edits and successful edit actions only', { skip }, (t) => {
+test('session docs: every indexed file type is listed, with read and written access and markdown-only opening', { skip }, async (t) => {
   const f = indexFixture(t, core);
   const plan = put(f, 'docs/plan.md');
   const notes = put(f, 'docs/notes.markdown');
   const readOnly = put(f, 'docs/read-only.md');
   const failed = put(f, 'docs/failed.md');
   const fromAction = put(f, 'docs/from-transcript.md');
-  put(f, 'src/code.ts', 'x');
+  const code = put(f, 'src/code.ts', 'x');
+  const image = put(f, 'diagram.PNG', 'x');
+  const cited = put(f, 'docs/cited file.txt', 'x');
   // Captured edits (what the capture hook records, a subagent's included: they sit under the parent session).
   f.store(SESSION, f.work, [
     ['docs/plan.md', null, '# plan', 1_000],
     ['src/code.ts', null, 'x', 5_000],
+    ['diagram.PNG', null, 'x', 4_000],
     ['docs/notes.markdown', null, '# notes', 2_000],
     ['docs/plan.md', '# plan', '# plan 2', 3_000], // the same file again: listed once, at its newest write
   ]);
@@ -53,18 +56,55 @@ test('session docs: the markdown files a session wrote, newest first, from edits
     call('w1', 'Write', { file_path: fromAction, content: '# t' }, 10), result('w1', false, 11),
     call('r1', 'Read', { file_path: readOnly }, 12), result('r1', false, 13),
     call('w2', 'Write', { file_path: failed, content: '# f' }, 14), result('w2', true, 15),
+    reply('m-citation', [{ type: 'text', text: 'See [details](<docs/cited file.txt#L1-L2>) and [code](src/code.ts:1).' }], 16),
   ]);
   const ix = caughtUp();
   try {
     const docs = core.sessionDocsFrom(ix.db, SESSION);
     const ts = Object.fromEntries(docs.map((d) => [d.file, d.ts]));
-    assert.deepEqual(docs.map((d) => d.file).sort(), [fromAction, notes, plan].sort());
+    assert.deepEqual(docs.map((d) => d.file), [readOnly, fromAction, code, image, plan, notes]);
     assert.equal(ts[plan], 3_000, 'a file written twice carries its newest write');
     // Newest first: the transcript's write (2026) is newer than the store's (1970 + seconds).
-    assert.deepEqual(docs.map((d) => d.file), [fromAction, plan, notes]);
-    assert.ok(!docs.some((d) => d.file === readOnly), 'a file only read is not listed');
+    assert.equal(docs.find((d) => d.file === readOnly).access, 'read');
+    assert.equal(docs.find((d) => d.file === image).kind, 'image');
+    assert.equal(docs.find((d) => d.file === code).kind, 'file');
     assert.ok(!docs.some((d) => d.file === failed), 'a failed write is not listed');
+    const listed = core.listSessionDocs(SESSION);
+    assert.equal(listed.ok, true);
+    assert.deepEqual(listed.files.find((d) => d.file === cited)?.access, 'read');
+    assert.equal(listed.files.find((d) => d.file === code)?.access, 'written', 'a citation does not erase a write');
+    assert.deepEqual(core.listSessionDocs(SESSION, { markdownOnly: true }).files.map((d) => d.file), [fromAction, plan, notes]);
+    const { spawn } = require('node:child_process');
+    const { once } = require('node:events');
+    const cli = path.resolve(__dirname, '../../cli/dist/index.js');
+    const output = path.join(f.dir, 'files.json');
+    const fd = fs.openSync(output, 'w');
+    const child = spawn(process.execPath, [cli, 'docs', '--session', SESSION, '--json'], { stdio: ['ignore', fd, 'inherit'] });
+    fs.closeSync(fd);
+    assert.deepEqual(await once(child, 'exit'), [0, null]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(output, 'utf8')).files, listed.files);
   } finally { ix.close(); }
+});
+
+test('session docs: all successful Codex patch paths are included even without capture', { skip }, (t) => {
+  const f = indexFixture(t, core);
+  const id = '0d0c0000-0000-4000-8000-0000000000c2';
+  const src = put(f, 'lib.ts', 'export const n = 1;');
+  const dest = put(f, 'docs/renamed.txt', 'renamed');
+  const fail = put(f, 'ignored.txt', 'ignored');
+  const tool = (call_id, input) => ({ type: 'response_item', timestamp: '2026-10-01T10:00:02Z', payload: { type: 'custom_tool_call', name: 'apply_patch', call_id, input } });
+  const result = (call_id, is_error) => ({ type: 'response_item', timestamp: '2026-10-01T10:00:03Z', payload: { type: 'custom_tool_call_output', call_id, output: 'fixture', is_error } });
+  f.rollout(id, f.work, [
+    { type: 'response_item', timestamp: '2026-10-01T10:00:01Z', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Update the fixture files' }] } },
+    tool('patch-good', '*** Begin Patch\n*** Add File: lib.ts\n+export const n = 1;\n*** Update File: docs/old.txt\n*** Move to: docs/renamed.txt\n*** End Patch'),
+    result('patch-good', false),
+    tool('patch-failed', `*** Begin Patch\n*** Add File: ${fail}\n+ignored\n*** End Patch`),
+    result('patch-failed', true),
+  ]);
+  caughtUp().close();
+  const listed = core.listSessionDocs(id);
+  assert.equal(listed.ok, true);
+  assert.deepEqual(listed.files.map(({ file, access }) => [file, access]), [[dest, 'written'], [src, 'written']]);
 });
 
 test('session docs: a subagent\'s write and a Codex apply_patch write are listed under their session', { skip }, (t) => {
@@ -414,6 +454,8 @@ test('session docs: a selection resolves as written, then unwrapped, then withou
   ok("'my notes.md'", 'my notes.md'); // internal spaces are kept
   ok('docs/plan.md:12', 'docs/plan.md', 12);
   ok('docs/plan.md:12:4', 'docs/plan.md', 12, 4);
+  assert.deepEqual(at('docs/plan.md:12-14'), { ok: true, file: path.join(cwd, 'docs/plan.md'), line: 12, endLine: 14 });
+  assert.deepEqual(at('docs/plan.md#L12-L14'), { ok: true, file: path.join(cwd, 'docs/plan.md'), line: 12, endLine: 14 });
   ok('`src/app.ts:7`.', 'src/app.ts', 7);
   assert.deepEqual(at('~/todo.md'), { ok: true, file: path.join(home, 'todo.md') });
   const fail = (text, re) => { const r = at(text); assert.equal(r.ok, false, text); assert.match(r.error, re, text); };
@@ -438,6 +480,8 @@ test('session docs: a file:// link resolves on this machine only', POSIX, (t) =>
   const file = path.join(cwd, 'my notes.md');
   const url = 'file://' + file.split('/').map(encodeURIComponent).join('/');
   assert.deepEqual(core.resolveDocsLink(url, { cwd: '/', home }), { ok: true, file });
+  assert.deepEqual(core.resolveDocsLink(url + '#L2-L5', { cwd, home }), { ok: true, file, line: 2, endLine: 5 });
+  assert.deepEqual(core.resolveDocsLink(url + ':2-5', { cwd, home }), { ok: true, file, line: 2, endLine: 5 });
   assert.deepEqual(core.resolveDocsLink(url.replace('file://', 'file://localhost'), { cwd: '/', home }), { ok: true, file });
   assert.deepEqual(core.resolveDocsLink(url.replace('file://', `file://${os.hostname()}`), { cwd: '/', home }), { ok: true, file });
   const away = core.resolveDocsLink(url.replace('file://', 'file://elsewhere.invalid'), { cwd: '/', home });
@@ -448,8 +492,8 @@ test('session docs: a file:// link resolves on this machine only', POSIX, (t) =>
 test('session docs: the picker offers the paths on screen that resolve, bottom first, then the session\'s files', (t) => {
   const { home, cwd } = tree(t);
   const screen = [
-    'Wrote docs/plan.md and src/app.ts:7',
-    'see "my notes.md"? no: only whole tokens',
+    'Wrote docs/plan.md and src/app.ts:7-9',
+    'see "my notes.md"?',
     'missing: docs/gone.md, folder dir.md',
     'Updated `b.md`.',
     'docs/pl', // clipped at the edge: offered only if it resolves
@@ -457,8 +501,9 @@ test('session docs: the picker offers the paths on screen that resolve, bottom f
   const extra = [path.join(cwd, 'docs/plan.md'), path.join(home, 'todo.md')];
   assert.deepEqual(core.docsPickerChoices(screen, { cwd, home, files: extra }), [
     { file: path.join(cwd, 'b.md') },
+    { file: path.join(cwd, 'my notes.md') },
     { file: path.join(cwd, 'docs/plan.md') },
-    { file: path.join(cwd, 'src/app.ts'), line: 7 },
+    { file: path.join(cwd, 'src/app.ts'), line: 7, endLine: 9 },
     { file: path.join(home, 'todo.md') },
   ]);
 });
@@ -600,14 +645,349 @@ test('session docs: the capture hook\'s own bundle checks the extension without 
   assert.ok(!modules.includes('../core/dist/session-docs.js'), 'session-docs.ts stays out of the capture bundle');
 });
 
-test('session docs: `oak docs __open` runs from its own bundle, which holds neither the terminal app nor the full CLI', () => {
+test('session docs: `oak docs __open` runs from its own bundle, which holds neither the terminal app nor the full CLI', async () => {
   const dist = path.resolve(__dirname, '../../cli/dist');
   const modules = [...fs.readFileSync(path.join(dist, 'docs-open.js'), 'utf8').matchAll(/^\/\/ (\S+\.js)$/gm)].map(([, m]) => m);
   assert.ok(modules.includes('../core/dist/session-docs.js'), 'control: the module comments are read');
   assert.ok(!modules.some((m) => m.startsWith('../tui/')), 'no terminal app');
   assert.ok(!modules.includes('../core/dist/index.js'), 'core module by module, not its index');
   // The launcher sends the command there: a bad reason is refused by the opener's own usage line.
-  const r = require('node:child_process').spawnSync(process.execPath, [path.join(dist, 'index.js'), 'docs', '__open', '--reason', 'nope'], { encoding: 'utf8', timeout: 15000 });
-  assert.equal(r.status, 1);
-  assert.match(r.stderr, /^oak: --reason focus\|capture\|demand\|link\|click$/m);
+  const run = require('node:util').promisify(require('node:child_process').execFile);
+  await assert.rejects(run(process.execPath, [path.join(dist, 'index.js'), 'docs', '__open', '--reason', 'nope'], { timeout: 15000 }), (error) => {
+    assert.equal(error.code, 1);
+    assert.match(error.stderr, /^oak: --reason focus\|capture\|demand\|link\|click$/m);
+    return true;
+  });
+});
+
+test('session docs: the public open command splits beside its own agent and queues ranges for a running pane', POSIX, async (t) => {
+  const { execFile } = require('node:child_process');
+  const run = require('node:util').promisify(execFile);
+  const { root, cwd } = tree(t);
+  const state = path.join(root, 'plugin-state');
+  const fake = path.join(root, 'fake-herdr.cjs');
+  const rpcLog = path.join(root, 'requests.jsonl');
+  fs.writeFileSync(fake, [
+    "const fs = require('node:fs');",
+    "const { EventEmitter } = require('node:events');",
+    "const net = require('node:net');",
+    "net.createConnection = () => {",
+    "  const socket = new EventEmitter();",
+    "  socket.setEncoding = () => {};",
+    "  socket.destroy = () => {};",
+    "  socket.write = (bytes) => {",
+    "    const q = JSON.parse(bytes);",
+    "    fs.appendFileSync(process.env.FIXTURE_RPC_LOG, JSON.stringify(q) + '\\n');",
+    "    let result;",
+    "    if (q.method === 'pane.get') result = { type: 'pane', pane: { pane_id: q.params.pane_id, tab_id: 'w1:t1', terminal_id: q.params.pane_id === 'w1:p2' ? 't-docs' : 't-agent', foreground_cwd: process.env.FIXTURE_CWD, agent_session: { kind: 'id', value: 's-fixture' } } };",
+    "    if (q.method === 'plugin.pane.open') result = { type: 'plugin_pane_opened', pane_id: 'w1:p2' };",
+    "    if (q.method === 'events.subscribe') result = { type: 'subscription_started' };",
+    "    if (q.method === 'pane.read') result = { type: 'pane_read', read: { text: 'docs/plan.md:2-3' } };",
+    "    if (!result) throw new Error('unexpected fake herdr request: ' + q.method);",
+    "    queueMicrotask(() => socket.emit('data', JSON.stringify({ id: q.id, result }) + '\\n'));",
+    "  };",
+    "  queueMicrotask(() => socket.emit('connect'));",
+    "  return socket;",
+    "};",
+    "if (process.env.FIXTURE_INPUT) setInterval(() => {",
+    "  const file = process.env.FIXTURE_INPUT;",
+    "  if (!fs.existsSync(file)) return;",
+    "  const input = fs.readFileSync(file);",
+    "  fs.unlinkSync(file);",
+    "  process.stdin.emit('data', input);",
+    "}, 40);",
+    "",
+  ].join('\n'));
+  const cli = path.resolve(__dirname, '../../cli/dist/index.js');
+  const env = {
+    ...process.env, HERDR_PANE_ID: 'w1:p1', HERDR_PLUGIN_STATE_DIR: state, HERDR_SOCKET_PATH: path.join(root, 'unused.sock'),
+    HERDR_PLUGIN_CONTEXT_JSON: '{"focused_pane_id":"w1:p9"}', FIXTURE_CWD: cwd, FIXTURE_RPC_LOG: rpcLog,
+  };
+  const cliArgs = ['--require', fake, cli, 'docs'];
+  const open = (file) => run(process.execPath, [...cliArgs, 'open', file], { env, timeout: 10000 });
+  await open('docs/plan.md:2-3');
+  const requests = fs.readFileSync(rpcLog, 'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(requests[0].params, { pane_id: 'w1:p1' }, 'uses its own pane, regardless of plugin focus context');
+  const split = requests.find((q) => q.method === 'plugin.pane.open');
+  assert.deepEqual(split.params.env, { OAK_DOCS_AGENT: 'w1:p1', OAK_DOCS_FILE: path.join(cwd, 'docs/plan.md'), OAK_DOCS_LINE: '2', OAK_DOCS_END_LINE: '3' });
+  assert.equal(split.params.target_pane_id, 'w1:p1');
+  assert.equal(split.params.direction, 'right');
+  assert.equal(split.params.focus, false);
+
+  core.writeDocsLock(state, 'w1:t1', { pid: process.pid, state: 'open', pane: 'w1:p2', terminal: 't-docs', agent: 'w1:p1', agentTerminal: 't-agent' });
+  await open('src/app.ts#L4-L6');
+  await open('missing.txt:2');
+  const queue = fs.readdirSync(path.join(state, 'docs')).filter((name) => name.includes('.request.')).sort();
+  assert.equal(queue.length, 2);
+  const messages = queue.map((name) => JSON.parse(fs.readFileSync(path.join(state, 'docs', name), 'utf8')));
+  assert.deepEqual(messages, [
+    { kind: 'show', file: path.join(cwd, 'src/app.ts'), line: 4, endLine: 6 },
+    { kind: 'show', file: path.join(cwd, 'missing.txt'), line: 2 },
+  ]);
+  assert.equal(fs.readFileSync(rpcLog, 'utf8').match(/plugin\.pane\.open/g).length, 1);
+  await assert.rejects(run(process.execPath, [...cliArgs, 'open', 'docs/plan.md'], { env: { ...env, HERDR_PANE_ID: '' }, timeout: 10000 }), { code: 1 });
+
+  // Exercise the pane process over pipes, with the pretend split's environment and queued requests.
+  const { spawn } = require('node:child_process');
+  const { once } = require('node:events');
+  const output = path.join(root, 'frames');
+  const input = path.join(root, 'input');
+  const fd = fs.openSync(output, 'w');
+  const pane = spawn(process.execPath, [...cliArgs, '__pane'], {
+    env: { ...env, ...split.params.env, HERDR_PANE_ID: 'w1:p2', FIXTURE_INPUT: input },
+    stdio: ['ignore', fd, fd],
+  });
+  const exited = once(pane, 'exit');
+  fs.closeSync(fd);
+  t.after(() => { if (pane.exitCode === null) pane.kill(); });
+  const seen = async (marker) => {
+    for (let i = 0; i < 160; i++) {
+      if (fs.readFileSync(output, 'utf8').includes(marker)) return;
+      if (pane.exitCode !== null) break;
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+    assert.fail(`pane did not draw ${JSON.stringify(marker)}. Last frame bytes: ${JSON.stringify(fs.readFileSync(output, 'utf8').slice(-1000))}`);
+  };
+  await seen('\x1b[?1003h\x1b[?1006h');
+  await seen('This file is missing.');
+  await open('docs/plan.md:2-3');
+  const plan = path.join(cwd, 'docs/plan.md');
+  fs.writeFileSync(plan, `before\nnew cited line\nlast cited line\n${'x '.repeat(36)}alpha butter\n`);
+  await seen('\x1b[4mnew cited line\x1b[24m');
+  await seen('\x1b[4mlast cited line\x1b[24m');
+  fs.writeFileSync(input, '\x06alpha butter');
+  await seen('Find: alpha butter▏  1/1');
+  await run('git', ['init', '-q'], { cwd });
+  fs.writeFileSync(path.join(cwd, 'a-new.txt'), 'untracked fixture\n');
+  fs.writeFileSync(input, '\x04');
+  await seen('+untracked fixture');
+  fs.writeFileSync(path.join(cwd, 'a-new.txt'), 'refreshed fixture\n');
+  await seen('+refreshed fixture');
+  const moved = run(process.execPath, [...cliArgs, 'open', 'src/app.ts:1'], { env: { ...env, HERDR_PANE_ID: 'w1:p3' }, timeout: 10000 });
+  await seen('\x1b[?1006l\x1b[?1003l');
+  assert.deepEqual(await exited, [0, null]);
+  await moved;
+  const splits = fs.readFileSync(rpcLog, 'utf8').trim().split('\n').map(JSON.parse).filter((q) => q.method === 'plugin.pane.open');
+  assert.deepEqual(splits.map((s) => s.params.target_pane_id), ['w1:p1', 'w1:p3']);
+  assert.equal(core.docsHandClosed(state, 'w1:p1', 't-agent'), false, 'yielding the pane is not a hand close');
+});
+
+const docTimestamp = (seconds) => new Date(Date.parse('2026-10-01T10:00:00Z') + seconds * 1000).toISOString();
+const bashResult = (id, seconds, content = 'ok') => ({
+  type: 'user', timestamp: docTimestamp(seconds), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content }] },
+});
+const codexEvent = (seconds, payload) => ({ type: 'response_item', timestamp: docTimestamp(seconds), payload });
+const codexCall = (id, seconds, name, input) => codexEvent(seconds, { type: 'function_call', name, call_id: id, arguments: JSON.stringify(input) });
+const codexOutput = (id, seconds, output) => codexEvent(seconds, { type: 'function_call_output', call_id: id, output });
+const stampDoc = (file, seconds) => {
+  const epoch = Date.parse(docTimestamp(seconds)) / 1000;
+  fs.utimesSync(file, epoch, epoch);
+  return file;
+};
+
+for (const agent of ['claude', 'codex']) test(`session docs: ${agent} shell writes and focus cache`, { skip: skip || POSIX.skip }, async (t) => {
+  const f = indexFixture(t, core);
+  const state = process.env.HERDR_PLUGIN_STATE_DIR;
+  process.env.HERDR_PLUGIN_STATE_DIR = path.join(f.dir, 'plugin-state');
+  t.after(() => { if (state === undefined) delete process.env.HERDR_PLUGIN_STATE_DIR; else process.env.HERDR_PLUGIN_STATE_DIR = state; });
+  const sub = path.join(f.work, 'sub');
+  const outside = path.join(f.dir, 'destination');
+  fs.mkdirSync(outside);
+  const source = put(f, 'sub/x.md');
+  const generated = path.join(sub, 'out', 'report.md');
+  fs.mkdirSync(path.dirname(generated));
+  fs.writeFileSync(path.join(sub, 'gen.py'), 'from pathlib import Path\nPath("out/report.md").write_text("# generated")\n');
+  const script = `F=x.md; cp $F "${outside}"/$F && /usr/bin/python3 gen.py`;
+  const child = require('node:child_process').spawn('sh', ['-c', script], { cwd: sub, stdio: 'ignore' });
+  assert.deepEqual(await require('node:events').once(child, 'exit'), [0, null]);
+  const named = stampDoc(path.join(outside, 'x.md'), 2);
+  stampDoc(generated, 8);
+  stampDoc(source, -60);
+  const output = stampDoc(put(f, 'sub/node_modules/printed.markdown'), 5);
+  const message = stampDoc(put(f, 'sub/node_modules/mentioned.md'), 5);
+  const citation = stampDoc(put(f, 'sub/node_modules/cited.md'), 5);
+  const outsideWindow = stampDoc(put(f, 'sub/outside-window.md'), 20);
+  const wrongFolder = stampDoc(put(f, 'cwd-generated.md'), 5);
+  const old = stampDoc(put(f, 'sub/preserved.md'), 1.9);
+  const late = stampDoc(put(f, 'sub/late.md'), 8.1);
+  const sibling = stampDoc(put(f, 'sub/sibling.md'), 5);
+  const otherAction = stampDoc(put(f, 'sub/other-action.md'), 5);
+  const skipped = stampDoc(put(f, 'sub/node_modules/dependency.md'), 5);
+  const deep = stampDoc(put(f, 'sub/a/b/c/deep.md'), 5);
+  const linked = path.join(outside, 'linked.md');
+  fs.writeFileSync(linked, '# linked');
+  stampDoc(linked, 5);
+  fs.symlinkSync(outside, path.join(sub, 'link'));
+  const fragment = path.join(outside, 'variable.md');
+  fs.writeFileSync(fragment, '# variable');
+  stampDoc(fragment, 5);
+  const command = `${agent === 'claude' ? 'cd sub && ' : ''}${script}; echo wrong > "$VAR"${fragment}`;
+  const answer = `${'Synthetic prose '.repeat(1200)}see <${message}> and [citation](${citation}) and [written](${named})`;
+  const transcript = agent === 'claude'
+    ? f.claude(SESSION, f.work, [ask('Generate reports', 0), call('sh', 'Bash', { command }, 3),
+      bashResult('sh', 6, `Wrote ${output}`), reply('answer', [{ type: 'text', text: answer }], 25)])
+    : f.rollout(SESSION, f.work, [
+      codexEvent(1, { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Generate reports' }] }),
+      codexCall('sh', 3, 'exec_command', { cmd: command, workdir: sub }),
+      codexOutput('sh', 6, `Wrote ${output}`),
+      codexEvent(25, { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: answer }] }),
+    ]);
+  f.store('0d0c0000-0000-4000-8000-000000000009', f.work, [['sub/sibling.md', null, '# sibling', Date.parse(docTimestamp(5))]]);
+  f.claude('0d0c0000-0000-4000-8000-000000000008', f.work, [
+    ask('Write another report', 1), call('other-write', 'Write', { file_path: otherAction, content: '# report' }, 4),
+  ]);
+  caughtUp().close();
+  const focus = () => core.listSessionDocs(SESSION, { markdownOnly: true });
+  assert.deepEqual(focus().files, [], 'a cold focus does not read the transcript or scan');
+  const listed = core.listSessionDocs(SESSION);
+  assert.ok(listed.ok, listed.reason);
+  for (const file of [named, generated]) assert.equal(listed.files.find(d => d.file === file)?.access, 'written', file);
+  assert.equal(listed.files.find(d => d.file === citation)?.access, 'read');
+  for (const file of [old, late, sibling, otherAction, skipped, fragment, linked, path.join(sub, 'link', 'linked.md'),
+    wrongFolder, outsideWindow, output, message, deep]) {
+    assert.ok(!listed.files.some(d => d.file === file), file);
+  }
+  assert.deepEqual(focus().files, listed.files.filter(d => d.access === 'written'));
+  stampDoc(named, 20);
+  assert.ok(!focus().files.some(d => d.file === named), 'a cached path still has to match the discovered write');
+  fs.appendFileSync(transcript, '\n');
+  assert.deepEqual(focus().files, [], 'changing the transcript invalidates the focus cache');
+});
+
+test('session docs: explicit shell write syntax works outside scan folders', { skip: skip || POSIX.skip }, (t) => {
+  const f = indexFixture(t, core);
+  const out = path.join(f.dir, 'outside');
+  fs.mkdirSync(out);
+  const names = ['redirect.md', 'append.md', 'both.md', 'tee.md', 'copy.md', 'move.md', 'install.md', 'sync.md',
+    'secure.md', 'link.md', 'sed.md', 'curl.md', 'wget.md', 'python.md', 'node.md', 'heredoc.md', 'inline-heredoc.md'];
+  for (const name of [...names, 'not-written.md']) {
+    const file = path.join(out, name);
+    fs.writeFileSync(file, '# synthetic');
+    stampDoc(file, 5);
+  }
+  const command = [
+    'D=~/outside',
+    'echo hello > "$D"/redirect.md',
+    'echo hello >> "$D"/append.md',
+    'echo hello &> "$D"/both.md',
+    'echo hello | tee -a "$D"/tee.md',
+    'cp copy.md "$D"',
+    'mv move.md "$D"/move.md',
+    'install -m 644 input "$D"/install.md',
+    'rsync -avP --exclude irrelevant sync.md "$D"/',
+    'scp -P 1022 fixture:secure.md "$D"/',
+    'ln -s input "$D"/link.md',
+    "sed -i '' -e 's/a/b/' \"$D\"/sed.md",
+    'curl --output="$D"/curl.md https://example.test/report',
+    'wget -O "$D"/wget.md https://example.test/report',
+    `/usr/bin/python3 -c "open('${out}/python.md', 'a').write('synthetic')"`,
+    `node -e "require('fs').writeFileSync('${out}/node.md', 'synthetic')"`,
+    "cat > \"$D\"/heredoc.md <<'END'",
+    "echo literal text > \"$D\"/not-written.md",
+    'END',
+    "/usr/bin/python3 - <<'PYTHON'",
+    `open('${out}/inline-heredoc.md', 'w').write('synthetic')`,
+    'PYTHON',
+    'echo "$(printf %s "$D")" > "$UNKNOWN"/not-written.md',
+  ].join('\n');
+  f.claude(SESSION, f.work, [ask('Generate docs', 0), call('sh', 'Bash', { command }, 3), bashResult('sh', 6)]);
+  caughtUp().close();
+  const listing = core.listSessionDocs(SESSION);
+  assert.ok(listing.ok, listing.reason);
+  assert.deepEqual(listing.files.map((d) => path.basename(d.file)).sort(), names.sort());
+});
+
+test('session docs: folder scan skips clean tracked files after a checkout', { skip: skip || POSIX.skip }, async (t) => {
+  const f = indexFixture(t, core);
+  const run = async (args) => {
+    const child = require('node:child_process').spawn('git', args, { cwd: f.work, stdio: 'ignore' });
+    assert.deepEqual(await require('node:events').once(child, 'exit'), [0, null], args.join(' '));
+  };
+  await run(['init']);
+  const clean = put(f, 'README.md', '# checked out\n');
+  const changed = put(f, 'changed.md', '# original\n');
+  const explicit = put(f, 'explicit.md', '# copied\n');
+  put(f, '.gitignore', 'ignored.md\n');
+  await run(['add', '.']);
+  await run(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', '-c', 'commit.gpgsign=false', 'commit', '-m', 'Fixture']);
+  fs.writeFileSync(changed, '# really changed\n');
+  const untracked = put(f, 'generated.md');
+  const ignored = put(f, 'ignored.md');
+  for (const file of [clean, changed, explicit, untracked, ignored]) stampDoc(file, 5);
+  f.claude(SESSION, f.work, [ask('Generate docs', 0), call('sh', 'Bash', { command: 'git checkout HEAD; ./generate; cp input explicit.md' }, 3), bashResult('sh', 6)]);
+  caughtUp().close();
+  const spawn = require('../dist/spawn');
+  const status = t.mock.method(spawn, 'spawnToolSync');
+  const listing = core.listSessionDocs(SESSION);
+  assert.ok(listing.ok, listing.reason);
+  assert.deepEqual(listing.files.map((d) => d.file).sort(), [changed, explicit, ignored, untracked].sort());
+  assert.equal(listing.behind, false);
+  assert.equal(status.mock.calls.filter(({ arguments: [tool, args] }) => tool === 'git' && args.includes('status')).length, 1);
+});
+
+test('session docs: Codex unified exec uses its last polled result', { skip: skip || POSIX.skip }, (t) => {
+  const f = indexFixture(t, core);
+  const generated = stampDoc(put(f, 'generated.md'), 18);
+  const unrelated = stampDoc(put(f, 'unrelated.md'), 30);
+  const otherWorkdir = path.join(f.dir, 'other-work');
+  fs.mkdirSync(otherWorkdir);
+  const otherDoc = path.join(otherWorkdir, 'other.md');
+  fs.writeFileSync(otherDoc, '# report');
+  stampDoc(otherDoc, 30);
+  f.rollout(SESSION, f.work, [
+    codexEvent(1, { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Generate a report' }] }),
+    codexCall('sh', 2, 'exec_command', { cmd: './generate' }),
+    codexOutput('sh', 4, 'Chunk ID: fixture\nProcess running with session ID 123\nOutput:\nStarting'),
+    codexCall('poll', 7, 'write_stdin', { session_id: 123, chars: '' }),
+    codexOutput('poll', 8, 'Chunk ID: fixture\nProcess running with session ID 123\nOutput:\nPending'),
+    codexCall('finish', 12, 'write_stdin', { session_id: 123, chars: '' }),
+    codexOutput('finish', 20, 'Chunk ID: fixture\nProcess exited with code 0\nFinal output:\nDone'),
+    codexCall('other', 24, 'write_stdin', { session_id: 456, chars: '' }),
+    codexOutput('other', 25, 'Process exited with code 0\nOutput:\nOther'),
+    codexCall('second', 29, 'shell_command', { command: './generate', workdir: otherWorkdir }),
+    codexOutput('second', 30, 'Process exited with code 0\nOutput:\nOther directory'),
+  ]);
+  caughtUp().close();
+  const listing = core.listSessionDocs(SESSION);
+  assert.equal(listing.files.find(d => d.file === generated)?.access, 'written');
+  assert.equal(listing.files.find(d => d.file === otherDoc)?.access, 'written');
+  assert.ok(!listing.files.some(d => d.file === unrelated));
+});
+
+test('session docs: budget exhaustion leaves the partial result marked behind', { skip: skip || POSIX.skip }, (t) => {
+  const f = indexFixture(t, core);
+  const at = Date.parse('2026-10-01T10:00:05Z');
+  const named = put(f, 'named.md');
+  fs.utimesSync(named, at / 1000, at / 1000);
+  f.claude(SESSION, f.work, [ask('Generate docs', 0), call('sh', 'Bash', { command: 'echo done > named.md' }, 3), bashResult('sh', 6)]);
+  for (let i = 0; i < 4200; i++) fs.writeFileSync(path.join(f.work, `unrelated-${i}.txt`), '');
+  caughtUp().close();
+  const listing = core.listSessionDocs(SESSION);
+  assert.deepEqual(listing.files.map(d => d.file), [named]);
+  assert.equal(listing.behind, true);
+  assert.equal(listing.indexBehind, false, 'a scan limit does not keep the pane retrying index catch-up');
+});
+
+test('session docs: a slow filesystem stops discovery before it reads a directory entry', { skip: skip || POSIX.skip }, (t) => {
+  const f = indexFixture(t, core);
+  const at = Date.parse('2026-10-01T10:00:05Z');
+  const generated = put(f, 'generated.md');
+  fs.utimesSync(generated, at / 1000, at / 1000);
+  f.claude(SESSION, f.work, [ask('Generate docs', 0), call('sh', 'Bash', { command: './generate' }, 3), bashResult('sh', 6)]);
+  caughtUp().close();
+  const opendirSync = fs.opendirSync;
+  let reads = 0;
+  t.mock.method(fs, 'opendirSync', (dir, options) => {
+    const handle = opendirSync(dir, options);
+    if (dir === f.work) {
+      const read = handle.readSync.bind(handle);
+      handle.readSync = () => { reads++; return read(); };
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150);
+    }
+    return handle;
+  });
+  const listing = core.listSessionDocs(SESSION);
+  assert.deepEqual(listing.files, []);
+  assert.equal(listing.behind, true);
+  assert.equal(reads, 0);
 });

@@ -10,10 +10,18 @@ the release notes.
 
 ### Added
 
+- Session Docs discovers Markdown written through shell commands and scripts in Claude and Codex sessions.
+  It checks write targets and scans working folders within each command’s time window, skipping unchanged
+  tracked files in the scan. Focus auto-open reuses the latest discovery for unchanged transcripts.
+- Session docs now has file and diff tabs, mouse navigation, in-preview search, cited line highlights, absolute path
+  copying, and clear preview errors. The chooser and `oak docs --json` include non-Markdown files, successful reads and
+  conversation links. Agents can open files beside their panes with `oak docs open <path>[:L[-M]]`.
 - A session docs pane in OAK's herdr plugin (Linux and macOS). It lists the `.md` and `.markdown` files the focused
-  agent's session wrote on this machine, newest first, and shows them with markdown styling beside the agent's pane.
+  agent's session wrote on this machine, newest first, and shows them beside the agent's pane, with markdown laid
+  out as Codex's sidebar lays it out.
   It opens on its own when an agent pane at least 120 columns wide takes focus and its session has written
-  markdown, or when the session writes its first markdown file; it splits off half the agent pane, leaves focus on
+  markdown known to the index or discovery cache, or when OAK captures the session’s first Markdown tool write.
+  It splits off half the agent pane, leaves focus on
   the agent, follows focus to another agent with markdown files, and closes on focus anywhere else, never while its
   editor runs. A pane closed by hand stays closed for that agent pane until herdr's **Show session docs** action
   runs. `e` edits the shown file in a terminal editor (OAK's editor setting, `$VISUAL`, `$EDITOR`, then nvim, vim,
@@ -31,12 +39,47 @@ the release notes.
 - When herdr's server restarts, the plugin's startup hook closes a docs pane that herdr restored as a plain shell,
   and only such a pane: one labelled `OAK docs`, in the plugin's directory, with a shell at its prompt and nothing
   running.
+- The docs pane draws images, Mermaid flowcharts and math, as Codex's sidebar does. An image file opened in it
+  (PNG, JPEG, GIF, WebP) is drawn scaled to the pane through the kitty graphics protocol, which herdr 0.9.5 supports
+  unless `[terminal] kitty_graphics = false`; a large JPEG is read from its DC coefficients, so a 48-megapixel photo
+  previews without being decoded whole. A local `![alt](path)` image in markdown is drawn in place; a remote one
+  shows its alt text and URL and is never fetched. Where images cannot be drawn, an image shows as
+  `[image: name, W×H]`. WebP, lossy or lossless, is decoded with libwebp built to WebAssembly (`@jsquash/webp`),
+  whose decoder the CLI package ships beside its bundle. A fenced `mermaid` flowchart is drawn as a text diagram,
+  multiline edge labels included; other diagram types, and diagrams too large for the pane, stay code blocks under a
+  line that says why. TeX math in `$…$`, `\(…\)`,
+  `$$…$$` and `\[…\]` is drawn in Unicode (Greek letters, sub- and superscripts, fractions, `\widetilde`, labelled
+  underbraces), and a `$` in prose, such as a price or a shell variable, stays text, by Codex's rule.
 - Not available in the VS Code or JetBrains extensions, or on Windows.
+- `oak docs --session <id> --json` lists the session's subagents beside its files: Claude Code's and Codex's, with
+  a Codex subagent's own subagents after it, each with its title, status (`running`, `done`, `failed` or
+  `stopped`, as Codex's sidebar names them) and transcript file. For a Codex session it also lists the saved side
+  chats, titled by their own name or first question. The text listing still prints file paths only, and says on
+  stderr how many subagents and side chats `--json` lists.
+- The docs pane lists the session's subagents and Codex side chats under its files, in **Subagents** and **Side
+  chats** sections. Each row has Codex's status mark and word (`running`, `done`, `failed` or `stopped`), a
+  subagent's own subagents are indented under it, and the filter matches titles. Enter or a click opens one in a
+  tab that draws its transcript as the Observatory draws a conversation; a subagent's spawn prompt is boxed as
+  `From <parent>` instead of `You`. The tab shows what the agent appends, stays at the end while scrolled there
+  (`G`), and the list reads statuses again every two seconds. `n` and `p` step through the subagents and side
+  chats. Side chats are read-only in the pane. Codex's list and pager keys are added where the pane's own keys
+  leave them free: Ctrl+K, Ctrl+F (a page down), Home and End in the list, and Ctrl+U (half a page up) and F3
+  (find) in any preview.
 
 - The CLI sends `GH_TOKEN`, or else `GITHUB_TOKEN`, with its reads of the GitHub release list (`oak update`,
   `install-extensions`, `oak version --check` and its daily check). Without a token GitHub allows 60 reads an hour
   per IP address, and machines that share one address ran out during a round of `oak update`; a rate-limited read
   now says to set one. The token goes to the release list only; saved machines read it with their own.
+
+- Markdown in the docs pane is read by a markdown parser (markdown-it: CommonMark, GitHub's tables, task lists,
+  strikethrough and autolinks, and footnotes) and laid out as Codex's sidebar lays it out. Headings keep their `#`
+  marks; lists are numbered or bulleted with `•`, nest and hang wrapped lines under their text; task items show ☐
+  and ☑; quotes nest; code blocks keep their syntax colours without the fences; HTML is shown as text; footnotes are
+  numbered where cited. Tables fit the pane: numbers align right under a heavy header rule, cells wrap at word
+  boundaries, a path column wraps before a prose column is squeezed, and a table that would not read as a grid is
+  shown as one record per row. A web link shows its address after its label and a local file link its label; links
+  are OSC 8 hyperlinks, and a click on a local file link, or on a cited range such as `src/parse.ts:10-20` in prose,
+  opens it in the pane at those lines. With colour off, emphasis, code spans and fences keep their markers.
 
 ### Changed
 
