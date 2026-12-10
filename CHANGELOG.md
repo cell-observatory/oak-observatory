@@ -17,6 +17,12 @@ the release notes.
 
 ### Performance
 
+- A request to herdr's socket is sent as the connection opens. herdr 0.9.5 reads a new connection once as it accepts
+  it and otherwise about 100 ms later, so a request written a moment after the connect waited that long in a third
+  to half of calls, and in every call from a freshly started process. Measured on Linux against herdr 0.9.5: in runs
+  of 30 sequential requests, 10 to 15 took about 100 ms before and none took more than 3 ms after; the first request
+  from a new process went from 103 ms to 3 ms.
+
 - The Overview's change map, the Workers view and the view batches built on them no longer re-derive a sibling
   session whose transcript has not changed. The terminal app's background worker and the VS Code extension keep each
   sibling's result in memory, checked against the same file stamps as the copy on disk and limited to 64 MiB, so a
