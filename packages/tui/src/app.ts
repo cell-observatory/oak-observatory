@@ -3909,6 +3909,11 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       state.status = `could not run ${native.command} (${bin}): ${String((e as Error)?.message || e)} — set $CLAUDE_BIN or install the Claude Code CLI`;
       return schedulePaint();
     }
+    // Through the shared Codex server, its hooks run outside this pane: the pane is recorded for them, and herdr told.
+    if (native.remote) {
+      const thread = native.args[native.args.length - 1];
+      void paneContext.then((c) => c.nested && c.paneId ? core.recordCodexRemotePane(thread, { paneId: c.paneId, socketPath: c.socketPath }, [native.command, ...cliArgs]) : null).catch(() => null);
+    }
     // Node emits BOTH 'error' and 'close' for a spawn that never started, and 'close' arrives last —
     // remember the failure and let it win, or an ENOENT is overwritten by "back from Claude".
     let failed = '';

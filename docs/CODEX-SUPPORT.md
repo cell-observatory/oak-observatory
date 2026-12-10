@@ -21,6 +21,14 @@ oak integrity --session <session-id> --json
 oak doctor --json
 ```
 
+**Codex remote control.** When the shared Codex server runs (`codex remote-control start`), `oak agent start --kind
+codex` makes the agent's thread on it, with the agent's model, effort, sandbox and writable folders, and its herdr tab
+runs `codex --remote … resume <id>`, so Codex remote control on a phone can follow and drive the agent. The terminal
+app resumes a Codex session through that server too. OAK never starts the server. Without one, in a folder Codex does
+not trust yet, and on Windows, an agent runs in its tab's own Codex as before, out of the phone's reach; `oak agent
+start` says why in one line (on Windows it says nothing). `oak agent close` interrupts the agent's turn on the server
+before it closes the tab.
+
 `init` installs Codex hooks when Codex is available, unless `--no-codex` is supplied. `--codex` explicitly requests that leg. Ordinary installation does not invoke a model. It preserves foreign hooks, mixed groups, unknown JSON metadata, and trust entries it does not own. Codex records hook trust by position in `hooks.json`, and herdr 0.9.5 moves its own hook to the end of each event when `oak update` or `oak doctor --fix` reinstalls herdr's Codex integration. OAK records which hooks Codex trusts before that reinstall and writes their trust at their new positions afterwards, so the hooks that moved, OAK's capture hook among them, keep running; a hook that was not trusted before gains no trust. On macOS and Linux the capture hook does nothing when it finds no `oak` on the PATH, so a missing `oak` never fails a tool call. Malformed TOML/JSON and explicitly disabled hooks are reported instead of overwritten or called healthy. Configuration changes use atomic file replacement and a scoped ownership ledger; backups contain configuration and must be treated as private.
 
 The conversation viewer reads native transcript history. New sessions start through herdr; explicit

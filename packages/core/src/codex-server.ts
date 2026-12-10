@@ -1,0 +1,201 @@
+/**
+ * The shared Codex server: the app-server daemon `codex remote-control start` runs, which the user's phone reaches. A
+ * thread a Codex process holds in its own embedded server cannot be driven from there ("already has an active writer"),
+ * so OAK makes its Codex agents' threads on the shared server and runs `codex --remote … resume <id>` in their tabs.
+ * OAK only looks for the server; it never starts one. Not on Windows, where OAK keeps the embedded launch.
+ *
+ * Verified against Codex 0.174 with a private server: the control socket speaks JSON-RPC in WebSocket text frames (an
+ * HTTP/1.1 upgrade on the Unix socket); `codex app-server daemon version` names the running server's socket, and exits 1
+ * having started nothing when none runs.
+ */
+import * as fs from 'fs';
+import * as net from 'net';
+import * as path from 'path';
+import { randomBytes } from 'crypto';
+import { spawnToolSync } from './spawn';
+import { codexHome } from './codex';
+import type { HerdrOptions } from './herdr';
+
+/** The running shared server's control socket, or null: none runs, there is no codex, or this is Windows. */
+export function codexSharedServer(platform: NodeJS.Platform = process.platform): string | null {
+  if (platform === 'win32') return null;
+  try {
+    const r = spawnToolSync(process.env.CODEX_PATH || 'codex', ['app-server', 'daemon', 'version'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+    if (r.status !== 0 || r.error) return null;
+    const v = JSON.parse(String(r.stdout)) as { status?: unknown; socketPath?: unknown };
+    return v.status === 'running' && typeof v.socketPath === 'string' && v.socketPath ? v.socketPath : null;
+  } catch {
+    return null;
+  }
+}
+
+/** One frame from the client: final, text, masked (RFC 6455 requires a client to mask). */
+function clientFrame(text: string): Buffer {
+  const body = Buffer.from(text);
+  const n = body.length;
+  const head = n < 126 ? Buffer.from([0x81, 0x80 | n])
+    : n < 65536 ? Buffer.from([0x81, 0x80 | 126, n >> 8, n & 0xff])
+    : Buffer.concat([Buffer.from([0x81, 0x80 | 127]), (() => { const b = Buffer.alloc(8); b.writeBigUInt64BE(BigInt(n)); return b; })()]);
+  const mask = randomBytes(4);
+  for (let i = 0; i < n; i++) body[i] ^= mask[i & 3];
+  return Buffer.concat([head, mask, body]);
+}
+
+/**
+ * Make these JSON-RPC calls in order on the server at `socket`, after its handshake (`initialize`, then `initialized`),
+ * and give their results. An error answer rejects with its method and text; a socket that is not there rejects with its
+ * error (ENOENT, ECONNREFUSED).
+ */
+export function codexServerCall(socket: string, calls: { method: string; params: unknown }[], timeoutMs = 10000): Promise<unknown[]> {
+  return new Promise((resolve, reject) => {
+    const conn = net.createConnection(socket);
+    const results: unknown[] = [];
+    let buffer = Buffer.alloc(0), upgraded = false, message: Buffer[] = [], next = -1, settled = false;
+    const done = (error: Error | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      conn.destroy();
+      if (error) reject(error); else resolve(results);
+    };
+    const timer = setTimeout(() => done(new Error(`the shared Codex server did not answer in ${timeoutMs} ms`)), timeoutMs);
+    const send = (o: unknown): void => { conn.write(clientFrame(JSON.stringify(o))); };
+    const ask = (): void => {
+      next++;
+      if (next === calls.length) return done(null);
+      send({ id: next + 1, method: calls[next].method, params: calls[next].params });
+    };
+    const answer = (text: string): void => {
+      let o: { id?: unknown; method?: unknown; result?: unknown; error?: { message?: unknown } };
+      try { o = JSON.parse(text); } catch { return; }
+      // Notifications and the server's own requests carry a method: none is OAK's to answer.
+      if (o.method !== undefined || typeof o.id !== 'number') return;
+      if (next < 0) {
+        if (o.id !== 0) return;
+        if (o.error) return done(new Error(`initialize: ${String(o.error.message ?? 'refused')}`));
+        send({ method: 'initialized' });
+        return ask();
+      }
+      if (o.id !== next + 1) return;
+      if (o.error) return done(new Error(`${calls[next].method}: ${String(o.error.message ?? 'refused')}`));
+      results.push(o.result);
+      ask();
+    };
+    conn.on('error', (error) => done(error));
+    conn.on('close', () => done(new Error('the shared Codex server closed the connection')));
+    conn.on('connect', () => {
+      conn.write(`GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${randomBytes(16).toString('base64')}\r\nSec-WebSocket-Version: 13\r\n\r\n`);
+    });
+    conn.on('data', (chunk: Buffer) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      if (!upgraded) {
+        const end = buffer.indexOf('\r\n\r\n');
+        if (end < 0) return;
+        const status = buffer.subarray(0, buffer.indexOf('\r\n')).toString();
+        if (!/^HTTP\/1\.1 101\b/.test(status)) return done(new Error(`the shared Codex server refused the connection: ${status}`));
+        buffer = buffer.subarray(end + 4);
+        upgraded = true;
+        send({ id: 0, method: 'initialize', params: { clientInfo: { name: 'oak_agent', version: '1' } } });
+      }
+      while (!settled && buffer.length >= 2) {
+        const fin = (buffer[0] & 0x80) !== 0, op = buffer[0] & 0x0f;
+        let len = buffer[1] & 0x7f, at = 2;
+        if (len === 126) { if (buffer.length < 4) return; len = buffer.readUInt16BE(2); at = 4; }
+        else if (len === 127) { if (buffer.length < 10) return; len = Number(buffer.readBigUInt64BE(2)); at = 10; }
+        if (buffer.length < at + len) return;
+        const body = buffer.subarray(at, at + len);
+        buffer = buffer.subarray(at + len);
+        if (op === 0x8) return done(new Error('the shared Codex server closed the connection'));
+        if (op === 0x9) { // ping: a pong with the same body, masked
+          const mask = randomBytes(4), pong = Buffer.from(body);
+          for (let i = 0; i < pong.length; i++) pong[i] ^= mask[i & 3];
+          conn.write(Buffer.concat([Buffer.from([0x8a, 0x80 | pong.length]), mask, pong]));
+          continue;
+        }
+        if (op !== 0x1 && op !== 0x0) continue;
+        message.push(Buffer.from(body));
+        if (!fin) continue;
+        const text = Buffer.concat(message).toString('utf8');
+        message = [];
+        answer(text);
+      }
+    });
+  });
+}
+
+/**
+ * Whether Codex trusts `cwd` already, as its config says: the folder's own `[projects."<path>"]` entry decides, else the
+ * entry of its repository's main checkout (Codex trusts a worktree and a subfolder of a trusted repository). thread/start
+ * with a workspace-write sandbox in a git folder Codex has no word on records it trusted, without asking anyone, where
+ * Codex's own launch asks: OAK uses the shared server only where the answer is already yes.
+ */
+export function codexFolderTrusted(cwd: string): boolean {
+  let projects: Record<string, { trust_level?: unknown }>;
+  try {
+    const { parse } = require('smol-toml') as { parse(text: string): Record<string, unknown> };
+    projects = (parse(fs.readFileSync(path.join(codexHome(), 'config.toml'), 'utf8')).projects ?? {}) as typeof projects;
+  } catch {
+    return false;
+  }
+  const level = (dir: string): unknown => {
+    for (const p of new Set([dir, (() => { try { return fs.realpathSync(dir); } catch { return dir; } })()])) {
+      if (Object.prototype.hasOwnProperty.call(projects, p)) return projects[p]?.trust_level ?? null;
+    }
+    return undefined;
+  };
+  const own = level(cwd);
+  if (own !== undefined) return own === 'trusted';
+  const r = spawnToolSync('git', ['-C', cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+  const common = r.status === 0 ? String(r.stdout).trim() : '';
+  return !!common && path.basename(common) === '.git' && level(path.dirname(common)) === 'trusted';
+}
+
+/**
+ * A Codex session resumed through the shared server runs its hooks in the server, outside every herdr pane: they cannot
+ * link the session to its pane, nor tell herdr which session the pane holds. OAK does it for them where it knows the
+ * pane: the link the tab sync reads (`remote`, so the hooks start that sync without a pane of their own), and herdr's
+ * report with the command that resumes the session after herdr restarts. Null once herdr took the report, else why not.
+ */
+export async function recordCodexRemotePane(session: string, pane: { paneId: string; socketPath?: string }, resumeArgv: string[], opts: HerdrOptions = {},
+  sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))): Promise<string | null> {
+  const { storeDir } = require('./store') as typeof import('./store');
+  const link: import('./herdr-link').HerdrPaneLink = { paneId: pane.paneId, ...(pane.socketPath ? { socketPath: pane.socketPath } : {}), at: Date.now(), remote: true };
+  const save = (): void => {
+    fs.mkdirSync(storeDir(session), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(storeDir(session), 'herdr.json'), JSON.stringify(link), { mode: 0o600 });
+  };
+  save();
+  // herdr takes a resume command only from a reporter that holds the pane, which herdr:codex does once herdr's screen
+  // detection has seen Codex there: a report made as the TUI starts is refused, and asked again for up to 15 s.
+  for (let tries = 0; ; tries++) {
+    try {
+      await (require('./herdr') as typeof import('./herdr')).herdrRequest('pane.report_agent_session', {
+        pane_id: pane.paneId, source: 'herdr:codex', agent: 'codex', agent_session_id: session, resume_argv: resumeArgv,
+        // Sequenced, as a session start: it replaces a session the pane held before (herdr 0.9.5, verified).
+        seq: Date.now() * 1_000_000, session_start_source: 'resume',
+      }, { ...opts, ...(pane.socketPath ? { socketPath: pane.socketPath } : {}) });
+      break;
+    } catch (error) {
+      const why = String((error as Error).message || error);
+      if (tries >= 30 || !/requires the reporter to hold the pane/.test(why)) return why;
+      await sleep(500);
+    }
+  }
+  link.reported = true;
+  save();
+  return null;
+}
+
+/** Interrupt the thread's turn at work, if one is: the turn goes on when the TUI that started it exits. A server that
+ *  is gone has no turn running. */
+export async function interruptCodexTurn(socket: string, thread: string): Promise<void> {
+  let list: { data?: { id?: string; status?: string }[] };
+  try {
+    [list] = await codexServerCall(socket, [{ method: 'thread/turns/list', params: { threadId: thread, limit: 1 } }]) as [typeof list];
+  } catch (error) {
+    if (['ENOENT', 'ECONNREFUSED'].includes((error as NodeJS.ErrnoException).code ?? '')) return;
+    throw error;
+  }
+  const turn = list?.data?.[0];
+  if (turn?.id && turn.status === 'inProgress') await codexServerCall(socket, [{ method: 'turn/interrupt', params: { threadId: thread, turnId: turn.id } }]);
+}

@@ -7,13 +7,15 @@ import { spawnTool, spawnToolSync, noBackgroundChildren } from './spawn';
 import { oakCliEntry } from './cli-entry';
 import { herdrPaneContextSync, herdrCheckMs } from './herdr-context';
 
-export interface HerdrPaneLink { paneId: string; socketPath?: string; at: number; reported?: boolean; sessionStartSource?: string }
+/** `remote`: recorded by OAK for a Codex session it resumed through the shared Codex server, whose hooks run outside the
+ *  pane (codex-server.ts recordCodexRemotePane). */
+export interface HerdrPaneLink { paneId: string; socketPath?: string; at: number; reported?: boolean; sessionStartSource?: string; remote?: boolean }
 
 export function readHerdrPaneLink(session: string): HerdrPaneLink | null {
   try {
     const value = JSON.parse(fs.readFileSync(path.join(storeDir(session), 'herdr.json'), 'utf8'));
     return typeof value.paneId === 'string' && value.paneId && typeof value.at === 'number'
-      ? { paneId: value.paneId, at: value.at, ...(typeof value.socketPath === 'string' ? { socketPath: value.socketPath } : {}), ...(value.reported === true ? { reported: true } : {}), ...(typeof value.sessionStartSource === 'string' ? { sessionStartSource: value.sessionStartSource } : {}) }
+      ? { paneId: value.paneId, at: value.at, ...(typeof value.socketPath === 'string' ? { socketPath: value.socketPath } : {}), ...(value.reported === true ? { reported: true } : {}), ...(typeof value.sessionStartSource === 'string' ? { sessionStartSource: value.sessionStartSource } : {}), ...(value.remote === true ? { remote: true } : {}) }
       : null;
   } catch { return null; }
 }
@@ -56,10 +58,11 @@ export const TAB_SYNC_KICK_MS = 5000;
  * session's title while the terminal app is closed (herdr-tabs.ts `syncSessionTab`). The capture hooks
  * call it at turn boundaries. Only inside herdr, at most once per TAB_SYNC_KICK_MS per session, and only
  * through the oak CLI entry the running bundle registered (cli-entry.ts): a process with none starts
- * nothing. After the bounded pane check, the sync is detached and silent: the child's stdio is ignored.
+ * nothing. After the bounded pane check, the sync is detached and silent: the child's stdio is ignored. A session
+ * resumed through the shared Codex server runs its hooks outside its pane: the link OAK recorded for it stands in.
  */
 export function kickTabSync(session: string, cli: string | undefined = oakCliEntry()): void {
-  if (!cli || noBackgroundChildren() || !herdrPaneContextSync().nested) return;
+  if (!cli || noBackgroundChildren() || !(herdrPaneContextSync().nested || readHerdrPaneLink(session)?.remote)) return;
   try {
     const marker = path.join(storeDir(session), 'herdr-tab.kick');
     // Within the window on either side of now: a file time can read a fraction of a millisecond past

@@ -12,6 +12,7 @@ export * from './agent';
 export * from './capture-events';
 export * from './codex';
 export * from './codex-account';
+export * from './codex-server';
 export * from './models';
 export * from './install';
 export * from './herdr-install';

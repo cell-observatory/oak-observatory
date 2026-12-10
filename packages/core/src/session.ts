@@ -765,9 +765,13 @@ export function resolveSessionContinuation(session: string, requestedAgent?: str
   return { agentId: requestedAgent || d.runtime, nativeSessionId: d.nativeSessionId, ...(d.cwd ? { cwd: d.cwd } : {}) };
 }
 
-export function nativeSessionCommand(session: string): { command: string; args: string[]; cwd?: string; error?: string } {
+export function nativeSessionCommand(session: string): { command: string; args: string[]; cwd?: string; error?: string; remote?: string } {
   const d = describeSession(session);
-  if (/^codex(?:-acp)?$/.test(d.runtime)) return { command: 'codex', args: ['resume', d.nativeSessionId], ...(d.cwd ? { cwd: d.cwd } : {}) };
+  if (/^codex(?:-acp)?$/.test(d.runtime)) {
+    // Through the shared Codex server when one runs, so the phone can drive the thread too (`remote`: its socket).
+    const remote = (require('./codex-server') as typeof import('./codex-server')).codexSharedServer();
+    return { command: 'codex', args: [...(remote ? ['--remote', `unix://${remote}`] : []), 'resume', d.nativeSessionId], ...(d.cwd ? { cwd: d.cwd } : {}), ...(remote ? { remote } : {}) };
+  }
   if (/^claude(?:-acp)?$/.test(d.runtime)) return { command: 'claude', args: ['--resume', d.nativeSessionId], ...(d.cwd ? { cwd: d.cwd } : {}) };
   return { command: '', args: [], error: `Native terminal continuation is unavailable for ${d.runtime}; continue it in Observatory.` };
 }
