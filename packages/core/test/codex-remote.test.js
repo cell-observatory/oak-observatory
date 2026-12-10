@@ -291,6 +291,48 @@ test('codex remote hooks: a hook in the server (no herdr pane in its env) keeps 
   assert.equal(spawned.length, 1, 'outside herdr, without a remote link, as before');
 });
 
+test('codex remote hooks: a session on the shared server opens the session docs pane on its first markdown write, beside the pane OAK linked and on that pane\'s herdr socket; without such a link nothing opens', { skip: POSIX }, (t) => {
+  const keys = ['HERDR_PANE_ID', 'HERDR_SOCKET_PATH', 'CODEX_THREAD_ID', 'OAK_TAB', 'OAK_NO_BACKGROUND', 'OAK_DELEGATED'];
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  for (const k of keys) delete process.env[k];
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-remote-docs-'));
+  t.after(() => { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } fs.rmSync(work, { recursive: true, force: true }); });
+  const spawn = require('../dist/spawn');
+  const opened = [];
+  t.mock.method(spawn, 'spawnTool', (file, args, options) => {
+    if (args[1] === 'docs') opened.push({ args: args.slice(1), socket: options?.env?.HERDR_SOCKET_PATH });
+    return Object.assign(new (require('node:events').EventEmitter)(), { unref() {} });
+  });
+  t.mock.method(spawn, 'spawnToolSync', () => { throw new Error('no process may run: the pane check needs HERDR_PANE_ID'); });
+  const { setOakCliEntry } = require('../dist/cli-entry');
+  setOakCliEntry('/fixture/oak/dist/cli.js');
+  t.after(() => setOakCliEntry(undefined));
+  const { handleCodexHookPayload } = require('../dist/codex');
+  const link = (id, remote) => {
+    fs.mkdirSync(core.storeDir(id), { recursive: true });
+    fs.writeFileSync(path.join(core.storeDir(id), 'herdr.json'), JSON.stringify({ paneId: 'w1:p5', socketPath: '/fixture/herdr.sock', at: 1000, reported: true, ...(remote ? { remote: true } : {}) }));
+  };
+  const patchDoc = (id, name) => {
+    const file = path.join(work, name);
+    fs.writeFileSync(file, 'before\n');
+    const hook = (event) => handleCodexHookPayload({ session_id: id, cwd: work, hook_event_name: event, tool_use_id: `p-${name}`, tool_name: 'apply_patch', turn_id: 'turn',
+      tool_input: { command: `*** Begin Patch\n*** Update File: ${file}\n@@\n-before\n+after\n*** End Patch` } });
+    hook('PreToolUse');
+    fs.writeFileSync(file, 'after\n');
+    hook('PostToolUse');
+    return file;
+  };
+  const session = '01fake00-0000-7000-8000-0000000000dd';
+  link(session, true);
+  const plan = patchDoc(session, 'plan.md');
+  assert.deepEqual(opened, [{ args: ['docs', '__open', '--reason', 'capture', '--pane', 'w1:p5', '--session', session, '--file', plan], socket: '/fixture/herdr.sock' }]);
+  // Control: a link a hook wrote inside a pane, read by a hook outside herdr, opens nothing, as before.
+  const other = '01fake00-0000-7000-8000-0000000000ee';
+  link(other, false);
+  patchDoc(other, 'notes.md');
+  assert.equal(opened.length, 1);
+});
+
 test('codex remote resume: the terminal app resumes a Codex session through the shared server when one runs, else as before; Claude is unchanged', { skip: POSIX }, async (t) => {
   const f = indexFixture(t, core);
   const codex = await fakeCodexServer(t);

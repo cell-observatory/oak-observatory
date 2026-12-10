@@ -5,6 +5,7 @@ import { storeDir } from './store';
 import type { HerdrOptions, HerdrTransport } from './herdr';
 import { spawnTool, spawnToolSync, noBackgroundChildren } from './spawn';
 import { oakCliEntry } from './cli-entry';
+import { isDocFile } from './doc-file';
 import { herdrPaneContextSync, herdrCheckMs } from './herdr-context';
 
 /** `remote`: recorded by OAK for a Codex session it resumed through the shared Codex server, whose hooks run outside the
@@ -74,6 +75,32 @@ export function kickTabSync(session: string, cli: string | undefined = oakCliEnt
     child.on('error', () => { /* the tab keeps its name until the next boundary */ });
     child.unref();
   } catch { /* A tab name is a convenience: it must never fail capture. */ }
+}
+
+/**
+ * On a session's first markdown write in a herdr pane, start `oak docs __open --reason capture` detached, so the session
+ * docs pane opens beside the agent pane while the person is watching it. The opener decides as it does on focus
+ * (session-docs.ts `runDocsOpener`: auto-open on, the pane focused, wide enough, no docs pane open, not closed by hand).
+ * Once per session: a marker in its store, created exclusively, so two hooks at once start one opener. Any other write
+ * costs one extension check. Linux and macOS only, like the docs pane itself.
+ */
+export function kickDocsOpen(session: string, file: string, cli: string | undefined = oakCliEntry()): void {
+  if (!isDocFile(file)) return;
+  // A session resumed through the shared Codex server writes from the server, outside its pane: the link OAK recorded
+  // for it names the pane, and the herdr socket the pane is on.
+  const link = process.env.HERDR_PANE_ID ? null : readHerdrPaneLink(session);
+  const pane = process.env.HERDR_PANE_ID || (link?.remote ? link.paneId : undefined);
+  if (!pane || !cli || process.platform === 'win32' || noBackgroundChildren()) return;
+  try {
+    fs.mkdirSync(storeDir(session), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(storeDir(session), 'docs-first-md'), '', { mode: 0o600, flag: 'wx' });
+  } catch { return; /* opened for this session before, or no store for it */ }
+  try {
+    const child = spawnTool(process.execPath, [cli, 'docs', '__open', '--reason', 'capture', '--pane', pane, '--session', session, '--file', file],
+      { detached: true, stdio: 'ignore', windowsHide: true, ...(link?.socketPath ? { env: { ...process.env, HERDR_SOCKET_PATH: link.socketPath } } : {}) });
+    child.on('error', () => { /* the focus hook opens it next time */ });
+    child.unref();
+  } catch { /* A docs pane is a convenience: it must never fail capture. */ }
 }
 
 /** The capture CLI calls process.exit(0) immediately, so an unawaited socket promise is lost.

@@ -22,6 +22,7 @@ import { routeNativeHostReply } from './native';
 import { selectAndPin, observatoryReply, observatorySelection, observatorySessions, hasActiveWorker, sessionMachine, listedMachine, newestAnywhere, pickerSessionRows, syncConflictResolution, syncInUse, type ObservatorySelection, type SyncView } from './observatory';
 import { createObservatory } from './observatory-runtime';
 import { commentAnchor, firstChangedLine } from './richdiff';
+import { launchEditorHere as launchEditor } from './editor';
 // helpLines() is module-level so a test can read it; it cannot reach the `core` handle the app is
 // constructed with, so it takes the keymap straight from the settings layer.
 import { keymap as coreKeymap, herdrPrefixFrom, OAK_TAB_KEYS, type OakPrefixKey, type OakTabKey } from '@oak-observatory/core';
@@ -3661,69 +3662,11 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     launchEditorHere(ed, [target]);
   }
 
-  /**
-   * Run the reader's editor here on `targets`. A GUI editor opens its own window and returns. Suspending this terminal
-   * for a fork-and-return child is one full flash of the alternate screen for nothing — so it is spawned DETACHED, the
-   * dashboard never blinks, and the status row says where the files went. Terminal editors get the real terminal,
-   * inherited, and this process waits (below).
-   */
+  /** Run the reader's editor here on `targets` (editor.ts launchEditorHere, which the session docs pane uses too). */
   function launchEditorHere(ed: string, targets: string[]): void {
-    // Split on whitespace so `EDITOR="code -w"` works. No shell: a path with a space in it must not
-    // become two arguments, and these come from the store rather than from the reader.
-    const parts = ed.split(/\s+/).filter(Boolean);
-    if (core.editorKind(ed) === 'gui') {
-      let win;
-      try {
-        // windowsHide: false — the editor's window is the point; the launcher would start it hidden on Windows.
-        win = core.spawnTool(parts[0], [...parts.slice(1), ...targets], { stdio: 'ignore', cwd, detached: true, windowsHide: false });
-      } catch (e) {
-        state.status = `could not run $EDITOR (${ed}): ${String((e as Error)?.message || e)}`;
-        return schedulePaint();
-      }
-      // ENOENT arrives async on 'error'. The success line below is already on screen by then, and
-      // this replaces it — the honest order for a spawn we deliberately do not wait on.
-      win.on('error', (e: Error) => {
-        state.status = `could not run $EDITOR (${ed}): ${e.message}`;
-        schedulePaint();
-      });
-      win.unref();
-      state.status = `opened in ${parts[0]}`;
-      return schedulePaint();
-    }
-    suspendTerminal();
-    let child;
-    try {
-      // windowsHide: false — an editor not known to be a GUI one is run here and waited on, and may still be one
-      // (notepad): started hidden on Windows, it would hold the app with no window to close.
-      child = core.spawnTool(parts[0], [...parts.slice(1), ...targets], { stdio: 'inherit', cwd, windowsHide: false });
-    } catch (e) {
-      resumeTerminal();
-      state.status = `could not run $EDITOR (${ed}): ${String((e as Error)?.message || e)}`;
-      return schedulePaint();
-    }
-    // Node emits BOTH 'error' and 'close' for a spawn that never started, and 'close' arrived last —
-    // so the ENOENT was written to `state.error` and then the close handler overwrote the line with
-    // "back from code", reporting success for an editor that does not exist. Remember the failure and
-    // let it win.
-    let failed = '';
-    child.on('error', (e: Error) => {
-      failed = `could not run $EDITOR (${ed}): ${e.message}`;
-      resumeTerminal();
-      state.status = failed;
-      schedulePaint();
-    });
-    child.on('close', (code: number | null, signal: NodeJS.Signals | null) => {
-      resumeTerminal();
-      if (failed) {
-        state.status = failed; // the spawn never happened; 'close' says nothing about it
-      } else if (code || signal) {
-        // A non-zero exit is not a crash of ours, but it is not "back from" either — the reader's
-        // editor refused, and the file may be unsaved. Nor is one that ctrl+c stopped (the app stays).
-        state.status = `${parts[0]} ${signal ? `was stopped (${signal})` : `exited ${code}`}`;
-      } else {
-        state.status = `back from ${parts[0]}`;
-      }
-      schedulePaint();
+    launchEditor(ed, targets, {
+      cwd, suspend: suspendTerminal, resume: resumeTerminal, core,
+      status: (line) => { state.status = line; schedulePaint(); },
     });
   }
 

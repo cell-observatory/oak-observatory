@@ -23,6 +23,8 @@ export * from './statusline';
 export * from './syntax';
 export * from './options';
 export * from './frame';
+export * from './editor';
+export * from './docs-pane';
 export { runTui, helpLines, COMMANDS } from './app';
 export { createBackend } from './backend';
 export * from './server';

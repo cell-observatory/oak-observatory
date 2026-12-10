@@ -644,6 +644,7 @@ test('CLI machine add: also installs the oak stack + capture hooks on the remote
   assert.match(l, /ssh .* node --version/, 'checks Node on the remote before installing oak');
   assert.match(l, /scp .*index\.js testtgt:\.local\/lib\/oak\.oak-[a-f0-9]+\/index\.js/, 'pushes the CLI bundle');
   assert.match(l, /scp .*capture\.js testtgt:\.local\/lib\/oak\.oak-[a-f0-9]+\/capture\.js/, 'pushes the capture bundle');
+  assert.match(l, /scp .*docs-open\.js testtgt:\.local\/lib\/oak\.oak-[a-f0-9]+\/docs-open\.js/, 'pushes the session docs opener, which the launcher loads for `oak docs __open`');
   assert.match(l, /ssh .*\.local\/bin\/oak/, 'writes the oak launcher on the remote PATH');
   assert.match(l, /ssh .*oak init/, 'installs the capture hooks on the remote');
   assert.match(l, /oak init --no-codex [^\n]*oak init --codex/, 'the unseen remote init installs codex hooks but never wires a codex model');
@@ -732,12 +733,17 @@ test('CLI machine add: works from a machine that machine add provisioned (packag
   // The layout machine add leaves on a remote: one flat directory, the manifest beside the bundle.
   const flat = path.join(b.home, 'remote-lib', 'oak');
   fs.mkdirSync(flat, { recursive: true });
-  for (const f of ['cli.js', 'capture.js', 'THIRD_PARTY_NOTICES.md', 'index.js']) fs.copyFileSync(path.join(root, 'packages/cli/dist', f), path.join(flat, f));
+  for (const f of ['cli.js', 'capture.js', 'docs-open.js', 'THIRD_PARTY_NOTICES.md', 'index.js']) fs.copyFileSync(path.join(root, 'packages/cli/dist', f), path.join(flat, f));
   fs.cpSync(path.join(root, 'packages/cli/dist/herdr-plugin'), path.join(flat, 'herdr-plugin'), { recursive: true });
   fs.copyFileSync(path.join(root, 'packages/cli/package.json'), path.join(flat, 'package.json'));
   const result = run(b, process.execPath, [path.join(flat, 'index.js'), 'machine', 'add', 'testlbl', 'testtgt']);
   assert.equal(result.status, 0, result.stderr + result.stdout);
   assert.match(fs.readFileSync(b.env.MACHINE_ADD_LOG, 'utf8'), /scp .*remote-lib\/oak\/package\.json testtgt:\.local\/lib\/oak\.oak-[a-f0-9]+\/package\.json/);
+  assert.match(fs.readFileSync(b.env.MACHINE_ADD_LOG, 'utf8'), /scp .*remote-lib\/oak\/docs-open\.js testtgt:/, 'passes on the session docs opener');
+  // …which the copied launcher loads for `oak docs __open`.
+  const opener = run(b, process.execPath, [path.join(flat, 'index.js'), 'docs', '__open', '--reason', 'nope']);
+  assert.equal(opener.status, 1);
+  assert.match(opener.stderr, /^oak: --reason focus\|capture\|demand\|link\|click$/m);
 });
 
 test('CLI machine add: an oak there that is not its launcher is left as it is, and the launcher never writes through a link (2026-10-07)', { skip: process.platform === 'win32' && 'POSIX fake tools' }, t => {
@@ -3332,11 +3338,12 @@ test('CLI --machine: ctrl+c stops a shell loop of forwarded commands at the firs
   // bash goes on with a loop when its command exits 130, as one that handled ctrl+c itself, and stops it
   // only when ctrl+c ended the command. The ssh here never answers, so ctrl+c lands while it waits, and it
   // ends as OpenSSH does once its session is up: SIGINT, SIGHUP or SIGTERM, noted, end it with status 255.
+  // It records its pid only once its traps are set: the test presses ctrl+c as soon as it sees the pid.
   const f = machineFixture(t);
   f.b.env.CLAUDE_OBSERVATORY_NO_UPDATE_CHECK = '1';
   const runs = path.join(f.b.home, 'ssh.runs'), after = path.join(f.b.home, 'loop.after'), signals = path.join(f.b.home, 'ssh.signals');
-  fs.writeFileSync(path.join(f.b.home, 'bin', 'ssh'), `#!/bin/sh\n[ "$1" = -G ] && exit 0\necho "$$" >> '${runs}'\n` +
-    `for s in INT HUP TERM; do trap "echo $s >> '${signals}'; exit 255" $s; done\nwhile :; do sleep 0.1; done\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(f.b.home, 'bin', 'ssh'), `#!/bin/sh\n[ "$1" = -G ] && exit 0\n` +
+    `for s in INT HUP TERM; do trap "echo $s >> '${signals}'; exit 255" $s; done\necho "$$" >> '${runs}'\nwhile :; do sleep 0.1; done\n`, { mode: 0o755 });
   const seen = new Set(); // every ssh started, killed at the end whatever the assertions said
   const ssh = () => { const now = fs.existsSync(runs) ? fs.readFileSync(runs, 'utf8').trim().split('\n').filter(Boolean).map(Number) : []; now.forEach((p) => seen.add(p)); return now; };
   t.after(() => { for (const pid of seen) try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } });

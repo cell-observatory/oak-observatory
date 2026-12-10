@@ -22,7 +22,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { canonPath } from './paths';
-import { linkHerdrPane, kickTabSync } from './herdr-link';
+import { linkHerdrPane, kickTabSync, kickDocsOpen } from './herdr-link';
 import { linkDelegated } from './delegated-link';
 import { emitEditHeadsUp } from './edit-heads-up';
 import { kickSync } from './sync-kick';
@@ -353,6 +353,8 @@ function handlePost(session: string, payload: HookPayload): void {
   // never covered the edits captured beside it.
   advancePendingManifests(session, new Map([[file, afterBlob]]));
   deleteStaging(session, key);
+  // The session's first markdown file: its docs pane opens beside the agent's herdr pane (detached; markdown only).
+  kickDocsOpen(session, file);
 }
 
 /** Drop a failed file tool's Pre snapshot without recording anything (see the PostToolUseFailure

@@ -390,8 +390,10 @@ function appPart(name, bindings, out = {}) {
   return context.module.exports;
 }
 
-/** `e`'s openInEditor, with the local launch it hands the file to (launchEditorHere) under the same bindings. */
-const editorPart = (bindings) => appPart('openInEditor', { ...bindings, launchEditorHere: appPart('launchEditorHere', bindings) });
+/** `e`'s openInEditor, with the local launch it hands the file to (launchEditorHere) under the same bindings, and the
+ *  launcher app.ts imports from editor.ts (the session docs pane's too) as built. */
+const editorPart = (bindings) => appPart('openInEditor', { ...bindings,
+  launchEditorHere: appPart('launchEditorHere', { ...bindings, launchEditor: require('../dist/editor').launchEditorHere }) });
 
 test('app: a focus reconnect that fails is tried again, waiting longer each time, and said once', async () => {
   // A reconnect that failed (the focus server it starts not up yet where the store went) was never tried again: focus
