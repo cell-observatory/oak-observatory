@@ -3338,11 +3338,12 @@ test('CLI --machine: ctrl+c stops a shell loop of forwarded commands at the firs
   // bash goes on with a loop when its command exits 130, as one that handled ctrl+c itself, and stops it
   // only when ctrl+c ended the command. The ssh here never answers, so ctrl+c lands while it waits, and it
   // ends as OpenSSH does once its session is up: SIGINT, SIGHUP or SIGTERM, noted, end it with status 255.
+  // It records its pid only once its traps are set: the test presses ctrl+c as soon as it sees the pid.
   const f = machineFixture(t);
   f.b.env.CLAUDE_OBSERVATORY_NO_UPDATE_CHECK = '1';
   const runs = path.join(f.b.home, 'ssh.runs'), after = path.join(f.b.home, 'loop.after'), signals = path.join(f.b.home, 'ssh.signals');
-  fs.writeFileSync(path.join(f.b.home, 'bin', 'ssh'), `#!/bin/sh\n[ "$1" = -G ] && exit 0\necho "$$" >> '${runs}'\n` +
-    `for s in INT HUP TERM; do trap "echo $s >> '${signals}'; exit 255" $s; done\nwhile :; do sleep 0.1; done\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(f.b.home, 'bin', 'ssh'), `#!/bin/sh\n[ "$1" = -G ] && exit 0\n` +
+    `for s in INT HUP TERM; do trap "echo $s >> '${signals}'; exit 255" $s; done\necho "$$" >> '${runs}'\nwhile :; do sleep 0.1; done\n`, { mode: 0o755 });
   const seen = new Set(); // every ssh started, killed at the end whatever the assertions said
   const ssh = () => { const now = fs.existsSync(runs) ? fs.readFileSync(runs, 'utf8').trim().split('\n').filter(Boolean).map(Number) : []; now.forEach((p) => seen.add(p)); return now; };
   t.after(() => { for (const pid of seen) try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } });
