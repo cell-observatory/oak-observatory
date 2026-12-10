@@ -106,7 +106,7 @@ test('docs pane: the picker filters, opens a choice by hand, and esc cancels', (
   assert.equal(v.picker, null);
 });
 
-test('docs pane: the frame names the agent and session, fills the pane, and never runs past its width', () => {
+test('docs pane: the frame names the agent and session, fills the pane, and never runs past its width', { skip: process.platform === 'win32' && 'the session docs pane is Linux and macOS only' }, () => {
   const v = view(['/w/docs/a-very-long-file-name-that-will-not-fit-in-a-narrow-pane.md', '/h/elsewhere/todo.md']);
   v.notice = 'The index is catching up; files written in the last moments may be missing.';
   const lines = tui.docsFrame(v, 28, 12, null, '256');

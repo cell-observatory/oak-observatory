@@ -9,6 +9,9 @@ const core = require('../dist');
 const { indexFixture, ask, reply } = require('./fixtures/index-fixture.cjs');
 
 const skip = !core.indexRuntime().ok && `no node:sqlite with FTS5 in ${process.version}`;
+// The docs pane itself runs on Linux and macOS only (herdr plugin entries; kickDocsOpen returns on Windows): its locks are
+// named after herdr tab ids, which hold a colon, and its paths are POSIX ones.
+const POSIX = { skip: process.platform === 'win32' && 'the session docs pane is Linux and macOS only' };
 const SESSION = '0d0c0000-0000-4000-8000-000000000001';
 
 function caughtUp() {
@@ -282,7 +285,7 @@ function stateDir(t) {
 }
 const DEAD = 2 ** 22 + 12345; // above Linux's default pid_max, so never a live process
 
-test('session docs: the lock admits one opener, and a dead pane that never ended itself counts as closed by hand', (t) => {
+test('session docs: the lock admits one opener, and a dead pane that never ended itself counts as closed by hand', POSIX, (t) => {
   const dir = stateDir(t);
   const entry = { pid: process.pid, state: 'opening', pane: '-', terminal: '-', agent: 'w1:p1', agentTerminal: 'term-1' };
   assert.equal(core.takeDocsLock(dir, 'w1:t1', entry), true);
@@ -305,7 +308,7 @@ test('session docs: the lock admits one opener, and a dead pane that never ended
   assert.equal(core.docsHandClosed(dir, 'w1:p1', 'term-1'), false);
 });
 
-test('session docs: an opening lock whose opener died is live for a moment, then stale without a hand close', (t) => {
+test('session docs: an opening lock whose opener died is live for a moment, then stale without a hand close', POSIX, (t) => {
   const dir = stateDir(t);
   core.writeDocsLock(dir, 'w1:t1', { pid: DEAD, state: 'opening', pane: '-', terminal: '-', agent: 'w1:p1', agentTerminal: 'term-1' });
   const lock = core.readDocsLock(dir, 'w1:t1');
@@ -317,7 +320,7 @@ test('session docs: an opening lock whose opener died is live for a moment, then
   assert.equal(core.docsHandClosed(dir, 'w1:p1', 'term-1'), false);
 });
 
-test('session docs: the lock line is one the focus hook reads in sh: pid, then state', (t) => {
+test('session docs: the lock line is one the focus hook reads in sh: pid, then state', POSIX, (t) => {
   const dir = stateDir(t);
   core.writeDocsLock(dir, 'w1:t1', { pid: 4242, state: 'open', pane: 'w1:p3', terminal: 'term-3', agent: 'w1:p1', agentTerminal: 'term-1' });
   assert.equal(fs.readFileSync(core.docsLockFile(dir, 'w1:t1'), 'utf8'), '4242 open w1:p3 term-3 w1:p1 term-1\n');
@@ -371,7 +374,7 @@ test('session docs: a failed open releases the lock', async (t) => {
   assert.equal(core.readDocsLock(dir, 'w1:t1'), null);
 });
 
-test('session docs: the on-demand opener clears a hand close and skips the dwell', async (t) => {
+test('session docs: the on-demand opener clears a hand close and skips the dwell', POSIX, async (t) => {
   const dir = stateDir(t);
   core.writeDocsLock(dir, 'w1:t1', { pid: DEAD, state: 'open', pane: 'w1:p3', terminal: 'term-3', agent: 'w1:p1', agentTerminal: 'term-1' });
   const auto = fakeHerdr(dir);
@@ -420,9 +423,17 @@ test('session docs: a selection resolves as written, then unwrapped, then withou
   fail('docs/plan.md b.md', /several paths/);
   fail('', /nothing selected/);
   fail('https://example.invalid/x.md', /herdr opens/);
+  // Blank lines around one line are dropped; blank lines between two are not.
+  ok('\n \n  docs/plan.md  \n\t\n', 'docs/plan.md');
+  fail('docs/plan.md\n\nsrc/app.ts', /one line/);
+  // Linear in the selection: many newlines between two words once took seconds (polynomial regex backtracking).
+  const t0 = process.hrtime.bigint();
+  fail('a' + '\n '.repeat(40000) + 'x', /one line/);
+  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+  assert.ok(ms < 250, `a 40,000-line selection took ${ms.toFixed(0)} ms`);
 });
 
-test('session docs: a file:// link resolves on this machine only', (t) => {
+test('session docs: a file:// link resolves on this machine only', POSIX, (t) => {
   const { home, cwd } = tree(t);
   const file = path.join(cwd, 'my notes.md');
   const url = 'file://' + file.split('/').map(encodeURIComponent).join('/');
@@ -512,7 +523,7 @@ test('session docs: "no markdown" is remembered per session until one of its sou
   assert.equal(fs.readdirSync(path.join(dir, 'docs', 'no-md')).length, core.DOCS_NO_MD_CACHE);
 });
 
-test('session docs: the capture hook starts the opener on a session\'s first markdown write in a herdr pane, once, detached', (t) => {
+test('session docs: the capture hook starts the opener on a session\'s first markdown write in a herdr pane, once, detached', POSIX, (t) => {
   const spawn = require('../dist/spawn');
   const { setOakCliEntry } = require('../dist/cli-entry');
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-docs-capture-'));

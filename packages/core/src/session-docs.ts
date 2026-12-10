@@ -454,6 +454,17 @@ function fromFileUrl(url: string): { file: string } | { error: string } {
   try { return { file: decodeURIComponent(m[2]) }; } catch { return { error: 'the link is not a valid file URL' }; }
 }
 
+/** `text` without the blank lines around it: the leading whitespace up to its last newline, and the trailing whitespace
+ *  from its first newline. One pass each way: the regex this replaces backtracked quadratically on a selection of many
+ *  newlines between two words (CodeQL js/polynomial-redos; 1.4 s at 40,000 lines). */
+function withoutBlankEdges(text: string): string {
+  let start = 0;
+  for (let i = 0; i < text.length && /\s/.test(text[i]); i++) if (text[i] === '\n') start = i + 1;
+  let end = text.length;
+  for (let i = text.length - 1; i >= start && /\s/.test(text[i]); i--) if (text[i] === '\n') end = i;
+  return text.slice(start, end);
+}
+
 /**
  * The file a selection names: the text as written (absolute, `~/…`, or relative to the agent pane's cwd), then without
  * surrounding quotes, backticks or brackets and trailing punctuation, then without a `:line` or `:line:col` suffix.
@@ -463,7 +474,7 @@ function fromFileUrl(url: string): { file: string } | { error: string } {
 export function resolveDocsLink(text: string, o: { cwd: string; home?: string; isFile?: (file: string) => boolean }): DocsLink {
   const isFile = o.isFile ?? regularFile;
   const home = o.home ?? os.homedir();
-  const raw = text.replace(/^\s*\n|\n\s*$/g, '');
+  const raw = withoutBlankEdges(text);
   if (!raw.trim()) return { ok: false, error: 'nothing selected' };
   if (raw.trim().includes('\n')) return { ok: false, error: 'select one line: the selection spans several' };
   if (/^\s*file:\/\//i.test(raw)) {
