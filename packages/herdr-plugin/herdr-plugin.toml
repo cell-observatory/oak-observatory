@@ -10,7 +10,7 @@ id = "oak.observatory"
 name = "OAK Observatory"
 version = "0.1.0"
 min_herdr_version = "0.9.5"
-description = "Open a pane's agent conversation in the OAK observatory; restart the btop monitor when herdr starts"
+description = "Open a pane's agent conversation in the OAK observatory; show the markdown files an agent session wrote beside its pane; restart the btop monitor when herdr starts"
 platforms = ["linux", "macos", "windows"]
 
 # Pane context: herdr offers this action when a pane is focused, and passes the pane's identity in
@@ -43,3 +43,57 @@ command = ["cmd.exe", "/d", "/c", "open-in-oak.cmd"]
 [[startup]]
 command = ["python3", "herdr-startup.py"]
 platforms = ["linux", "macos"]
+
+# The session docs pane: the markdown files the focused agent's session wrote, beside its pane (OAK's
+# `oak docs`; core session-docs.ts). Linux and macOS only. The focus hook only ever OPENS, and only when
+# every condition holds (an agent with files, auto-open on, no docs pane in the tab, a dwell, a pane at
+# least 120 columns wide and not zoomed, not closed by hand); the pane's own process follows focus and
+# ends itself. herdr runs event hooks concurrently, so the opener takes a lock before it opens.
+[[events]]
+on = "pane.focused"
+platforms = ["linux", "macos"]
+command = ["sh", "docs-focus.sh"]
+
+# The pane itself, always opened as a split to the right of the agent's pane, which keeps focus. Its
+# title is the label the startup hook matches when it closes one that a restart left as a bare shell.
+[[panes]]
+id = "docs"
+title = "OAK docs"
+placement = "split"
+platforms = ["linux", "macos"]
+command = ["sh", "docs-pane.sh"]
+
+[[actions]]
+id = "docs"
+title = "Show session docs"
+description = "Open the markdown files this agent session wrote beside its pane (also after closing it by hand)"
+contexts = ["pane"]
+platforms = ["linux", "macos"]
+command = ["sh", "docs-action.sh", "demand"]
+
+# A copy-mode selection arrives as `selected_text` only with a prefix key (a direct key is taken by
+# copy mode), so OAK binds this to `prefix+` a free letter. Without a selection it opens a picker of
+# the file paths on the pane's screen.
+[[actions]]
+id = "docs-link"
+title = "Open path in session docs"
+description = "Open the selected file path (or pick one shown in the pane) in the session docs pane"
+contexts = ["pane"]
+platforms = ["linux", "macos"]
+command = ["sh", "docs-action.sh", "link"]
+
+[[actions]]
+id = "docs-click"
+title = "Open file link in session docs"
+description = "Open a Ctrl+clicked file:// link in the session docs pane"
+contexts = ["pane"]
+platforms = ["linux", "macos"]
+command = ["sh", "docs-action.sh", "click"]
+
+# Ctrl+click on an OSC 8 file:// link (only programs that print such links make them); http(s) links
+# stay with herdr's own opener.
+[[link_handlers]]
+id = "file-link"
+title = "Open in session docs"
+pattern = "^file://"
+action = "docs-click"

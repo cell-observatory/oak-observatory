@@ -130,7 +130,20 @@ export function herdrRequest<M extends Method>(method: M, params: Params<M>, opt
   return new Promise((resolve, reject) => {
     const id = randomUUID();
     const timeoutMs = requestTimeout(method, params, opts);
+    let frame: Buffer;
+    try { frame = Buffer.from(JSON.stringify({ id, method, params }) + '\n'); }
+    catch (error) { reject(new HerdrError('invalid_request', String(error))); return; }
     const socket = net.createConnection(herdrConnectPath(opts.socketPath ? { ...opts.env, HERDR_SOCKET_PATH: opts.socketPath } : opts.env));
+    // The request is sent the moment the socket exists, before anything else runs. herdr 0.9.5 reads a new connection
+    // once as it accepts it and, when the request is not there yet, again only about 100 ms later (measured 2026-12-09):
+    // a request written on 'connect', or by socket.write, which libuv sends on its next turn, waited that long in a third
+    // to half of calls, and in every call a cold process made. A Unix socket is connected once createConnection
+    // returns, so its descriptor takes the request now; a named pipe has none here, and the rest of a short write goes
+    // the usual way.
+    let sent = 0;
+    const fd = (socket as unknown as { _handle?: { fd?: number } })._handle?.fd;
+    if (typeof fd === 'number' && fd >= 0) { try { sent = fs.writeSync(fd, frame); } catch { sent = 0; } }
+    if (sent < frame.length) socket.write(frame.subarray(sent));
     let settled = false, sentAt = 0;
     const finish = (error?: HerdrError, value?: unknown) => {
       if (settled) return;
@@ -157,11 +170,7 @@ export function herdrRequest<M extends Method>(method: M, params: Params<M>, opt
       }
       finish(undefined, frame.result);
     }, finish);
-    socket.once('connect', () => {
-      sentAt = Date.now();
-      try { socket.write(JSON.stringify({ id, method, params }) + '\n'); }
-      catch (error) { finish(new HerdrError('invalid_request', String(error))); }
-    });
+    socket.once('connect', () => { sentAt = Date.now(); });
   });
 }
 

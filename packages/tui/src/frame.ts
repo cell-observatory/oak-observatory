@@ -26,7 +26,7 @@ import { relTime, compactTokens, compactDuration, agentKindLabel, mdInline, mdCl
  * render dim (line-based rendering carries no cross-line state on this screen — a code block's
  * body lines still read monospaced, which a terminal gives for free).
  */
-function mdAnsiLine(line: string, depth: 'none' | string): string {
+export function mdAnsiLine(line: string, depth: 'none' | string): string {
   if (depth === 'none') return line; // colour off = markers stay, exactly what a pipe wants
   if (mdIsFence(line)) return `\x1b[2m${line}\x1b[0m`;
   // Tables: agents emit them PRE-PADDED, so keeping each cell's own spacing

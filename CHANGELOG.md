@@ -10,12 +10,41 @@ the release notes.
 
 ### Added
 
+- A session docs pane in OAK's herdr plugin (Linux and macOS). It lists the `.md` and `.markdown` files the focused
+  agent's session wrote on this machine, newest first, and shows them with markdown styling beside the agent's pane.
+  It opens on its own when an agent pane at least 120 columns wide takes focus and its session has written
+  markdown, or when the session writes its first markdown file; it splits off half the agent pane, leaves focus on
+  the agent, follows focus to another agent with markdown files, and closes on focus anywhere else, never while its
+  editor runs. A pane closed by hand stays closed for that agent pane until herdr's **Show session docs** action
+  runs. `e` edits the shown file in a terminal editor (OAK's editor setting, `$VISUAL`, `$EDITOR`, then nvim, vim,
+  vi or nano), and the pane reloads a file that changes on disk. `oak docs auto-open off` stops the automatic
+  opening; `oak docs --session <id>` prints the list.
+- `prefix+f` in herdr opens a path selected in herdr's copy mode in the docs pane: press the prefix, `[`, move to
+  the path, `v`, extend the selection, then `prefix+f`. Without a selection it offers the file paths on the agent
+  pane's screen and the session's markdown files. A mouse selection cannot be used: herdr 0.9.5 copies it to the
+  clipboard and does not pass it to plugins. The installers, `oak update` and `oak doctor --fix` bind the key in
+  herdr's `config.toml` only where herdr and the person's bindings leave it free, check the file with herdr,
+  restore it if herdr rejects it, and reload herdr's config. They add it once: a binding the person removes stays
+  removed.
+- Ctrl+click on a `file://` link (OSC 8) opens it in the docs pane; herdr keeps opening web links. This works only
+  where a program prints file paths as such links, which has not been established for Claude Code or Codex.
+- When herdr's server restarts, the plugin's startup hook closes a docs pane that herdr restored as a plain shell,
+  and only such a pane: one labelled `OAK docs`, in the plugin's directory, with a shell at its prompt and nothing
+  running.
+- Not available in the VS Code or JetBrains extensions, or on Windows.
+
 - The CLI sends `GH_TOKEN`, or else `GITHUB_TOKEN`, with its reads of the GitHub release list (`oak update`,
   `install-extensions`, `oak version --check` and its daily check). Without a token GitHub allows 60 reads an hour
   per IP address, and machines that share one address ran out during a round of `oak update`; a rate-limited read
   now says to set one. The token goes to the release list only; saved machines read it with their own.
 
 ### Performance
+
+- A request to herdr's socket is sent as the connection opens. herdr 0.9.5 reads a new connection once as it accepts
+  it and otherwise about 100 ms later, so a request written a moment after the connect waited that long in a third
+  to half of calls, and in every call from a freshly started process. Measured on Linux against herdr 0.9.5: in runs
+  of 30 sequential requests, 10 to 15 took about 100 ms before and none took more than 3 ms after; the first request
+  from a new process went from 103 ms to 3 ms.
 
 - The Overview's change map, the Workers view and the view batches built on them no longer re-derive a sibling
   session whose transcript has not changed. The terminal app's background worker and the VS Code extension keep each

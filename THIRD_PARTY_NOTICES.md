@@ -31,9 +31,10 @@ placeholder, so no copyright holder is asserted here beyond "the herdr authors".
 
 - Source: <https://github.com/squirrelchat/smol-toml>
 - Version: 1.9.1; license: BSD-3-Clause.
-- Bundled into the CLI (`packages/cli/dist/cli.js`, and its capture hook,
-  `packages/cli/dist/capture.js`) and VS Code extension (`packages/vscode/dist/extension.js`) to
-  parse and edit TOML configuration; also an installed runtime dependency of core.
+- Bundled into the CLI (`packages/cli/dist/cli.js`, its capture hook,
+  `packages/cli/dist/capture.js`, and its session docs opener, `packages/cli/dist/docs-open.js`) and
+  VS Code extension (`packages/vscode/dist/extension.js`) to parse and edit TOML configuration; also
+  an installed runtime dependency of core.
 
 ```text
 Copyright (c) Squirrel Chat et al., All rights reserved.
@@ -109,9 +110,10 @@ SOFTWARE.
 
 - Source: <https://github.com/kpdecker/jsdiff>
 - Version: 9.0.0; license: BSD-3-Clause.
-- Bundled into the CLI (`packages/cli/dist/cli.js`, and its capture hook,
-  `packages/cli/dist/capture.js`) and VS Code extension (`packages/vscode/dist/extension.js`); also
-  an installed runtime dependency of core.
+- Bundled into the CLI (`packages/cli/dist/cli.js`, its capture hook,
+  `packages/cli/dist/capture.js`, and its session docs opener, `packages/cli/dist/docs-open.js`) and
+  VS Code extension (`packages/vscode/dist/extension.js`); also an installed runtime dependency of
+  core.
 
 ```text
 BSD 3-Clause License

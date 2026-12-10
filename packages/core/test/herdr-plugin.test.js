@@ -216,7 +216,7 @@ test('herdr plugin: a POSIX startup hook restarts the btop monitor', () => {
 
 /** Run herdr-startup.py as herdr's server does: the plugin directory as cwd, a minimal PATH, and the
  *  server's socket in the environment. File descriptors, not pipes, for sandboxes without socketpair. */
-async function startup(t, herdr, args = []) {
+async function startup(t, herdr, args = [], env = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oak startup '));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const out = fs.openSync(path.join(dir, 'stdout'), 'w');
@@ -224,7 +224,7 @@ async function startup(t, herdr, args = []) {
   let status;
   try {
     const child = spawn('/usr/bin/env', ['-i', 'PATH=/usr/bin:/bin', ...(herdr ? [`HERDR_SOCKET_PATH=${herdr.socketPath}`] : []),
-      'python3', 'herdr-startup.py', ...args], { cwd: plugin, stdio: ['ignore', out, err] });
+      ...Object.entries(env).map(([k, v]) => `${k}=${v}`), 'python3', 'herdr-startup.py', ...args], { cwd: plugin, stdio: ['ignore', out, err] });
     status = await new Promise((resolve, reject) => { child.on('error', reject); child.on('close', resolve); });
   } finally {
     fs.closeSync(out);
@@ -388,4 +388,186 @@ test('herdr startup hook: picks the same monitor pane as OAK\'s reconciler, or n
   const oak = snapshots.map(s => reconciler().reconcileHerdrTabs(s, () => undefined, {}).actions.find(a => a.kind === 'launch-monitor')?.pane_id ?? null);
   assert.deepEqual(hook, oak);
   assert.deepEqual(oak, ['w1:p1', 'w1:p1', null, null, 'w1:p2', 'w1:p1', null, 'w0:p1', null], 'the cases cover both answers');
+});
+
+// --- the session docs pane -------------------------------------------------------------------------------------------
+
+test('herdr plugin: the docs entries are declared for Linux and macOS, with the scripts they run', () => {
+  const manifest = parse(fs.readFileSync(path.join(plugin, 'herdr-plugin.toml'), 'utf8'));
+  assert.deepEqual(manifest.events, [{ on: 'pane.focused', platforms: ['linux', 'macos'], command: ['sh', 'docs-focus.sh'] }]);
+  assert.deepEqual(manifest.panes, [{ id: 'docs', title: 'OAK docs', placement: 'split', platforms: ['linux', 'macos'], command: ['sh', 'docs-pane.sh'] }]);
+  const byId = Object.fromEntries(manifest.actions.map(a => [a.id, a]));
+  for (const [id, reason] of [['docs', 'demand'], ['docs-link', 'link'], ['docs-click', 'click']]) {
+    assert.deepEqual(byId[id].command, ['sh', 'docs-action.sh', reason]);
+    assert.deepEqual(byId[id].platforms, ['linux', 'macos']);
+  }
+  // Only file:// links: http(s) stays with herdr's own opener.
+  assert.deepEqual(manifest.link_handlers, [{ id: 'file-link', title: 'Open in session docs', pattern: '^file://', action: 'docs-click' }]);
+  for (const file of ['docs-focus.sh', 'docs-pane.sh', 'docs-action.sh', 'oak-path.sh']) assert.ok(fs.existsSync(path.join(plugin, file)), file);
+  // The pane's title is the label the startup hook matches.
+  assert.match(fs.readFileSync(path.join(plugin, 'herdr-startup.py'), 'utf8'), /^DOCS_LABEL = 'OAK docs'$/m);
+});
+
+/** Run docs-focus.sh as herdr runs an event hook: plugin root as cwd, the server's minimal PATH, herdr's environment. */
+function focusHook(b, context, env = {}) {
+  const stdout = fs.openSync(path.join(b.home, 'stdout'), 'w');
+  const stderr = fs.openSync(path.join(b.home, 'stderr'), 'w');
+  let result;
+  try {
+    result = spawnSync('/usr/bin/env', ['-i', 'PATH=/usr/bin:/bin', `HOME=${b.home}`, `HERDR_PLUGIN_STATE_DIR=${path.join(b.home, 'state')}`,
+      `HERDR_PLUGIN_CONTEXT_JSON=${JSON.stringify(context)}`, 'HERDR_PLUGIN_EVENT=pane.focused', ...Object.entries(env).map(([k, v]) => `${k}=${v}`),
+      'sh', 'docs-focus.sh'], { cwd: plugin, stdio: ['ignore', stdout, stderr], timeout: 15000 });
+  } finally { fs.closeSync(stdout); fs.closeSync(stderr); }
+  return { ...result, stderr: fs.readFileSync(path.join(b.home, 'stderr'), 'utf8') };
+}
+const agentFocus = { focused_pane_id: 'w1:p1', tab_id: 'w1:t1', workspace_id: 'w1', focused_pane_agent: 'claude', focused_pane_status: 'idle' };
+/** Interpreters on the hook's PATH that record a start: the cheap paths must start none. */
+function tripwires(b) {
+  for (const name of ['node', 'python3', 'oak', 'claude-observatory']) b.write(`.local/bin/${name}`, `#!/bin/sh\nprintf '%s\\n' "$0 $*" >> "$HOME/started"\n`);
+}
+const started = b => (fs.existsSync(path.join(b.home, 'started')) ? fs.readFileSync(path.join(b.home, 'started'), 'utf8').trim().split('\n') : []);
+
+test('docs focus hook: a pane that is not an agent starts no process', NO_GLOBAL_CLI, t => {
+  const b = fixture(t);
+  tripwires(b);
+  for (const context of [{ focused_pane_id: 'w1:p2', tab_id: 'w1:t1' }, { ...agentFocus, focused_pane_agent: null }, 'not json', {}]) {
+    const r = focusHook(b, context);
+    assert.equal(r.status, 0, r.stderr);
+  }
+  assert.deepEqual(started(b), []);
+});
+
+test('docs focus hook: a live docs pane in the tab, or auto-open off, starts no OAK CLI; otherwise the opener runs', NO_GLOBAL_CLI, t => {
+  const b = fixture(t);
+  tripwires(b);
+  const lock = b.write('state/docs/w1:t1.lock', `${process.pid} open w1:p3 term-3 w1:p1 term-1\n`);
+  assert.equal(focusHook(b, agentFocus).status, 0);
+  assert.deepEqual(started(b), [], 'the pane decides itself; this hook does nothing');
+  // The same lock in another tab does not count.
+  assert.equal(focusHook(b, { ...agentFocus, tab_id: 'w1:t2' }).status, 0);
+  assert.deepEqual(started(b), [`${path.join(b.home, '.local/bin/oak')} docs __open --reason focus`]);
+  fs.rmSync(path.join(b.home, 'started'));
+  // A pane that ended itself, or whose process is gone (closed by hand): the opener decides.
+  for (const line of [`${process.pid} ended w1:p3 term-3 w1:p1 term-1`, '4194999 open w1:p3 term-3 w1:p1 term-1', `${process.pid} opening - - w1:p1 term-1`, 'garbage']) {
+    fs.writeFileSync(lock, line + '\n');
+    assert.equal(focusHook(b, agentFocus).status, 0);
+    assert.equal(started(b).length, 1, line);
+    fs.rmSync(path.join(b.home, 'started'));
+  }
+  fs.rmSync(lock);
+  // Auto-open off (OAK writes the setting only when off), under CLAUDE_CONFIG_DIR or the default folder.
+  b.write('.claude/claude-observatory/prefs.json', '{\n  "prefsFormat": 2,\n  "docsAutoOpen": false\n}\n');
+  assert.equal(focusHook(b, agentFocus).status, 0);
+  assert.deepEqual(started(b), []);
+  b.write('cfg/claude-observatory/prefs.json', '{"docsAutoOpen":true}');
+  assert.equal(focusHook(b, agentFocus, { CLAUDE_CONFIG_DIR: path.join(b.home, 'cfg') }).status, 0);
+  assert.equal(started(b).length, 1, 'on in the folder CLAUDE_CONFIG_DIR names');
+});
+
+test('docs focus hook: an unusable tab id never names a lock path', NO_GLOBAL_CLI, t => {
+  const b = fixture(t);
+  tripwires(b);
+  b.write('state/docs/x.lock', `${process.pid} open w1:p3 term-3 w1:p1 term-1\n`);
+  assert.equal(focusHook(b, { ...agentFocus, tab_id: '../docs/x' }).status, 0);
+  assert.equal(started(b).length, 1, 'no lock read: the opener decides');
+});
+
+test('docs actions: each runs the opener with its reason; the pane runs the docs pane', NO_GLOBAL_CLI, t => {
+  const b = fixture(t);
+  b.oak();
+  const run = (script, ...args) => spawnSync('/usr/bin/env', ['-i', 'PATH=/usr/bin:/bin', `HOME=${b.home}`, 'sh', script, ...args], { cwd: plugin, encoding: 'utf8', timeout: 15000, input: '' });
+  for (const reason of ['demand', 'link', 'click']) {
+    const r = run('docs-action.sh', reason);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(b.argv(), ['docs', '__open', '--reason', reason]);
+  }
+  const bad = run('docs-action.sh', 'rm');
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /^OAK: usage/);
+  const pane = run('docs-pane.sh');
+  assert.equal(pane.status, 0, pane.stderr);
+  assert.deepEqual(b.argv(), ['docs', '__pane']);
+});
+
+test('docs pane: without OAK it says why and waits for Enter instead of vanishing', NO_GLOBAL_CLI, t => {
+  const b = fixture(t);
+  const r = spawnSync('/usr/bin/env', ['-i', 'PATH=/usr/bin:/bin', `HOME=${b.home}`, 'sh', 'docs-pane.sh'], { cwd: plugin, encoding: 'utf8', timeout: 15000, input: '\n' });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /OAK: neither oak nor claude-observatory was found[^\n]*\nPress Enter to close this pane/);
+});
+
+test('herdr startup hook: closes a restored docs pane only when label, plugin-root cwd and a bare idle shell all match', PYTHON, async t => {
+  const root = fs.realpathSync(plugin);
+  const docs = (id, extra = {}) => ({ pane_id: id, tab_id: 'w1:t1', label: 'OAK docs', cwd: root, ...extra });
+  const snapshot = { workspaces: [{ workspace_id: 'w1', label: 'work' }], tabs: [{ tab_id: 'w1:t1', workspace_id: 'w1', number: 1, label: '1' }], agents: [],
+    panes: [docs('w1:p1'), docs('w1:p2', { label: 'notes' }), docs('w1:p3', { cwd: '/tmp' }), docs('w1:p4'), docs('w1:p5'), { pane_id: 'w1:p6', tab_id: 'w1:t1', cwd: root }] };
+  const closed = [];
+  const herdr = await fakeHerdr(t, {
+    'session.snapshot': () => ({ type: 'session_snapshot', snapshot }),
+    'pane.process_info': scripted({
+      'w1:p1': [processInfo.idle('w1:p1', 'sh')], 'w1:p2': [processInfo.idle('w1:p2', 'sh')], 'w1:p3': [processInfo.idle('w1:p3', 'sh')],
+      'w1:p4': [processInfo.running('w1:p4', 'node')], 'w1:p5': [{ ...processInfo.idle('w1:p5', 'sh'), foreground_processes: [{ pid: 100, name: 'sh' }, { pid: 101, name: 'node' }] }],
+    }),
+    'pane.close': ({ pane_id }) => { closed.push(pane_id); return { type: 'ok' }; },
+  });
+  if (!herdr) return;
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'oak startup state '));
+  t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(state, 'docs', 'closed'), { recursive: true });
+  for (const f of ['docs/w1:t1.lock', 'docs/w1:t2.request', 'docs/closed/w1:p1@term-1', 'docs/no-md-keep']) fs.writeFileSync(path.join(state, f), '1 open\n');
+  const result = await startup(t, herdr, ['0.6'], { HERDR_PLUGIN_STATE_DIR: state, HERDR_PLUGIN_ROOT: root });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(closed, ['w1:p1'], 'only the idle shell with the docs label and the plugin root as cwd');
+  assert.ok(herdr.calls('pane.process_info').every(p => ['w1:p1', 'w1:p4', 'w1:p5'].includes(p.pane_id)), 'others are not even probed');
+  assert.deepEqual(fs.readdirSync(path.join(state, 'docs')).sort(), ['closed', 'no-md-keep']);
+  assert.deepEqual(fs.readdirSync(path.join(state, 'docs', 'closed')), []);
+});
+
+test('herdr startup hook: a failed docs pane cleanup still restarts the monitor', PYTHON, async t => {
+  const root = fs.realpathSync(plugin);
+  const gone = { pane_id: 'w1:p9', tab_id: 'w1:t1', label: 'OAK docs', cwd: root };
+  const idle = scripted({ 'w0:p1': [processInfo.idle('w0:p1')], 'w1:p1': [processInfo.idle('w1:p1')] });
+  const herdr = await fakeHerdr(t, {
+    ...restored(machine([btopTab()], [monitorPane(1), gone]), {}),
+    // The restored docs pane is closed between the snapshot and the probe: herdr answers with an error.
+    'pane.process_info': p => {
+      if (p.pane_id === 'w1:p9') throw Object.assign(new Error('pane w1:p9 not found'), { code: 'pane_not_found' });
+      return idle(p);
+    },
+  });
+  if (!herdr) return;
+  const result = await startup(t, herdr, [], { HERDR_PLUGIN_ROOT: root });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(herdr.sent(), [{ pane_id: 'w1:p1', text: reconciler().MONITOR_LAUNCH }], 'the monitor still restarts');
+  assert.match(result.stderr, /OAK: docs pane cleanup: .*not found/);
+});
+
+test('herdr plugin staging: files are renamed into place in the same folder, the manifest last, and stale files go', POSIX, t => {
+  const dest = fs.mkdtempSync(path.join(os.tmpdir(), 'oak stage '));
+  t.after(() => fs.rmSync(dest, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dest, 'herdr-plugin.toml'), 'old manifest\n');
+  fs.writeFileSync(path.join(dest, 'gone.sh'), 'a script the plugin no longer has\n');
+  const folder = fs.statSync(dest).ino;
+  const manifest = fs.statSync(path.join(dest, 'herdr-plugin.toml')).ino;
+  // Record the order files land in: every rename in the run, as strace would.
+  const script = path.join(__dirname, '../../../scripts/stage-herdr-plugin.mjs');
+  const trace = path.join(os.tmpdir(), `oak-stage-trace-${process.pid}.mjs`);
+  fs.writeFileSync(trace, `import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module'; const r = fs.renameSync; const order = [];
+fs.renameSync = (a, b) => { order.push(b.split('/').pop()); return r(a, b); }; syncBuiltinESMExports();
+process.on('exit', () => fs.writeFileSync(process.env.ORDER, JSON.stringify(order)));
+process.argv.splice(1, 1); await import(${JSON.stringify(script)});`);
+  t.after(() => fs.rmSync(trace, { force: true }));
+  const order = path.join(dest, '..', `oak-stage-order-${process.pid}.json`);
+  t.after(() => fs.rmSync(order, { force: true }));
+  const r = spawnSync(process.execPath, [trace, 'unused', plugin, dest], { encoding: 'utf8', env: { ...process.env, ORDER: order } });
+  assert.equal(r.status, 0, r.stderr);
+  const source = fs.readdirSync(plugin).sort();
+  assert.deepEqual(fs.readdirSync(dest).sort(), source, 'the same files, the stale one gone, no temporary left');
+  for (const f of source) assert.deepEqual(fs.readFileSync(path.join(dest, f)), fs.readFileSync(path.join(plugin, f)), f);
+  assert.equal(fs.statSync(path.join(dest, 'open-in-oak.sh')).mode & 0o777, fs.statSync(path.join(plugin, 'open-in-oak.sh')).mode & 0o777);
+  assert.equal(fs.statSync(dest).ino, folder, 'the folder herdr links is never removed');
+  assert.notEqual(fs.statSync(path.join(dest, 'herdr-plugin.toml')).ino, manifest, 'the manifest was replaced by a rename, not rewritten in place');
+  const renamed = JSON.parse(fs.readFileSync(order, 'utf8'));
+  assert.equal(renamed.length, source.length);
+  assert.equal(renamed.at(-1), 'herdr-plugin.toml', 'the manifest lands last');
 });

@@ -1395,7 +1395,7 @@ test('THIRD_PARTY_NOTICES names the version the lockfile installs for each npm p
   const lock = JSON.parse(read('package-lock.json')).packages;
   // The bundles OAK ships, and the packages each holds: esbuild keeps each bundled module's path in a comment
   // (`// ../../node_modules/diff/lib/index.js`). `npm test` builds them first; a missing one fails, never skips.
-  const holds = new Map(['packages/cli/dist/cli.js', 'packages/cli/dist/capture.js', 'packages/vscode/dist/extension.js'].map((file) => {
+  const holds = new Map(['packages/cli/dist/cli.js', 'packages/cli/dist/capture.js', 'packages/cli/dist/docs-open.js', 'packages/vscode/dist/extension.js'].map((file) => {
     assert.ok(fs.existsSync(path.join(root, file)), `${file} is not built: run npm run build and npm run build:vscode first`);
     return [file, new Set([...read(file).matchAll(/^\/\/ \S*node_modules\/((?:@[^/\s]+\/)?[^/\s]+)\//gm)].map(([, name]) => name))];
   }));
