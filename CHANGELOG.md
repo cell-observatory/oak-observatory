@@ -163,6 +163,8 @@ the release notes.
 - JetBrains' index reads (5 seconds) and the terminal's views worker (60 seconds) keep their warm worker when a read
   misses its deadline, instead of killing it and starting a cold one. The read falls back, and the same worker answers
   the next one.
+- `oak machine add` warns when capture hook setup fails or times out and leaves the working OAK bundle in place.
+  SSH and bundle copy timeouts name the step or file and the time limit.
 - OAK's herdr plugin starts OAK with the Node it was installed with. On a machine whose system Node is older than OAK
   needs (a `/usr/bin/node` ahead of a newer one under `~/.local`), every plugin action failed with "needs Node.js 24 or
   newer", so **Open in OAK**, `prefix+f` and the docs pane did nothing; herdr runs plugins with its server's PATH,

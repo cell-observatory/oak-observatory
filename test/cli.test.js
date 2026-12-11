@@ -647,7 +647,7 @@ test('CLI machine add: also installs the oak stack + capture hooks on the remote
   assert.match(l, /scp .*docs-open\.js testtgt:\.local\/lib\/oak\.oak-[a-f0-9]+\/docs-open\.js/, 'pushes the session docs opener, which the launcher loads for `oak docs __open`');
   assert.match(l, /ssh .*\.local\/bin\/oak/, 'writes the oak launcher on the remote PATH');
   assert.match(l, /ssh .*oak init/, 'installs the capture hooks on the remote');
-  assert.match(l, /oak init --no-codex [^\n]*oak init --codex/, 'the unseen remote init installs codex hooks but never wires a codex model');
+  assert.match(l, /oak init --no-codex [^\n]*\nssh [^\n]*oak init --codex /, 'the remote init installs codex hooks but never wires a codex model');
   assert.match(l, /herdr machine add testtgt --label testlbl/, 'still saves the machine in herdr');
   // A machine is saved now: oak sync is offered, until it is set up (or declined) here.
   assert.match(result.stdout, /share memory, plans, skills and sessions with testlbl, and choose where sessions are backed up: `oak sync setup`/);
@@ -810,7 +810,7 @@ cp $r "$srcs" "$dest"
   assert.deepEqual([scps(), fs.existsSync(path.join(remote, '.local', 'lib', 'oak'))], [[], false], 'nothing was copied there');
   assert.ok(r.stdout.includes(`me@box already runs oak from ${path.join(remote, '.local', 'bin', 'oak')}, which \`oak machine add\` did not put there: left as it is`), r.stdout);
   assert.match(r.stdout, /oak on me@box \(oak 9\.9\.9-dev\.0\) \+ capture hooks/);
-  assert.deepEqual(fs.readFileSync(path.join(remote, 'oak.log'), 'utf8').trim().split('\n'), ['oak init --no-codex', 'oak init --codex', 'oak --version'], 'its own capture hooks set up with it');
+  assert.deepEqual(fs.readFileSync(path.join(remote, 'oak.log'), 'utf8').trim().split('\n'), ['oak --version', 'oak init --no-codex', 'oak init --codex'], 'its own capture hooks set up with it');
 
   // A link that leads nowhere is no oak: the launcher goes in its place, never through it (where it would
   // have made the file the link names).

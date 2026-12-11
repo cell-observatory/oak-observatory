@@ -1874,10 +1874,35 @@ async function installOakStack(target: string, distDir: string, win: import('@oa
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
   const path = require('path');
   const env = core.machineSshEnv();
-  const ssh = (script: string) => core.spawnToolSync('ssh', ['-T', ...SSH_OPTS, ...sshMux(target), target, 'sh -s'], { input: script + '\n', encoding: 'utf8', timeout: 120000, direct: true, env, windowsHide: false });
-  const scp = (args: string[]) => core.spawnToolSync('scp', [...SSH_OPTS, ...sshMux(target), ...args], { encoding: 'utf8', timeout: 600000, stdio: ['ignore', 'pipe', 'pipe'], direct: true, env, windowsHide: false });
+  const sshTimeout = 120000, scpTimeout = 600000;
+  const ssh = (script: string) => core.spawnToolSync('ssh', ['-T', ...SSH_OPTS, ...sshMux(target), target, 'sh -s'], { input: script + '\n', encoding: 'utf8', timeout: sshTimeout, direct: true, env, windowsHide: false });
+  const scp = (args: string[]) => core.spawnToolSync('scp', [...SSH_OPTS, ...sshMux(target), ...args], { encoding: 'utf8', timeout: scpTimeout, stdio: ['ignore', 'pipe', 'pipe'], direct: true, env, windowsHide: false });
   const why = (r: { stderr?: string | Buffer; status: number | null }): string =>
     sshReason(String(r.stderr ?? '')) || `exit ${r.status ?? '?'}`;
+  const deadline = (r: ReturnType<typeof ssh>, timeout: number): string | null =>
+    (r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' ? `timed out after ${timeout / 1000} s` : null;
+  const sshFailure = (r: ReturnType<typeof ssh>, step: string, message: string): string => {
+    const timeout = deadline(r, sshTimeout);
+    return timeout ? `${timeout} ${step} on ${target}` : `${message}: ${why(r)}`;
+  };
+  const copyFailure = (r: ReturnType<typeof scp>, file: string): string => {
+    const timeout = deadline(r, scpTimeout);
+    return timeout ? `${timeout} copying ${file} to ${target}` : `could not copy ${file} to ${target}: ${why(r)}`;
+  };
+  const hooksComplete = (version: string, claude: ReturnType<typeof ssh>, codex: ReturnType<typeof ssh>, marker?: string): boolean => {
+    let complete = true;
+    for (const [flag, result] of [['--no-codex', claude], ['--codex', codex]] as const) {
+      const timeout = deadline(result, sshTimeout);
+      if (result.status === 0 && !timeout) continue;
+      complete = false;
+      const stderr = String(result.stderr ?? '').trimEnd();
+      const receipt = marker ? stderr.lastIndexOf(`\n${marker}`) : -1;
+      const last = (receipt === -1 ? stderr : stderr.slice(0, receipt)).trimEnd().split('\n').at(-1)?.trim();
+      const reason = timeout ?? `exit ${result.status ?? '?'}${last ? `: ${last}` : ''}`;
+      process.stderr.write(`oak: OAK runs on ${target} (${version}), but capture hook setup did not complete (oak init ${flag}): ${reason}\n`);
+    }
+    return complete;
+  };
 
   if (win) {
     // A Windows host: the OAK installed there (install.ps1 or npm), found and run by the Node bootstrap. Nothing is
@@ -1888,22 +1913,25 @@ async function installOakStack(target: string, distDir: string, win: import('@oa
     }
     const marker = 'OAK_EXIT_' + require('crypto').randomBytes(12).toString('hex') + ':';
     const oak = (argv: string[]) => core.spawnToolSync('ssh', ['-T', ...SSH_OPTS, ...sshMux(target), target, core.windowsOakCommand()],
-      { input: core.windowsOakRequest({ steps: [{ argv }], marker, env: { CLAUDE_OBSERVATORY_NO_UPDATE_CHECK: '1' } }), encoding: 'utf8', timeout: 120000, direct: true, env, windowsHide: false });
+      { input: core.windowsOakRequest({ steps: [{ argv }], marker, env: { CLAUDE_OBSERVATORY_NO_UPDATE_CHECK: '1' } }), encoding: 'utf8', timeout: sshTimeout, direct: true, env, windowsHide: false });
     process.stdout.write(c.dim(`installing oak + capture hooks on ${target} …\n`));
-    if (String(oak(['init', '--no-codex']).stderr ?? '').endsWith(`\n${marker}missing\n`)) {
+    const claude = oak(['init', '--no-codex']);
+    if (String(claude.stderr ?? '').endsWith(`\n${marker}missing\n`)) {
       process.stdout.write(c.yellow('! ') + `oak not installed on ${target}: install OAK there with install.ps1 (in PowerShell: irm https://raw.githubusercontent.com/cell-observatory/oak-observatory/main/install.ps1 | iex), then re-run \`oak machine add <label> ${target}\`. herdr is set up.\n`);
       return;
     }
-    oak(['init', '--codex']);
+    const codex = oak(['init', '--codex']);
     const v = oak(['--version']);
     const version = /^oak \S+/.exec(String(v.stdout ?? '').trim())?.[0];
+    const versionTimeout = deadline(v, sshTimeout);
+    if (versionTimeout) fail(`${versionTimeout} checking the oak version on ${target}`);
     if (v.status !== 0 || !version) fail(`oak on ${target} did not run: ${core.failureLine(String(v.stderr ?? '').replace(new RegExp(`\\n${marker}\\d+\\n$`), '')) || why(v)}`);
-    process.stdout.write(c.green('\u2713 ') + `oak on ${target} (${version}) + capture hooks\n`);
+    if (hooksComplete(version, claude, codex, marker)) process.stdout.write(c.green('\u2713 ') + `oak on ${target} (${version}) + capture hooks\n`);
     return;
   }
 
   const nodeV = ssh(`PATH="${core.MACHINE_PATH}"; command -v node >/dev/null 2>&1 && node --version || true`);
-  if (nodeV.status !== 0) fail(`could not probe Node on ${target}: ${why(nodeV)}`);
+  if (nodeV.status !== 0) fail(sshFailure(nodeV, 'probing Node', `could not probe Node on ${target}`));
   if (!core.nodeRunsIndex(/v\d+\.\d+\.\d+/.exec(String(nodeV.stdout || ''))?.[0] ?? '')) {
     process.stdout.write(c.yellow('! ') + `oak not installed on ${target}: needs ${core.INDEX_NODES} (found ${String(nodeV.stdout).trim() || 'none'}). herdr is set up; install that Node there and re-run \`oak machine add <label> ${target}\` to enable review + capture.\n`);
     return;
@@ -1911,14 +1939,14 @@ async function installOakStack(target: string, distDir: string, win: import('@oa
   // npm's executable or link to a checkout is left alone.
   const found = ssh(`PATH="${core.MACHINE_PATH}"; o=$(command -v oak 2>/dev/null) || exit 0; ` +
     `[ "$o" = "$HOME/.local/bin/oak" ] && [ ! -L "$o" ] && grep -q '/.local/lib/oak/index.js' "$o" 2>/dev/null && exit 0; printf '%s\\n' "$o"`);
-  if (found.status !== 0) fail(`could not find oak on ${target}: ${why(found)}`);
+  if (found.status !== 0) fail(sshFailure(found, 'looking for oak', `could not find oak on ${target}`));
   const other = String(found.stdout ?? '').trim();
   process.stdout.write(c.dim(`installing oak + capture hooks on ${target} …\n`));
-  const initScript = `PATH="${core.MACHINE_PATH}"; export PATH; oak init --no-codex </dev/null >/dev/null 2>&1 || true; oak init --codex </dev/null >/dev/null 2>&1 || true; v=$(oak --version </dev/null) || exit $?; case "$v" in oak\\ ?*) printf '%s\\n' "$v" ;; *) echo 'oak returned no version' >&2; exit 1 ;; esac`;
-  let init: ReturnType<typeof ssh>;
+  const versionScript = `PATH="${core.MACHINE_PATH}"; export PATH; v=$(oak --version </dev/null) || exit $?; case "$v" in oak\\ ?*) printf '%s\\n' "$v" ;; *) echo 'oak returned no version' >&2; exit 1 ;; esac`;
+  let installed: ReturnType<typeof ssh>;
   if (other) {
     process.stdout.write(c.dim(`${target} already runs oak from ${other}, which \`oak machine add\` did not put there: left as it is\n`));
-    init = ssh(initScript);
+    installed = ssh(versionScript);
   } else {
     // Copy into a directory owned by this run. A failed copy must neither leave a partial install nor
     // remove an older working one. The final script keeps backups until the new launcher runs.
@@ -1926,22 +1954,22 @@ async function installOakStack(target: string, distDir: string, win: import('@oa
     const stage = `.local/lib/oak.oak-${id}`;
     const clean = () => {
       const r = ssh(`d="$HOME/${stage}"; rm -rf "\${d:?}"`);
-      if (r.status !== 0) process.stderr.write(`oak: could not remove ~/${stage} on ${target}: ${why(r)}\n`);
+      if (r.status !== 0) process.stderr.write(`oak: ${sshFailure(r, `removing ~/${stage}`, `could not remove ~/${stage} on ${target}`)}\n`);
     };
     const mk = ssh(`mkdir -p "$HOME/${stage}/herdr-plugin" "$HOME/.local/bin"`);
-    if (mk.status !== 0) { clean(); fail(`could not create ~/.local on ${target}: ${why(mk)}`); }
+    if (mk.status !== 0) { clean(); fail(sshFailure(mk, 'creating ~/.local', `could not create ~/.local on ${target}`)); }
     // webp_dec.wasm: the docs pane's WebP decoder, read from beside the bundle.
     for (const f of ['cli.js', 'capture.js', 'docs-open.js', 'webp_dec.wasm', 'THIRD_PARTY_NOTICES.md', 'index.js']) {
       const cp = scp([path.join(distDir, f), `${target}:${stage}/${f}`]);
-      if (cp.status !== 0) { clean(); fail(`could not copy oak/${f} to ${target}: ${why(cp)}`); }
+      if (cp.status !== 0) { clean(); fail(copyFailure(cp, `oak/${f}`)); }
     }
     // A machine provisioned this way keeps its manifest beside index.js, instead of one directory up.
     const manifest = [path.join(distDir, '..', 'package.json'), path.join(distDir, 'package.json')].find((p) => require('fs').existsSync(p));
     const cpManifest = scp([manifest ?? path.join(distDir, 'package.json'), `${target}:${stage}/package.json`]);
-    if (cpManifest.status !== 0) { clean(); fail(`could not copy package.json to ${target}: ${why(cpManifest)}`); }
+    if (cpManifest.status !== 0) { clean(); fail(copyFailure(cpManifest, 'package.json')); }
     const cpPlugin = scp(['-r', path.join(distDir, 'herdr-plugin') + '/.', `${target}:${stage}/herdr-plugin/`]);
-    if (cpPlugin.status !== 0) { clean(); fail(`could not copy the herdr plugin to ${target}: ${why(cpPlugin)}`); }
-    init = ssh(`set -e
+    if (cpPlugin.status !== 0) { clean(); fail(copyFailure(cpPlugin, 'the herdr plugin')); }
+    installed = ssh(`set -e
 stage="$HOME/${stage}"
 d="$HOME/.local/lib/oak"
 f="$HOME/.local/bin/oak"
@@ -1970,16 +1998,22 @@ if [ -e "$d" ] || [ -L "$d" ]; then mv "$d" "$backup"; fi
 mv "$stage" "$d"; landed=1
 if [ -e "$f" ] || [ -L "$f" ]; then mv "$f" "$old"; fi
 mv "$new" "$f"; launched=1
-${initScript}
+${versionScript}
 `);
-    if (init.status !== 0) { clean(); fail(`could not install the oak launcher on ${target}: ${why(init)}`); }
+    if (installed.status !== 0) { clean(); fail(sshFailure(installed, 'installing the oak launcher', `could not install the oak launcher on ${target}`)); }
   }
-  if (init.status !== 0 || !/oak\s+\S+/.test(String(init.stdout || ''))) fail(`installed oak on ${target}, but it did not run: ${why(init)}`);
+  if (installed.status !== 0 || !/oak\s+\S+/.test(String(installed.stdout || ''))) fail(sshFailure(installed, 'checking the oak version', `installed oak on ${target}, but it did not run`));
+  const version = String(installed.stdout).trim();
+  const hook = (flag: string) => ssh(`PATH="${core.MACHINE_PATH}"; export PATH; oak init ${flag} </dev/null >/dev/null`);
+  const claude = hook('--no-codex'), codex = hook('--codex');
   // Literal HOME/PATH are evaluated when a login or interactive shell starts, not during this install.
-  ssh('for rc in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zprofile"; do touch "$rc"; grep -q "oak: user-local bin on PATH" "$rc" || printf \'\\n# oak: user-local bin on PATH\\nexport PATH="$HOME/.local/bin:$PATH"\\n\' >> "$rc"; done');
+  const rc = ssh('for rc in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zprofile"; do touch "$rc"; grep -q "oak: user-local bin on PATH" "$rc" || printf \'\\n# oak: user-local bin on PATH\\nexport PATH="$HOME/.local/bin:$PATH"\\n\' >> "$rc"; done');
+  const rcTimeout = deadline(rc, sshTimeout);
+  if (rcTimeout) process.stderr.write(`oak: ${rcTimeout} updating shell startup files on ${target}\n`);
+  if (!hooksComplete(version, claude, codex)) return;
   process.stdout.write(c.green('\u2713 ') + (other
-    ? `oak on ${target} (${String(init.stdout).trim()}) + capture hooks\n`
-    : `oak installed on ${target} (${String(init.stdout).trim()}) + capture hooks; ~/.local/bin on PATH\n`));
+    ? `oak on ${target} (${version}) + capture hooks\n`
+    : `oak installed on ${target} (${version}) + capture hooks${rcTimeout ? '' : '; ~/.local/bin on PATH'}\n`));
 }
 
 
