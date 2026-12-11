@@ -251,5 +251,13 @@
               text="OAK: Exit Demo Mode"
               description="Leave demo mode and remove every trace: both sessions, the demo folder, and the report written outside the workspace"/>
     </group>
+    <!-- The trace's share actions where a menu reader finds them: Tools > OAK, and (ObservatoryToolWindowFactory)
+         the Traces window's options menu, as VS Code puts them in its Review view's menu. -->
+    <group id="ClaudeObservatory.TraceMenu" text="OAK" popup="true">
+      <reference ref="ClaudeObservatory.ExportTrace"/>
+      <reference ref="ClaudeObservatory.ExportSummary"/>
+      <reference ref="ClaudeObservatory.OpenTraceFile"/>
+      <add-to-group group-id="ToolsMenu" anchor="last"/>
+    </group>
   </actions>
 </idea-plugin>

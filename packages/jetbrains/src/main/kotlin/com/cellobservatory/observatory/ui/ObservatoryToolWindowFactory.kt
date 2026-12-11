@@ -1,6 +1,8 @@
 package com.cellobservatory.observatory.ui
 
 import com.intellij.icons.AllIcons
+import com.intellij.openapi.actionSystem.ActionGroup
+import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.wm.ToolWindow
@@ -38,6 +40,12 @@ class ObservatoryToolWindowFactory : ToolWindowFactory, DumbAware {
         // resolved rows carry redo/undo; file headers carry the structural scopes). Raw records
         // stay backend-only; File History still reads them per file.
         cm.addContent(iconTab(factory, FileHistoryPanel(project), "File History", AllIcons.Vcs.History))
+        toolWindow.setAdditionalGearActions(traceActions())
+    }
+
+    companion object {
+        /** The window's options menu (⋮): export the session's trace or summary, or open a trace file someone sent. */
+        internal fun traceActions(): ActionGroup = ActionManager.getInstance().getAction("ClaudeObservatory.TraceMenu") as ActionGroup
     }
 }
 

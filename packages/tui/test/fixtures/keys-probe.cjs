@@ -37,7 +37,9 @@ backend.createBackend = () => ({ close() {}, watcherMode: () => 'native', update
   resolveAll: async () => { mutations.push({ verb: 'resolveAll' }); return ok; },
   // `stale-row-menu` holds `:status`'s answer until the probe releases it.
   run: (args) => (ran.push(args), check === 'stale-row-menu' && args[0] === 'status' ? new Promise(resolve => { releaseStatus = resolve; })
-    : check.startsWith('search-') && args[0] === 'search' ? new Promise(resolve => { releaseSearch = resolve; }) : Promise.resolve('{}')) });
+    : check.startsWith('search-') && args[0] === 'search' ? new Promise(resolve => { releaseSearch = resolve; })
+    : args[0] === 'export' ? Promise.resolve(JSON.stringify({ counts: { edits: 1 }, sizeBytes: 10, dropped: [], secrets: [], errors: [] }))
+    : Promise.resolve('{}')) });
 const rebind = process.env.OAK_KEYS_REBIND ? JSON.parse(process.env.OAK_KEYS_REBIND) : undefined;
 // `rebind-blocked-first-run`: a machine with no agent session yet, in a terminal 100 columns wide.
 const firstRun = check === 'rebind-blocked-first-run' || check === 'kept-prefs-first-run' || check === 'kept-prefs-blocked';
@@ -535,6 +537,19 @@ const actions = () => (state.overlay?.lines ?? []).filter(l => /^..action\s/.tes
       assert.equal(state.confirm?.verb, verb, `${label} asks`);
       await key('\x1b');
       assert.equal(state.confirm, null);
+    }
+    // ↓ export previews the session's trace before anything is saved, as the palette's `export` does.
+    {
+      const y = lastFrame.findIndex(l => l.includes('↓ export'));
+      assert.ok(y >= 0, `↓ export is drawn:\n${lastFrame.join('\n')}`);
+      const x = lastFrame[y].indexOf('↓ export') + 1;
+      await key(`\x1b[<0;${x};${y + 1}M`); await key(`\x1b[<0;${x};${y + 1}m`); await wait();
+      const asked = ran.find(a => a[0] === 'export');
+      assert.ok(asked && asked.includes('--preview') && asked[asked.indexOf('--session') + 1], `the preview is built for the session: ${JSON.stringify(ran)}`);
+      assert.match(state.overlay?.title ?? '', /^Export preview · /);
+      await key('\x1b');
+      assert.equal(state.overlay, null, 'Esc cancels; nothing is saved');
+      assert.ok(!ran.some(a => a[0] === 'export' && a.includes('--out')), 'nothing was written');
     }
     assert.deepEqual(mutations, []);
   } else if (check === 'redo-key') {

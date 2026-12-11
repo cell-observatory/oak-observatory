@@ -24,9 +24,10 @@ test('store button belongs to local sessions and a fetched copy is read-only', (
   const buttons = rows => rows.flatMap(row => (row.buttons ?? []).map(button => button.action));
   assert.ok(buttons(detail('claude-conversation', 'local')).includes('store'));
   assert.ok(!buttons(detail('remote-done', 'build')).includes('store'));
+  assert.ok(buttons(detail('remote-done', 'build')).includes('export'), 'another machine\'s session exports from there');
   const copy = detail('claude-conversation', 'local', 'archive-box');
   assert.match(copy.map(row => row.cells).join('\n'), /Copy from archive-box/);
-  assert.deepEqual(buttons(copy), ['review']);
+  assert.deepEqual(buttons(copy), ['review', 'export'], 'a copy reads and exports, and decides nothing');
 });
 
 test('palette trace flow previews, saves, and opens the read-only Diff', t => {
@@ -2833,7 +2834,7 @@ test('Observatory detail: buttons a narrow pane breaks across rows keep their ow
     assert.ok(rows.length > 1, `${cols} columns break them`);
     // Every button is drawn where its row says, whole, and each once.
     assert.deepEqual(rows.flatMap((r) => r.buttons.map((b) => [b.action, r.cells.slice(b.x, b.x + b.w)])),
-      [['herdr', '↗ herdr'], ['review', '⌕ review'], ['resolve', '⚑ resolve'], ['kill', '■ stop'], ['store', '↗ store']], `at ${cols} columns`);
+      [['herdr', '↗ herdr'], ['review', '⌕ review'], ['resolve', '⚑ resolve'], ['kill', '■ stop'], ['export', '↓ export'], ['store', '↗ store']], `at ${cols} columns`);
     for (const r of rows) assert.ok(tui.displayWidth(r.cells) <= cols, `${JSON.stringify(r.cells)} fits in ${cols}`);
   }
 });

@@ -3402,6 +3402,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       return;
     }
     if (action === 'review') return reviewSession(session, selection);
+    if (action === 'export') return void prepareTraceSave('export', { session, machine });
     if (action === 'store') {
       if (machine || core.sessionReplica(session)) return;
       return revealStore(session);
@@ -6969,8 +6970,7 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
     schedulePaint();
   }
 
-  async function prepareTraceSave(kind: 'export' | 'summary'): Promise<void> {
-    const target = traceTarget();
+  async function prepareTraceSave(kind: 'export' | 'summary', target = traceTarget()): Promise<void> {
     if (!target.session) return traceFailure('select a session first');
     const save = { kind, ...target, file: `oak-${kind === 'export' ? 'trace' : 'summary'}-${target.session.slice(0, 8)}.${kind === 'export' ? 'json' : 'md'}`, lines: [] as string[] };
     if (kind === 'export') {
@@ -8799,7 +8799,7 @@ export function helpLines(prefs: import('@oak-observatory/core').Prefs, herdr: i
         ['inbox', 'needs you — every session waiting on you, the other machines\' too as oak sync brought them, most urgent first, then oak sync\'s open conflicts; enter jumps to a session (another machine\'s is read there), or opens a conflict'],
         ['nextHand', 'jump to the next session waiting on you on this machine (permission, then question, then input)'],
         ['refresh', 'refresh; asks first when .observatoryignore now covers recorded edits, which it drops'],
-        ['copy', 'copy the selected path — or the diff, when the Diff face is focused'],
+        ['copy', 'copy the selected path — or the diff, when the Diff face is focused, or in the Observatory the selected session’s id'],
       ]),
       // E opens the terminal editor too, unless a rebind gave E a verb of its own.
       `    ${(km.get('E') ? k('editor') : `${k('editor')} / E`).padEnd(14)} open the selection in the terminal editor (GUI editors detach; terminal ones take over until exit; a saved machine's file opens there, over ssh or Remote-SSH)`,

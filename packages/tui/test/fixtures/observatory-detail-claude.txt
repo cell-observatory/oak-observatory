@@ -1,5 +1,5 @@
 Fix the demo · laptop · ? blocked · Opus · 900 tokens · 2 pending
-↗ herdr   ⌕ review   ⚑ resolve   ■ stop
+↗ herdr   ⌕ review   ⚑ resolve   ■ stop   ↓ export
 +- You                                                                  14:00:00 +
 |Fix the demo and make a plan.                                                   |
 +--------------------------------------------------------------------------------+

@@ -63,6 +63,12 @@ esac
         assertTrue(am.getAction("ClaudeObservatory.ExportTrace") is com.cellobservatory.observatory.actions.ExportTraceAction)
         assertTrue(am.getAction("ClaudeObservatory.OpenTraceFile") is com.cellobservatory.observatory.actions.OpenTraceFileAction)
         assertTrue(am.getAction("ClaudeObservatory.ExportSummary") is com.cellobservatory.observatory.actions.ExportReviewSummaryAction)
+        // …reached from menus, not only Find Action: Tools > OAK, and the Traces window's options menu.
+        val ids = listOf("ClaudeObservatory.ExportTrace", "ClaudeObservatory.ExportSummary", "ClaudeObservatory.OpenTraceFile")
+        val menu = com.cellobservatory.observatory.ui.ObservatoryToolWindowFactory.traceActions() as com.intellij.openapi.actionSystem.DefaultActionGroup
+        assertEquals(ids, menu.childActionsOrStubs.map { am.getId(it) })
+        val tools = am.getAction("ToolsMenu") as com.intellij.openapi.actionSystem.DefaultActionGroup
+        assertTrue("Tools has the OAK menu", tools.childActionsOrStubs.any { am.getId(it) == "ClaudeObservatory.TraceMenu" })
     }
 
     fun testAForwardedExportOrSummaryGetsADeadlineThatFitsIt() {
@@ -86,7 +92,7 @@ esac
                 ObservatoryCli.runCancellable(ObservatoryCli.openTraceArgs("-starts-with-a-dash.json"), null, EmptyProgressIndicator()),
             )
         }
-        assertTrue(ok.all { it.ok })
+        assertTrue(ok.joinToString("\n") { "exit ${it.exitCode}: ${it.stderr}" }, ok.all { it.ok })
         assertEquals(listOf(
             "export --preview --json --session same-id --machine lab-a | deadline=600000",
             "export --out /work/out/trace.json --session same-id --machine lab-a | deadline=600000",
