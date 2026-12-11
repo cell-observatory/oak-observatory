@@ -141,6 +141,21 @@ the release notes.
   420 MB transcript against its 2-second budget. It now leaves that parse to the background build, which it starts,
   and reads the rest: a listing is current, and other readers say the database is still catching up until that build
   has run. `oak stats --json` loses the same wait; its own read of the changed transcript remains.
+- `oak agent start` no longer marks an agent gone when its CLI shows no composer within two minutes, as when Codex starts
+  slow MCP servers or a first `claude` run is slow. The row was final, `oak agent wait --until done` exited 1, the
+  brief was never sent once the composer appeared, and a retry opened a second tab. While the CLI still runs, the start
+  now returns with the row `starting`, its reason saying the CLI is still starting, and the job that waits out a
+  folder-trust prompt sends the brief, once, when the composer shows. If the folder-trust prompt shows first, the row
+  waits on the user, as when the start sees it. A CLI that has ended is still gone.
+- `oak agent start --machine` no longer loses the agent, or starts it twice, when the start there takes more than two
+  minutes. ssh was stopped at the 120-second deadline of other `--machine` commands while the start there went on:
+  this machine kept no row, a retry started a second agent there, and a queued (`--after`) start was marked gone while
+  its agent ran. The start now has 10 minutes, more than its own waits there (`OAK_MACHINE_TIMEOUT_MS` still sets it),
+  and its row is written before that machine is asked, under an id free on both machines that the start there is told
+  to use. A start that does not answer in time exits 124 and leaves the row `starting`, its reason saying it is not
+  confirmed; `oak agent list` reads it from that machine, or marks it gone if that machine never recorded it, and
+  `oak agent close` then closes it here. Starting the same brief on that machine again is refused while that agent
+  lives, unless the new start has another `--name`.
 - OAK's herdr plugin starts OAK with the Node it was installed with. On a machine whose system Node is older than OAK
   needs (a `/usr/bin/node` ahead of a newer one under `~/.local`), every plugin action failed with "needs Node.js 24 or
   newer", so **Open in OAK**, `prefix+f` and the docs pane did nothing; herdr runs plugins with its server's PATH,

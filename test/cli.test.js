@@ -3254,6 +3254,32 @@ test('CLI --machine: a patch shown on a terminal shows a hidden character in the
   assert.equal(await forwarded('sessions', ['--machine', 'box']), '+if (ok\u202e) {}\n', 'control: another command\'s output goes on to the filter as it came');
 });
 
+test('CLI --machine: agent start has a deadline of its own, longer than the start\'s waits there; every other verb keeps 120 s (init-stuck finding 2)', async () => {
+  const { EventEmitter } = require('node:events');
+  const code = ts.transpileModule(source.replace(/main\(\);\s*$/, 'module.exports = { forwardToMachine };'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const deadline = async (verb, args, env = {}) => {
+    const timers = [], child = new EventEmitter();
+    child.stderr = new EventEmitter(); child.kill = () => true;
+    const module = { exports: {} };
+    const core = { findHerdrBin: () => '/fake/herdr', herdrMachines: async () => [{ id: 'm', label: 'box', target: 'box.example', enabled: true }],
+      machineSshEnv: () => ({}), sshMuxOptions: realCore.sshMuxOptions, remoteShellCommand: realCore.remoteShellCommand, spawnTool: () => child, spawnToolSync: () => ({ status: 0, stdout: 'controlmaster false\ncontrolpersist no\n' }),
+      machinePlatform: () => 'posix', windowsOakRequest: realCore.windowsOakRequest };
+    const proc = { env, platform: 'linux', stdout: { isTTY: false }, stderr: { write() {} }, pid: 4242, exit: (c) => { throw new Error('exit ' + c); }, once() {}, kill() {} };
+    vm.runInNewContext(code, { module, exports: module.exports, Buffer, require: name => name === '@oak-observatory/core' ? core : require(name), process: proc,
+      setTimeout(fn, ms) { const timer = { fn, ms, unref() {} }; timers.push(timer); return timer; }, clearTimeout() {} });
+    await module.exports.forwardToMachine(verb, args);
+    return timers[0].ms;
+  };
+  // The start there waits up to 381 s of its own (its shell, herdr's start, the composer, the brief, a turn at work).
+  assert.equal(await deadline('agent', ['start', '--kind', 'codex', '--brief', 'b.md', '--json', '--machine', 'box']), 600000);
+  assert.equal(await deadline('agent', ['list', '--all', '--json', '--machine', 'box']), 120000);
+  assert.equal(await deadline('agent', ['close', 'a1', '--json', '--machine', 'box']), 120000);
+  assert.equal(await deadline('views', ['--json', '--machine', 'box']), 120000);
+  assert.equal(await deadline('agent', ['start', '--kind', 'codex', '--machine', 'box'], { OAK_MACHINE_TIMEOUT_MS: '250' }), 250, 'OAK_MACHINE_TIMEOUT_MS still sets it');
+});
+
 test('CLI --machine: a configurable overall deadline fails loudly and escalates a stuck SSH child', async () => {
   const { EventEmitter } = require('node:events'), timers = [], signals = [], handlers = {};
   // `killed`, as Node's: set once a signal was sent.
