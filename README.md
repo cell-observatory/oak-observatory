@@ -221,8 +221,11 @@ the installers, `oak update` or `oak doctor --fix` linked it ([herdr tab](https:
 **Session docs.** On Linux and macOS, OAK's herdr plugin shows the markdown files an agent's session wrote in a pane
 beside that agent's pane. The pane opens on its own when an agent pane at least 120 columns wide takes focus and its
 session has written markdown, or when the session writes its first markdown file; it takes half the agent pane,
-leaves focus on the agent, follows focus to another agent with markdown, and closes on anything else. `e` edits the
-shown file in a terminal editor, and the pane reloads a file that changes on disk. `prefix+f` opens a path selected
+leaves focus on the agent, follows focus to another agent with markdown, and closes on anything else. It draws
+markdown as Codex's sidebar does (headings, lists and task lists, quotes, code with syntax colour, footnotes, tables
+fitted to the pane, math and Mermaid flowcharts) and PNG, JPEG, GIF and WebP images; a click on a local file link
+opens that file in the pane. `e` edits the shown file in a terminal editor, and the pane reloads a file that changes
+on disk. `prefix+f` opens a path selected
 in herdr's copy mode (prefix, `[`, move, `v`, extend, `prefix+f`), or without a selection offers the paths on the
 agent's screen; a mouse selection does not reach herdr plugins. Ctrl+click opens `file://` links where a program
 prints them. `oak docs auto-open off` stops it opening on its own; herdr's **Show session docs** action opens it on

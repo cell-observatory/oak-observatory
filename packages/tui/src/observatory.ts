@@ -96,6 +96,8 @@ export interface ObservatoryConversation {
   reply?: { text: string; caret: number; focused: boolean; sending?: boolean; error?: string; commentIds?: string[] };
   /** Prompts stay visible until the transcript contains their next matching occurrence. */
   optimistic?: { event: ConversationEvent; previousMatches: number }[];
+  /** A prompt another agent sent (a subagent's spawn prompt) and that agent's name: its box says "From <name>". */
+  from?: { event: ConversationEvent; name: string };
 }
 export interface ObservatoryState {
   machines: ObservatoryMachine[];

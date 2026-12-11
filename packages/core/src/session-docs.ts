@@ -10,12 +10,13 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import type { DocsShellCall } from './docs-discovery';
 import type { DatabaseSync } from 'node:sqlite';
 // The index modules are required where a listing reads them: the focus hook's opener, which loads this module, decides most
 // focuses from the "no markdown" cache without them.
 import { logPath } from './store';
 import { editorKind, editorBin } from './prefs';
-import { DOCS_EXTS, isDocFile } from './doc-file';
+import { DOCS_EXTS, isDocFile, docFileKind } from './doc-file';
 
 /** The narrowest agent pane an opener splits on its own: the split is always half the pane, so each half gets 60. */
 export const DOCS_MIN_COLS = 120;
@@ -28,12 +29,14 @@ export const DOCS_OPENING_MS = 5000;
 /** The plugin pane's title in herdr-plugin.toml, which herdr shows as its label (the startup hook matches it). */
 export const DOCS_PANE_LABEL = 'OAK docs';
 
-export { DOCS_EXTS, isDocFile };
+export { DOCS_EXTS, isDocFile, docFileKind };
 
 export interface SessionDoc {
   file: string;
-  /** The newest write, ms. */
+  /** The newest touch, ms. */
   ts: number;
+  kind: ReturnType<typeof docFileKind>;
+  access: 'written' | 'read';
 }
 
 const regularFile = (file: string): boolean => {
@@ -41,32 +44,105 @@ const regularFile = (file: string): boolean => {
 };
 
 /**
- * The markdown files `session` wrote on this machine, newest write first, then by path: its captured edits (a
- * subagent's sit under the parent session, and a Codex apply_patch is one edit per file) and the transcript's edit
- * calls that succeeded (files capture did not record). Never a read, a failed call or another machine's row; a file
- * that is gone or is not a regular file is left out.
+ * Local captured edits and successful transcript file actions, newest first. A write takes precedence over a read.
+ * The focus opener asks for markdown writes only and never reads the transcript to decide whether to split.
  */
-export function sessionDocsFrom(db: DatabaseSync, session: string, isFile: (file: string) => boolean = regularFile): SessionDoc[] {
+export function sessionDocsFrom(db: DatabaseSync, session: string, isFile: (file: string) => boolean = regularFile, markdownOnly = false): SessionDoc[] {
   const self = 'SELECT machine_id FROM machines WHERE is_self = 1';
-  const rows = db.prepare(`SELECT file, MAX(ts) AS ts FROM (
-      SELECT file, ts FROM edits WHERE session_id = ? AND ext IN ('.md', '.markdown') AND machine_id IN (${self})
+  const rows = db.prepare(`SELECT file, MAX(ts) AS ts, MAX(written) AS written FROM (
+      SELECT file, ts, 1 AS written FROM edits WHERE session_id = ? AND machine_id IN (${self})
       UNION ALL
-      SELECT path_abs AS file, ts FROM actions WHERE session_id = ? AND category = 'edit' AND is_error = 0 AND path_abs IS NOT NULL
-        AND (lower(path_abs) LIKE '%.md' OR lower(path_abs) LIKE '%.markdown') AND machine_id IN (${self})
-    ) GROUP BY file ORDER BY ts DESC, file ASC`).all(session, session) as { file: string; ts: number }[];
-  return rows.filter((r) => path.isAbsolute(r.file) && isFile(r.file)).map((r) => ({ file: r.file, ts: Number(r.ts) || 0 }));
+      SELECT path_abs AS file, ts, category = 'edit' AS written FROM actions
+        WHERE session_id = ? AND category IN ('edit', 'read') AND is_error = 0 AND path_abs IS NOT NULL AND machine_id IN (${self})
+    ) ${markdownOnly ? "WHERE written = 1 AND (lower(file) LIKE '%.md' OR lower(file) LIKE '%.markdown')" : ''}
+    GROUP BY file ORDER BY ts DESC, file ASC`).all(session, session) as { file: string; ts: number; written: number }[];
+  return rows.filter((r) => path.isAbsolute(r.file) && isFile(r.file))
+    .map((r) => ({ file: r.file, ts: Number(r.ts) || 0, kind: docFileKind(r.file), access: r.written ? 'written' : 'read' }));
 }
+
+/** Markdown destinations in conversation messages, including local file URLs and cited line ranges. */
+export function docsCitations(text: string, cwd: string): string[] {
+  const files = new Set<string>();
+  for (const [, angled, plain] of text.matchAll(/\]\((?:<([^<>\r\n]+)>|([^\s()]+))\)/g)) {
+    const r = resolveDocsLink(angled ?? plain, { cwd });
+    if (r.ok) files.add(r.file);
+  }
+  return [...files];
+}
+
+function addConversationFiles(files: SessionDoc[], db: DatabaseSync, session: string, cwd: string, agent: string) {
+  const { conversationEvents } = require('./conversation') as typeof import('./conversation');
+  const { extractPatchText, parseCodexPatch } = require('./codex') as typeof import('./codex');
+  const { discoverDocs, docsShellCall, otherDocsWrites } = require('./docs-discovery') as typeof import('./docs-discovery');
+  const found = new Map(files.map((f) => [f.file, f]));
+  const inferred: DocsDiscoveryCache['inferred'] = [];
+  const calls = new Map<string, DocsShellCall>();
+  const polls = new Map<string, DocsShellCall>();
+  const running = new Map<string, DocsShellCall>();
+  let start = Infinity;
+  let end = 0;
+  const patches = new Map<string, string[]>();
+  const add = (file: string, ts: number, access: SessionDoc['access']): void => {
+    const have = found.get(file);
+    found.set(file, { file, ts: Math.max(ts, have?.ts ?? 0), kind: docFileKind(file), access: have?.access === 'written' ? 'written' : access });
+  };
+  for (const { ts, update } of conversationEvents(session, { root: cwd, limit: Number.MAX_SAFE_INTEGER, fullText: true }).events) {
+    if (ts > 0) { start = Math.min(start, ts); end = Math.max(end, ts); }
+    if (update.sessionUpdate === 'agent_message_chunk' || update.sessionUpdate === 'user_prompt') {
+      for (const file of docsCitations(update.content.text, cwd)) add(file, ts, 'read');
+    } else if (update.sessionUpdate === 'tool_call' && /^Bash(?: |$)/.test(update.title)) {
+      const input = update.rawInput as { command?: unknown; workdir?: unknown; cwd?: unknown } | undefined;
+      const workdir = input?.workdir ?? input?.cwd;
+      const initial = typeof workdir === 'string' ? path.resolve(cwd, workdir) : cwd;
+      const command = input?.command;
+      if (ts > 0 && (typeof command === 'string' || (Array.isArray(command) && command.every((arg) => typeof arg === 'string')))) {
+        calls.set(update.toolCallId, docsShellCall(command, initial, ts));
+      }
+    } else if (agent === 'codex' && update.sessionUpdate === 'tool_call' && /^write_stdin(?: |$)/.test(update.title)) {
+      const id = (update.rawInput as { session_id?: unknown } | undefined)?.session_id;
+      const call = running.get(String(id));
+      if (call) polls.set(update.toolCallId, call);
+    } else if (update.sessionUpdate === 'tool_call' && (update.title === 'apply_patch' || update.title.startsWith('apply_patch '))) {
+      const patch = extractPatchText(update.rawInput);
+      if (patch) patches.set(update.toolCallId, parseCodexPatch(patch).map((f) => path.resolve(cwd, f.moveTo ?? f.file)));
+    } else if (update.sessionUpdate === 'tool_call_update') {
+      const call = calls.get(update.toolCallId) ?? polls.get(update.toolCallId);
+      if (call) {
+        call.end = Math.max(call.end, ts);
+        if (agent === 'codex') {
+          // Read only the harness header. The command's stdout can contain arbitrary text.
+          const text = update.content?.[0]?.content.text ?? '';
+          const header = text.split(/^(?:Final output:|Output:)\s*$/m, 1)[0];
+          const id = /^(?:Process running with session ID |Session ID: )(\d+)\s*$/m.exec(header)?.[1];
+          if (id) running.set(id, call);
+          else if (/^Process exited with code /m.test(header)) {
+            for (const [sessionId, active] of running) if (active === call) running.delete(sessionId);
+          }
+        }
+        polls.delete(update.toolCallId);
+      }
+      const patch = patches.get(update.toolCallId);
+      if (patch && update.status === 'completed') for (const file of patch) if (regularFile(file)) add(file, ts, 'written');
+      patches.delete(update.toolCallId);
+    }
+  }
+  const behind = calls.size > 0 && discoverDocs({
+    calls: [...calls.values()], written: (file) => found.get(file)?.access === 'written',
+    excluded: otherDocsWrites(db, session, start, end),
+    add(file, ts) {
+      add(file, ts, 'written');
+      inferred.push({ doc: found.get(file)!, mtime: ts });
+    },
+  });
+  return { files: sortDocs([...found.values()]), inferred, behind, start: end ? start : 0, end };
+}
+
+const sortDocs = (files: SessionDoc[]): SessionDoc[] =>
+  files.sort((a, b) => b.ts - a.ts || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
 
 export type DocsListing =
-  | { ok: true; files: SessionDoc[]; behind: boolean; agent: string | null; title: string | null; cwd: string | null; sources: string[] }
+  | { ok: true; files: SessionDoc[]; behind: boolean; indexBehind: boolean; agent: string | null; title: string | null; cwd: string | null; sources: string[] }
   | { ok: false; reason: string };
-
-/** The files a session's facts come from: its transcript or rollout, and OAK's record of its edits. */
-function sessionSources(db: DatabaseSync, session: string): string[] {
-  const row = db.prepare(`SELECT transcript_path, rollout_path FROM sessions WHERE session_id = ? AND machine_id IN (SELECT machine_id FROM machines WHERE is_self = 1)`).get(session) as
-    { transcript_path: string | null; rollout_path: string | null } | undefined;
-  return [row?.transcript_path, row?.rollout_path, logPath(session)].filter((f): f is string => !!f);
-}
 
 /** The newest change to any of `files`, ms. */
 function newestChange(files: string[]): number {
@@ -78,22 +154,51 @@ function newestChange(files: string[]): number {
 }
 
 /**
- * The session's markdown files from the index. Read-only and without catching up unless `catchUp` (the docs pane's
- * process catches up; an opener never does). `behind` says a file of the session changed after the index last caught up,
- * so the list may be short. An index that cannot be read is said, never shown as an empty list.
+ * The index opens read-only unless `catchUp` is set. Full listings read the conversation and look for shell writes.
+ * Focus checks only the index and cached discoveries. `behind` signals incomplete index or discovery results.
  */
-export function listSessionDocs(session: string, opts: { catchUp?: boolean; budgetMs?: number } = {}): DocsListing {
+export function listSessionDocs(session: string, opts: { catchUp?: boolean; budgetMs?: number; markdownOnly?: boolean } = {}): DocsListing {
   const { openIndexReadOnly, getMeta } = require('./index/db') as typeof import('./index/db');
   const opened = opts.catchUp ? (require('./index/api') as typeof import('./index/api')).useIndex({ budgetMs: opts.budgetMs, kick: true }) : openIndexReadOnly();
   if (!opened.ok) return { ok: false, reason: opened.reason };
   try {
-    const files = sessionDocsFrom(opened.db, session);
-    const meta = opened.db.prepare(`SELECT agent, title, cwd FROM sessions WHERE session_id = ? AND machine_id IN (SELECT machine_id FROM machines WHERE is_self = 1)`).get(session) as
-      { agent: string; title: string | null; cwd: string | null } | undefined;
+    let files = sessionDocsFrom(opened.db, session, regularFile, opts.markdownOnly);
+    const meta = opened.db.prepare(`SELECT agent, title, cwd, transcript_path, rollout_path FROM sessions WHERE session_id = ? AND machine_id IN (SELECT machine_id FROM machines WHERE is_self = 1)`).get(session) as
+      { agent: string; title: string | null; cwd: string | null; transcript_path: string | null; rollout_path: string | null } | undefined;
     const caughtUp = (opened as { catchUp?: { caughtUp: boolean } }).catchUp?.caughtUp;
-    const sources = sessionSources(opened.db, session);
-    const behind = caughtUp !== undefined ? !caughtUp : newestChange(sources) > Number(getMeta(opened.db, 'caught_up_ms') ?? 0);
-    return { ok: true, files, behind, agent: meta?.agent ?? null, title: meta?.title ?? null, cwd: meta?.cwd ?? null, sources };
+    const sources = [meta?.transcript_path, meta?.rollout_path, logPath(session)].filter((file): file is string => !!file);
+    let indexBehind = caughtUp !== undefined ? !caughtUp : newestChange(sources) > Number(getMeta(opened.db, 'caught_up_ms') ?? 0);
+    let behind = indexBehind;
+    if (meta?.cwd && sources.length > 1) {
+      const stamp = stampsOf(sources);
+      if (opts.markdownOnly) {
+        const cache = readDocsDiscovery(session, stamp);
+        if (cache) {
+          const seen = new Set(files.map((doc) => doc.file));
+          const deadline = performance.now() + 15;
+          if (cache.inferred.length) {
+            const { otherDocsWrites } = require('./docs-discovery') as typeof import('./docs-discovery');
+            const excluded = otherDocsWrites(opened.db, session, cache.start, cache.end);
+            for (const { doc, mtime } of cache.inferred) {
+              if (performance.now() >= deadline) { behind = true; break; }
+              if (seen.has(doc.file)) continue;
+              let st: fs.Stats;
+              try { st = fs.statSync(doc.file); } catch { continue; }
+              if (st.isFile() && st.mtimeMs === mtime && !excluded(doc.file)) files.push(doc);
+            }
+          }
+          sortDocs(files);
+          behind ||= cache.behind;
+        } else behind = true;
+      } else {
+        const discovered = addConversationFiles(files, opened.db, session, meta.cwd, meta.agent);
+        files = discovered.files;
+        behind ||= discovered.behind;
+        if (stamp === stampsOf(sources)) saveDocsDiscovery(session, { ...discovered, stamp });
+        else { behind = true; indexBehind = true; }
+      }
+    }
+    return { ok: true, files, behind, indexBehind, agent: meta?.agent ?? null, title: meta?.title ?? null, cwd: meta?.cwd ?? null, sources };
   } catch (e) {
     return { ok: false, reason: `the index could not be read: ${String((e as Error)?.message || e)}` };
   } finally {
@@ -107,10 +212,37 @@ export function listSessionDocs(session: string, opts: { catchUp?: boolean; budg
 export const DOCS_NO_MD_CACHE = 256;
 
 const stampsOf = (files: string[]): string => files.map((f) => {
-  try { const st = fs.statSync(f); return `${f}\t${st.size}\t${st.mtimeMs}`; } catch { return `${f}\t-`; }
+  try { const st = fs.statSync(f); return `${f}\t${st.ino}\t${st.size}\t${st.mtimeMs}\t${st.ctimeMs}`; } catch { return `${f}\t-`; }
 }).join('\n');
 
 const noMdFile = (dir: string, session: string): string => path.join(dir, 'docs', 'no-md', safeId(session, 'session'));
+
+interface DocsDiscoveryCache {
+  stamp: string;
+  inferred: { doc: SessionDoc; mtime: number }[];
+  behind: boolean;
+  start: number;
+  end: number;
+}
+
+const docsDiscoveryFile = (dir: string, session: string): string =>
+  path.join(dir, 'docs', 'discovery-v2', safeId(session, 'session'));
+
+function readDocsDiscovery(session: string, stamp: string): DocsDiscoveryCache | null {
+  try {
+    const cached = JSON.parse(fs.readFileSync(docsDiscoveryFile(docsStateDir(), session), 'utf8')) as DocsDiscoveryCache;
+    return cached.stamp === stamp && Array.isArray(cached.inferred) ? cached : null;
+  } catch { return null; }
+}
+
+function saveDocsDiscovery(session: string, { stamp, inferred, behind, start, end }: DocsDiscoveryCache): void {
+  try {
+    const dir = docsStateDir();
+    const file = docsDiscoveryFile(dir, session);
+    writeDocsCache(file, JSON.stringify({ stamp, inferred, behind, start, end }));
+    if (inferred.length) fs.rmSync(noMdFile(dir, session), { force: true });
+  } catch { /* a cache only */ }
+}
 
 /** The opener's shortcut: the session had no markdown file when its sources were exactly as they are now. */
 export function docsNoMarkdownCached(dir: string, session: string): boolean {
@@ -123,10 +255,13 @@ export function docsNoMarkdownCached(dir: string, session: string): boolean {
 /** Remember that `session` has no markdown file while `sources` are unchanged. Only for a listing that was not behind. */
 export function noteDocsNoMarkdown(dir: string, session: string, sources: string[]): void {
   if (!sources.length) return;
-  const file = noMdFile(dir, session);
+  writeDocsCache(noMdFile(dir, session), stampsOf(sources));
+}
+
+function writeDocsCache(file: string, text: string): void {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.${process.pid}`;
-  fs.writeFileSync(tmp, stampsOf(sources), { mode: 0o600 });
+  const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}`;
+  fs.writeFileSync(tmp, text, { mode: 0o600 });
   fs.renameSync(tmp, file);
   const names = fs.readdirSync(path.dirname(file));
   if (names.length <= DOCS_NO_MD_CACHE) return;
@@ -431,7 +566,18 @@ export async function runDocsOpener(o: { reason: DocsOpenReason; target: string;
 
 // --- a selected path -----------------------------------------------------------------------------------------------------
 
-export type DocsLink = { ok: true; file: string; line?: number; col?: number } | { ok: false; error: string };
+export interface DocsLocation { file: string; line?: number; endLine?: number; col?: number }
+export type DocsLink = ({ ok: true } & DocsLocation) | { ok: false; error: string };
+
+function citedPath(s: string): { name: string; line: number; endLine?: number; col?: number } | null {
+  const m = /^(.*?)(?::(\d+)(?:(?:-(\d+))|:(\d+))?|#L(\d+)(?:-L(\d+))?)$/.exec(s);
+  if (!m?.[1]) return null;
+  const line = Number(m[2] ?? m[5]);
+  const endLine = Number(m[3] ?? m[6] ?? line);
+  const col = Number(m[4] ?? 1);
+  if (![line, endLine, col].every(Number.isSafeInteger) || line < 1 || endLine < line || col < 1) return null;
+  return { name: m[1], line, ...(m[3] || m[6] ? { endLine } : {}), ...(m[4] ? { col } : {}) };
+}
 
 const unwrap = (s: string): string => {
   let t = s.trim();
@@ -467,30 +613,38 @@ function withoutBlankEdges(text: string): string {
 
 /**
  * The file a selection names: the text as written (absolute, `~/…`, or relative to the agent pane's cwd), then without
- * surrounding quotes, backticks or brackets and trailing punctuation, then without a `:line` or `:line:col` suffix.
+ * surrounding quotes, backticks or brackets and trailing punctuation, then without any cited location.
  * Internal spaces are kept. Several lines, or several paths, open nothing. A URL is herdr's to open, except a file:// one
  * (a link handler's click), which must name a file on this machine.
  */
-export function resolveDocsLink(text: string, o: { cwd: string; home?: string; isFile?: (file: string) => boolean }): DocsLink {
+export function resolveDocsLink(text: string, o: { cwd: string; home?: string; isFile?: (file: string) => boolean; allowMissing?: boolean }): DocsLink {
   const isFile = o.isFile ?? regularFile;
   const home = o.home ?? os.homedir();
   const raw = withoutBlankEdges(text);
   if (!raw.trim()) return { ok: false, error: 'nothing selected' };
   if (raw.trim().includes('\n')) return { ok: false, error: 'select one line: the selection spans several' };
-  if (/^\s*file:\/\//i.test(raw)) {
-    const r = fromFileUrl(raw.trim());
+  const target = o.allowMissing || /^\s*file:\/\//i.test(raw) ? raw : unwrap(raw);
+  const url = /^file:\/\//i.test(target.trim());
+  let fileUrl: string | undefined;
+  if (url) {
+    const r = fromFileUrl(target.trim());
     if ('error' in r) return { ok: false, error: r.error };
-    return isFile(r.file) ? { ok: true, file: r.file } : { ok: false, error: `not an existing file: ${r.file}` };
-  }
-  if (/^\s*[a-z][a-z0-9+.-]*:\/\//i.test(raw)) return { ok: false, error: 'a URL: herdr opens those itself' };
+    fileUrl = r.file;
+  } else if (/^[a-z][a-z0-9+.-]*:\/\//i.test(target.trim())) return { ok: false, error: 'a URL: herdr opens those itself' };
   const abs = (p: string): string => (p === '~' || p.startsWith('~/') ? path.join(home, p.slice(1)) : path.resolve(o.cwd, p));
-  const tryOne = (p: string): DocsLink | null => {
+  const tryOne = (p: string, allowMissing = false): DocsLink | null => {
     if (!p) return null;
-    if (isFile(abs(p))) return { ok: true, file: abs(p) };
-    const m = /^(.*?):(\d+)(?::(\d+))?$/.exec(p);
-    if (m && m[1] && isFile(abs(m[1]))) return { ok: true, file: abs(m[1]), line: Number(m[2]), ...(m[3] ? { col: Number(m[3]) } : {}) };
-    return null;
+    const file = abs(p);
+    if (isFile(file)) return { ok: true, file };
+    const citation = citedPath(p);
+    if (citation) {
+      const { name, ...location } = citation;
+      const file = abs(name);
+      if (allowMissing || isFile(file)) return { ok: true, file, ...location };
+    }
+    return allowMissing ? { ok: true, file } : null;
   };
+  if (fileUrl) return tryOne(fileUrl, o.allowMissing) ?? { ok: false, error: `not an existing file: ${fileUrl}` };
   // As written, then trimmed, then unwrapped; each also without a line suffix.
   for (const p of [raw, raw.trim(), unwrap(raw)]) {
     const hit = tryOne(p);
@@ -498,6 +652,7 @@ export function resolveDocsLink(text: string, o: { cwd: string; home?: string; i
   }
   const tokens = raw.trim().split(/\s+/).map(unwrap).filter((p) => tryOne(p));
   if (tokens.length > 1) return { ok: false, error: 'several paths selected: select one' };
+  if (o.allowMissing) return tryOne(raw, true)!;
   return { ok: false, error: `not an existing file: ${unwrap(raw)}` };
 }
 
@@ -505,25 +660,27 @@ export function resolveDocsLink(text: string, o: { cwd: string; home?: string; i
  * The picker's choices: the whole tokens on the agent pane's screen that name an existing file (a path wrapped or clipped
  * at the edge is offered only if what is shown resolves), bottom of the screen first, then the session's own files.
  */
-export function docsPickerChoices(screen: string, o: { cwd: string; home?: string; files?: string[]; isFile?: (file: string) => boolean }): { file: string; line?: number }[] {
-  const out: { file: string; line?: number }[] = [];
+export function docsPickerChoices(screen: string, o: { cwd: string; home?: string; files?: string[]; isFile?: (file: string) => boolean }): DocsLocation[] {
+  const out: DocsLocation[] = [];
   const seen = new Set<string>();
-  const add = (file: string, line?: number): void => {
-    if (seen.has(file)) return;
-    seen.add(file);
-    out.push(line ? { file, line } : { file });
+  const add = (location: DocsLocation): void => {
+    if (seen.has(location.file)) return;
+    seen.add(location.file);
+    out.push(location);
   };
   const lines = screen.split('\n').reverse();
   for (const l of lines) {
-    const found: { file: string; line?: number }[] = [];
-    for (const token of l.split(/\s+/)) {
-      if (!/[/.]/.test(token)) continue;
+    const tokens = l.match(/`[^`]+`|<[^<>]+>|"[^"]+"|'[^']+'|\S+/g) ?? [];
+    for (const token of tokens) {
+      if (!/[/.#:]/.test(token)) continue;
       const r = resolveDocsLink(token, o);
-      if (r.ok) found.push({ file: r.file, ...(r.line ? { line: r.line } : {}) });
+      if (r.ok) {
+        const { ok, ...location } = r;
+        add(location);
+      }
     }
-    for (const f of found) add(f.file, f.line);
   }
-  for (const f of o.files ?? []) add(f);
+  for (const file of o.files ?? []) add({ file });
   return out;
 }
 

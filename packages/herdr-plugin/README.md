@@ -65,24 +65,34 @@ Inspect failures with `herdr plugin log list`.
 
 ## Session docs pane
 
-Linux and macOS. The pane lists the `.md` and `.markdown` files that the focused agent's session
-wrote on this machine: the edits OAK captured, and file-editing tool calls in the session's
-transcript that succeeded. Newest first. Files the session only read, edits that failed, files
-written only by shell commands, rows synced from other machines, and files that no longer exist
-are not listed. Enter shows a file with markdown styling; any other text file opened from a link
-shows as plain text.
+Linux and macOS. The **Files** tab lists files the session wrote on this machine, including
+Markdown generated through shell commands and scripts in Claude and Codex. OAK checks write targets and scans up to two directories deep under each command’s working
+folder. A file must have changed between one second before the call and two seconds after its last
+result. The scan skips unchanged tracked files, dependency and cache folders, and symlinked folders.
+The pane flags a partial listing if discovery hits its budget. It also includes successful file
+reads and local file links in conversation messages.
+Read-only and cited files are marked `(read)`. Entries appear newest first. The list includes
+only existing regular files. Markdown has syntax styling, other text displays as plain text,
+and images are drawn (below). Missing, unreadable, binary and oversized previews explain
+why they cannot be shown. The pane checks the 1 MiB limit before reading the file.
 
 **When it opens.** On its own when an agent pane takes focus and all of these hold: its session
 has written markdown, the pane is at least 120 columns wide and not zoomed (the split is always
 half the agent pane, so each half gets at least 60), no docs pane is open in that tab, focus
 stays on the pane for 250 ms, and the docs pane was not closed by hand beside it. It also opens
-when the focused agent's session writes its first markdown file (OAK's capture hook starts the
-same opener). It splits to the right of the agent pane and leaves focus on the agent.
+when OAK's capture hook records the focused agent's first Markdown tool write. It splits to the right of the agent pane and leaves focus on the agent.
 
 - `oak docs auto-open off` stops it opening on its own; `oak docs auto-open on` restores it.
 - The herdr action **Show session docs** (`oak.observatory.docs`) opens it on demand, or focuses
   the open one. It also clears a hand close for that agent pane.
-- `oak docs --pane <herdr pane id>` (or `--session <id>`, with `--json`) prints the same list.
+- `oak docs --pane <herdr pane id>` (or `--session <id>`) prints the session files. Add `--json`
+  for each file's `kind` (`markdown`, `image` or `file`) and `access` (`written` or `read`).
+  `--json` also lists the session's subagents (`subagents`: Claude Code's and Codex's, with a
+  Codex subagent's own subagents after it) and a Codex session's saved side chats (`sideChats`),
+  each with its title, status (`running`, `done`, `failed` or `stopped`) and transcript file.
+  The pane lists them too (below).
+- From inside the agent’s herdr pane, `oak docs open <path>[:L[-M]]` opens or selects a file
+  tab beside the agent and leaves focus on the agent.
 
 **Following focus.** There is at most one docs pane per tab. When focus moves to another agent
 pane whose session wrote markdown, the docs pane follows it if it sits beside that pane;
@@ -95,10 +105,88 @@ count.
 following focus counts as closed by hand: it does not open again beside that agent pane until
 **Show session docs** runs.
 
-**Keys.** In the list: type to filter, Up and Down to choose, Enter to read, Esc to clear the
-filter, Tab back to the file, Ctrl+E to edit. In a file: `j` `k`, space and `b`, `g` `G` to
-scroll; `n` and `p` (or `]` and `[`) for the next and previous file; `e` to edit; `q` back to the
-list. The pane reloads a file that changes on disk and keeps its scroll position.
+**Tabs and keys.** Files and diffs open in tabs. Opening the same file again selects its
+existing tab. Ctrl+Page Up and Ctrl+Page Down switch tabs, and Right advances. Ctrl+W or
+the tab’s × closes it.
+The **Files** tab is permanent. Type to filter, Up and Down to choose, Enter to open, Esc to
+clear the filter, Tab back to the last preview, and Ctrl+E to edit.
+
+- In a file, `j`/`k`, Space/`b` and `g`/`G` scroll. `n`/`p` or `]`/`[` open the next or
+  previous file in the chooser. `e` edits and `q` returns to the chooser.
+- Ctrl+F finds text within a preview. Enter or Down advances; Up or Shift+F3 goes back.
+  Esc closes search. The file header shows the path and `c` copies its absolute form through
+  herdr’s OSC 52 clipboard handling.
+- Ctrl+D opens the working tree diff, including staged, unstaged and untracked files. From a
+  file tab, `d` opens the diff for that file. The active preview refreshes when its contents
+  change.
+- Click a tab, its × or a chooser row. The wheel switches tabs over the tab bar and scrolls
+  over the content. Pointer motion highlights controls in clients that forward motion reports.
+- Use herdr’s split divider or `prefix+r` to resize. Focus the agent and use herdr’s
+  `prefix+z` to hide the docs pane behind the zoomed agent. Press it again to restore the split.
+- Codex’s list keys work in the chooser where typing does not take them: Ctrl+K and Ctrl+P up,
+  Ctrl+N down, Ctrl+F a page down, Home and End. In a preview, Ctrl+U scrolls half a page up and
+  F3 opens find. Codex’s other keys for these actions stay OAK’s: Ctrl+F finds, Ctrl+D opens the
+  diff, `/` returns to the chooser, Ctrl+C closes the pane, and Ctrl+B is herdr’s default prefix.
+
+**Subagents and side chats.** Below the files, the chooser lists the session’s subagents
+(Claude Code’s and Codex’s) under **Subagents** and a Codex session’s saved side chats under
+**Side chats**. Each row shows Codex’s status mark and word: `●` running, `○` done or stopped,
+`!` failed. A Codex subagent’s own subagents are indented under it, and running subagents come
+first. The filter matches their titles.
+
+- Enter or a click opens one in a tab with its transcript, drawn as the Observatory draws a
+  conversation: prompts boxed, replies as Markdown, each tool call with its result. A
+  subagent’s spawn prompt is boxed as `From <parent>` (its parent subagent, or the session’s
+  agent) instead of `You`. The tab reads the last 50 turns.
+- The tab shows what the agent appends. Scrolled to the end (`G` or End), it stays at the end
+  as rows arrive; scrolled up, it stays put. Statuses are read again every two seconds, in the
+  list and in the tab’s header.
+- `j`/`k`, Space/`b`, `g`/`G`, Ctrl+F and `q` work as in a file. `n`/`p` open the next or
+  previous subagent or side chat.
+- Side chats are read-only: the pane does not start or continue them.
+
+**Markdown.** The pane reads Markdown as CommonMark with GitHub's tables, task lists,
+strikethrough and autolinks, plus footnotes, and lays it out as Codex's sidebar does:
+
+- Headings keep their `#` marks. Lists are numbered or bulleted with `•`, nest, and hang wrapped
+  lines under their text; an item that wraps is followed by a blank row. Task items show ☐ and ☑.
+  Quotes nest, rules are drawn, code blocks keep their syntax colours without the fences, HTML is
+  shown as text, and footnotes are numbered where they are cited and drawn where they are defined.
+- Tables fit the pane: numbers align right under a heavy header rule, cells wrap at word
+  boundaries, a path column wraps before a prose column is squeezed, and a table that would not
+  read as a grid is shown as one record per row.
+- A web link shows its address after its label; a local file link shows its label. A click on a
+  local file link, or on a cited range such as `src/parse.ts:10-20` or `notes.md#L3-L5` in prose,
+  opens it in the pane at those lines. Links are also OSC 8 hyperlinks.
+- With colour off, emphasis, code spans and fences keep their markers, so the page still reads.
+
+**Images, diagrams and math.** The pane draws more than styled text:
+
+- An image file (PNG, JPEG, GIF, WebP) is drawn scaled to the pane, never above its own size, under a
+  line naming it with its format and size. A large JPEG is read from its DC coefficients, an
+  eighth of its size, when that covers the pane or decoding it whole would take too much memory,
+  so a 48-megapixel photo previews without being decoded whole. WebP, lossy or lossless, is decoded
+  with libwebp built to WebAssembly.
+- A local `![alt](path)` image in markdown is drawn in place, at most 768 pixels across (480 for a
+  landscape image, 400 for others) and 400 down, as Codex draws them. The path is read relative to
+  the document; `file:` URLs work. An image on a line with other text is named in the text and
+  drawn below the line. A remote image shows its alt text and URL and is never fetched.
+- A fenced `mermaid` block holding a flowchart (`flowchart` or `graph`, any direction) is drawn as
+  a text diagram, labels with `<br>` line breaks included. Other diagram types, subgraphs, and
+  diagrams wider than the pane stay code blocks, under a line that says why.
+- TeX math in `$…$`, `\(…\)`, `$$…$$` and `\[…\]` is drawn in Unicode: Greek letters, sub- and
+  superscripts, fractions (stacked in display math), roots, `\mathbb`, accents including
+  `\widetilde`, and labelled `\underbrace`. A `$` in prose stays text, by Codex's rule: an opening
+  `$` must not be followed by a space, `(` or `{`, a closing one not by a letter or digit, and a
+  span that starts with a digit and holds no operator, or is all capitals (`$5 and $10`,
+  `$USD$`), is not math. Code spans and link addresses are never math. Environments such as
+  `pmatrix` and `aligned`, and anything else outside this set, stay as written.
+
+Images use the kitty graphics protocol, which herdr 0.9.5 draws in an outer terminal that
+supports it; `[terminal] kitty_graphics = false` in herdr's config turns it off. The pane asks the terminal when it starts and after its editor exits. Until an
+answer comes, with graphics off, or without colour, an image shows as `[image: name, W×H]`.
+herdr answers that question for the outer terminal, so the pane cannot tell when the outer
+terminal does not draw images.
 
 **Editing.** `e` runs a terminal editor in the pane: OAK's editor setting when it names a
 terminal editor, then `$VISUAL`, then `$EDITOR`, then the first of nvim, vim, vi and nano on
@@ -110,9 +198,10 @@ writes it while you edit, your editor's own changed-on-disk warning is the guard
 - With a selection made in herdr's copy mode, it opens the selected path. Press the prefix, then
   `[` to enter copy mode; move to the path (`/` searches); press `v`; extend the selection over
   the path; press `prefix+f`. Copy mode stays on afterwards; `q` leaves it. The path is resolved
-  against the agent pane's working directory and may end in `:line` or `:line:col`.
+  against the agent pane's working directory. Use `:L`, `:L-M`, `:L:C` or `#L10-L20` to
+  jump to a line and highlight the cited range.
 - Without a selection, it shows a picker of the file paths on the agent pane's screen, from the
-  bottom up, followed by the session's markdown files. Type to filter, Enter to open, Esc to
+  bottom up, followed by the session's files. Type to filter, Enter to open, Esc to
   cancel.
 
 A mouse selection cannot be used: herdr 0.9.5 copies it to the clipboard and does not pass it to
@@ -130,19 +219,21 @@ command = "oak.observatory.docs-link"
 ```
 
 **Ctrl+click.** A `file://` hyperlink (OSC 8) that a program prints opens in the docs pane
-(`[[link_handlers]]`); herdr keeps opening `http` and `https` links itself. This works only where
+(`[[link_handlers]]`), with the same cited line syntax. herdr keeps opening `http` and `https` links itself. This works only where
 a program prints file paths as such links. Whether Claude Code or Codex do inside herdr has not
 been established; where they do not, use `prefix+f`.
 
 **Cost.** herdr runs `docs-focus.sh` on every focus change. It starts no process but `sh` when
 the focused pane is not an agent, when the tab already has a live docs pane, or when auto-open
 is off. For an agent pane it starts `oak docs __open`, which has its own small bundle and reads
-OAK's index read-only; it remembers sessions that wrote no markdown until their transcripts
-change.
+OAK's index read-only. It reuses shell discoveries from the pane or `oak docs` while the
+transcript and edit log are unchanged. For a session with only shell-written Markdown, run
+`oak docs --session <id>` or use **Show session docs** to discover files before focus auto-open
+can use them.
 
 **State.** `$HERDR_PLUGIN_STATE_DIR/docs/` holds one lock per tab (`<tab>.lock`, which the focus
 hook reads in `sh`), requests for an open pane, the hand-close marks (`closed/`) and the cache of
-sessions without markdown (`no-md/`).
+sessions without markdown (`no-md/`) or with inferred shell writes (`discovery-v2/`).
 
 Not available in the VS Code or JetBrains extensions, or on Windows.
 

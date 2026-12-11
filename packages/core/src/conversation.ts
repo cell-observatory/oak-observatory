@@ -72,6 +72,13 @@ export interface ConversationOptions {
   /** Optional cross-process identity for readers without a captured-store checkpoint. */
   source?: string;
   includeSource?: boolean;
+  /** Preserve long assistant message lines for readers that extract citations. */
+  fullText?: boolean;
+  /** Read this transcript instead of the session's own: a subagent's, or a Codex side chat's (session-transcripts.ts).
+   *  Its sidechain records are its own; records before `from` (a byte offset where a record starts) are history it
+   *  inherited and not part of it. The session's store edits, permission answers and saved checkpoints do not apply:
+   *  a turn's `edits` counts the edit calls the transcript made, and its `records` stay empty. */
+  transcript?: { file: string; agent: 'claude' | 'codex'; from?: number };
 }
 
 export interface ConversationResult {
@@ -179,8 +186,9 @@ function* rangeLines(file: string, range: ReadRange): Generator<string> {
 }
 
 /** Backwards JSONL walk. Keep bytes until a whole line is available, including split UTF-8.
- * Tool results can cross prompt boundaries: continue to their calls before cutting the suffix. */
-function turnStartBefore(file: string, cursor: number, limit = 1): number {
+ * Tool results can cross prompt boundaries: continue to their calls before cutting the suffix.
+ * It stops at `floor` (a record's start) and reads sidechain records as its own when `sidechain`. */
+function turnStartBefore(file: string, cursor: number, limit = 1, floor = 0, sidechain = false): number {
   const fd = fs.openSync(file, 'r');
   try {
     let position = cursor;
@@ -191,19 +199,20 @@ function turnStartBefore(file: string, cursor: number, limit = 1): number {
     let crossingTools = false;
     let complete = false;
     const needed = new Set<string>();
-    while (position > 0) {
-      const chunk = Buffer.alloc(Math.min(64 * 1024, position));
+    while (position > floor) {
+      const chunk = Buffer.alloc(Math.min(64 * 1024, position - floor));
       position -= chunk.length;
-      if (fs.readSync(fd, chunk, 0, chunk.length, position) !== chunk.length) return 0;
+      if (fs.readSync(fd, chunk, 0, chunk.length, position) !== chunk.length) return floor;
       const bytes = Buffer.concat([chunk, partial]);
       let end = bytes.length;
       while (end > 0) {
         const previous = bytes.lastIndexOf(0x0a, end - 1);
-        if (previous < 0 && position > 0) break;
+        if (previous < 0 && position > floor) break;
         if (complete) {
           const text = bytes.toString('utf8', previous + 1, end);
           try {
             const row = JSON.parse(text);
+            if (sidechain && row?.isSidechain === true) row.isSidechain = false;
             if (row && !Array.isArray(row) && row.isSidechain !== true && row.type !== 'api-request-blob') {
               const blocks = row.message?.content;
               if (Array.isArray(blocks)) for (const block of blocks) {
@@ -228,13 +237,14 @@ function turnStartBefore(file: string, cursor: number, limit = 1): number {
       }
       partial = bytes.subarray(0, Math.max(0, end));
     }
-    return 0;
+    return floor;
   } finally { fs.closeSync(fd); }
 }
 
 interface ResumeState {
   prompts: PromptReaderState;
-  active: { turn: number; promptTs: number; lastTs: number; lastOffset: number; stopReason: string; pending: string[]; lastWasAnswer: boolean } | null;
+  /** `calls`: the edit calls this turn made, counted for a transcript read with `transcript` (it has no store records). */
+  active: { turn: number; promptTs: number; lastTs: number; lastOffset: number; stopReason: string; pending: string[]; lastWasAnswer: boolean; calls?: number } | null;
   nextTurn: number;
   lastTurn: number;
   tools: [string, ActionRecord][];
@@ -423,7 +433,7 @@ function resultContent(content: unknown): { type: 'content'; content: { type: 't
     }
   }
   return texts
-    .map((text) => boundText(text))
+    .map(boundText)
     .filter(Boolean)
     .map((text) => ({ type: 'content' as const, content: { type: 'text' as const, text } }));
 }
@@ -510,10 +520,16 @@ function permissionEvents(root: string, session: string, minTs: number, maxTs: n
 }
 
 function buildConversation(session: string, opts: ConversationOptions): ConversationResult {
-  const transcript = (opts.root ? findTranscript(opts.root, session) : null) ?? transcriptForSession(session);
-  if (!transcript) return { events: [], turns: 0, agent: agentName(session), transcriptPath: null, cursor: null, truncated: 0 };
+  // Another transcript than the session's own (a subagent's, a side chat's): none of the session's state applies, and its
+  // resume checkpoints stay in memory (an empty key has no file).
+  const other = opts.transcript;
+  const transcript = other ? other.file : (opts.root ? findTranscript(opts.root, session) : null) ?? transcriptForSession(session);
+  const agent = other ? other.agent : agentName(session);
+  const key = other ? '' : session;
+  const floor = other?.from ?? 0;
+  if (!transcript) return { events: [], turns: 0, agent, transcriptPath: null, cursor: null, truncated: 0 };
   const since = Number.isSafeInteger(opts.since) && (opts.since ?? 0) >= 0 ? opts.since! : 0;
-  const state = since > 0 ? resume(transcript, session, since) : null;
+  const state = since > 0 ? resume(transcript, key, since) : null;
   // A rewritten transcript is a different conversation: the bytes past `since` continue nothing the
   // consumer holds. Answer the fresh bounded window and SAY so, so the aggregate is replaced rather
   // than a new answer being appended under the previous prompt.
@@ -521,13 +537,13 @@ function buildConversation(session: string, opts: ConversationOptions): Conversa
   const saved = state?.hit ?? null;
   const root = opts.root ?? saved?.root ?? firstCwdLine(transcript)?.cwd ?? process.cwd();
   const limit = Number.isFinite(opts.limit) ? Math.max(1, Math.floor(opts.limit!)) : DEFAULT_TURN_LIMIT;
-  const start = since > 0 ? since : turnStartBefore(transcript, fs.statSync(transcript).size, limit);
+  const start = since > 0 ? since : turnStartBefore(transcript, fs.statSync(transcript).size, limit, floor, !!other);
   let range = readRange(transcript, start);
-  if (!range) return { events: [], turns: 0, agent: agentName(session), transcriptPath: transcript, cursor: null, truncated: 0 };
-  if (range.cursor === range.start) return { events: [], turns: 0, agent: agentName(session), transcriptPath: transcript, cursor: range.cursor, truncated: since > 0 ? 0 : range.start };
+  if (!range) return { events: [], turns: 0, agent, transcriptPath: transcript, cursor: null, truncated: 0 };
+  if (range.cursor === range.start) return { events: [], turns: 0, agent, transcriptPath: transcript, cursor: range.cursor, truncated: since > 0 ? 0 : Math.max(0, range.start - floor) };
   const emittedSince = since > 0 ? range.start : 0;
   if (emittedSince > 0 && !saved) {
-    const before = turnStartBefore(transcript, emittedSince);
+    const before = turnStartBefore(transcript, emittedSince, 1, floor, !!other);
     if (before < emittedSince) range = readRange(transcript, before) ?? range;
   }
 
@@ -537,8 +553,7 @@ function buildConversation(session: string, opts: ConversationOptions): Conversa
   const planIds = new Set<string>(saved?.state.planIds);
   const seenUsage = new Set<string>(saved?.state.seenUsage);
   const prompts = new PromptReader(saved?.state.prompts);
-  const records = editRecords(session);
-  const agent = agentName(session);
+  const records = other ? [] : editRecords(session);
   const events: InternalEvent[] = [];
   const promptStarts: { turn: number; ts: number }[] = [];
   let nextTurn = saved?.state.nextTurn ?? 0;
@@ -565,7 +580,7 @@ function buildConversation(session: string, opts: ConversationOptions): Conversa
       update: {
         sessionUpdate: 'turn_end',
         stopReason,
-        edits: own.length,
+        edits: other ? active.calls ?? 0 : own.length,
         ts: at,
         records: own.map((r) => ({ id: r.id, file: r.file, partial: r.partial === true })),
       },
@@ -590,6 +605,7 @@ function buildConversation(session: string, opts: ConversationOptions): Conversa
     } catch {
       continue;
     }
+    if (other && o?.isSidechain === true) o.isSidechain = false;
     if (o === null || typeof o !== 'object' || Array.isArray(o) || o.isSidechain === true || o.type === 'api-request-blob') continue;
     const ts = toMs(o.timestamp ?? o.ts);
     const prompt = prompts.read(o);
@@ -620,7 +636,7 @@ function buildConversation(session: string, opts: ConversationOptions): Conversa
         }
         if (block?.type === 'text' && typeof block.text === 'string' && block.text) {
           answerOnLine = true;
-          push(ts, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: boundText(block.text) } });
+          push(ts, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: opts.fullText ? block.text : boundText(block.text) } });
           continue;
         }
         if (block?.type !== 'tool_use' || typeof block.name !== 'string') continue;
@@ -629,6 +645,7 @@ function buildConversation(session: string, opts: ConversationOptions): Conversa
         localActions.push(a);
         tools.set(id, a);
         active?.pending.add(id);
+        if (other && active && a.category === 'edit') active.calls = (active.calls ?? 0) + 1;
         if (a.category === 'todo') {
           planIds.add(id);
           const entries = planEntries(block.input, a);
@@ -716,7 +733,7 @@ function buildConversation(session: string, opts: ConversationOptions): Conversa
   // A pending tool result is deliberately not: the agent can still be working beyond this cursor.
   if (agent === 'claude' && active && active.lastWasAnswer && active.pending.size === 0) finish(active.lastTs, active.stopReason || 'end_turn', undefined, active.lastOffset);
 
-  checkpoint(transcript, session, root, range.cursor, { active: active ? { ...active, pending: [...active.pending] } : null,
+  checkpoint(transcript, key, root, range.cursor, { active: active ? { ...active, pending: [...active.pending] } : null,
     nextTurn, lastTurn, prompts: prompts.state(), tools: [...tools], planIds: [...planIds], seenUsage: [...seenUsage] });
   // The turn window bounds an INITIAL read only. An incremental read delivers every appended record:
   // the cursor advances past everything read, so a consumer that was hidden while more than `limit`
@@ -734,7 +751,7 @@ function buildConversation(session: string, opts: ConversationOptions): Conversa
     }
     return turn;
   };
-  if (emittedSince === 0 && Number.isFinite(firstTs) && lastTs > 0) {
+  if (emittedSince === 0 && !other && Number.isFinite(firstTs) && lastTs > 0) {
     selected = [...selected, ...permissionEvents(root, session, firstTs, lastTs, turnForTs)].sort((a, b) => a.ts - b.ts);
   }
   return {
@@ -743,7 +760,7 @@ function buildConversation(session: string, opts: ConversationOptions): Conversa
     agent,
     transcriptPath: transcript,
     cursor: range.cursor,
-    truncated: emittedSince > 0 ? 0 : range.start,
+    truncated: emittedSince > 0 ? 0 : Math.max(0, range.start - floor),
   };
 }
 
@@ -755,7 +772,7 @@ function conversationSource(file: string, cursor: number): string {
 export function conversationEvents(session: string, opts: ConversationOptions = {}): ConversationResult {
   let reset = false;
   if (opts.source && opts.since !== undefined) {
-    const file = (opts.root ? findTranscript(opts.root, session) : null) ?? transcriptForSession(session);
+    const file = opts.transcript?.file ?? (opts.root ? findTranscript(opts.root, session) : null) ?? transcriptForSession(session);
     reset = !!file && (opts.since > fs.statSync(file).size || conversationSource(file, opts.since) !== opts.source);
   }
   const result = buildConversation(session, reset ? { ...opts, since: 0 } : opts);

@@ -3,6 +3,7 @@
  * and failures read and print as the full CLI's do (index.ts `flagValue` and `fail`).
  */
 import { openDocs } from './docs-open';
+import { writeSync } from 'node:fs';
 
 function flag(args: string[], name: string): string | undefined {
   const inline = args.find((a) => a.startsWith(name + '='));
@@ -13,7 +14,7 @@ function flag(args: string[], name: string): string | undefined {
 }
 
 function fail(msg: string): never {
-  process.stderr.write(`oak: ${msg}\n`);
+  writeSync(2, `oak: ${msg}\n`);
   process.exit(1);
 }
 

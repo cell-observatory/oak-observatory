@@ -1406,6 +1406,8 @@ test('THIRD_PARTY_NOTICES names the version the lockfile installs for each npm p
     listed.add(name);
     const stated = /^- Version: ([^;\s]+);/m.exec(section)?.[1];
     if (name === 'herdr') { assert.equal(stated, undefined, 'herdr.lock pins herdr, which npm never installs'); continue; }
+    // Code ported into OAK's own source, not a package npm installs.
+    if (name === 'OpenAI Codex (ported code)') { assert.equal(stated, undefined, 'ported code has no npm version'); continue; }
     // Every copy the lockfile installs, nested ones included: a notice for one it does not install fails too.
     const installed = [...new Set(Object.entries(lock).filter(([at]) => at === `node_modules/${name}` || at.endsWith(`/node_modules/${name}`)).map(([, entry]) => entry.version))];
     assert.deepEqual(installed, [stated], `THIRD_PARTY_NOTICES.md lists ${name} ${stated}; the lockfile installs ${installed.join(', ') || 'no copy of it'}`);
