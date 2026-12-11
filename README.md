@@ -161,7 +161,15 @@ retains the flagged text and lists any diffs or sections omitted to fit the 64 M
 
 A recipient can run `oak open trace.json` to see the file totals. Use `--edit N` for an edit's diff,
 `--prompts` or `--actions` for those sections, or `--json` for the full viewer payload. Opening a
-trace reads the given JSON file and operates independently of the local session store.
+trace reads the given JSON file and operates independently of the local session store. Use
+`oak tui --open trace.json` or `:open trace.json` in the terminal app for a read-only viewer with a Diff pane.
+From Observatory or Review, `:export` previews and saves the selected session’s trace, and `:summary`
+saves its Markdown review summary. Both let you edit the destination before saving.
+
+In VS Code and JetBrains, **Export Session Trace** shows the same preview and saves the trace to a file you
+choose; for a saved machine's session, the preview and the file come from that machine. **Open Trace File…**
+shows a trace file read-only, as plain text: its header, likely secrets, files with each edit's diff, prompts
+and actions.
 
 ## The terminal app
 
@@ -363,7 +371,7 @@ writes another's files. Claude Code's auto memory, plans, skills, agents and com
 merged three ways; changes to the same lines keep both copies, as a sync conflict for you to resolve. Each session's transcript or rollout and its OAK
 snapshots stay on the machine that made it and on one backup, and any other machine fetches one with
 `oak sync fetch <session>`, which the review, diff, export and conversation commands then read here, read-only, with
-its machine offline. Each machine's record log, what its local database derives of its own sessions, is kept on
+its machine offline; VS Code and JetBrains label its views as a copy from that machine and refuse decisions on it. Each machine's record log, what its local database derives of its own sessions, is kept on
 every machine. Every machine's database therefore lists and searches every machine's sessions and counts their usage,
 each message once, and `oak inbox` lists the sessions waiting on you on every machine. The backup is a saved machine or a folder every machine reaches, such as a network share. Into a
 backup folder, each machine writes its own files encrypted with a key the folder never holds (`oak sync setup`). The terminal app,

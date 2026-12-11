@@ -160,7 +160,7 @@ function getTuiSessionId(args: string[]): string | { session: string; elsewhere:
     // id with neither — `feed --feed-agent <subagent>` — never reach here (this is the tui path only).
     // With saved machines, the session may run on one of them: the dashboard finds its owner from
     // their catalogs, reviews it there, and fails just as loudly when none lists it.
-    if (id && !core.findTranscript(root, id) && !require('fs').existsSync(core.storeDir(id))) {
+    if (id && !core.findTranscript(root, id) && !require('fs').existsSync(core.storeDir(id)) && !core.sessionReplica(id)) {
       if (savedMachineLabels().length) return { session: id, elsewhere: true };
       fail(`no session "${id}" on this machine — \`oak sessions\` lists the ones it has.`);
     }
@@ -6136,23 +6136,10 @@ async function cmdExport(args: string[]): Promise<void> {
   if (args.includes('--out') && !out) fail('`export --out <file>` requires a value');
   const trace = core.buildSessionTrace(process.cwd(), session, { root, toolVersion: version() });
   if (args.includes('--preview')) {
-    const counts = {
-      summary: trace.summary ? 1 : null,
-      edits: trace.edits.length,
-      skips: trace.skips.length,
-      prompts: trace.prompts?.length ?? null,
-      actions: trace.actions?.length ?? null,
-      tasks: trace.tasks?.length ?? null,
-      subagents: trace.subagents?.length ?? null,
-      egress: trace.egress?.length ?? null,
-      outsideWrites: trace.outsideWrites?.length ?? null,
-      observations: trace.observations ? 1 : null,
-      usage: trace.usage ? 1 : null,
-    };
-    const { errors, secrets } = trace;
-    const sizeBytes = core.traceSizeBytes(trace);
-    const dropped = errors.filter((error) => error.startsWith('size limit:'));
-    if (args.includes('--json')) emitJson({ counts, sizeBytes, dropped, secrets, errors });
+    // One definition, shared with VS Code's export of a session here, so both previews say the same.
+    const preview = core.tracePreview(trace);
+    const { counts, sizeBytes, errors, secrets } = preview;
+    if (args.includes('--json')) emitJson(preview);
     else {
       process.stdout.write(`Trace preview · ${sizeBytes} bytes\n`);
       for (const [name, count] of Object.entries(counts))
@@ -9646,7 +9633,7 @@ function usage(): void {
       `                       when that is what decided). Takes git check-ignore's flags and its exit\n` +
       `                       codes: 0 when a path is ignored, 1 when none are; -v prints git's\n` +
       `                       <source>:<line>:<pattern><TAB><path> machine format\n` +
-      `  tui [--session <id>] [--root <d>] [--tick <s>] [--once] [--no-color] [--no-mouse]\n` +
+      `  tui [--open <file> | --session <id>] [--root <d>] [--tick <s>] [--once] [--no-color] [--no-mouse]\n` +
       `       [--cols N] [--rows N]\n` +
       `                       herdr · Observatory · Review; --tab herdr|observatory|review selects a tab\n` +
       `                       Observatory: arrows preview (Review follows), Enter pins, c replies,\n` +
@@ -9913,6 +9900,26 @@ function main(): void {
         fail(require('./open').cleanTraceText(String((e as Error).message)));
       }
     }
+    return;
+  }
+  if (cmd === 'tui' && rest.length === 1 && rest[0] === '--open-selected-trace') {
+    void (async () => {
+      const ctx = JSON.parse(process.env.HERDR_PLUGIN_CONTEXT_JSON || '{}');
+      const target = ctx.focused_pane_id || process.env.HERDR_PANE_ID;
+      const selected = typeof ctx.selected_text === 'string' ? ctx.selected_text.trim() : '';
+      if (!target || !selected || /[\x00-\x1f\x7f]/.test(selected)) fail('select one trace file path in herdr copy mode');
+      const { herdrRequest } = require('@oak-observatory/core/dist/herdr') as typeof import('@oak-observatory/core/dist/herdr');
+      const { pane } = await herdrRequest('pane.get', { pane_id: target }, { timeoutMs: 3000 });
+      const file = require('node:path').resolve(pane.cwd || process.cwd(), selected);
+      await herdrRequest('plugin.pane.open', { plugin_id: 'oak.observatory', entrypoint: 'trace',
+        placement: 'split', direction: 'right', target_pane_id: target, focus: true, env: { OAK_TRACE_FILE: file } }, { timeoutMs: 3000 });
+    })().catch(error => fail(String((error as Error).message)));
+    return;
+  }
+  if (cmd === 'tui' && !rest.includes('--help') && !rest.includes('-h') &&
+      !machineRefused(cmd, rest) && rest.some(arg => arg === '--open' || arg.startsWith('--open='))) {
+    terminalApp = interactiveApp(rest);
+    require('@oak-observatory/tui').runTui(require('@oak-observatory/core'), rest, getTuiSessionId);
     return;
   }
   if (cmd === 'agent' && rest[0] === 'tell') {

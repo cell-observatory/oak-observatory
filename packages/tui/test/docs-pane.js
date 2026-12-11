@@ -462,3 +462,59 @@ test('docs pane: the dashboard\'s e runs the same launcher, not a copy of it', (
   assert.match(app, /import \{ launchEditorHere as launchEditor \} from '\.\/editor'/);
   assert.doesNotMatch(app, /core\.spawnTool\(parts\[0\]/, 'the spawn lives in editor.ts only');
 });
+
+
+test('tui --open shows a shared trace and strips terminal sequences', t => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'shared-trace-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'shared trace.json');
+  const secret = 'sk-proj-synthetic-only';
+  fs.writeFileSync(file, JSON.stringify({
+    format: 'oak-trace', formatVersion: 1, exportedAt: '2026-01-01T00:00:00Z',
+    tool: 'oak-fixture', session: 'shared-fixture', title: 'Shared fixture', root: '/synthetic',
+    edits: [{ id: 1, file: 'example.txt', tool: 'Edit', beforeBlob: 'a', afterBlob: 'b',
+      status: 'pending', added: 1, removed: 1, ts: 1, diff: '-old\n+new\x1b[31m\n' }],
+    skips: [], prompts: [{ id: 'p1', text: secret + '\x1b]0;BAD TITLE\x07', title: '', index: 0, ts: 1 }],
+    actions: [{ tool: 'Read', category: 'read', target: 'example.txt', ts: 1, ok: true, isError: false }],
+    subagents: null, tasks: null, egress: null, outsideWrites: null, observations: null, usage: null, summary: null,
+    errors: [], secrets: [{ kind: 'api-key', section: 'prompts', index: 0, field: 'text', preview: 'sk-…' }],
+  }));
+  const cli = path.resolve(__dirname, '../../cli/dist/index.js');
+  const { spawnSync } = require('node:child_process');
+  const probe = spawnSync(process.execPath, ['-e', 'process.stdout.write("ready")'], { encoding: 'utf8', cwd: dir });
+  if (probe.error?.code === 'EPERM') return t.skip('sandbox refuses child stdio pipes');
+  assert.equal(probe.stdout, 'ready');
+  const run = () => spawnSync(process.execPath,
+    [cli, 'tui', '--open', file, '--once'], { encoding: 'utf8', cwd: dir });
+  const opened = run();
+  assert.equal(opened.status, 0, opened.stderr);
+  assert.match(opened.stdout, /Read from a file[^\n]*\nExported .*oak-fixture/);
+  assert.match(opened.stdout, /Likely secret · api-key · prompts\[0\]\.text · sk-…/);
+  assert.match(opened.stdout, /example\.txt[\s\S]*#1 modify[\s\S]*Prompts[\s\S]*Actions/);
+  assert.ok(opened.stdout.includes(secret));
+  assert.doesNotMatch(opened.stdout, /\x1b|BAD TITLE/);
+  fs.writeFileSync(file, '{');
+  const refused = run();
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /invalid JSON in trace file/);
+});
+
+
+test('trace viewer renders CLI text as data and keeps edit navigation separate', () => {
+  const { TraceViewer } = require('../dist/shared-trace');
+  const model = new TraceViewer(JSON.stringify({
+    source: { kind: 'trace-file', title: 'Fixture', path: 'trace.json', exportedAt: '2026-01-01', tool: 'oak-fixture' },
+    files: [{ path: 'example.txt', added: 1, removed: 0, edits: [12] }],
+    edits: [{ n: 12, op: 'modify', added: 1, removed: 0, diff: '+new' }],
+    prompts: [{ index: 0, text: 'a fake value\x1b[31m' }],
+    actions: [{ tool: 'Read', target: 'example.txt' }],
+    secrets: [{ kind: 'api-key', section: 'prompts', index: 0, field: 'text', preview: 'sk-…' }],
+    errors: [],
+  }));
+  assert.match(model.heading, /Read from a file/);
+  assert.match(model.lines.join('\n'), /oak-fixture[\s\S]*api-key.*sk-…[\s\S]*example\.txt[\s\S]*a fake value[\s\S]*Read · example/);
+  assert.doesNotMatch(model.lines.join('\n'), /\x1b/);
+  assert.equal(model.edits.get(model.lines.findIndex(line => line.includes('#12'))).diff, '+new');
+});

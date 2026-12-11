@@ -153,6 +153,40 @@ export function traceSizeBytes(trace: SessionTrace): number {
   return bytes;
 }
 
+/** What a trace holds before it is saved (`oak export --preview --json`, and VS Code's export of a session here): each
+ *  section's count, null where it could not be built; the size it is written at; what the size limit left out; the likely
+ *  secrets; and every error. */
+export interface TracePreview {
+  counts: Record<'summary' | 'edits' | 'skips' | 'prompts' | 'actions' | 'tasks' | 'subagents' | 'egress' | 'outsideWrites' | 'observations' | 'usage', number | null>;
+  sizeBytes: number;
+  dropped: string[];
+  secrets: TraceSecret[];
+  errors: string[];
+}
+
+export function tracePreview(trace: SessionTrace): TracePreview {
+  const { errors, secrets } = trace;
+  return {
+    counts: {
+      summary: trace.summary ? 1 : null,
+      edits: trace.edits.length,
+      skips: trace.skips.length,
+      prompts: trace.prompts?.length ?? null,
+      actions: trace.actions?.length ?? null,
+      tasks: trace.tasks?.length ?? null,
+      subagents: trace.subagents?.length ?? null,
+      egress: trace.egress?.length ?? null,
+      outsideWrites: trace.outsideWrites?.length ?? null,
+      observations: trace.observations ? 1 : null,
+      usage: trace.usage ? 1 : null,
+    },
+    sizeBytes: traceSizeBytes(trace),
+    dropped: errors.filter((error) => error.startsWith('size limit:')),
+    secrets,
+    errors,
+  };
+}
+
 /** The dropping order for whole sections, after all diffs have been omitted. */
 const droppable = [
   'observations', 'egress', 'outsideWrites', 'subagents', 'tasks', 'actions', 'prompts',

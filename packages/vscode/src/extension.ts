@@ -503,6 +503,7 @@ class ReviewComments implements vscode.Disposable {
       vscode.window.showWarningMessage('OAK: this line is not part of a reviewable agent edit.');
       return;
     }
+    if (refuseOnCopy(session)) return;
     const line = (reply.thread.range?.start.line ?? 0) + 1; // core lines are 1-based; 0 = file-level
     let c: ReturnType<typeof core.addComment>;
     try {
@@ -933,7 +934,7 @@ class EditPeek implements vscode.Disposable {
 
   async keep(): Promise<void> {
     const s = currentSession();
-    if (this.edit && s) {
+    if (this.edit && s && !refuseOnCopy(s)) {
       const id = this.edit.id;
       core.keepGroup(s, id); // keep the whole same-code review unit
       await this.afterResolve(s, id);
@@ -942,7 +943,7 @@ class EditPeek implements vscode.Disposable {
 
   async undo(): Promise<void> {
     const s = currentSession();
-    if (this.edit && s) {
+    if (this.edit && s && !refuseOnCopy(s)) {
       const id = this.edit.id;
       await undoOne(s, id);
       await this.afterResolve(s, id);
@@ -1509,6 +1510,7 @@ async function withBulkScope(sess: unknown, run: (session: string) => void | Pro
     );
     return;
   }
+  if (refuseOnCopy(s)) return;
   await run(s);
   // force: this just changed the counts every panel is showing. An unforced refresh is dropped by the
   // Overview's 3s coalescing window, and the spawn already in flight was started BEFORE the mutation, so
@@ -4119,7 +4121,8 @@ class FileHistoryProvider implements vscode.TreeDataProvider<EditNode> {
     this._changed.fire();
     if (this.view) {
       const f = currentMachine() ? remoteReviewFile && remoteReviewFile.machine === currentMachine() && remoteReviewFile.session === currentSession() ? remoteReviewFile.file : undefined : activeEditorFile();
-      this.view.description = f ? path.basename(f) : undefined; // name the file being followed
+      // Name the file being followed, and a fetched copy as one.
+      this.view.description = [f ? path.basename(f) : '', copyNote()].filter(Boolean).join(' · ') || undefined;
     }
   }
 
@@ -4280,6 +4283,8 @@ const NO_SWEEP = 'noSweep';
  * error, never 0, so nothing is dropped then. Resolves once the store is settled.
  */
 async function sweepIgnoredAsking(session: string): Promise<void> {
+  // A fetched copy is another machine's records: its sweep runs there (the CLI refuses it here too).
+  if (fetchedCopy(session)) return;
   let would: number;
   try {
     would = core.countIgnored(session);
@@ -6695,6 +6700,28 @@ function activeSessionRows(rows: core.SessionMetaRow[], current: string | null |
  *  selectors, so they can never disagree about the affordance. */
 const workspaceWindowBtn: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('window'), tooltip: 'Open workspace window' };
 const revealStoreBtn: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('folder-opened'), tooltip: 'Reveal this session’s store folder on disk' };
+const copyIdBtn: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('copy'), tooltip: 'Copy the session’s full id' };
+const copyStoreBtn: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('files'), tooltip: 'Copy the path of this session’s store folder' };
+/** A session row's buttons in both pickers. Copy id is on every row; the store folder's two (copy its path, reveal it) only
+ *  where this machine holds one — a saved machine's session, another machine's listed here, and a copy oak sync fetched
+ *  (read from sync/replicas, so its storeBytes is 0) have none. */
+function sessionRowButtons(storeBytes: number, local = true): vscode.QuickInputButton[] {
+  if (!local) return [workspaceWindowBtn, copyIdBtn];
+  return [workspaceWindowBtn, copyIdBtn, ...(storeBytes ? [copyStoreBtn, revealStoreBtn] : []), deleteSessionBtn];
+}
+/** Copy a picker row's session id, or its store folder's path; true when [button] was one of the two. */
+function copySessionRef(button: vscode.QuickInputButton, id: string): boolean {
+  if (button === copyIdBtn) {
+    void vscode.env.clipboard.writeText(id);
+    vscode.window.setStatusBarMessage(`OAK: copied the session id ${id}`, 3000);
+    return true;
+  }
+  if (button !== copyStoreBtn) return false;
+  const dir = core.storeDir(id);
+  void vscode.env.clipboard.writeText(dir);
+  vscode.window.setStatusBarMessage(`OAK: copied the store folder ${dir}`, 3000);
+  return true;
+}
 /**
  * Open a session's store folder — the ONE body behind every store affordance: the Overview's Store
  * button, a Sessions row's size, and both session pickers' folder button.
@@ -6867,6 +6894,342 @@ function runOak(args: string[], opts: { timeoutMs: number; input?: string; cance
       }
     });
   });
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// A session's trace: exported with a preview first, and a trace file someone exported, opened read-only. A saved
+// machine's session is exported there (`--machine`); this machine's is built in-process as the CLI builds it.
+// ---------------------------------------------------------------------------------------------------------------
+
+/** How long an export may take. The CLI gives a forwarded `export` 600 s, and this outlasts it, so the answer that ends a
+ *  slow one is the CLI's, which names the machine. */
+const TRACE_EXPORT_DEADLINE_MS = 615_000;
+/** `summary` from a saved machine: the CLI's own 120 s, outlasted the same way. */
+const SUMMARY_DEADLINE_MS = 135_000;
+
+/** The CLI once under a progress notification with a Cancel button, which stops it and the ssh it started; null when the
+ *  reader cancelled it. */
+async function oakWithProgress(title: string, args: string[], timeoutMs: number): Promise<{ code: number | null; stdout: string; stderr: string } | null> {
+  let stopped = false;
+  const r = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title, cancellable: true }, (_p, token) => {
+    token.onCancellationRequested(() => { stopped = true; });
+    return runOak(args, { timeoutMs, cancel: token });
+  });
+  return stopped ? null : r;
+}
+
+/** Why a CLI run failed, in the CLI's words. */
+function oakFailure(r: { stdout: string; stderr: string }, fallback: string): string {
+  return core.cliFailureMessage(r.stdout, r.stderr, fallback).replace(/^oak: /, '');
+}
+
+/** `oak export --preview --json`, or core.tracePreview of a trace built here: what a trace holds before it is saved. */
+type TracePreviewView = core.TracePreview & { source?: { kind: string; machine?: string } };
+
+/** The review summary (markdown) in a new tab: a saved machine's from that machine, with a Cancel; this machine's here. */
+async function exportSummary(): Promise<void> {
+  const s = currentSession();
+  if (!s) {
+    vscode.window.showWarningMessage('OAK: no active Claude Code session to summarize.');
+    return;
+  }
+  const machine = currentMachine();
+  let md: string;
+  if (machine) {
+    const r = await oakWithProgress(`OAK: reading the review summary from ${machine}…`, ['summary', '--markdown', '--session', s, '--machine', machine], SUMMARY_DEADLINE_MS);
+    if (!r) return;
+    if (r.code !== 0) {
+      void vscode.window.showErrorMessage(`OAK: no review summary from ${machine} — ${oakFailure(r, r.code === null ? `no answer within ${SUMMARY_DEADLINE_MS / 1000} s` : 'it gave no summary')}`);
+      return;
+    }
+    md = r.stdout;
+  } else md = core.reviewSummaryMarkdown(core.reviewSummary(s));
+  const doc = await vscode.workspace.openTextDocument({ content: md, language: 'markdown' });
+  await vscode.window.showTextDocument(doc);
+}
+
+/**
+ * The full session trace, saved to a file the reader picks, after a preview of what it holds: the counts, the size, what
+ * the 64 MiB limit left out, and each likely secret (kind, where, masked). A saved machine's session is built and written
+ * by the CLI on that machine (`export --preview`, then `export --out`, each with a Cancel); this machine's is built once,
+ * here, and the previewed trace is the one written. Nothing opens as an untitled document any more: that skipped the
+ * preview, and Save on it was the one step the preview exists to come before.
+ */
+async function exportTrace(version: string): Promise<void> {
+  const s = currentSession();
+  if (!s) {
+    vscode.window.showWarningMessage('OAK: no active Claude Code session to export.');
+    return;
+  }
+  const machine = currentMachine();
+  let preview: TracePreviewView;
+  let trace: core.SessionTrace | undefined;
+  if (machine) {
+    const r = await oakWithProgress(`OAK: building the session trace on ${machine}…`, ['export', '--preview', '--json', '--session', s, '--machine', machine], TRACE_EXPORT_DEADLINE_MS);
+    if (!r) return;
+    let parsed: TracePreviewView | null = null;
+    try { parsed = r.code === 0 ? JSON.parse(r.stdout) : null; } catch { parsed = null; }
+    if (!parsed || typeof parsed.counts !== 'object' || !Array.isArray(parsed.secrets)) {
+      void vscode.window.showErrorMessage(`OAK: could not build the session trace on ${machine} — ${oakFailure(r, r.code === null ? `no answer within ${TRACE_EXPORT_DEADLINE_MS / 1000} s` : 'it gave no trace')}`);
+      return;
+    }
+    preview = parsed;
+  } else {
+    // No `root`: the CLI's export shows the session's own workspace, and this is the same trace.
+    trace = core.buildSessionTrace(workspaceRoot() ?? process.cwd(), s, { toolVersion: version });
+    preview = { ...core.tracePreview(trace), ...(trace.source ? { source: trace.source } : {}) };
+  }
+  if (!(await confirmTracePreview(preview, machine))) return;
+  const dir = workspaceRoot();
+  const dest = await vscode.window.showSaveDialog({
+    title: 'OAK — save the session trace',
+    saveLabel: 'Save Trace',
+    filters: { 'OAK trace (JSON)': ['json'] },
+    ...(dir ? { defaultUri: vscode.Uri.file(path.join(dir, `oak-trace-${core.graphemeHead(s, 8)}.json`)) } : {}),
+  });
+  if (!dest) return;
+  const file = dest.fsPath;
+  if (machine) {
+    const r = await oakWithProgress(`OAK: saving the session trace from ${machine}…`, ['export', '--out', file, '--session', s, '--machine', machine], TRACE_EXPORT_DEADLINE_MS);
+    if (!r) {
+      void vscode.window.showInformationMessage(`OAK: stopped — no trace was saved to ${file}`);
+      return;
+    }
+    if (r.code !== 0) {
+      void vscode.window.showErrorMessage(`OAK: the session trace from ${machine} was not saved — ${oakFailure(r, r.code === null ? `no answer within ${TRACE_EXPORT_DEADLINE_MS / 1000} s` : 'it gave no trace')}`);
+      return;
+    }
+    // The session may have run on between the preview and the save: say so when the saved trace has more flags.
+    const flagged = (r.stderr.match(/likely secret:/g) ?? []).length;
+    if (flagged > preview.secrets.length)
+      void vscode.window.showWarningMessage(`OAK: the saved trace has ${flagged} likely secrets — ${flagged - preview.secrets.length} more than the preview showed, as the session ran on meanwhile. ${oakFailure({ stdout: '', stderr: r.stderr }, '')}`);
+  } else {
+    try {
+      writeTraceFile(trace!, file);
+    } catch (e) {
+      void vscode.window.showErrorMessage(`OAK: the session trace was not saved to ${file} — ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+  }
+  const OPEN = 'Open';
+  if (await vscode.window.showInformationMessage(`OAK: saved the session trace${machine ? ` from ${machine}` : ''} to ${file}`, OPEN) === OPEN)
+    await vscode.window.showTextDocument(vscode.Uri.file(file));
+}
+
+/** Write a trace built here as `oak export --out` writes it, whole or not at all: into a file beside [file], renamed over it
+ *  once every byte is down. */
+function writeTraceFile(trace: core.SessionTrace, file: string): void {
+  const partial = path.join(path.dirname(file), `.${path.basename(file)}.oak-${process.pid}.partial`);
+  const fd = fs.openSync(partial, 'wx');
+  try {
+    try {
+      for (const chunk of core.traceJsonChunks(trace)) fs.writeFileSync(fd, chunk);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(partial, file);
+  } catch (e) {
+    try { fs.rmSync(partial, { force: true }); } catch { /* the error below says what failed */ }
+    throw e;
+  }
+}
+
+/** The preview, as a list the reader confirms from: Save and Cancel first, then each likely secret, what the size limit
+ *  left out, what failed to build, and the count of each section. One step either way; the other rows are facts. */
+async function confirmTracePreview(p: TracePreviewView, machine?: string): Promise<boolean> {
+  type Item = vscode.QuickPickItem & { act?: 'save' | 'cancel' };
+  const Sep = vscode.QuickPickItemKind.Separator;
+  const n = p.secrets.length;
+  const flags = n ? ` · ${n} likely secret${n === 1 ? '' : 's'}, saved as captured` : '';
+  const items: Item[] = [
+    { label: '$(save) Save the trace…', description: `${core.compactBytes(p.sizeBytes)}${flags}`, act: 'save', alwaysShow: true },
+    { label: '$(close) Cancel', act: 'cancel', alwaysShow: true },
+  ];
+  if (n) {
+    items.push({ label: 'Likely secrets — the trace holds them as captured; nothing is removed', kind: Sep });
+    for (const f of p.secrets)
+      items.push({ label: `$(warning) ${f.kind}`, description: `${f.section}${f.index === null ? '' : `[${f.index}]`}.${f.field}`, detail: `masked: ${f.preview}` });
+  }
+  if (p.dropped.length) {
+    items.push({ label: 'Left out to fit the 64 MiB limit', kind: Sep });
+    for (const d of p.dropped) items.push({ label: d });
+  }
+  const failed = p.errors.filter((e) => !p.dropped.includes(e));
+  if (failed.length) {
+    items.push({ label: 'Not in the trace — could not be built', kind: Sep });
+    for (const e of failed) items.push({ label: e });
+  }
+  items.push({ label: 'What it holds', kind: Sep });
+  for (const [k, v] of Object.entries(p.counts)) items.push({ label: k, description: v === null ? 'unavailable' : String(v) });
+  const copy = p.source?.kind === 'replica' ? ` (a copy from ${p.source.machine})` : '';
+  const qp = vscode.window.createQuickPick<Item>();
+  qp.items = items;
+  qp.title = `OAK — save ${machine ? `${machine}’s` : 'this'} session trace${copy}? ${core.compactBytes(p.sizeBytes)}${n ? ` · ${n} likely secret${n === 1 ? '' : 's'}` : ''}`;
+  qp.placeholder = n ? 'Check the flagged secrets below before you share the file' : 'Save writes the whole trace to a file you choose';
+  qp.ignoreFocusOut = true;
+  qp.matchOnDescription = true;
+  qp.matchOnDetail = true;
+  const ok = await new Promise<boolean>((resolve) => {
+    qp.onDidAccept(() => {
+      const act = qp.selectedItems[0]?.act;
+      if (act) resolve(act === 'save'); // the other rows are facts: accepting one leaves the list open
+    });
+    qp.onDidHide(() => resolve(false));
+    qp.show();
+  });
+  qp.dispose();
+  return ok;
+}
+
+/** `oak open <file> --json` (packages/cli/src/open.ts): another person's trace, one read-only view. Its strings arrive
+ *  stripped of control sequences, and this view still treats each as untrusted text. */
+interface TraceFileView {
+  source: { kind: string; path: string; exportedAt: string; tool: string; session: string; title: string; root: string };
+  files: { path: string; added: number; removed: number; edits: number[] }[];
+  edits: { n: number; file: string; op: string; added: number; removed: number; diff: string; ts: number }[];
+  prompts: { index: number; text: string; ts: number }[] | null;
+  actions: { tool: string; target: string; cmd?: string; isError?: boolean; ts: number }[] | null;
+  subagents: unknown[] | null;
+  secrets: core.TraceSecret[];
+  errors: string[];
+}
+
+/** An opened trace's edit diffs, by the read-only document path that shows one (`/<view>/edit-<n>.diff`). */
+const traceFileDiffs = new Map<string, string>();
+const TRACE_FILE_SCHEME = 'oak-trace-file';
+let traceFileViews = 0;
+
+/** Pick a trace file (or take [target]), read it with `oak open --json`, and show it read-only; a refused file shows the
+ *  CLI's own reason. */
+async function openTraceFile(target?: unknown): Promise<void> {
+  const uri = target && typeof target === 'object' && typeof (target as vscode.Uri).fsPath === 'string' ? target as vscode.Uri
+    : (await vscode.window.showOpenDialog({ canSelectFiles: true, canSelectFolders: false, canSelectMany: false, openLabel: 'Open Trace',
+      title: 'OAK — open a trace file', filters: { 'OAK trace (JSON)': ['json'], 'All files': ['*'] } }))?.[0];
+  if (!uri) return;
+  const file = uri.fsPath;
+  // `--` ahead of the path, so a file named like a flag is read as a file.
+  const r = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: 'OAK: reading the trace file…' },
+    () => runOak(['open', '--json', '--', file], { timeoutMs: 120_000 }));
+  let view: TraceFileView | null = null;
+  try { view = r.code === 0 ? JSON.parse(r.stdout) : null; } catch { view = null; }
+  if (!view || view.source?.kind !== 'trace-file') {
+    void vscode.window.showErrorMessage(`OAK: could not open ${path.basename(file)} — ${oakFailure(r, 'oak open gave no view of it')}`);
+    return;
+  }
+  showTraceFileView(view);
+}
+
+function showTraceFileView(view: TraceFileView): void {
+  const id = String(++traceFileViews);
+  const name = view.source.title || `session ${String(view.source.session).slice(0, 8)}`;
+  // No command links, no local resources: the page is text this extension escaped, and one click message.
+  const panel = vscode.window.createWebviewPanel('claudeObservatory.traceFile', `Trace file: ${name}`, vscode.ViewColumn.Active,
+    { enableScripts: true, enableCommandUris: false, localResourceRoots: [] });
+  for (const e of Array.isArray(view.edits) ? view.edits : [])
+    if (Number.isSafeInteger(e.n)) traceFileDiffs.set(`/${id}/edit-${e.n}.diff`, String(e.diff ?? ''));
+  panel.webview.html = traceFileHtml(view, getNonce());
+  panel.webview.onDidReceiveMessage((m: { type?: string; n?: unknown }) => {
+    const key = `/${id}/edit-${m?.n}.diff`;
+    if (m?.type !== 'diff' || !Number.isSafeInteger(m.n) || !traceFileDiffs.has(key)) return;
+    void vscode.workspace.openTextDocument(vscode.Uri.from({ scheme: TRACE_FILE_SCHEME, path: key }))
+      .then((d) => vscode.window.showTextDocument(d, { viewColumn: vscode.ViewColumn.Beside, preview: true }));
+  });
+  panel.onDidDispose(() => { for (const k of [...traceFileDiffs.keys()]) if (k.startsWith(`/${id}/`)) traceFileDiffs.delete(k); });
+}
+
+/** Text as HTML text: every character that could open markup or an attribute is escaped. */
+function escHtml(s: unknown): string {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+/** The click on an edit: its number, to the host, which opens that edit's diff read-only. Nothing else runs. */
+const TRACE_FILE_SCRIPT = `(function(){
+  var api = acquireVsCodeApi();
+  document.addEventListener('click', function (e) {
+    var t = e.target && e.target.closest ? e.target.closest('[data-edit]') : null;
+    if (t) api.postMessage({ type: 'diff', n: Number(t.getAttribute('data-edit')) });
+  });
+})();`;
+
+/** An opened trace as a page: every string from the file goes through escHtml, and the only attribute built from it is an
+ *  edit's number, checked to be an integer. No links: nothing in it opens a path or a URL. */
+function traceFileHtml(v: TraceFileView, nonce: string): string {
+  const list = <T,>(a: T[] | null | undefined): T[] => (Array.isArray(a) ? a : []);
+  const s = v.source;
+  const edits = new Map(list(v.edits).map((e) => [e.n, e]));
+  const count = (a: unknown[] | null | undefined, what: string) => `${Array.isArray(a) ? a.length : '—'} ${what}`;
+  const out: string[] = [];
+  out.push(`<p class="banner">Read from a file: ${escHtml(s.path)}<br>This is a trace someone exported, shown read-only — nothing in it can be kept, undone, commented on or sent.</p>`);
+  out.push(`<h1>${escHtml(s.title || 'Session trace')}</h1><table>` +
+    `<tr><th>Session</th><td>${escHtml(s.session)}</td></tr>` +
+    `<tr><th>Exported</th><td>${escHtml(s.exportedAt)} by ${escHtml(s.tool)}</td></tr>` +
+    `<tr><th>Root</th><td>${escHtml(s.root)}</td></tr></table>`);
+  out.push(`<p class="dim">${escHtml([count(v.edits, 'edits'), count(v.files, 'files'), count(v.prompts, 'prompts'), count(v.actions, 'actions'), count(v.subagents, 'subagents')].join(' · '))}</p>`);
+  const secrets = list(v.secrets);
+  if (secrets.length) {
+    out.push(`<h2>Likely secrets (${secrets.length})</h2><p class="dim">Flagged when it was exported. The file holds them as captured.</p><ul>`);
+    for (const f of secrets)
+      out.push(`<li><b>${escHtml(f.kind)}</b> in ${escHtml(`${f.section}${f.index === null ? '' : `[${f.index}]`}.${f.field}`)} <code>${escHtml(f.preview)}</code></li>`);
+    out.push('</ul>');
+  }
+  const errors = list(v.errors);
+  if (errors.length) out.push(`<h2>Trace warnings</h2><ul>${errors.map((e) => `<li>${escHtml(e)}</li>`).join('')}</ul>`);
+  out.push(`<h2>Files (${list(v.files).length})</h2>`);
+  for (const f of list(v.files)) {
+    out.push(`<div class="file"><div><span class="path">${escHtml(f.path)}</span> <span class="add">+${escHtml(f.added)}</span> <span class="del">−${escHtml(f.removed)}</span></div><ul>`);
+    for (const n of list(f.edits)) {
+      const e = edits.get(n);
+      if (!e || !Number.isSafeInteger(e.n)) continue;
+      out.push(`<li><button type="button" data-edit="${e.n}">#${e.n} ${escHtml(e.op)} +${escHtml(e.added)} −${escHtml(e.removed)}</button> <span class="dim">${escHtml(Number.isFinite(e.ts) ? core.relTime(e.ts) : '')}</span></li>`);
+    }
+    out.push('</ul></div>');
+  }
+  out.push(`<h2>Prompts (${Array.isArray(v.prompts) ? v.prompts.length : 'unavailable'})</h2><ol>`);
+  for (const p of list(v.prompts)) out.push(`<li class="text">${escHtml(p.text)}</li>`);
+  out.push(`</ol><h2>Actions (${Array.isArray(v.actions) ? v.actions.length : 'unavailable'})</h2><ul>`);
+  for (const a of list(v.actions)) out.push(`<li class="text"><b>${escHtml(a.tool)}</b> ${escHtml(a.cmd ?? a.target)}${a.isError ? ' <span class="del">error</span>' : ''}</li>`);
+  out.push('</ul>');
+  const csp = `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}';`;
+  const style = `<style nonce="${nonce}">
+  body { font-family: var(--vscode-font-family); font-size: 13px; color: var(--vscode-foreground); padding: 8px 16px 24px; }
+  .banner { border: 1px solid var(--vscode-widget-border, rgba(127,127,127,0.35)); border-radius: 4px; padding: 6px 10px; color: var(--vscode-descriptionForeground); overflow-wrap: anywhere; }
+  h1 { font-size: 16px; margin: 14px 0 6px; overflow-wrap: anywhere; } h2 { font-size: 13px; margin: 18px 0 6px; }
+  th { text-align: left; font-weight: 600; padding-right: 12px; vertical-align: top; } td { overflow-wrap: anywhere; }
+  .dim { color: var(--vscode-descriptionForeground); } .add { color: var(--vscode-charts-green, #3fb950); } .del { color: var(--vscode-charts-red, #f85149); }
+  .path { font-family: var(--vscode-editor-font-family, monospace); overflow-wrap: anywhere; } .file { margin-bottom: 8px; }
+  .text { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 4px; }
+  ul, ol { margin: 4px 0; padding-left: 22px; }
+  button { font: inherit; color: var(--vscode-textLink-foreground); background: none; border: 0; padding: 0; cursor: pointer; }
+  </style>`;
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}">${style}</head><body>${out.join('')}<script nonce="${nonce}">${TRACE_FILE_SCRIPT}</script></body></html>`;
+}
+
+/** The copy `oak sync fetch` brought here of another machine's session, when that is what [session] is here: it reads as
+ *  any session does, but it is that machine's, so nothing here decides it (the CLI refuses the same), and its file paths
+ *  are that machine's. A saved machine's session is read and decided there, so it is never one. */
+function fetchedCopy(session: string | undefined): { machine: string; host: string } | null {
+  if (!session || currentMachine()) return null;
+  try {
+    return core.sessionReplica(session);
+  } catch {
+    return null;
+  }
+}
+
+/** The OAK webview views, each named "copy from <machine>" while a fetched copy is under review (refreshAll). */
+const copyLabelledViews = new Set<{ description?: string }>();
+/** What every view says of the session under review when it is a fetched copy; nothing otherwise. */
+function copyNote(): string | undefined {
+  const copy = fetchedCopy(currentSession());
+  return copy ? `copy from ${copy.machine} · read-only` : undefined;
+}
+
+/** Refuse a decision on a fetched copy, saying why and where to make it; false when [session] is this machine's own. */
+function refuseOnCopy(session: string | undefined): boolean {
+  const copy = fetchedCopy(session);
+  if (!copy) return false;
+  void vscode.window.showWarningMessage(`OAK: session ${String(session).slice(0, 8)} is ${copy.machine}’s session, which oak sync fetched here: this machine holds a read-only copy, and its file paths are ${copy.machine}’s — decide it on ${copy.machine}.`);
+  return true;
 }
 
 /** A single background follower per selected shell. Only startup has a deadline; a quiet shell can stay open. */
@@ -7727,6 +8090,7 @@ class TimelineViewProvider implements vscode.WebviewViewProvider {
   }
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
+    copyLabelledViews.add(view);
     view.webview.options = { enableScripts: true };
     view.webview.html = timelineShell();
     view.webview.onDidReceiveMessage((m: { type?: string; id?: string | null; tab?: string; key?: string; verb?: string; shows?: Record<string, boolean>; q?: string; act?: string; host?: string; hand?: boolean; machine?: string }) => {
@@ -8028,6 +8392,7 @@ class StatsUsageViewProvider implements vscode.WebviewViewProvider {
   } | null };
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
+    copyLabelledViews.add(view);
     view.webview.options = { enableScripts: true };
     view.webview.html = combinedShell(); // set once; both sections update via postMessage (no flash)
     view.webview.onDidReceiveMessage((m: { type?: string }) => {
@@ -8543,6 +8908,7 @@ class ReviewViewProvider implements vscode.WebviewViewProvider {
   onMutate?: () => void;
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
+    copyLabelledViews.add(view);
     view.webview.options = { enableScripts: true };
     view.webview.html = reviewShell();
     // The stacked page's token colors are RESOLVED from the active theme at render time (inline
@@ -8562,6 +8928,8 @@ class ReviewViewProvider implements vscode.WebviewViewProvider {
       if (m.type === 'ready') this.refresh();
       else if (currentMachine() && !['setQuery', 'setFilterSpec', 'setSort', 'cycleSort'].includes(m.type ?? '')) {
         void this.remoteAction(m);
+      } else if (['keep', 'undo', 'redo', 'keepAll', 'undoAll', 'keepFile', 'undoFile', 'redoFile', 'clearResolved', 'dismissCancelled'].includes(m.type ?? '') && refuseOnCopy(currentSession())) {
+        // A copy oak sync fetched: read here, decided on its own machine.
       } else if (m.type === 'open' && typeof m.id === 'number') {
         const s = currentSession();
         if (!s) return;
@@ -8936,6 +9304,7 @@ class ReviewViewProvider implements vscode.WebviewViewProvider {
         if (this.stackedPanel === panel) await this.patchStacked(session, m.id);
         return;
       }
+      if ((m.type === 'keep' || m.type === 'undo' || m.type === 'redo') && refuseOnCopy(session)) return;
       if (m.type === 'keep' && typeof m.id === 'number') {
         core.keepGroup(session, m.id);
         this.onMutate?.();
@@ -9639,6 +10008,7 @@ class ChangeMapViewProvider implements vscode.WebviewViewProvider {
   }
   resolveWebviewView(view: vscode.WebviewView): void {
     this.panelView = view;
+    copyLabelledViews.add(view);
     if (!this.editorPanel) this.view = view; // an open editor tab keeps the wheel
     this.wire(view);
     view.onDidChangeVisibility(() => {
@@ -13800,6 +14170,11 @@ export function activate(context: vscode.ExtensionContext): void {
     // the verdict a wait step is looking for.
     checkTourWatch();
     updateEmptyStateContext();
+    // A copy oak sync fetched reads as any session does; its views say whose it is, and its decision buttons go (the
+    // package.json when-clauses read this key; the commands behind them refuse it too).
+    const note = copyNote();
+    void vscode.commands.executeCommand('setContext', 'claudeObservatory.copy', !!note);
+    for (const v of copyLabelledViews) v.description = note;
     // The two feeds the Timeline window renders. Dropped HERE as well as in that window's own refresh:
     // this is the one place that knows the store changed, and the Actions cycle carries time-derived
     // "active" flags that must never survive a change. Both drops are free and idempotent.
@@ -13907,7 +14282,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('claudeObservatory.addReviewComment', (reply: vscode.CommentReply) => reviewComments.add(reply)),
     vscode.commands.registerCommand('claudeObservatory.sendReviewComments', async () => {
       const session = currentSession();
-      if (!session) return;
+      if (!session || refuseOnCopy(session)) return;
       const cwd = workspaceRoot() ?? process.cwd();
       // A saved machine's session keeps its comments there: composed there, sent to its agent, and marked sent there.
       const machine = currentMachine();
@@ -13946,6 +14321,10 @@ export function activate(context: vscode.ExtensionContext): void {
       if (note !== undefined) await deliverChatPrompt(q + note, "The quoted reply", session, machine);
     }),
     vscode.workspace.registerTextDocumentContentProvider(MD_SCHEME, obsMd),
+    // An opened trace file's edit diffs, read-only (openTraceFile).
+    vscode.workspace.registerTextDocumentContentProvider(TRACE_FILE_SCHEME, {
+      provideTextDocumentContent: (uri) => traceFileDiffs.get(uri.path) ?? 'This trace view was closed: open the trace file again to read its edits.',
+    }),
     editPeek
   );
 
@@ -13992,6 +14371,7 @@ export function activate(context: vscode.ExtensionContext): void {
       vscode.window.showWarningMessage('OAK: no active Claude Code session for this workspace.');
       return;
     }
+    if (refuseOnCopy(s)) return;
     await fn(s);
     // force: this just changed the counts the panels are showing. An unforced refresh is dropped by the
     // Overview's 3s coalescing window — and the spawn already in flight was started BEFORE the mutation,
@@ -14147,7 +14527,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       const cur = navCurrentRec();
-      if (!cur) return;
+      if (!cur || refuseOnCopy(cur.s)) return;
       core.keepGroup(cur.s, cur.rec.id);
       refreshAll();
       await advanceAfterResolve(cur.s, cur.rec.id);
@@ -14163,7 +14543,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       const cur = navCurrentRec();
-      if (!cur) return;
+      if (!cur || refuseOnCopy(cur.s)) return;
       await undoOne(cur.s, cur.rec.id);
       refreshAll();
       await advanceAfterResolve(cur.s, cur.rec.id);
@@ -14171,44 +14551,19 @@ export function activate(context: vscode.ExtensionContext): void {
     // Revision navigation: step the active file's edit history in a current-vs-revision diff.
     vscode.commands.registerCommand('claudeObservatory.diffPrevRevision', () => diffRevisionStep(-1)),
     vscode.commands.registerCommand('claudeObservatory.diffNextRevision', () => diffRevisionStep(1)),
-    // Export a shareable review summary (kept/reverted per file) as markdown in a new editor tab.
-    vscode.commands.registerCommand('claudeObservatory.exportSummary', async () => {
-      const s = currentSession();
-      if (!s) {
-        vscode.window.showWarningMessage('OAK: no active Claude Code session to summarize.');
-        return;
-      }
-      const md = core.reviewSummaryMarkdown(core.reviewSummary(s));
-      const doc = await vscode.workspace.openTextDocument({ content: md, language: 'markdown' });
-      await vscode.window.showTextDocument(doc);
-    }),
-    // The FULL session trace — everything the observatory recorded, as one JSON document
-    // (core.buildSessionTrace; the CLI `export` verb and JetBrains produce the identical shape).
-    vscode.commands.registerCommand('claudeObservatory.exportTrace', async () => {
-      const s = currentSession();
-      if (!s) {
-        vscode.window.showWarningMessage('OAK: no active Claude Code session to export.');
-        return;
-      }
-      const cwd = workspaceRoot() ?? process.cwd();
-      const trace = core.buildSessionTrace(cwd, s, {
-        root: cwd,
-        toolVersion: String(context.extension?.packageJSON?.version ?? ''),
-      });
-      const doc = await vscode.workspace.openTextDocument({
-        content: JSON.stringify(trace, null, 2) + '\n',
-        language: 'json',
-      });
-      await vscode.window.showTextDocument(doc);
-      if (trace.errors.length)
-        vscode.window.showWarningMessage(`OAK: trace sections that failed to build: ${trace.errors.join(', ')}`);
-    }),
+    // Export a shareable review summary (kept/reverted per file) as markdown in a new editor tab; a saved machine's from it.
+    vscode.commands.registerCommand('claudeObservatory.exportSummary', exportSummary),
+    // The FULL session trace — everything the observatory recorded, as one JSON document (core.buildSessionTrace; the CLI
+    // `export` verb and JetBrains produce the identical shape), previewed, then saved to a file the reader picks.
+    vscode.commands.registerCommand('claudeObservatory.exportTrace', () => exportTrace(String(context.extension?.packageJSON?.version ?? ''))),
+    // A trace someone exported, read-only (`oak open --json`).
+    vscode.commands.registerCommand('claudeObservatory.openTraceFile', openTraceFile),
     // The Overview's Export button: one button, both exports (the expansion issue asked for).
     vscode.commands.registerCommand('claudeObservatory.exportMenu', async () => {
       const pick = await vscode.window.showQuickPick(
         [
           { label: 'Review summary', description: 'kept / reverted per file — markdown', cmd: 'claudeObservatory.exportSummary' },
-          { label: 'Full session trace', description: 'everything recorded — every edit with its diff, prompts, actions, tasks, subagents, egress, observations, usage — JSON', cmd: 'claudeObservatory.exportTrace' },
+          { label: 'Full session trace', description: 'everything recorded — every edit with its diff, prompts, actions, tasks, subagents, egress, observations, usage — a JSON file, previewed with its likely secrets before it is saved', cmd: 'claudeObservatory.exportTrace' },
         ],
         { title: 'Export', placeHolder: 'What to export' }
       );
@@ -14597,7 +14952,7 @@ export function activate(context: vscode.ExtensionContext): void {
         description: sessionBadgePrefix(r) + core.relTime(r.lastActiveMs) + (r.current ? ' · active' : ''),
         detail: [r.id, r.workspace].filter(Boolean).join(' · '), // matchOnDetail below — pasting an id finds its row
         id: r.id,
-        buttons: r.storeBytes ? [workspaceWindowBtn, revealStoreBtn, deleteSessionBtn] : [workspaceWindowBtn, deleteSessionBtn],
+        buttons: sessionRowButtons(r.storeBytes),
       });
       const Sep = vscode.QuickPickItemKind.Separator;
       const active = meta.sessions.filter((r) => r.current).map(row);
@@ -14614,14 +14969,14 @@ export function activate(context: vscode.ExtensionContext): void {
           if (!ls) continue;
           listed.add(m.label);
           for (const r of ls.sessions) rows.push({ row: r, item: { label: r.title || `session ${r.id.slice(0, 8)}`,
-            description: `on ${m.label} · ${sessionBadgePrefix(r)}${core.relTime(r.lastActiveMs)}`, detail: [r.id, r.workspace].filter(Boolean).join(' · '), id: r.id, remote: m.label, buttons: [workspaceWindowBtn] } });
+            description: `on ${m.label} · ${sessionBadgePrefix(r)}${core.relTime(r.lastActiveMs)}`, detail: [r.id, r.workspace].filter(Boolean).join(' · '), id: r.id, remote: m.label, buttons: sessionRowButtons(0, false) } });
         }
         const savedLabels = new Set(snap.machines.map((m) => m.label));
         for (const m of machines) {
           if (listed.has(m.label)) continue;
           if (!savedLabels.has(m.label)) note(`${m.label} · synced ${m.syncedAt ? core.relTime(m.syncedAt) : 'at a time not recorded'}`);
           for (const r of m.sessions) rows.push({ row: r, item: { label: r.title || `session ${r.id.slice(0, 8)}`,
-            description: `${m.label} · ${sessionBadgePrefix(r)}${core.relTime(r.lastActiveMs)}`, detail: [r.id, r.workspace].filter(Boolean).join(' · '), id: r.id, synced: { machine: m, row: r }, buttons: [workspaceWindowBtn] } });
+            description: `${m.label} · ${sessionBadgePrefix(r)}${core.relTime(r.lastActiveMs)}`, detail: [r.id, r.workspace].filter(Boolean).join(' · '), id: r.id, synced: { machine: m, row: r }, buttons: sessionRowButtons(0, false) } });
         }
         rows.sort((a, b) => {
           const ah = a.row.attention?.kind !== 'idle-done' && !!a.row.attention, bh = b.row.attention?.kind !== 'idle-done' && !!b.row.attention;
@@ -14668,6 +15023,7 @@ export function activate(context: vscode.ExtensionContext): void {
         qp.onDidTriggerItemButton(async (e) => {
           const it = e.item as Item;
           if (e.button === workspaceWindowBtn) { await openWorkspaceWindow(it.id, it.remote || it.synced?.machine.label); return; }
+          if (copySessionRef(e.button, it.id)) return;
           if (e.button !== deleteSessionBtn) { revealStoreFolder(it.id); return; }
           const prev = qp.ignoreFocusOut;
           qp.ignoreFocusOut = true;
@@ -14769,7 +15125,7 @@ export function activate(context: vscode.ExtensionContext): void {
         description: sessionBadgePrefix(r) + core.relTime(r.lastActiveMs) + (r.id === current ? ' · reviewing' : ''),
         detail: r.id, // matchOnDetail below — pasting an id finds its row
         id: r.id,
-        buttons: r.storeBytes ? [workspaceWindowBtn, revealStoreBtn, deleteSessionBtn] : [workspaceWindowBtn, deleteSessionBtn],
+        buttons: sessionRowButtons(r.storeBytes),
       }));
       // Never a dead end: an active-only list can be empty, or the one you want can be an hour old.
       items.push({ label: '$(list-unordered) All sessions…', description: 'every session recorded for this workspace', id: '', all: true });
@@ -14790,6 +15146,7 @@ export function activate(context: vscode.ExtensionContext): void {
         qp.onDidTriggerItemButton(async (e) => {
           const it = e.item as Item;
           if (e.button === workspaceWindowBtn) { await openWorkspaceWindow(it.id); return; }
+          if (copySessionRef(e.button, it.id)) return;
           if (e.button !== deleteSessionBtn) { revealStoreFolder(it.id); return; }
           const prev = qp.ignoreFocusOut;
           qp.ignoreFocusOut = true;

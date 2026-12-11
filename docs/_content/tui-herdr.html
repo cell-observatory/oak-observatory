@@ -41,3 +41,5 @@ oak doctor</code></pre>
 close_tab = "cmd+w"</code></pre>
 <p><code>herdr --help</code> shows the resolved config path; <code>HERDR_CONFIG_PATH</code> can override it. This closes the selected tab in herdr’s own bar. herdr’s prefix then <kbd>m</kbd>, and <kbd>F2</kbd> or <kbd>F3</kbd>, still return to OAK’s outer tabs.</p>
 <p>The terminal must support the <a href="https://sw.kovidgoyal.net/kitty/keyboard-protocol/">kitty keyboard protocol</a> and pass <kbd>cmd+w</kbd> through to herdr. In Ghostty, add <code>keybind = super+w=unbind</code> to its config to <a href="https://ghostty.org/docs/config/keybind/reference#unbind">remove the terminal’s binding</a>. In kitty, iTerm2 or WezTerm, enable the protocol where needed and remove the terminal’s own close-tab shortcut. Terminal.app cannot send this chord through the protocol.</p>
+
+<p>On Linux and macOS, select a trace file path in herdr copy mode and run <strong>Open trace file</strong> to open its read-only viewer in a split.</p>

@@ -1,7 +1,7 @@
 +- Session                                       +
-| Recover edits · laptop · + idle · Opus · 900   |
 | tokens · 4 pending                             |
 | ↗ herdr   ⌕ review   ⚑ resolve   ■ stop        |
+| ↗ store                                        |
 | +- You                             1970-01-01 +|
 | |Read this conversation                       ||
 | +---------------------------------------------+|

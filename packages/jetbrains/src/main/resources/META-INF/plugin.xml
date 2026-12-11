@@ -172,6 +172,14 @@
               class="com.cellobservatory.observatory.actions.ExportReviewSummaryAction"
               text="OAK: Export Review Summary"
               description="Export a shareable markdown review summary (kept/reverted per file)"/>
+      <action id="ClaudeObservatory.ExportTrace"
+              class="com.cellobservatory.observatory.actions.ExportTraceAction"
+              text="OAK: Export Session Trace…"
+              description="Preview the full session trace — counts, size, likely secrets — then save it as JSON"/>
+      <action id="ClaudeObservatory.OpenTraceFile"
+              class="com.cellobservatory.observatory.actions.OpenTraceFileAction"
+              text="OAK: Open Trace File…"
+              description="Open a session trace someone exported, read-only (oak open)"/>
       <action id="ClaudeObservatory.SwitchSession"
               class="com.cellobservatory.observatory.actions.SwitchSessionAction"
               text="OAK: Switch Session"

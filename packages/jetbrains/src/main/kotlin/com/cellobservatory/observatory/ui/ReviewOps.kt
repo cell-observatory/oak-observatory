@@ -48,6 +48,18 @@ object ReviewOps {
         "Could not $action — the oak CLI failed or isn't installed. " +
             "Install it and set its path in Settings → Tools → OAK."
 
+    /** A session oak sync fetched from another machine is a read-only copy here: its file paths are that machine's, and
+     *  every verb that writes to it is refused (by the CLI too). Says so, once per attempt, before any dialog; true when it
+     *  refused. A session on a saved machine is that machine's to decide, and is not a copy. */
+    internal fun refuseOnCopy(project: Project, session: String): Boolean {
+        val service = ObservatoryService.getInstance(project)
+        if (service.currentMachine() != null) return false
+        val copy = (if (service.currentSession() == session) service.fetchedCopy() else com.cellobservatory.observatory.core.ClaudePaths.sessionReplica(session)) ?: return false
+        notify(project, "Session ${session.take(8)} is ${copy.machine}’s session, which oak sync fetched here: this machine holds a read-only " +
+            "copy, and its file paths are ${copy.machine}’s — decide it on ${copy.machine}.", NotificationType.WARNING)
+        return true
+    }
+
     /** Bulk-revert refusals (e.g. the #43 phantom guard) appended to the toast — the refusal message
      *  names the remediation (`clean --phantoms`), and swallowing it leaves totals that don't add up. */
     private fun refusedSuffix(res: ObservatoryCli.UndoScopeResult): String =
@@ -237,6 +249,7 @@ object ReviewOps {
 
     /** Undo (or redo) one edit. IJ-idiomatic dirty handling: offer Save & Continue, never clobber. */
     fun undoOrRedo(project: Project, session: String, rec: EditRecord, redo: Boolean, advance: Boolean = true) {
+        if (refuseOnCopy(project, session)) return
         if (ObservatoryService.getInstance(project).currentMachine() != null) { remoteVerb(project, session, if (redo) "redo" else "undo", listOf(rec.id.toString()), advance); return }
         val verb = if (redo) "Redo" else "Undo"
         if (!ensureSaved(project, rec.file, verb)) return
@@ -322,6 +335,7 @@ object ReviewOps {
      * the set from the session it is given, and nothing can cross a session boundary.
      */
     fun undoAllInSession(project: Project, session: String) {
+        if (refuseOnCopy(project, session)) return
         val ok = Messages.showYesNoDialog(
             project,
             "Revert every pending edit in this session?\n\nThis rewrites files on disk. Accepted edits are left alone.",
@@ -354,6 +368,7 @@ object ReviewOps {
      *  loop — so the three front-ends can't drift. `under` = null reverts the whole session; a path
      *  reverts a file or folder (everything beneath). */
     fun undoAll(project: Project, session: String, targets: List<EditRecord>, scope: String, under: String? = null) {
+        if (refuseOnCopy(project, session)) return
         if (ObservatoryService.getInstance(project).currentMachine() != null) { remoteVerb(project, session, "undo", listOf("--ids", targets.filter { it.pending }.joinToString(",") { it.id.toString() }, "--units")); return }
         val list = targets.filter { it.pending }.sortedByDescending { it.id }
         if (list.isEmpty()) {
@@ -398,6 +413,7 @@ object ReviewOps {
      *  guard + confirm; the redo is ONE CLI call backed by core.redoScope (`redo --all` / `--under`), not a
      *  per-id loop, so the three front-ends can't drift. `under` = null re-applies the whole session. */
     fun redoAll(project: Project, session: String, targets: List<EditRecord>, scope: String, under: String? = null) {
+        if (refuseOnCopy(project, session)) return
         if (ObservatoryService.getInstance(project).currentMachine() != null) { remoteVerb(project, session, "redo", listOf("--ids", targets.filter { it.undone }.joinToString(",") { it.id.toString() }, "--units")); return }
         val list = targets.filter { it.undone }.sortedBy { it.id }
         if (list.isEmpty()) {
@@ -449,6 +465,7 @@ object ReviewOps {
      *  the front-ends can't drift. [shortScope] names the set in the terse "nothing to do" notice;
      *  [longScope] names it in the destructive prompt and the result. */
     fun undoIds(project: Project, session: String, targets: List<EditRecord>, shortScope: String, longScope: String) {
+        if (refuseOnCopy(project, session)) return
         if (ObservatoryService.getInstance(project).currentMachine() != null) { remoteVerb(project, session, "undo", listOf("--ids", targets.filter { it.pending }.joinToString(",") { it.id.toString() }, "--units")); return }
         val list = targets.filter { it.pending }.sortedByDescending { it.id }
         if (list.isEmpty()) {
@@ -507,6 +524,7 @@ object ReviewOps {
      * that fallback.
      */
     fun rewindFromPrompt(project: Project, session: String, prompt: SessionPrompt) {
+        if (refuseOnCopy(project, session)) return
         if (ObservatoryService.getInstance(project).currentMachine() != null) {
             remoteVerb(project, session, "undo", listOf("--from-prompt", prompt.id)); return
         }
@@ -678,6 +696,7 @@ object ReviewOps {
     /** [resolvedCount] null = unknown (a sibling session — its log is not loaded here): the dialog is
      *  phrased count-free and the toast reports the CLI's own figure, never an interpolated sentinel. */
     fun clearResolved(project: Project, session: String, resolvedCount: Int?) {
+        if (refuseOnCopy(project, session)) return
         if (ObservatoryService.getInstance(project).currentMachine() != null) { remoteVerb(project, session, "clean", listOf("--resolved")); return }
         val what = resolvedCount?.let { "$it resolved edit(s)" } ?: "this session's resolved edits"
         val ok = Messages.showYesNoDialog(
@@ -694,6 +713,7 @@ object ReviewOps {
 
     /** Clear resolved (kept/undone) edits scoped to a file or folder path (the folder/file Clear action). */
     fun clearResolvedScoped(project: Project, session: String, resolvedCount: Int, scope: String, under: String) {
+        if (refuseOnCopy(project, session)) return
         if (ObservatoryService.getInstance(project).currentMachine() != null) { remoteVerb(project, session, "clean", listOf("--resolved", "--under", under)); return }
         if (resolvedCount == 0) {
             notify(project, "No resolved edits to clear in $scope")
@@ -713,6 +733,7 @@ object ReviewOps {
     /** Clear the resolved (kept/undone) edits of an explicit id set — the scope a PROMPT names (its
      *  edits span whatever folders the ask happened to touch, so no path expresses it). */
     fun clearResolvedIds(project: Project, session: String, ids: List<Int>, scope: String) {
+        if (refuseOnCopy(project, session)) return
         val resolved = ObservatoryService.getInstance(project).log().count { it.id in ids && !it.pending }
         if (resolved == 0) {
             notify(project, "No resolved edits to clear in $scope")
@@ -757,6 +778,7 @@ object ReviewOps {
     /** Reject every pending edit at or beneath one change-map row. WRITES TO DISK, so it confirms with
      *  the real count first, saves dirty buffers, and refreshes the tree afterwards. */
     fun undoUnder(project: Project, session: String, under: String, label: String, pending: Int) {
+        if (refuseOnCopy(project, session)) return
         val ok = Messages.showYesNoDialog(
             project,
             "Reject $pending pending edit(s) in $label? This reverts them on disk. " +
@@ -805,6 +827,7 @@ object ReviewOps {
     /** Reject a task: revert every PENDING edit in its strict span (`task-undo`). Writes to disk, so
      *  save dirty buffers first (with consent) and refresh the workspace subtree after. */
     fun undoTask(project: Project, session: String, taskId: String, label: String) {
+        if (refuseOnCopy(project, session)) return
         if (ObservatoryService.getInstance(project).currentMachine() != null) { remoteVerb(project, session, "task-undo", listOf(taskId)); return }
         val ok = Messages.showYesNoDialog(
             project,
@@ -904,27 +927,107 @@ object ReviewOps {
         }
     }
 
-    /** Fetch markdown off the EDT and open it in an editor tab (or notify on failure). Shared by the
-     *  Export Review Summary and Setup Check (doctor) actions across both editors' trees. */
-    fun openMarkdown(project: Project, name: String, errorMsg: String, produce: () -> String?) {
-        val app = ApplicationManager.getApplication()
-        val machine = ObservatoryService.getInstance(project).currentMachine()
-        app.executeOnPooledThread {
-            val md = ObservatoryCli.onMachine(machine, produce)
-            app.invokeLater {
-                if (md.isNullOrBlank()) notify(project, errorMsg) else openTextTab(project, name + (machine?.let { "-on-$it" } ?: ""), ".md", md)
+    /** The review summary of the session shown, as markdown in an editor tab, from the machine it is on when that is a saved
+     *  machine: with progress and a Cancel, and the CLI's reason when there is none. Shared by every Export Summary control. */
+    fun exportSummary(project: Project) {
+        val service = ObservatoryService.getInstance(project)
+        val session = service.currentSession() ?: return notify(project, "No active Claude Code session for this project", NotificationType.WARNING)
+        val machine = service.currentMachine()
+        val from = machine?.let { " from $it" } ?: ""
+        runBgCancellable(project, "Building the review summary$from…") { indicator ->
+            val r = ObservatoryCli.runCancellable(ObservatoryCli.summaryArgs(session, machine), project.basePath, indicator)
+            ApplicationManager.getApplication().invokeLater {
+                if (project.isDisposed || indicator.isCanceled) return@invokeLater
+                if (r.ok && r.stdout.isNotBlank()) openTextTab(project, "claude-review-summary" + (machine?.let { "-on-$it" } ?: ""), ".md", r.stdout)
+                else notify(project, "No review summary$from — ${cliReason(r, "the oak CLI printed none")}", NotificationType.ERROR)
             }
         }
     }
 
-    /** The full-session-trace twin of [openMarkdown]: same off-EDT fetch, opens a `.json` tab. */
-    fun openJson(project: Project, name: String, errorMsg: String, produce: () -> String?) {
-        val app = ApplicationManager.getApplication()
-        val machine = ObservatoryService.getInstance(project).currentMachine()
-        app.executeOnPooledThread {
-            val text = ObservatoryCli.onMachine(machine, produce)
-            app.invokeLater {
-                if (text.isNullOrBlank()) notify(project, errorMsg) else openTextTab(project, name + (machine?.let { "-on-$it" } ?: ""), ".json", text)
+    /** The CLI's own reason for a failed run, without its `oak: ` prefix. */
+    private fun cliReason(r: ObservatoryCli.CliResult, fallback: String): String =
+        ObservatoryCli.failureMessage(if (r.ok) "" else r.stdout, r.stderr, fallback).removePrefix("oak: ")
+
+    /**
+     * The FULL session trace, saved to a file the reader picks once they have seen what it holds (`export --preview
+     * --json`): its counts, size, anything left out, and each likely secret, masked. `export --out` writes it, on the
+     * machine the session is on when that is a saved machine — the trace comes from there, never an empty one built
+     * here — with progress and a Cancel on both runs; a failure is said, and nothing is saved.
+     */
+    fun exportTrace(project: Project) {
+        val service = ObservatoryService.getInstance(project)
+        val session = service.currentSession() ?: return notify(project, "No active Claude Code session for this project", NotificationType.WARNING)
+        val machine = service.currentMachine()
+        val on = machine?.let { " on $it" } ?: ""
+        runBgCancellable(project, "Building the session trace$on…") { indicator ->
+            val r = ObservatoryCli.runCancellable(ObservatoryCli.exportArgs(session, machine), project.basePath, indicator)
+            val preview = if (r.ok) com.cellobservatory.observatory.model.TraceParser.preview(r.stdout) else null
+            ApplicationManager.getApplication().invokeLater {
+                if (project.isDisposed || indicator.isCanceled) return@invokeLater
+                if (preview == null) {
+                    notify(project, "Could not build the session trace$on — ${if (r.ok) "the oak CLI's preview was unreadable" else cliReason(r, "the oak CLI gave no trace")}", NotificationType.ERROR)
+                    return@invokeLater
+                }
+                if (!confirmTracePreview(project, preview, machine)) return@invokeLater
+                val target = com.intellij.openapi.fileChooser.FileChooserFactory.getInstance()
+                    .createSaveFileDialog(com.intellij.openapi.fileChooser.FileSaverDescriptor("Save Session Trace", "Where the session trace is written, as JSON"), project)
+                    .save(project.basePath?.let { java.nio.file.Path.of(it) }, "oak-trace-${session.take(8)}.json")?.file ?: return@invokeLater
+                saveTrace(project, session, machine, target, preview)
+            }
+        }
+    }
+
+    /** One confirm step: Save… or Cancel, over the preview as plain text. */
+    private fun confirmTracePreview(project: Project, p: com.cellobservatory.observatory.model.TracePreview, machine: String?): Boolean {
+        val text = com.intellij.ui.components.JBTextArea(com.cellobservatory.observatory.model.TraceParser.previewText(p)).apply {
+            isEditable = false; lineWrap = true; wrapStyleWord = true; caretPosition = 0
+        }
+        val n = p.secrets.size
+        return com.intellij.openapi.ui.DialogBuilder(project).run {
+            setTitle("OAK — Save ${machine?.let { "$it’s" } ?: "this"} session trace?" + (if (n > 0) " $n likely secret${if (n == 1) "" else "s"}" else ""))
+            setCenterPanel(com.intellij.ui.components.JBScrollPane(text).apply { preferredSize = com.intellij.util.ui.JBUI.size(640, 360) })
+            addOkAction().setText("Save…")
+            addCancelAction()
+            showAndGet()
+        }
+    }
+
+    private fun saveTrace(project: Project, session: String, machine: String?, target: File, preview: com.cellobservatory.observatory.model.TracePreview) {
+        val from = machine?.let { " from $it" } ?: ""
+        runBgCancellable(project, "Saving the session trace$from…") { indicator ->
+            val r = ObservatoryCli.runCancellable(ObservatoryCli.exportArgs(session, machine, target.path), project.basePath, indicator)
+            ApplicationManager.getApplication().invokeLater {
+                if (project.isDisposed) return@invokeLater
+                if (indicator.isCanceled) return@invokeLater notify(project, "Stopped: the session trace was not saved.")
+                if (!r.ok) return@invokeLater notify(project, "Could not save the session trace$from — ${cliReason(r, "the oak CLI wrote nothing")}", NotificationType.ERROR)
+                // The second run builds the trace again: a session still running may have gained a flag since the preview.
+                val flagged = r.stderr.lines().count { it.contains("likely secret:") }
+                val more = flagged > preview.secrets.size
+                NotificationGroupManager.getInstance().getNotificationGroup("OAK").createNotification(
+                    "Saved the session trace$from to ${target.path}." +
+                        (if (more) " The session ran on after the preview: the saved trace holds $flagged likely secrets, ${preview.secrets.size} when previewed." else ""),
+                    if (more) NotificationType.WARNING else NotificationType.INFORMATION,
+                ).addAction(com.intellij.notification.NotificationAction.createSimpleExpiring("Open") {
+                    LocalFileSystem.getInstance().refreshAndFindFileByPath(target.path)?.let { FileEditorManager.getInstance(project).openFile(it, true) }
+                }).notify(project)
+            }
+        }
+    }
+
+    /** Open Trace File…: a `.json` someone exported, read by `oak open <file> --json` (which checks it and strips its
+     *  control sequences), shown read-only in [TraceFileDialog]. A file the CLI refuses shows the CLI's reason. */
+    fun openTraceFile(project: Project) {
+        val vf = com.intellij.openapi.fileChooser.FileChooser.chooseFile(
+            com.intellij.openapi.fileChooser.FileChooserDescriptorFactory.createSingleFileDescriptor("json").withTitle("Open Trace File"), project, null,
+        ) ?: return
+        val file = com.intellij.openapi.vfs.VfsUtilCore.virtualToIoFile(vf)
+        runBgCancellable(project, "Reading ${file.name}…") { indicator ->
+            val r = ObservatoryCli.runCancellable(ObservatoryCli.openTraceArgs(file.path), null, indicator)
+            val view = if (r.ok) com.cellobservatory.observatory.model.TraceParser.file(r.stdout) else null
+            ApplicationManager.getApplication().invokeLater {
+                if (project.isDisposed || indicator.isCanceled) return@invokeLater
+                if (view != null) TraceFileDialog(project, view).show()
+                else notify(project, "Could not open ${file.name} — ${if (r.ok) "the oak CLI gave no trace view" else cliReason(r, "the oak CLI could not read it")}", NotificationType.ERROR)
             }
         }
     }
@@ -1315,6 +1418,7 @@ object ReviewOps {
         val popup = com.intellij.openapi.ui.popup.JBPopupFactory.getInstance()
             .createPopupChooserBuilder(items)
             .setTitle("Review which session?")
+            .setAdText("Right-click a session to copy its id or store path, or open its workspace window")
             .setSelectedValue(selected, true)
             .setItemChosenCallback { chosen ->
                 val saved = remote[chosen]
@@ -1327,6 +1431,15 @@ object ReviewOps {
             .createPopup()
         attachSavedSessions(project, popup, items, localRows, remote, synced)
         return popup
+    }
+
+    /** A chooser row's copy items: the full id (the row shows 8 characters), and, for this machine's session with a store
+     *  folder of its own, that folder's path. Another machine's session, or a copy oak sync fetched, has no store folder
+     *  of its own here. */
+    internal fun sessionCopyItems(id: String, local: Boolean): List<Pair<String, String>> {
+        val store = com.cellobservatory.observatory.core.ClaudePaths.storeDir(id)
+        return listOf("Copy session id" to id) +
+            (if (local && java.nio.file.Files.isDirectory(store)) listOf("Copy store path" to store.toString()) else emptyList())
     }
 
     /** Both selectors stay open as independent machine reads land. The listener lives only as long as the popup. */
@@ -1349,6 +1462,9 @@ object ReviewOps {
                 javax.swing.JPopupMenu().apply {
                     add(javax.swing.JMenuItem("Open workspace window").apply {
                         addActionListener { WorkspaceWindow.open(project, target.first, target.second) }
+                    })
+                    for ((text, value) in sessionCopyItems(target.first.id, local = target.second == null)) add(javax.swing.JMenuItem(text).apply {
+                        addActionListener { com.intellij.openapi.ide.CopyPasteManager.getInstance().setContents(java.awt.datatransfer.StringSelection(value)) }
                     })
                 }.show(strings, e.x, e.y)
             }
@@ -1600,6 +1716,7 @@ object ReviewOps {
     private fun runBg(project: Project, title: String, session: String? = null, work: () -> Unit) {
         val service = ObservatoryService.getInstance(project)
         val machine = if (session != null) service.currentMachine() else null
+        if (session != null && machine == null && refuseOnCopy(project, session)) return
         ProgressManager.getInstance().run(object : Task.Backgroundable(project, title + (machine?.let { " · on $it" } ?: ""), false) {
             override fun run(indicator: ProgressIndicator) = ObservatoryCli.onMachine(machine, work)
         })

@@ -17,6 +17,20 @@ the release notes.
   file size, anything left out to fit, and likely secrets (cloud and API keys, tokens, private keys, credential
   assignments and files), each masked to its first characters. An export keeps everything and warns about those on
   stderr. The document now carries `format: "oak-trace"` and `formatVersion: 1`.
+- Every surface opens a shared trace file: **Open Trace File…** in VS Code (the command palette and the Review view's
+  menu) and JetBrains (Find Action), `oak tui --open <file>` and the terminal palette's `open <file>`, and the herdr
+  plugin's **Open trace file** for a path selected in copy mode (Linux and macOS). Each shows what `oak open --json`
+  reads, as plain text and read-only: a header saying it was read from a file, the likely secrets (masked), the files
+  with their edits and each edit's diff, and the prompts and actions. None offers keep, undo, comment or send, or opens
+  a file the trace names; a file the CLI refuses shows its reason.
+- Export Session Trace shows the preview first on every surface, then saves the trace to a file you choose: VS Code,
+  JetBrains (now also in Find Action as **OAK: Export Session Trace…**) and the terminal palette's `export`. The
+  palette also gains `summary`, which saves the Markdown review summary. VS Code no longer opens the trace as an
+  untitled JSON document.
+- Copy a session's full id, and for this machine's own session the path of its store folder: row buttons in VS Code's
+  Switch Session and Timeline pickers, a right-click in JetBrains' session chooser, and the copy key on a terminal
+  Observatory row, whose session detail also gains a **store** button. Another machine's session, or a copy
+  `oak sync fetch` brought, offers its id only.
 - Session Docs discovers Markdown written through shell commands and scripts in Claude and Codex sessions.
   It checks write targets and scans working folders within each command’s time window, skipping unchanged
   tracked files in the scan. Focus auto-open reuses the latest discovery for unchanged transcripts.
@@ -157,7 +171,16 @@ the release notes.
   Each `--json` view of such a session adds `source: { kind: "replica", machine, host }`. Keep, undo, redo, resolve,
   clean, the task decisions, `assign`, `analyze`, `recap`, `suggest`, the ignore sweep, `oplog --revert-last` and
   every comment change refuse it, saying it is the other machine's copy, and nothing follows its file paths. A diff
-  whose content was evicted from the copy says so and names `oak sync fetch` instead of showing a wrong patch.
+  whose content was evicted from the copy says so and names `oak sync fetch` instead of showing a wrong patch. VS Code,
+  JetBrains and the terminal app label such a session as a copy from its machine and refuse its decisions before any
+  dialog (VS Code and the terminal app also hide or disable them). JetBrains, which showed it as an empty session,
+  reads it too.
+- Export Session Trace and Export Review Summary of a saved machine's session come from that machine, with progress
+  and a Cancel. VS Code built both from this machine's store, which holds nothing of that session; JetBrains forwarded
+  them with a 45-second limit (`OAK_MACHINE_TIMEOUT_MS`), which cut off an export the CLI allows 600 seconds, and
+  reported any failure as "is the oak CLI installed?". A failure now shows the CLI's reason and saves nothing.
+- The terminal palette's conversation search covers saved machines, as its session picker and both editors' searches
+  do, and opens a hit on its machine.
 - The local database indexes a session an agent is writing to. A large session written every few seconds, more often
   than its transcript can be read, failed on every catch-up ("Session transcript changed while reading its listing"):
   it never reached the database, `oak doctor` kept saying the database was not built yet, every listing read the files
