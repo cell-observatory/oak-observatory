@@ -4175,57 +4175,90 @@ class FileHistoryProvider implements vscode.TreeDataProvider<EditNode> {
   }
 }
 
-/** Spawn one CLI subcommand, parse its stdout as JSON, and hand the result (or null on any failure) to
- *  `cb` exactly once. Windows: the .cmd shim needs a shell. Shared by every panel that shells out. */
-/** Hard ceiling on any CLI child. The Overview's refresh gate (`running`) is cleared in its done()
- *  callback — with no timeout, one child that hangs without exiting (a wedged filesystem, a debugger
- *  stop, an NFS stall) left `running` set forever and every later refresh silently dropped, until the
- *  window was reloaded. Generous on purpose: the slowest legitimate spawn measured is a cold-cold
- *  rebuild at ~16s; 120s only ever fires on a child that was never coming back. */
+/** How long a caller waits for any CLI child. The Overview's refresh gate (`running`) is cleared in its done()
+ *  callback — with no deadline, one child that hangs without exiting (a wedged filesystem, a debugger stop, an NFS
+ *  stall) left `running` set forever and every later refresh silently dropped, until the window was reloaded. */
 const CLI_SPAWN_TIMEOUT_MS = 120_000;
+/** A local read past that deadline is not killed: it runs on so the caches it writes land, and the next refresh is
+ *  fast, instead of every refresh starting the same cold work and being killed again. This caps a truly wedged one. */
+const CLI_READ_HARD_TIMEOUT_MS = 10 * 60_000;
+const CACHEABLE_CLI_READS = new Set(['views', 'changemap', 'sessions', 'feed', 'prompts']);
+type CliJsonCallback = (data: unknown | null, stderr?: string) => void;
+const cliReads = new Map<string, { subscribe: (cb: CliJsonCallback) => void; stop: () => void }>();
 /** The setup check's deadline, the same in both editors (JetBrains' HEAVY_TIMEOUT_MS): doctor waits up
  *  to 30 s on each saved herdr machine in turn. */
 const DOCTOR_TIMEOUT_MS = 180_000;
-function spawnCliJson(args: string[], cwd: string, cb: (data: unknown | null, stderr?: string) => void): void {
+/** Spawn one CLI subcommand, parse its stdout as JSON, and hand the result (or null on any failure, the deadline
+ *  included) to `cb` exactly once. Identical local reads share one child. Shared by every panel that shells out. */
+function spawnCliJson(args: string[], cwd: string, cb: CliJsonCallback): void {
+  const remote = args.includes('--machine');
+  const bin = resolveObservatoryBin();
+  const key = !remote && CACHEABLE_CLI_READS.has(args[0]) ? JSON.stringify([bin, cwd, args]) : undefined;
+  const active = key === undefined ? undefined : cliReads.get(key);
+  if (active) return active.subscribe(cb);
+
   let child: cp.ChildProcess;
-  let fired = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let callbacks: CliJsonCallback[] | null = [cb];
+  let out = '';
   let err = '';
-  // A failure hands its caller what the CLI printed on stderr, for a panel that says why.
+  let softTimer: ReturnType<typeof setTimeout>;
+  let hardTimer: ReturnType<typeof setTimeout> | undefined;
   const once = (data: unknown | null) => {
-    if (fired) return;
-    fired = true;
-    if (timer) clearTimeout(timer);
-    cb(data, data === null ? err : undefined);
+    const pending = callbacks;
+    callbacks = null;
+    out = '';
+    clearTimeout(softTimer);
+    pending?.forEach((done) => done(data, data === null ? err : undefined));
   };
   try {
     // `--root <cwd>` carries a workspace path. The old shape passed an args ARRAY with shell:true,
     // which concatenates them UNQUOTED — so every panel here returned nothing on Windows for anyone
     // whose workspace sat under a spaced path (C:\Users\First Last\…). core/spawn quotes it.
-    child = core.spawnTool(resolveObservatoryBin(), args, { cwd, stdio: ['ignore', 'pipe', 'pipe'],
-      ...(args.includes('--machine') ? { env: { ...process.env, OAK_MACHINE_TIMEOUT_MS: String(SAVED_DEADLINE_MS) } } : {}) });
+    child = core.spawnTool(bin, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'],
+      ...(remote ? { env: { ...process.env, OAK_MACHINE_TIMEOUT_MS: String(SAVED_DEADLINE_MS) } } : {}) });
   } catch {
-    once(null);
+    cb(null, err);
     return;
   }
-  timer = setTimeout(() => {
+  const stop = () => {
     try {
-      child.kill();
+      if (key !== undefined && process.platform === 'win32' && child.pid && child.exitCode === null) {
+        // npm's cmd shim is a parent of the actual CLI on Windows.
+        core.spawnTool('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
+          .on('error', () => child.kill('SIGKILL'));
+      } else {
+        child.kill(key === undefined ? undefined : 'SIGKILL');
+      }
     } catch {
       /* already gone */
     }
-    once(null); // callers treat null as "this refresh failed" and clear their gates
-  }, args.includes('--machine') ? SAVED_DEADLINE_MS + 5000 : CLI_SPAWN_TIMEOUT_MS);
-  let out = '';
-  child.stdout?.on('data', (d) => (out += d));
-  child.stderr?.on('data', (d) => { if (err.length < 8192) err += d; });
+  };
+  softTimer = setTimeout(() => {
+    if (key === undefined) stop();
+    once(null);
+  }, remote ? SAVED_DEADLINE_MS + 5000 : CLI_SPAWN_TIMEOUT_MS);
+  if (key !== undefined) {
+    cliReads.set(key, { stop, subscribe(done) {
+      if (callbacks) callbacks.push(done);
+      else done(null, err);
+    } });
+    hardTimer = setTimeout(stop, CLI_READ_HARD_TIMEOUT_MS);
+    hardTimer.unref();
+  }
+  child.stdout?.on('data', (d) => { if (callbacks) out += d; });
+  child.stderr?.on('data', (d) => { if (callbacks && err.length < 8192) err += d; });
   child.on('error', () => once(null));
   child.on('close', () => {
+    clearTimeout(hardTimer);
+    if (key !== undefined) cliReads.delete(key);
+    if (!callbacks) return;
+    let data: unknown = null;
     try {
-      once(JSON.parse(out));
+      data = JSON.parse(out);
     } catch {
-      once(null);
+      /* a failed CLI may print no JSON */
     }
+    once(data);
   });
 }
 
@@ -15532,6 +15565,7 @@ function offerDemo(context: vscode.ExtensionContext, run: () => void, standDown:
 
 
 export function deactivate(): void {
+  for (const read of cliReads.values()) read.stop();
   /* disposables handled via context.subscriptions */
   // …except core's caches, which are module state in an imported package and nothing disposes them.
   // The raw-text layer can be holding up to its byte budget of transcript text at this point.

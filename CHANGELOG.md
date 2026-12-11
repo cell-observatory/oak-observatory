@@ -156,6 +156,13 @@ the release notes.
   confirmed; `oak agent list` reads it from that machine, or marks it gone if that machine never recorded it, and
   `oak agent close` then closes it here. Starting the same brief on that machine again is refused while that agent
   lives, unless the new start has another `--name`.
+- VS Code and JetBrains no longer kill a slow local read at their refresh deadline. A read killed before it wrote its
+  caches left the next refresh the same cold work, which was killed again. The read now runs on, for up to 10 minutes,
+  and writes them; the panel falls back meanwhile, and a later refresh joins the running read instead of starting
+  another.
+- JetBrains' index reads (5 seconds) and the terminal's views worker (60 seconds) keep their warm worker when a read
+  misses its deadline, instead of killing it and starting a cold one. The read falls back, and the same worker answers
+  the next one.
 - OAK's herdr plugin starts OAK with the Node it was installed with. On a machine whose system Node is older than OAK
   needs (a `/usr/bin/node` ahead of a newer one under `~/.local`), every plugin action failed with "needs Node.js 24 or
   newer", so **Open in OAK**, `prefix+f` and the docs pane did nothing; herdr runs plugins with its server's PATH,

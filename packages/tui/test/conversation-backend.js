@@ -373,3 +373,37 @@ test('saved Sessions request Workers only when requested by a visible pane', asy
     }
   } finally { reader.close(); }
 });
+
+test('warm views worker drops its late answer, serves the next read, and is killed only at the hard cap', async t => {
+  const vm = require('node:vm'), { core, served, workers } = transport({ warm: true }), timers = [];
+  const context = {
+    exports: {}, require, process, Buffer,
+    setTimeout(fn, ms) { const timer = { fn, ms, unref() {} }; timers.push(timer); return timer; },
+    clearTimeout(timer) { if (timer) timer.cancelled = true; },
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../dist/backend.js'), 'utf8'), context);
+  const worker = context.exports.createServeWorker(core, '/local', 'oak.js');
+  t.after(() => worker.close());
+  const request = () => worker.request(['sessions'], []);
+  const fire = ms => timers.findLast(timer => timer.ms === ms && !timer.cancelled).fn();
+
+  const first = request(); await tick();
+  fire(60000);
+  assert.equal(await first, null, 'this tick can take the cold path');
+  assert.notEqual(workers[0].killed, true, 'the soft deadline keeps the warm worker alive');
+  assert.equal(await request(), null, 'a read while the late answer is pending also falls back');
+  assert.equal(served.length, 1, 'the busy worker receives no new requests');
+  served[0].answer({ sessions: ['late'] });
+  const third = request(); await tick();
+  served[1].answer({ sessions: ['current'] });
+  assert.deepEqual(JSON.parse(await third), { sessions: ['current'] }, 'the third read gets its own answer');
+  assert.equal(workers.length, 1);
+  assert.equal(timers.some(timer => timer.ms === 600000 && !timer.cancelled), false, 'answered requests cancel the hard cap');
+
+  const stalled = request(); await tick();
+  fire(60000);
+  assert.equal(await stalled, null);
+  assert.notEqual(workers[0].killed, true);
+  fire(600000);
+  assert.equal(workers[0].killed, true);
+});

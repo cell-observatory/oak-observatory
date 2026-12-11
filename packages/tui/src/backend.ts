@@ -422,6 +422,7 @@ export interface ServeWorker {
 }
 
 const SERVE_TIMEOUT_MS = 60_000;
+const SERVE_HARD_TIMEOUT_MS = 10 * 60_000;
 
 /**
  * When a warm worker is retired, so the next request starts a fresh one. A worker keeps what its reads
@@ -458,8 +459,8 @@ function reportedRss(line: string): number | null {
  * batch on a 39 MB session, which throttled the poll to ~6s and pegged a core half the time. One
  * long-lived `views --serve` child keeps fscache warm (it revalidates every lookup by stat, so
  * answers stay exact); the same batch answers in ~60 ms. Requests are one JSON line in, one JSON
- * payload line out, strictly one at a time. A dead or wedged child is killed and the request FALLS
- * BACK to a cold spawn — slow truth over no truth. A spawner whose children have no stdin pipe is not
+ * payload line out, strictly one at a time. A slow request falls back to a cold spawn while the
+ * worker finishes warming. A spawner whose children have no stdin pipe is not
  * asked again; a child whose stdin closed is replaced on the next request.
  */
 export function createServeWorker(core: Core, cwd: string, selfPath: string, recycle: Partial<ServeRecycle> = {}): ServeWorker {
@@ -482,11 +483,11 @@ export function createServeWorker(core: Core, cwd: string, selfPath: string, rec
   let over: import('child_process').ChildProcess | null = null;
   /** Kill the worker and fail its pending request. Only the CURRENT worker: a late event from one
    *  already replaced must not kill its successor or answer the successor's request. */
-  const retire = (child: import('child_process').ChildProcess | null): void => {
+  const retire = (child: import('child_process').ChildProcess | null, signal?: NodeJS.Signals): void => {
     if (!child || child !== serve) return;
     if (idle) clearTimeout(idle);
     try {
-      child.kill();
+      child.kill(signal);
     } catch {
       /* already gone */
     }
@@ -524,8 +525,7 @@ export function createServeWorker(core: Core, cwd: string, selfPath: string, rec
         parts = [];
         rest = rest.subarray(nl + 1);
         reported = reportedRss(line);
-        // A line with no waiter is a late answer to a request already timed out — dropped; the
-        // fallback spawn answered it.
+        // A timed-out waiter still owns this line and drains it without delivering it.
         const w = waiter;
         waiter = null;
         w?.(line);
@@ -552,26 +552,32 @@ export function createServeWorker(core: Core, cwd: string, selfPath: string, rec
         retire(child);
         return resolve(null);
       }
-      // A wedged worker must not stall its caller forever — kill it; the cold path answers.
-      const timer = setTimeout(() => retire(child), SERVE_TIMEOUT_MS);
-      timer.unref?.();
+      // The protocol has no request IDs. Until the late line is drained, refreshes fall back
+      // without writing another request. Idle and RSS retirement also see the outstanding read.
+      if (waiter) return resolve(null);
+      let timedOut = false;
+      const softTimer = setTimeout(() => {
+        timedOut = true;
+        resolve(null);
+      }, SERVE_TIMEOUT_MS);
+      const hardTimer = setTimeout(() => retire(child, 'SIGKILL'), SERVE_HARD_TIMEOUT_MS);
+      softTimer.unref?.();
+      hardTimer.unref?.();
       waiter = (line) => {
-        clearTimeout(timer);
-        resolve(line);
-        answered(child);
+        clearTimeout(softTimer);
+        clearTimeout(hardTimer);
+        if (!timedOut) resolve(line);
+        answered(child, timedOut);
       };
       try {
         child.stdin.write(JSON.stringify({ views, args }) + '\n');
       } catch {
-        clearTimeout(timer);
-        waiter = null;
         retire(child);
-        resolve(null);
       }
     });
   /** After an answer (see ServeRecycle): retire a worker flagged over the bound, re-arm the idle rule, and
    *  now and then ask how much the worker holds. */
-  const answered = (child: import('child_process').ChildProcess): void => {
+  const answered = (child: import('child_process').ChildProcess, timedOut: boolean): void => {
     if (child !== serve) return;
     if (over === child) {
       over = null;
@@ -580,6 +586,8 @@ export function createServeWorker(core: Core, cwd: string, selfPath: string, rec
     if (idle) clearTimeout(idle);
     idle = setTimeout(() => { if (child === serve && !waiter) retire(child); }, policy.idleMs);
     idle.unref?.();
+    // Give a worker that just finished warming a chance to answer the next read before sampling RSS.
+    if (timedOut) return;
     const now = Date.now();
     if (now - checkedAt < policy.checkEveryMs || now - rssRetiredAt < policy.rssEveryMs || typeof child.pid !== 'number') return;
     checkedAt = now;

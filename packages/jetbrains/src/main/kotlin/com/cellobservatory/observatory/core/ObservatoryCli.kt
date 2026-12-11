@@ -117,6 +117,12 @@ object ObservatoryCli {
      */
     const val HEAVY_TIMEOUT_MS = 180_000
 
+    private val cacheableReads = setOf(
+        "views", "changemap", "multitask", "sessions", "stats", "prompts", "processes",
+        "observations", "observe", "risk", "egress", "feed", "conversation", "review", "tree", "usage",
+    )
+    private val cliReads = CliReadDeadline()
+
     /**
      * One spawn for the whole refresh tick.
      *
@@ -244,9 +250,13 @@ object ObservatoryCli {
 
     fun run(args: List<String>, workDir: String? = null, stdin: String? = null, timeoutMs: Int = 30_000): CliResult {
         val cmd = commandLine(args, workDir)
-        val deadline = if ("--machine" in targetArgs(args)) (if (args.firstOrNull() == "install-extensions") 185_000 else SavedMachines.DEADLINE_MS + 5_000) else timeoutMs
+        val remote = "--machine" in targetArgs(args)
+        val deadline = if (remote) (if (args.firstOrNull() == "install-extensions") 185_000 else SavedMachines.DEADLINE_MS + 5_000) else timeoutMs
         return try {
-            val out = if (stdin != null) {
+            val out = if (stdin == null && !remote && args.firstOrNull().orEmpty() in cacheableReads && args.none { it in sessionMutationFlags }) {
+                val key = listOf(workDir, cmd.environment["CLAUDE_CONFIG_DIR"], cmd.exePath) + cmd.parametersList.list
+                cliReads.run(key, deadline) { cmd.createProcess().also { it.outputStream.close() } }
+            } else if (stdin != null) {
                 val proc = cmd.createProcess()
                 proc.outputStream.use { it.write(stdin.toByteArray(Charsets.UTF_8)) }
                 // Drain stdout AND stderr on separate threads with a bounded wait: reading stdout to
@@ -278,6 +288,8 @@ object ObservatoryCli {
             CliResult(-1, "", e.message ?: "failed to launch $cmd")
         }
     }
+
+    private val sessionMutationFlags = setOf("--delete", "--undelete")
 
     // --- typed wrappers over the CLI's --json surface ---
 
