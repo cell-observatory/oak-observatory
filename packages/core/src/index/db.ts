@@ -22,6 +22,10 @@ import { pidAlive } from '../daemon';
 export const BUSY_TIMEOUT_MS = 5000;
 /** How long a catch-up's lease lasts without renewal. */
 export const LEASE_MS = 30_000;
+/** How long past its lease a live holder keeps the catch-up from a background build: one whose process has renewed
+ *  nothing for this long is taken to be hung. A slow one is still parsing a large transcript, which renews nothing (420
+ *  MB took about 150 s at an 8 % CPU quota); taken over, its work is lost and the next build parses the same file again. */
+export const LEASE_HUNG_MS = 10 * 60_000;
 
 export interface IndexHandle {
   ok: true;
@@ -182,13 +186,15 @@ export function checkLease(db: DatabaseSync): void {
 /**
  * Take the catch-up lease if nobody holds it: a holder that is this process, an expired one, or one whose process is
  * gone does not count. False at once when another live process holds it: the caller answers from what is there.
+ * `lapsedMs`: how long past its lease a live holder still holds it for this caller (Infinity: for as long as its process
+ * runs).
  */
-export function tryLease(db: DatabaseSync, now = Date.now(), holder = LEASE_HOLDER): boolean {
+export function tryLease(db: DatabaseSync, now = Date.now(), holder = LEASE_HOLDER, lapsedMs = 0): boolean {
   leased.delete(db);
   try {
     const got = write(db, () => {
       const row = db.prepare('SELECT holder, pid, until_ms FROM lease WHERE id = 1').get() as { holder: string | null; pid: number | null; until_ms: number | null } | undefined;
-      if (row?.holder && row.holder !== holder && (row.until_ms ?? 0) >= now && row.pid !== null && pidAlive(row.pid)) return false;
+      if (row?.holder && row.holder !== holder && (row.until_ms ?? 0) + lapsedMs >= now && row.pid !== null && pidAlive(row.pid)) return false;
       db.prepare('UPDATE lease SET holder = ?, pid = ?, until_ms = ? WHERE id = 1').run(holder, process.pid, now + LEASE_MS);
       return true;
     });
@@ -246,11 +252,11 @@ export function unwantLease(db: DatabaseSync, holder = LEASE_HOLDER): void {
   }
 }
 
-/** The holder of the lease right now, if a live one does. */
-export function leaseHolder(db: DatabaseSync, now = Date.now()): { pid: number; untilMs: number } | null {
+/** The holder of the lease right now, if a live one does; `lapsedMs` as tryLease takes it. */
+export function leaseHolder(db: DatabaseSync, now = Date.now(), lapsedMs = 0): { pid: number; untilMs: number } | null {
   try {
     const row = db.prepare('SELECT holder, pid, until_ms FROM lease WHERE id = 1').get() as { holder: string | null; pid: number | null; until_ms: number | null } | undefined;
-    if (!row?.holder || (row.until_ms ?? 0) < now || row.pid === null || !pidAlive(row.pid)) return null;
+    if (!row?.holder || (row.until_ms ?? 0) + lapsedMs < now || row.pid === null || !pidAlive(row.pid)) return null;
     return { pid: row.pid, untilMs: row.until_ms ?? 0 };
   } catch {
     return null;

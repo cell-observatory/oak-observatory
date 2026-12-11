@@ -125,6 +125,22 @@ the release notes.
 
 ### Fixed
 
+- The local database indexes a session an agent is writing to. A large session written every few seconds, more often
+  than its transcript can be read, failed on every catch-up ("Session transcript changed while reading its listing"):
+  it never reached the database, `oak doctor` kept saying the database was not built yet, every listing read the files
+  instead, and a background build started every minute failed it again. Such a session is now recorded as it was when
+  its read began, and the next catch-up reads what was added. A session whose transcript goes while it is read is
+  still reported.
+- A slow first build of the local database is no longer interrupted by readers. A build parsing a large transcript on
+  a slow machine went past its 30-second lease, and the next listing, search or status line took the lease over, which
+  ended the build's pass and discarded its work on that session. A reader now never takes the lease from a process
+  that is still running; the build renews it between parses, and a background build takes it over only from one that
+  has renewed nothing for 10 minutes. `oak doctor` reports such a build as running until then.
+- Listings and `oak query` no longer stall for seconds after an agent writes to a large session. A reader of the
+  local database re-parsed the whole transcript to bring the session's tool calls up to date, about 4 seconds on a
+  420 MB transcript against its 2-second budget. It now leaves that parse to the background build, which it starts,
+  and reads the rest: a listing is current, and other readers say the database is still catching up until that build
+  has run. `oak stats --json` loses the same wait; its own read of the changed transcript remains.
 - OAK's herdr plugin starts OAK with the Node it was installed with. On a machine whose system Node is older than OAK
   needs (a `/usr/bin/node` ahead of a newer one under `~/.local`), every plugin action failed with "needs Node.js 24 or
   newer", so **Open in OAK**, `prefix+f` and the docs pane did nothing; herdr runs plugins with its server's PATH,
