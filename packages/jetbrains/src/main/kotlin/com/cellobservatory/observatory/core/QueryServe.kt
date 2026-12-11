@@ -9,6 +9,7 @@ import com.intellij.openapi.components.Service
 import java.io.BufferedWriter
 import java.nio.file.Path
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
 /**
@@ -22,12 +23,24 @@ import java.util.concurrent.TimeUnit
  * index.
  */
 @Service
-class QueryServe : Disposable {
+class QueryServe private constructor(
+    private val targetKey: () -> String,
+    private val start: () -> Process,
+    private val hardTimeoutMs: Long,
+) : Disposable {
+    constructor() : this(
+        { "${ObservatoryCli.resolveBin()}\u0000${ClaudePaths.configDir()}" },
+        { ObservatoryCli.commandLine(listOf("query", "--serve"), null).createProcess() },
+        CLI_READ_HARD_TIMEOUT_MS,
+    )
+
     private val lock = Any()
     private var proc: Process? = null
     private var input: BufferedWriter? = null
     private var lines = LinkedBlockingQueue<String>()
     private var next = 0L
+    private var pending: Long? = null
+    private var hardTimer: ScheduledFuture<*>? = null
     /** A child that was stopped before it answered a read (an `oak` with no `query --serve`, one that ended or missed its
      *  deadline while starting), could not start, or answered that it has no index, is not started again before this for
      *  the same CLI and config folder ([failedFor]); another is tried at once. */
@@ -46,8 +59,23 @@ class QueryServe : Disposable {
         if (ApplicationManager.getApplication()?.isDispatchThread == true) return null
         synchronized(lock) {
             val p = alive() ?: return null
+            pending?.let { id ->
+                // The previous caller already fell back. Drain its answer before writing another read.
+                val late = readAnswer(id, p, 0) ?: return null
+                finishAnswer(late)
+                if (proc !== p) return null
+            }
             val id = ++next
             val req = JsonObject().apply { addProperty("id", id); addProperty("query", query); add("params", Gson().toJsonTree(params)) }
+            pending = id
+            hardTimer = cliReadDeadlines.schedule({
+                synchronized(lock) {
+                    if (proc === p && pending == id) {
+                        val late = readAnswer(id, p, 0)
+                        if (late == null) stop() else finishAnswer(late)
+                    }
+                }
+            }, hardTimeoutMs, TimeUnit.MILLISECONDS)
             try {
                 input!!.write(req.toString())
                 input!!.write("\n")
@@ -56,41 +84,61 @@ class QueryServe : Disposable {
                 stop()
                 return null
             }
-            val deadline = System.currentTimeMillis() + timeoutMs
-            while (System.currentTimeMillis() < deadline) {
-                val line = lines.poll(100, TimeUnit.MILLISECONDS)
-                if (line == null) {
-                    if (!p.isAlive && lines.isEmpty()) break
-                    continue
-                }
-                val o = runCatching { JsonParser.parseString(line).asJsonObject }.getOrNull() ?: continue
-                if (o.get("id")?.takeIf { it.isJsonPrimitive }?.asLong != id) continue // a late answer to an earlier read
-                if (o.has("error")) {
-                    // No index this CLI can read here: the child is of no use until something changes, so it goes.
-                    if (o.getAsJsonObject("error")?.get("code")?.takeIf { it.isJsonPrimitive }?.asString == "index_unavailable") {
-                        stop()
-                        retryAt = System.currentTimeMillis() + 60_000
-                        failedFor = startedFor
-                    }
-                    return null
-                }
-                answered++
-                answeredThis = true
-                return o
+            val answer = readAnswer(id, p, timeoutMs)
+            if (answer == null) {
+                if (!p.isAlive) stop()
+                return null
             }
-            stop()
-            return null
+            if (!finishAnswer(answer)) return null
+            answered++
+            return answer
         }
+    }
+
+    private fun readAnswer(id: Long, p: Process, timeoutMs: Long): JsonObject? {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        do {
+            val remaining = deadline - System.nanoTime()
+            val line = if (remaining > 0 && p.isAlive) {
+                lines.poll(minOf(remaining, TimeUnit.MILLISECONDS.toNanos(100)), TimeUnit.NANOSECONDS)
+            } else {
+                lines.poll() ?: return null
+            }
+            if (line != null) {
+                val answer = runCatching {
+                    JsonParser.parseString(line).asJsonObject.takeIf { it.get("id")?.asLong == id }
+                }.getOrNull()
+                if (answer != null) return answer
+            }
+        } while (timeoutMs == 0L || System.nanoTime() < deadline)
+        return null
+    }
+
+    private fun finishAnswer(answer: JsonObject): Boolean {
+        pending = null
+        hardTimer?.cancel(false)
+        hardTimer = null
+        if (answer.has("error")) {
+            val code = answer.get("error")?.takeIf { it.isJsonObject }?.asJsonObject?.get("code")
+            if (code?.takeIf { it.isJsonPrimitive }?.asString == "index_unavailable") {
+                stop()
+                retryAt = System.currentTimeMillis() + 60_000
+                failedFor = startedFor
+            }
+            return false
+        }
+        answeredThis = true
+        return true
     }
 
     private fun alive(): Process? {
         val now = System.currentTimeMillis()
-        val target = runCatching { "${ObservatoryCli.resolveBin()}\u0000${ClaudePaths.configDir()}" }.getOrDefault("")
+        val target = runCatching(targetKey).getOrDefault("")
         proc?.takeIf { it.isAlive && startedFor == target }?.let { return it }
         stop()
         if (now < retryAt && failedFor == target) return null
         return try {
-            val p = ObservatoryCli.commandLine(listOf("query", "--serve"), null).createProcess()
+            val p = start()
             startedFor = target
             val queue = LinkedBlockingQueue<String>()
             Thread({ runCatching { p.inputStream.bufferedReader(Charsets.UTF_8).forEachLine { queue.put(it) } } }, "oak-query-serve-out").apply { isDaemon = true }.start()
@@ -116,8 +164,10 @@ class QueryServe : Disposable {
             retryAt = System.currentTimeMillis() + 60_000
             failedFor = startedFor
         }
-        runCatching { input?.close() }
-        p.destroy()
+        hardTimer?.cancel(false)
+        hardTimer = null
+        pending = null
+        if (p.isAlive) p.killCli()
         proc = null
         input = null
     }
@@ -127,6 +177,9 @@ class QueryServe : Disposable {
     }
 
     companion object {
+        internal fun forTest(targetKey: () -> String, start: () -> Process, hardTimeoutMs: Long) =
+            QueryServe(targetKey, start, hardTimeoutMs)
+
         private val instance: QueryServe? get() = ApplicationManager.getApplication()?.getService(QueryServe::class.java)
 
         /** How many reads the serve answered (a test's proof that a read went to the index). */
