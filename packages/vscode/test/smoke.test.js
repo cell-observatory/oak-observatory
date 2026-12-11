@@ -6010,11 +6010,16 @@ else if (all.includes('--machine lab-a')) {
         };
         createQuickPickChoose = () => undefined;
         clipboardText = '';
+        // The Timeline picker lists only sessions written in the last minute (or the one under review), and this test
+        // can run for longer than that on a loaded runner: the seeded session is written to just now, then put back.
+        const tx = path.join(proj, S + '.jsonl'), was = fs.statSync(tx);
+        if (picker === 'switchActiveSession') { const now = new Date(); fs.utimesSync(tx, now, now); }
         try {
           await commands[`claudeObservatory.${picker}`]();
         } finally {
           createQuickPickButton = null;
           createQuickPickChoose = null;
+          fs.utimesSync(tx, was.atime, was.mtime);
         }
         assert.ok(pressedRow && pressedRow.buttons.some((b) => tip.test(b.tooltip)), `control: ${picker}’s row carries the ${tip} button`);
         assert.equal(clipboardText, want(), `${picker}: the ${tip} button copies it whole`);
