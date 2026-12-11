@@ -1496,7 +1496,7 @@
     "esbuild": "^0.28.2",
     "typescript": "^5.9.3",
     "vscode-oniguruma": "^2.0.1",
-    "vscode-textmate": "^9.4.0"
+    "vscode-textmate": "^9.4.1"
   },
   "license": "Apache-2.0",
   "repository": {
