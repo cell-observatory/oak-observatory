@@ -1927,7 +1927,8 @@ async function installOakStack(target: string, distDir: string, win: import('@oa
     };
     const mk = ssh(`mkdir -p "$HOME/${stage}/herdr-plugin" "$HOME/.local/bin"`);
     if (mk.status !== 0) { clean(); fail(`could not create ~/.local on ${target}: ${why(mk)}`); }
-    for (const f of ['cli.js', 'capture.js', 'docs-open.js', 'THIRD_PARTY_NOTICES.md', 'index.js']) {
+    // webp_dec.wasm: the docs pane's WebP decoder, read from beside the bundle.
+    for (const f of ['cli.js', 'capture.js', 'docs-open.js', 'webp_dec.wasm', 'THIRD_PARTY_NOTICES.md', 'index.js']) {
       const cp = scp([path.join(distDir, f), `${target}:${stage}/${f}`]);
       if (cp.status !== 0) { clean(); fail(`could not copy oak/${f} to ${target}: ${why(cp)}`); }
     }

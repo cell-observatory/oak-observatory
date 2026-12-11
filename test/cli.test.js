@@ -733,13 +733,14 @@ test('CLI machine add: works from a machine that machine add provisioned (packag
   // The layout machine add leaves on a remote: one flat directory, the manifest beside the bundle.
   const flat = path.join(b.home, 'remote-lib', 'oak');
   fs.mkdirSync(flat, { recursive: true });
-  for (const f of ['cli.js', 'capture.js', 'docs-open.js', 'THIRD_PARTY_NOTICES.md', 'index.js']) fs.copyFileSync(path.join(root, 'packages/cli/dist', f), path.join(flat, f));
+  for (const f of ['cli.js', 'capture.js', 'docs-open.js', 'webp_dec.wasm', 'THIRD_PARTY_NOTICES.md', 'index.js']) fs.copyFileSync(path.join(root, 'packages/cli/dist', f), path.join(flat, f));
   fs.cpSync(path.join(root, 'packages/cli/dist/herdr-plugin'), path.join(flat, 'herdr-plugin'), { recursive: true });
   fs.copyFileSync(path.join(root, 'packages/cli/package.json'), path.join(flat, 'package.json'));
   const result = run(b, process.execPath, [path.join(flat, 'index.js'), 'machine', 'add', 'testlbl', 'testtgt']);
   assert.equal(result.status, 0, result.stderr + result.stdout);
   assert.match(fs.readFileSync(b.env.MACHINE_ADD_LOG, 'utf8'), /scp .*remote-lib\/oak\/package\.json testtgt:\.local\/lib\/oak\.oak-[a-f0-9]+\/package\.json/);
   assert.match(fs.readFileSync(b.env.MACHINE_ADD_LOG, 'utf8'), /scp .*remote-lib\/oak\/docs-open\.js testtgt:/, 'passes on the session docs opener');
+  assert.match(fs.readFileSync(b.env.MACHINE_ADD_LOG, 'utf8'), /scp .*remote-lib\/oak\/webp_dec\.wasm testtgt:/, 'passes on the WebP decoder');
   // …which the copied launcher loads for `oak docs __open`.
   const opener = run(b, process.execPath, [path.join(flat, 'index.js'), 'docs', '__open', '--reason', 'nope']);
   assert.equal(opener.status, 1);
