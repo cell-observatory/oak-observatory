@@ -49,8 +49,10 @@ On Linux and macOS, `open-in-oak.sh` runs under POSIX `sh` and extends the inher
 
 This works when a server started over non-login SSH inherits only system directories. It
 does not source login scripts. Python 3 parses JSON, as in herdr's POSIX agent hooks. There is
-no Node-based plugin launcher; an npm-installed OAK CLI still needs its own Node runtime,
-which uses the same augmented `PATH`.
+no Node-based plugin launcher; an npm-installed OAK CLI still needs its own Node runtime. The
+scripts follow the CLI's links and put the first directory on the way that holds `node` (npm's
+global bin directory, where it installed OAK) at the front of `PATH`, so an older system Node
+earlier on the server's `PATH` does not run OAK.
 
 Windows uses `open-in-oak.cmd` to find the system PowerShell by absolute path, then runs
 `open-in-oak.ps1`. That script parses JSON natively and extends `PATH` with local OAK, npm,
