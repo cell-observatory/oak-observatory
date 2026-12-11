@@ -63,7 +63,7 @@ export function sessionDocsFrom(db: DatabaseSync, session: string, isFile: (file
 /** Markdown destinations in conversation messages, including local file URLs and cited line ranges. */
 export function docsCitations(text: string, cwd: string): string[] {
   const files = new Set<string>();
-  for (const [, angled, plain] of text.matchAll(/\]\((?:<([^>\r\n]+)>|([^\s()]+))\)/g)) {
+  for (const [, angled, plain] of text.matchAll(/\]\((?:<([^<>\r\n]+)>|([^\s()]+))\)/g)) {
     const r = resolveDocsLink(angled ?? plain, { cwd });
     if (r.ok) files.add(r.file);
   }
@@ -670,7 +670,7 @@ export function docsPickerChoices(screen: string, o: { cwd: string; home?: strin
   };
   const lines = screen.split('\n').reverse();
   for (const l of lines) {
-    const tokens = l.match(/`[^`]+`|<[^>]+>|"[^"]+"|'[^']+'|\S+/g) ?? [];
+    const tokens = l.match(/`[^`]+`|<[^<>]+>|"[^"]+"|'[^']+'|\S+/g) ?? [];
     for (const token of tokens) {
       if (!/[/.#:]/.test(token)) continue;
       const r = resolveDocsLink(token, o);

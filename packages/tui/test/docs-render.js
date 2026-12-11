@@ -259,12 +259,14 @@ test('docs render: an image file fills the pane under a label; without kitty gra
   fs.writeFileSync(webp, Buffer.concat([Buffer.from('RIFF\0\0\0\0WEBPVP8 \0\0\0\0', 'latin1'), Buffer.from([0, 0, 0, 0x9d, 1, 0x2a, 64, 0, 32, 0])]));
   assert.deepEqual(img.renderImageDoc(webp, 50, 20, { depth: 'truecolor', images: caps() }).rows, ['[image: x.webp, 64×32] (the WebP image could not be decoded)']);
   assert.deepEqual(img.renderImageDoc(path.join(dir, 'gone.png'), 50, 20, { depth: 'truecolor', images: caps() }).rows, ['[image: gone.png] (not found)']);
-  // A name with control characters in it reaches the screen without them.
-  const odd = path.join(dir, 'a\x1b]0;title\x07b\x1b[31m.png');
-  fs.copyFileSync(file, odd);
-  for (const o of [{ depth: 'truecolor', images: caps() }, { depth: 'truecolor', images: caps({ kitty: false }) }]) {
-    const rows = img.renderImageDoc(odd, 50, 20, o).rows;
-    assert.ok(!rows.some((r) => /\x1b\]|\x07|\x1b\[31m/.test(r)), JSON.stringify(rows[0]));
+  // A name with control characters in it reaches the screen without them. Windows file names cannot hold them.
+  if (process.platform !== 'win32') {
+    const odd = path.join(dir, 'a\x1b]0;title\x07b\x1b[31m.png');
+    fs.copyFileSync(file, odd);
+    for (const o of [{ depth: 'truecolor', images: caps() }, { depth: 'truecolor', images: caps({ kitty: false }) }]) {
+      const rows = img.renderImageDoc(odd, 50, 20, o).rows;
+      assert.ok(!rows.some((r) => /\x1b\]|\x07|\x1b\[31m/.test(r)), JSON.stringify(rows[0]));
+    }
   }
   const huge = path.join(dir, 'huge.png');
   fs.writeFileSync(huge, png(1, 1, 2, 8, () => [0, 0, 0]));

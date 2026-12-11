@@ -263,7 +263,7 @@ test('docs pane: a citation selects the whole source range including wrapped row
   assert.deepEqual(cited, doc.rows.slice(doc.src[1], doc.src[3]));
 });
 
-test('docs pane: the header and Codex’s copy key carry the exact absolute path', () => {
+test('docs pane: the header and Codex’s copy key carry the exact absolute path', { skip: process.platform === 'win32' && 'POSIX paths' }, () => {
   const file = '/w/文 file.md';
   const v = fileView(view([]), file);
   const { effect } = tui.docsKey(v, key('c'), 10, null);

@@ -113,7 +113,7 @@ test('docs markdown: footnotes are numbered where they are cited and drawn where
   assert.equal(plain('No such note[^x].', 80), 'No such note[^x].');
 });
 
-test('docs markdown: links show label and target; local and cited files link to the pane through OSC 8', () => {
+test('docs markdown: links show label and target; local and cited files link to the pane through OSC 8', { skip: process.platform === 'win32' && 'POSIX paths' }, () => {
   const file = '/w/docs/notes.md';
   const r = tui.renderDoc('See [the parser](src/parse.ts:10-20), [site](https://example.com/a), <mailto:a@example.com> and [x](#top).\n\nBare notes.md#L3-L5 and [spaced](<../a b.md>), not ~/plain/path.', 200, { markdown: true, depth: '256', file });
   const rows = r.rows.map(stripSgr);
@@ -142,7 +142,7 @@ test('docs markdown: links show label and target; local and cited files link to 
   assert.equal(stripSgr(frame.replace(/\x1b\]8;;[^\x1b]*\x1b\\/g, '')).includes('See the parser, site'), true);
 });
 
-test('docs markdown: a click on a local file link opens it in the pane at its lines; a web link is herdr\'s', () => {
+test('docs markdown: a click on a local file link opens it in the pane at its lines; a web link is herdr\'s', { skip: process.platform === 'win32' && 'POSIX paths' }, () => {
   const doc = tui.renderDoc('Read [the parser](src/parse.ts:10-20), [notes](notes.md#L3) or [site](https://example.com).', 80, { markdown: true, depth: '256', file: '/w/docs/plan.md' });
   const v = tui.showDocsTab(tui.emptyDocsView('t', '/w', '/h'), { kind: 'file', title: 'plan.md', file: '/w/docs/plan.md' });
   const layout = tui.docsLayout(v, 80, 10, doc, '256');
@@ -178,4 +178,9 @@ test('docs markdown: a Mermaid diagram past the pane\'s limits says so, in the p
 test('docs markdown: a plain-text file is drawn as written', () => {
   const r = tui.renderDoc('# not a heading\n- not a list\n**not bold**', 80, { markdown: false, depth: '256', file: path.join('/w', 'notes.txt') });
   assert.deepEqual(r.rows, ['# not a heading', '- not a list', '**not bold**']);
+});
+
+test('docs markdown: a header-only table too wide for the pane shows its pipes as written, backslashes and pipes escaped', () => {
+  const r = tui.renderDoc('| a\\\\b | c\\|d |\n|---|---|\n', 10, { markdown: true, depth: 'none' });
+  assert.deepEqual(r.rows, ['| a\\\\b |', 'c\\|d |', '|---|---|']);
 });

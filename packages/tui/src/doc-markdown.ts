@@ -1226,7 +1226,7 @@ function tableRow(cells: Cell[], widths: number[], align: Align[]): Run[][] {
 
 const separator = (widths: number[], ch: string): Run => ({ text: widths.map((w) => ch.repeat(w + TABLE_PAD * 2)).join(' '.repeat(TABLE_GAP)), style: DIM });
 
-const pipeLine = (row: Cell[]): string => `|${row.map((c) => ` ${cellPlain(c).replace(/\|/g, '\\|')} |`).join('')}`;
+const pipeLine = (row: Cell[]): string => `|${row.map((c) => ` ${cellPlain(c).replace(/[\\|]/g, '\\$&')} |`).join('')}`;
 
 /** Codex's should_render_records: enough rows would fragment their values or starve their prose. */
 function shouldRenderRecords(rows: Cell[][], widths: number[], metrics: ColumnMetrics[]): boolean {

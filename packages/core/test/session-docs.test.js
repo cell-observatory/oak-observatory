@@ -991,3 +991,18 @@ test('session docs: a slow filesystem stops discovery before it reads a director
   assert.equal(listing.behind, true);
   assert.equal(reads, 0);
 });
+
+test('session docs: citations and picker tokens are read in linear time, whatever the text holds', (t) => {
+  // Quadratic matching took seconds on these; linear takes about a millisecond.
+  let t0 = performance.now();
+  assert.deepEqual(core.docsCitations('](<'.repeat(40000), '/w'), []);
+  assert.ok(performance.now() - t0 < 1000, `citations took ${performance.now() - t0} ms`);
+  t0 = performance.now();
+  assert.deepEqual(core.docsPickerChoices(`${'<'.repeat(20)} `.repeat(20000), { cwd: '/w', isFile: () => false }), []);
+  assert.ok(performance.now() - t0 < 1000, `picker took ${performance.now() - t0} ms`);
+  // An angle-bracketed destination, which may hold a space, still reads.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-cite-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'b c.md'), '# x\n');
+  assert.deepEqual(core.docsCitations('[a](<b c.md>)', dir).map((f) => path.basename(f)), ['b c.md']);
+});
