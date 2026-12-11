@@ -247,7 +247,11 @@ on disk. `prefix+f` opens a path selected
 in herdr's copy mode (prefix, `[`, move, `v`, extend, `prefix+f`), or without a selection offers the paths on the
 agent's screen; a mouse selection does not reach herdr plugins. Ctrl+click opens `file://` links where a program
 prints them. `oak docs auto-open off` stops it opening on its own; herdr's **Show session docs** action opens it on
-demand. Not in the VS Code or JetBrains extensions, or on Windows
+demand. Last in its list, under **Store**, the session's trace opens rendered as `oak open` renders an exported one,
+built live from the store in a separate process: `enter` on an edit shows its diff, `v` switches to the raw JSON, `x`
+exports it after a preview, `o` shows the store folder and `r` builds it again. A listed or opened `.json` file that
+is an exported trace renders the same way; any other `.json` file is pretty-printed. Not in the VS Code or JetBrains
+extensions, or on Windows
 ([plugin README](packages/herdr-plugin/README.md#session-docs-pane)).
 
 **Other machines.** From a plain terminal, `oak attach [machine]` hands the terminal to herdr the way

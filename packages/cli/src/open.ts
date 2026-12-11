@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { HIDDEN_SOURCE } from '@oak-observatory/core/dist/hidden';
-import { TRACE_MAX_BYTES, type SessionTrace } from '@oak-observatory/core/dist/trace';
+import { TRACE_MAX_BYTES, traceJsonChunks, traceView, type SessionTrace, type TraceViewSource } from '@oak-observatory/core/dist/trace';
 
 type Row = Record<string, unknown>;
 const record = (v: unknown): v is Row => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -106,49 +106,66 @@ function readTrace(file: string): SessionTrace {
   return validate(value);
 }
 
-export function cmdOpen(args: string[], json: (value: unknown) => void): void {
+/** A session's trace built live from its store on this machine, for `oak open --session <id>`: the CLI resolves the id and
+ *  refuses one this machine holds nothing of (index.ts). */
+export type LiveTrace = (session: string) => { trace: SessionTrace; store: string; replica: { machine: string; host: string } | null };
+
+export function cmdOpen(args: string[], json: (value: unknown) => void, live?: LiveTrace): void {
   let file: string | undefined;
+  let session: string | undefined;
   let editId: number | undefined;
   let prompts = false;
   let actions = false;
   let asJson = false;
+  let raw = false;
+  const sessionUsage = 'usage: oak open --session <id> [--json | --raw] [--edit N] [--prompts] [--actions]';
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--json') asJson = true;
+    else if (arg === '--raw') raw = true;
     else if (arg === '--prompts') prompts = true;
     else if (arg === '--actions') actions = true;
     else if (arg === '--edit' || arg.startsWith('--edit=')) {
       const n = arg === '--edit' ? args[++i] : arg.slice('--edit='.length);
       if (!/^\d+$/.test(n ?? '') || !Number.isSafeInteger(Number(n))) throw new Error('expected an edit number after --edit');
       editId = Number(n);
+    } else if ((arg === '--session' || arg.startsWith('--session=')) && session === undefined) {
+      session = arg === '--session' ? args[++i] ?? '' : arg.slice('--session='.length);
+      if (!session || session.startsWith('-')) throw new Error('`--session` requires a session id');
     } else if (arg === '--' && !file && i + 2 === args.length) file = args[++i];
     else if (!arg.startsWith('-') && !file) file = arg;
-    else throw new Error('usage: oak open <file> [--json] [--edit N] [--prompts] [--actions]');
+    else throw new Error(session === undefined ? 'usage: oak open <file> [--json] [--edit N] [--prompts] [--actions]' : sessionUsage);
   }
-  if (!file) throw new Error('usage: oak open <file> [--json] [--edit N] [--prompts] [--actions]');
+  if (session !== undefined && (file || !live)) throw new Error(sessionUsage);
+  if (!file && session === undefined) throw new Error('usage: oak open <file> [--json] [--edit N] [--prompts] [--actions]');
+  if (raw && (asJson || editId !== undefined || prompts || actions))
+    throw new Error('--raw prints the whole trace: give it without --json, --edit, --prompts and --actions');
 
-  const trace = readTrace(file);
-  const { exportedAt, tool, session, title, root, summary, subagents, usage, secrets, errors } = trace;
-  const byFile = new Map<string, { path: string; added: number; removed: number; edits: number[] }>();
-  const edits = trace.edits.map((e) => {
-    const entry = byFile.get(e.file) ?? { path: e.file, added: 0, removed: 0, edits: [] };
-    entry.added += e.added;
-    entry.removed += e.removed;
-    entry.edits.push(e.id);
-    byFile.set(e.file, entry);
-    const op = e.afterBlob === null ? 'delete' : e.beforeBlob === null && !e.partial ? 'create' : 'modify';
-    return { n: e.id, file: e.file, op, added: e.added, removed: e.removed, diff: e.diff, ts: e.ts };
-  });
-  const files = Array.from(byFile.values());
-  const view = {
-    source: { kind: 'trace-file', path: path.resolve(file), exportedAt, tool, session, title, root },
-    summary, files, edits, prompts: trace.prompts, actions: trace.actions, subagents, usage, secrets, errors,
-  };
+  let trace: SessionTrace;
+  let source: TraceViewSource;
+  if (session !== undefined) {
+    const built = live!(session);
+    trace = built.trace;
+    const { exportedAt, tool, title, root } = trace;
+    source = { kind: 'session-store', store: built.store, replica: built.replica, exportedAt, tool, session: trace.session, title, root };
+  } else {
+    trace = readTrace(file!);
+    const { exportedAt, tool, session, title, root } = trace;
+    source = { kind: 'trace-file', path: path.resolve(file!), exportedAt, tool, session, title, root };
+  }
+  if (raw) {
+    // The document itself, as `oak export` writes it, with its text cleaned as the view's is.
+    cleanStrings(trace);
+    for (const chunk of traceJsonChunks(trace)) process.stdout.write(chunk);
+    return;
+  }
+  const view = traceView(trace, source);
   cleanStrings(view);
   if (asJson) {
     json(view);
     return;
   }
+  const { files, edits, subagents, secrets, errors } = view;
   const print = (s: string) => process.stdout.write(s + '\n');
   if (editId !== undefined) {
     const edit = edits.find((e) => e.n === editId);
@@ -164,8 +181,11 @@ export function cmdOpen(args: string[], json: (value: unknown) => void): void {
     for (const a of trace.actions ?? []) print(`  ${a.tool}  ${a.cmd ?? a.target}`);
   }
   if (editId === undefined && !prompts && !actions) {
-    print(view.source.title || 'Session trace');
-    print(`Session ${view.source.session}\nExported ${view.source.exportedAt} by ${view.source.tool}\nRoot ${view.source.root}\n`);
+    const s = view.source;
+    const from = s.kind === 'trace-file' ? `Exported ${s.exportedAt} by ${s.tool}`
+      : `Built ${s.exportedAt} by ${s.tool} from ${s.replica ? `the copy of ${s.replica.machine}'s session at ` : ''}${s.store}`;
+    print(s.title || 'Session trace');
+    print(`Session ${s.session}\n${from}\nRoot ${s.root}\n`);
     print(`${edits.length} edits · ${files.length} files · ${trace.prompts?.length ?? '—'} prompts · ` +
       `${trace.actions?.length ?? '—'} actions · ${subagents?.length ?? '—'} subagents`);
     for (const f of files) print(`  ${f.path}  +${f.added} −${f.removed}`);

@@ -64,7 +64,13 @@ function fixture(t) {
     fs.writeFileSync(path.join(project, session + '.jsonl'),
       rows.map((r) => JSON.stringify({ timestamp, cwd: work, sessionId: session, ...r })).join('\n') + '\n');
   }
-  return { home, work, run, seed, transcript, file: path.join(home, 'trace.json') };
+  /** A value core computes for this fixture's store. */
+  function inStore(read) {
+    const old = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = env.CLAUDE_CONFIG_DIR;
+    try { return read(); } finally { process.env.CLAUDE_CONFIG_DIR = old; }
+  }
+  return { home, work, run, seed, transcript, inStore, file: path.join(home, 'trace.json') };
 }
 
 function success(result) {
@@ -148,6 +154,71 @@ test('export preview masks flags, writes no file, and round-trips into the read-
   delete trace.secrets;
   fs.writeFileSync(b.file, JSON.stringify(trace));
   assert.deepEqual(JSON.parse(open(['--json'])).secrets, []);
+});
+
+test('open --session builds the view a trace file gets, live from the store, and names the store', (t) => {
+  const b = fixture(t);
+  b.seed();
+  b.transcript();
+  const store = b.inStore(() => core.storeDir(session));
+  const live = JSON.parse(success(b.run(['open', '--session', session, '--json'])));
+  success(b.run(['export', '--session', session, '--out', b.file]));
+  const shared = JSON.parse(success(b.run(['open', b.file, '--json'], b.home, { CLAUDE_CONFIG_DIR: path.join(b.home, 'recipient') })));
+  const trace = JSON.parse(fs.readFileSync(b.file, 'utf8'));
+  assert.deepEqual(live.source, { kind: 'session-store', store, replica: null, exportedAt: live.source.exportedAt,
+    tool: trace.tool, session, title: trace.title, root: trace.root });
+  assert.ok(Number.isFinite(Date.parse(live.source.exportedAt)));
+  // One definition: the same shape and content but for where it came from.
+  const { source: _a, ...liveView } = live;
+  const { source: _b, ...fileView } = shared;
+  assert.deepEqual(Object.keys(live), Object.keys(shared));
+  assert.deepEqual(liveView, fileView);
+  assert.equal(live.edits.length, 1);
+  assert.match(success(b.run(['open', '--session', session])), new RegExp(`^.*\nSession ${session}\nBuilt .* from ${store.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\n`));
+  // The 8 characters the surfaces show name it too; an id this machine holds nothing of is refused.
+  assert.equal(JSON.parse(success(b.run(['open', '--session', session.slice(0, 8), '--json']))).source.session, session);
+  const missing = b.run(['open', '--session', 'no-such-session', '--json']);
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /no session no-such-session on this machine/);
+  for (const [args, refusal] of [
+    [['open', '--session'], /`--session` requires a session id/],
+    [['open', b.file, '--session', session], /usage: oak open --session <id>/],
+    [['open', '--session', session, '--machine', 'build-box'], /usage: oak open --session <id>/],
+    [['open', '--session', session, '--raw', '--json'], /--raw prints the whole trace/],
+  ]) {
+    const r = b.run(args);
+    assert.equal(r.status, 1, args.join(' '));
+    assert.match(r.stderr, refusal, args.join(' '));
+  }
+  // A copy oak sync fetched of another machine's session says whose it is, and names the copy's folder.
+  const copy = b.inStore(() => path.join(core.rootDir(), 'sync', 'replicas', '0123456789ab', session));
+  fs.mkdirSync(path.dirname(copy), { recursive: true });
+  fs.renameSync(store, copy);
+  const fetched = JSON.parse(success(b.run(['open', '--session', session, '--json'])));
+  assert.deepEqual([fetched.source.kind, fetched.source.store, fetched.source.replica], ['session-store', copy, { machine: '0123456789ab', host: '0123456789ab' }]);
+  assert.equal(fetched.edits.length, 1);
+  assert.match(success(b.run(['open', '--session', session])), /from the copy of 0123456789ab's session at /);
+});
+
+test('open --raw prints the trace document, from a file or live, with its text cleaned', (t) => {
+  const b = fixture(t);
+  b.seed();
+  b.transcript();
+  success(b.run(['export', '--session', session, '--out', b.file]));
+  const exported = JSON.parse(fs.readFileSync(b.file, 'utf8'));
+  const live = success(b.run(['open', '--session', session, '--raw']));
+  assert.equal(live, JSON.stringify(JSON.parse(live), null, 2) + '\n', 'pretty-printed as oak export writes it');
+  assert.deepEqual({ ...JSON.parse(live), exportedAt: '' }, { ...exported, exportedAt: '' });
+  assert.equal(success(b.run(['open', b.file, '--raw'])), fs.readFileSync(b.file, 'utf8'));
+  // Escape sequences, C1 controls and bidi controls are taken out of every string, keys too.
+  const hostile = { ...exported, title: 'T\x1b]0;PWNED\x07itle\u202e', prompts: [{ ...exported.prompts[0], text: 'a\x1b[2Jb\x9b31mc\u2066d' }] };
+  hostile.edits[0].diff = '+new\x1b[38;5;196m\n';
+  hostile.observations = { 'k\u202eey': 1 };
+  fs.writeFileSync(b.file, JSON.stringify(hostile));
+  const out = success(b.run(['open', b.file, '--raw']));
+  for (const bad of ['PWNED', '\\u001b', '\u009b', '\u202e', '\u2066']) assert.ok(!out.includes(bad), JSON.stringify(bad));
+  const clean = JSON.parse(out);
+  assert.deepEqual([clean.title, clean.prompts[0].text, clean.edits[0].diff, clean.observations], ['Title', 'abcd', '+new\n', { key: 1 }]);
 });
 
 test('open refuses bad formats, malformed JSON, and a file over the cap', (t) => {

@@ -23,6 +23,15 @@ the release notes.
   reads, as plain text and read-only: a header saying it was read from a file, the likely secrets (masked), the files
   with their edits and each edit's diff, and the prompts and actions. None offers keep, undo, comment or send, or opens
   a file the trace names; a file the CLI refuses shows its reason.
+- The session docs pane (OAK docs, in OAK's herdr plugin on Linux and macOS) lists the session's trace last, under
+  **Store**, and shows it read-only as `oak open` shows an exported trace: the files with each edit's diff, the
+  prompts, the actions and the likely secrets. `oak open --session <id> [--json]` builds that view live from the
+  store, and the pane runs it in a separate process, so a large session no longer holds up its keys while it builds;
+  `r` builds it again. `v` switches to the trace document's JSON (`oak open --raw`), `x` exports it with the preview
+  and confirm of the terminal palette's `export`, and `o` shows the store folder. A `.json` file in the list that is
+  an exported trace, or one opened with `oak docs open <path>`, renders the same way instead of as plain text, beyond
+  the pane's 1 MiB preview limit; any other `.json` file is pretty-printed. A trace's text is drawn without terminal
+  controls or bidirectional characters.
 - Export Session Trace shows the preview first on every surface, then saves the trace to a file you choose: VS Code,
   JetBrains (Tools > OAK, the Traces window's options menu, and Find Action as **OAK: Export Session Trace…**), the
   terminal palette's `export`, and an **export** button in a terminal Observatory session's detail, which a copy

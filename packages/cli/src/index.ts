@@ -9409,6 +9409,8 @@ function usage(): void {
       `                       them below the files and opens each one's transcript in a tab. The pane draws\n` +
       `                       markdown as Codex's sidebar does (tables, task lists, footnotes, math, Mermaid)\n` +
       `                       and PNG, JPEG, GIF and WebP images; a click opens a local file link in it.\n` +
+      `                       Its Store section opens the session's trace as oak open --session shows it (r builds it\n` +
+      `                       again, v raw JSON, x export, o store folder); a listed .json trace file renders alike\n` +
       `                       docs auto-open on|off controls automatic opening\n` +
       `  docs open <path>[:L[-M]]  open a file beside the current agent from inside its herdr pane\n` +
       `  server start|stop|status [--json]  local focus endpoint; herdr owns terminals and agents\n` +
@@ -9625,6 +9627,9 @@ function usage(): void {
       `                       --preview [--json] shows counts, size, omissions and secret flags without saving\n` +
       `  open <file> [--json] read a saved trace\n` +
       `                       --edit N shows its diff, --prompts and --actions list those sections\n` +
+      `  open --session <id> [--json]  the same read-only view of a session's trace, built live from its store\n` +
+      `                       here (--json source.kind "session-store"); --raw, with a file or --session, prints the\n` +
+      `                       trace document itself, its text cleaned of terminal controls\n` +
       `  insights [--json]    Observations view: recap + per-edit reasoning/flags/file-memory + next steps\n` +
       `  ignore [--json]      what .observatoryignore is hiding in this session, and which files set it\n` +
       `  ignore --dry-run [--json]   how many recorded edits the ignore sweep would drop, dropping none\n` +
@@ -9895,7 +9900,16 @@ function main(): void {
     if (rest.includes('--help') || rest.includes('-h')) usage();
     else {
       try {
-        require('./open').cmdOpen(rest, emitJson);
+        // `--session <id>`: the session's trace built live from its store here, as `oak export` builds it.
+        require('./open').cmdOpen(rest, emitJson, (given: string) => {
+          const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
+          requireSessionHere(['--session', given]);
+          const session = getSessionId(['--session', given]);
+          const copy = replicaSource;
+          return { trace: core.buildSessionTrace(process.cwd(), session, { toolVersion: version() }),
+            store: copy ? core.sessionReplica(session)?.dir ?? core.storeDir(session) : core.storeDir(session),
+            replica: copy ? { machine: copy.machine, host: copy.host } : null };
+        });
       } catch (e) {
         fail(require('./open').cleanTraceText(String((e as Error).message)));
       }

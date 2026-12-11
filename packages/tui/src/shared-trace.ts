@@ -9,7 +9,8 @@ import { glyphs } from './glyphs';
 type Secret = { kind: string; section: string; index: number | null; field: string; preview: string };
 export type ExportPreview = { counts: Record<string, number | null>; sizeBytes: number; dropped: string[]; errors: string[]; secrets: Secret[] };
 type Trace = {
-  source: { kind: 'trace-file'; path: string; title: string; exportedAt: string; tool: string };
+  source: { title: string; exportedAt: string; tool: string } & ({ kind: 'trace-file'; path: string }
+    | { kind: 'session-store'; store: string; replica: { machine: string } | null });
   files: { path: string; added: number; removed: number; edits: number[] }[];
   edits: { n: number; op: string; added: number; removed: number; diff: string }[];
   prompts: { index: number; text: string }[] | null;
@@ -40,8 +41,13 @@ export class TraceViewer {
 
   constructor(json: string) {
     const trace = JSON.parse(json) as Trace;
-    this.heading = cell(`Read from a file · ${trace.source.title || 'Session trace'}`);
-    this.lines.push(cell(`Exported ${trace.source.exportedAt} · ${trace.source.tool}`), cell(trace.source.path));
+    const source = trace.source;
+    // A trace file says it was read from a file; a session's trace, built live, names its store (`oak open --session`).
+    const from = source.kind === 'trace-file' ? 'Read from a file'
+      : source.replica ? `Copy from ${source.replica.machine} · built from its store` : 'Built from the session store';
+    this.heading = cell(`${from} · ${source.title || 'Session trace'}`);
+    this.lines.push(cell(`${source.kind === 'trace-file' ? 'Exported' : 'Built'} ${source.exportedAt} · ${source.tool}`),
+      cell(source.kind === 'trace-file' ? source.path : source.store));
     for (const line of secretRows(trace.secrets)) this.lines.push(line);
     for (const error of trace.errors) this.lines.push(cell(`Trace warning · ${error}`));
     this.lines.push('', 'Files and edits');

@@ -119,6 +119,33 @@ export function buildSessionTrace(
   return trace;
 }
 
+/** Where a read-only view of a trace came from: a trace file someone exported (`oak open <file>`), or a session's trace
+ *  built live from its store on this machine (`oak open --session <id>`), whose `replica` names the machine whose
+ *  session it is when the store is a copy oak sync fetched. `exportedAt` is when the trace was built. */
+export type TraceViewSource =
+  | { kind: 'trace-file'; path: string; exportedAt: string; tool: string; session: string; title: string; root: string }
+  | { kind: 'session-store'; store: string; replica: { machine: string; host: string } | null; exportedAt: string; tool: string; session: string; title: string; root: string };
+
+/** The read-only view of a trace (`oak open --json`): the trace's files with their edits, each edit with its diff, and
+ *  its prompts, actions, subagents, usage, likely secrets and errors. One definition for a trace file and a session's
+ *  live trace, so the terminal app, OAK Docs and the editors render both alike. */
+export function traceView(trace: SessionTrace, source: TraceViewSource) {
+  const { summary, subagents, usage, secrets, errors } = trace;
+  const byFile = new Map<string, { path: string; added: number; removed: number; edits: number[] }>();
+  const edits = trace.edits.map((e) => {
+    const entry = byFile.get(e.file) ?? { path: e.file, added: 0, removed: 0, edits: [] };
+    entry.added += e.added;
+    entry.removed += e.removed;
+    entry.edits.push(e.id);
+    byFile.set(e.file, entry);
+    const op = e.afterBlob === null ? 'delete' : e.beforeBlob === null && !e.partial ? 'create' : 'modify';
+    return { n: e.id, file: e.file, op, added: e.added, removed: e.removed, diff: e.diff, ts: e.ts };
+  });
+  const files = Array.from(byFile.values());
+  return { source, summary, files, edits, prompts: trace.prompts, actions: trace.actions, subagents, usage, secrets, errors };
+}
+export type TraceView = ReturnType<typeof traceView>;
+
 /** Play back the same two-space JSON as JSON.stringify(trace, null, 2), without a document-sized
  * string allocation. Split top-level arrays at row boundaries for large traces. */
 export function* traceJsonChunks(trace: SessionTrace): Iterable<string> {
