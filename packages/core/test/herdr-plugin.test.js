@@ -408,12 +408,17 @@ test('herdr startup hook: picks the same monitor pane as OAK\'s reconciler, or n
 test('herdr plugin: the docs entries are declared for Linux and macOS, with the scripts they run', () => {
   const manifest = parse(fs.readFileSync(path.join(plugin, 'herdr-plugin.toml'), 'utf8'));
   assert.deepEqual(manifest.events, [{ on: 'pane.focused', platforms: ['linux', 'macos'], command: ['sh', 'docs-focus.sh'] }]);
-  assert.deepEqual(manifest.panes, [{ id: 'docs', title: 'OAK docs', placement: 'split', platforms: ['linux', 'macos'], command: ['sh', 'docs-pane.sh'] }]);
+  assert.deepEqual(manifest.panes, [
+    { id: 'docs', title: 'OAK docs', placement: 'split', platforms: ['linux', 'macos'], command: ['sh', 'docs-pane.sh'] },
+    { id: 'trace', title: 'OAK trace file', placement: 'split', platforms: ['linux', 'macos'], command: ['sh', 'trace-file.sh', 'view'] },
+  ]);
   const byId = Object.fromEntries(manifest.actions.map(a => [a.id, a]));
   for (const [id, reason] of [['docs', 'demand'], ['docs-link', 'link'], ['docs-click', 'click']]) {
     assert.deepEqual(byId[id].command, ['sh', 'docs-action.sh', reason]);
     assert.deepEqual(byId[id].platforms, ['linux', 'macos']);
   }
+  assert.deepEqual(byId['open-trace-file'].command, ['sh', 'trace-file.sh', 'select']);
+  assert.ok(fs.existsSync(path.join(plugin, 'trace-file.sh')));
   // Only file:// links: http(s) stays with herdr's own opener.
   assert.deepEqual(manifest.link_handlers, [{ id: 'file-link', title: 'Open in session docs', pattern: '^file://', action: 'docs-click' }]);
   for (const file of ['docs-focus.sh', 'docs-pane.sh', 'docs-action.sh', 'oak-path.sh']) assert.ok(fs.existsSync(path.join(plugin, file)), file);

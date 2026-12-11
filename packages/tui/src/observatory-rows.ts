@@ -5,7 +5,7 @@ import { agentWorktreeSummary, compactTokens, compactDuration, graphemes, relTim
 import { agentBlob, agentTextRows, animGlyph, boxAround, type DashState, type DashRow } from './frame';
 import { agentStateFace, agentStateOf, currentTheme, promptGround, tint, type AgentState, type Glyphs, type ColorDepth, type StateKey } from './glyphs';
 import { displayWidth, fuzzyMatch, sanitizeCell, sliceVisible, stripSgr, wrapVisible } from './textwidth';
-import { hasActiveWorker, observatoryReply, observatorySessions, syncBackupLine, syncInUse, syncLocalText, syncMachineText, type ObservatoryConversation, type ObservatoryMachine, type ObservatorySession } from './observatory';
+import { observatoryReplica, replicaMachine, hasActiveWorker, observatoryReply, observatorySessions, syncBackupLine, syncInUse, syncLocalText, syncMachineText, type ObservatoryConversation, type ObservatoryMachine, type ObservatorySession } from './observatory';
 
 /** Preserve ANSI and all content even when a single colored word exceeds the pane width. */
 function wrapRows(value: string, width: number): string[] {
@@ -292,7 +292,8 @@ function buildMasterRows(state: DashState, cols: number, g: Glyphs, depth: Color
     // drawn (a worker that has finished since, or a closed group, leaves it on the session).
     const ofThis = state.scopeWorker?.session === s.session && (!state.scopeWorker.machineId || state.scopeWorker.machineId === s.machineId);
     const pick = ofThis && group ? pickIn(group) : undefined;
-    add(key, `${indent}${ofThis && !pick ? '>' : ' '} ${s.label}`, { scope: s });
+    const copy = replicaMachine(s.meta) || observatoryReplica(state, s);
+    add(key, `${indent}${ofThis && !pick ? '>' : ' '} ${copy ? `Copy from ${copy} · ` : ''}${s.label}`, { scope: s });
     // The rich stat line the flat sessions list used to carry: a status, the model, the edit count and diffstat, the
     // token total, pending, and when it was last active — each tinted so the row reads at a glance. A
     // LIVE session shows its animated status word; a quiet one shows just a coloured dot, so the list is
@@ -448,10 +449,12 @@ export function observatoryDetailRows(state: DashState, cols: number, g: Glyphs,
   const fleet = detail?.fleet ?? session?.fleet ?? {};
   const title = realSessionTitle(meta.title) || selection?.label || 'Select a session';
   const machine = session?.machine || state.observatory?.machines.find(m => m.id === selection?.machineId)?.label || 'local';
+  const copy = replicaMachine(meta) || (selection && observatoryReplica(state, selection));
+  const local = session?.machineId === 'unresolved' || state.observatory?.machines.some(m => m.local && m.id === selection?.machineId);
   const status = session ? chip(session, g, depth, state.now) : '';
   const errors = (state.observatory?.machines || []).filter(m => m.error).map(m => `${m.label} · not reachable · ${m.error}`);
   if (state.observatory?.machineError) errors.push(`machines · not reachable · ${state.observatory.machineError}`);
-  const signature = JSON.stringify([selection?.session, selection?.machineId, title, machine, status, meta.model, meta.tokens, meta.pending,
+  const signature = JSON.stringify([selection?.session, selection?.machineId, title, machine, copy, local, status, meta.model, meta.tokens, meta.pending,
     fleet.subagents, fleet.todos, detail?.cursor, detail?.error, detail?.loading, detail?.reply?.error, errors]);
   // The theme is in the key: the rows carry its colours, and a theme saved from the options screen
   // must repaint a conversation that has not moved since.
@@ -495,7 +498,7 @@ export function observatoryDetailRows(state: DashState, cols: number, g: Glyphs,
   }
   if (selection?.agentId) {
     const feed = detail?.feed;
-    add('worker:header', `${feed?.title || selection.agentId} · ${machine} · worker log`);
+    add('worker:header', `${feed?.title || selection.agentId} · ${copy ? `Copy from ${copy}` : machine} · worker log`);
     if (detail?.error) add('worker:error', detail.error);
     else if (!feed) add('worker:loading', detail ? 'Loading worker log…' : 'Click or press Enter to open this worker’s log.');
     if (feed) {
@@ -514,14 +517,21 @@ export function observatoryDetailRows(state: DashState, cols: number, g: Glyphs,
     detailMemo.set(key, { signature, detail, open: state.open, rows });
     return rows;
   }
-  const header = [title, machine, status, meta.model, `${compactTokens(meta.tokens || 0)} tokens`, `${meta.pending || 0} pending`].filter(Boolean).join(' · ');
+  const header = [title, copy ? `Copy from ${copy}` : machine, status, meta.model, `${compactTokens(meta.tokens || 0)} tokens`, `${meta.pending || 0} pending`].filter(Boolean).join(' · ');
   wrapVisible(header, Math.max(8, cols)).forEach((line, i) => add(`detail:header:${i}`, line));
   errors.forEach((error, i) => add(`detail:machine-error:${i}`, error));
   // The session's buttons; resolve and stop ask first (R and X from the keyboard). A narrow pane breaks them
   // across rows between buttons, each row with its own buttons' offsets: wrapped as one line, every row
   // carried the first row's, so a click on a button carried to the next row fired the one drawn above it.
   if (selection) {
-    const labels: [string, string][] = [['herdr', '↗ herdr'], ['review', '⌕ review'], ['resolve', '⚑ resolve'], ['kill', '■ stop']];
+    const labels: [string, string][] = [['review', '⌕ review']];
+    if (!copy) {
+      labels.unshift(['herdr', '↗ herdr']);
+      labels.push(['resolve', '⚑ resolve'], ['kill', '■ stop']);
+    }
+    // Export reads, so a copy oak sync fetched and another machine's session offer it too.
+    labels.push(['export', '↓ export']);
+    if (!copy && local) labels.push(['store', '↗ store']);
     let line = '';
     let buttons: { action: string; x: number; w: number }[] = [];
     let n = 0;

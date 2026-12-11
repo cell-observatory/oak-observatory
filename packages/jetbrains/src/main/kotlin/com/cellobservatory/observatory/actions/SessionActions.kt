@@ -1,6 +1,5 @@
 package com.cellobservatory.observatory.actions
 
-import com.cellobservatory.observatory.core.ObservatoryCli
 import com.cellobservatory.observatory.services.ObservatoryService
 import com.cellobservatory.observatory.ui.ReviewOps
 import com.cellobservatory.observatory.ui.inline.InlineOverlay
@@ -46,11 +45,24 @@ class SetupCheckAction : SessionAction() {
 class ExportReviewSummaryAction : SessionAction() {
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project ?: return
-        val s = sessionOrNotify(project) ?: return
-        ReviewOps.openMarkdown(
-            project, "claude-review-summary",
-            "Could not generate a review summary (is the oak CLI installed?)",
-        ) { ObservatoryCli.summaryMarkdown(s, project.basePath) }
+        sessionOrNotify(project) ?: return
+        ReviewOps.exportSummary(project)
+    }
+}
+
+/** Export the full session trace: a preview of what it holds, then a file to save it to (the Overview's Export menu). */
+class ExportTraceAction : SessionAction() {
+    override fun actionPerformed(e: AnActionEvent) {
+        val project = e.project ?: return
+        sessionOrNotify(project) ?: return
+        ReviewOps.exportTrace(project)
+    }
+}
+
+/** Open a trace file someone exported, read-only (`oak open`). Needs no session. */
+class OpenTraceFileAction : SessionAction() {
+    override fun actionPerformed(e: AnActionEvent) {
+        ReviewOps.openTraceFile(e.project ?: return)
     }
 }
 

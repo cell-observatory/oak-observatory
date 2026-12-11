@@ -16,7 +16,13 @@ export type DocsTabView =
   | ({ kind: 'file'; title: string } & DocsLocation)
   | { kind: 'diff'; title: string; file?: string }
   /** A subagent's or side chat's transcript, by its id in `DocsView.transcripts`. */
-  | { kind: 'transcript'; title: string; id: string };
+  | { kind: 'transcript'; title: string; id: string }
+  /**
+   * A trace, rendered read-only as `oak open` renders it: the session's own, built live from its store (no `file`), or
+   * a trace file. `view` lists its files, edits, prompts and actions with a cursor on one line (`cursor`); `raw` is the
+   * trace document's JSON; `diff` is edit `edit`'s diff.
+   */
+  | { kind: 'trace'; title: string; file?: string; mode: 'view' | 'raw' | 'diff'; cursor: number; edit?: number; viewScroll?: number };
 
 interface DocsSearch { query: string; match: number }
 
@@ -34,6 +40,12 @@ export interface DocsView {
   entries: DocsEntry[];
   /** The session's subagents (running first, each followed by its own) and then its side chats, listed under the files. */
   transcripts: SessionTranscript[];
+  /** The Store section's one entry, the session's trace, listed last: null when this machine holds neither the session's
+   *  store nor its transcript. `copy` names the machine whose session it is when the store is a copy oak sync fetched. */
+  store: { copy: string | null } | null;
+  /** The export's preview and its destination, asked before anything is written (`x` on a session's trace); `lines`
+   *  is null while the preview is built. */
+  save: { file: string; lines: string[] | null; scroll: number; overwrites: boolean } | null;
   tabs: DocsTab[];
   active: number;
   lastTab: number;
@@ -47,7 +59,7 @@ export interface DocsView {
 }
 
 export function emptyDocsView(title = '', cwd: string | null = null, home = os.homedir()): DocsView {
-  return { title, cwd, home, entries: [], transcripts: [], tabs: [{ id: 'files', view: { kind: 'chooser', title: 'Files' }, scroll: 0 }],
+  return { title, cwd, home, entries: [], transcripts: [], store: null, save: null, tabs: [{ id: 'files', view: { kind: 'chooser', title: 'Files' }, scroll: 0 }],
     active: 0, lastTab: 0, filter: '', cursor: 0, top: null, picker: null, hover: '', message: '', notice: '' };
 }
 
@@ -95,14 +107,20 @@ export function visibleEntries(v: DocsView): DocsEntry[] {
   return v.filter ? v.entries.filter((e) => fuzzyMatch(docsDisplayPath(e.file, v.cwd, v.home), v.filter) !== null) : v.entries;
 }
 
-/** What the Files chooser lists, in its order: the files, then the subagents, then the side chats. The filter matches a
- *  file's path and a transcript's title. */
-export type DocsItem = { kind: 'file'; entry: DocsEntry } | { kind: 'transcript'; transcript: SessionTranscript };
+/** What the Files chooser lists, in its order: the files, then the subagents, then the side chats, then the Store
+ *  section's entry. The filter matches a file's path, a transcript's title and the entry's label. */
+export type DocsItem = { kind: 'file'; entry: DocsEntry } | { kind: 'transcript'; transcript: SessionTranscript } | { kind: 'store'; label: string };
+
+/** The Store section's entry, as the list shows it. */
+export const storeLabel = (store: { copy: string | null }): string => `Session trace${store.copy ? ` · copy from ${store.copy}` : ''}`;
 
 export function chooserItems(v: DocsView): DocsItem[] {
   const files = visibleEntries(v).map((entry): DocsItem => ({ kind: 'file', entry }));
   const transcripts = v.filter ? v.transcripts.filter((t) => fuzzyMatch(t.title, v.filter) !== null) : v.transcripts;
-  return [...files, ...transcripts.map((transcript): DocsItem => ({ kind: 'transcript', transcript }))];
+  const label = v.store ? storeLabel(v.store) : '';
+  // Pinned at the bottom, so the newest file stays first and keeps the default selection.
+  const store: DocsItem[] = v.store && (!v.filter || fuzzyMatch(label, v.filter) !== null) ? [{ kind: 'store', label }] : [];
+  return [...files, ...transcripts.map((transcript): DocsItem => ({ kind: 'transcript', transcript })), ...store];
 }
 
 /** Codex's sidebar marks: a turn at work, the last one done or stopped, or failed. */
@@ -122,14 +140,17 @@ const pickerChoices = (v: DocsView): DocsLocation[] =>
   !v.picker ? [] : v.picker.filter ? v.picker.choices.filter((c) => fuzzyMatch(docsDisplayPath(c.file, v.cwd, v.home), v.picker!.filter) !== null) : v.picker.choices;
 
 export type DocsEffect = ({ t: 'show'; byHand?: boolean } & DocsLocation) | { t: 'edit' } | { t: 'quit' }
-  | { t: 'copy'; file: string } | { t: 'diff'; file?: string } | { t: 'transcript'; id: string } | null;
+  | { t: 'copy'; file: string } | { t: 'diff'; file?: string } | { t: 'transcript'; id: string }
+  /** Open the session's trace (and build it again); build the shown trace again; export it; reveal its store folder;
+   *  save the export to `file` once its preview was read. */
+  | { t: 'trace' } | { t: 'trace-rebuild' } | { t: 'export' } | { t: 'reveal' } | { t: 'export-save'; file: string } | null;
 
 interface DocsAction { v: DocsView; effect: DocsEffect }
 interface MatchSpan { from: number; to: number; match: number }
 interface SearchPiece { row: number; start: number; end: number; indent: number }
 
 const openItem = (item: DocsItem | undefined): DocsEffect =>
-  !item ? null : item.kind === 'file' ? { t: 'show', file: item.entry.file } : { t: 'transcript', id: item.transcript.id };
+  !item ? null : item.kind === 'file' ? { t: 'show', file: item.entry.file } : item.kind === 'store' ? { t: 'trace' } : { t: 'transcript', id: item.transcript.id };
 
 const printable = (k: KeyEvent): boolean => !k.ctrl && !k.alt && [...k.key].length === 1 && k.key >= ' ';
 const removeLast = (text: string): string => [...text].slice(0, -1).join('');
@@ -200,6 +221,18 @@ export function docsKey(v0: DocsView, k: KeyEvent, page: number, doc: RenderedDo
     else if (printable(k)) { p.filter += k.key; p.cursor = 0; p.top = null; }
     return ret();
   }
+  if (v.save) {
+    // The palette's export prompt: the preview, then a destination to type; Enter saves, Esc cancels.
+    const s = v.save = { ...v.save };
+    const step = ({ up: -1, down: 1, pgup: -page, pgdn: page } as Record<string, number>)[k.key];
+    if (k.key === 'escape') v.save = null;
+    else if (k.key === 'enter') { if (s.lines && s.file.trim()) return ret({ t: 'export-save', file: s.file.trim() }); }
+    else if (step) s.scroll = clamp(s.scroll + step, 0, Math.max(0, (s.lines?.length ?? 0) - 1));
+    else if (k.ctrl && k.key === 'u') s.file = '';
+    else if (k.key === 'backspace') s.file = removeLast(s.file);
+    else if (printable(k)) s.file += k.key;
+    return ret();
+  }
   if (k.ctrl && (k.key === 'pgup' || k.key === 'pgdn')) {
     v = selectTab(v, (v.active + (k.key === 'pgup' ? -1 : 1) + v.tabs.length) % v.tabs.length);
     return ret();
@@ -259,10 +292,54 @@ export function docsKey(v0: DocsView, k: KeyEvent, page: number, doc: RenderedDo
     v = setDocsTab(v, { ...tab, search: { query: next, match: at }, scroll: at < 0 ? tab.scroll : clamp(matches[at], 0, max) });
     return ret();
   }
+  if (tab.view.kind === 'trace') {
+    const t = tab.view;
+    const plain = !k.ctrl && !k.alt;
+    if (t.mode === 'diff') {
+      if (plain && ['escape', 'q', 'backspace', 'h', 'left', 'enter'].includes(k.key)) {
+        v = setDocsTab(v, { ...tab, view: { ...t, mode: 'view', edit: undefined }, scroll: t.viewScroll ?? 0, search: undefined });
+        return ret();
+      }
+    } else if (plain && k.key === 'v') {
+      v = setDocsTab(v, t.mode === 'raw' ? { ...tab, view: { ...t, mode: 'view' }, scroll: t.viewScroll ?? 0, search: undefined }
+        : { ...tab, view: { ...t, mode: 'raw', viewScroll: tab.scroll }, scroll: 0, search: undefined });
+      return ret();
+    } else if (plain && k.key === 'r') return ret({ t: 'trace-rebuild' });
+    else if (plain && !t.file && k.key === 'x') return ret({ t: 'export' });
+    else if (plain && !t.file && k.key === 'o') return ret({ t: 'reveal' });
+    if (t.mode === 'view' && doc?.src.length) {
+      // The view's keys move a cursor over its lines, as `oak tui --open` does; the page follows it.
+      const lines = doc.src.length;
+      const rowOf = (line: number): number => doc.src[line] ?? doc.rows.length;
+      const pageStep = Math.max(1, page - 1);
+      const step = k.ctrl && !k.alt && k.key === 'u' ? -Math.max(1, Math.floor(page / 2)) : !plain ? 0
+        : ({ j: 1, down: 1, k: -1, up: -1, ' ': pageStep, pgdn: pageStep, b: -pageStep, pgup: -pageStep, g: -lines, home: -lines, G: lines, end: lines } as Record<string, number>)[k.key] ?? 0;
+      if (step) {
+        let cursor = clamp(t.cursor, 0, lines - 1);
+        // A cursor out of sight (find, the wheel or a resize moved the page) moves on from the top of the page.
+        if (rowOf(cursor) < tab.scroll || rowOf(cursor) >= tab.scroll + page) {
+          cursor = 0;
+          while (cursor + 1 < lines && rowOf(cursor + 1) <= tab.scroll) cursor++;
+        }
+        cursor = clamp(cursor + step, 0, lines - 1);
+        const first = rowOf(cursor), last = rowOf(cursor + 1);
+        const top = first < tab.scroll ? first : last > tab.scroll + page ? Math.min(first, last - page) : tab.scroll;
+        v = setDocsTab(v, { ...tab, view: { ...t, cursor }, scroll: clamp(top, 0, max) });
+        return ret();
+      }
+      if (plain && k.key === 'enter') {
+        const edit = doc.edits?.get(t.cursor);
+        if (edit !== undefined) v = setDocsTab(v, { ...tab, view: { ...t, mode: 'diff', edit, viewScroll: tab.scroll }, scroll: 0, search: undefined });
+        return ret();
+      }
+    }
+  }
   // Codex's pager key where the pane's own leave it free: Ctrl+U, half a page up.
   if (k.ctrl && !k.alt && k.key === 'u') { scroll(tab.scroll - Math.max(1, Math.floor(page / 2))); return ret(); }
   if (k.ctrl || k.alt) return ret();
   const file = tab.view.kind === 'file' ? tab.view.file : null;
+  // A trace file steps through the list as a file does.
+  const stepping = file ?? (tab.view.kind === 'trace' ? tab.view.file ?? null : null);
   switch (k.key) {
     case 'j': case 'down': scroll(tab.scroll + 1); break;
     case 'k': case 'up': scroll(tab.scroll - 1); break;
@@ -283,9 +360,9 @@ export function docsKey(v0: DocsView, k: KeyEvent, page: number, doc: RenderedDo
         v.top = null;
         return ret(openItem(shown[to]));
       }
-      if (!file || !list.length) break;
+      if (!stepping || !list.length) break;
       const next = k.key === 'n' || k.key === ']';
-      const at = list.findIndex((e) => e.file === file);
+      const at = list.findIndex((e) => e.file === stepping);
       v.cursor = ((at < 0 ? (next ? -1 : 0) : at) + (next ? 1 : -1) + list.length) % list.length;
       v.top = null;
       return ret({ t: 'show', file: list[v.cursor].file });
@@ -300,6 +377,9 @@ export function docsKey(v0: DocsView, k: KeyEvent, page: number, doc: RenderedDo
 }
 
 const fit = (s: string, cols: number): string[] => s ? wrapVisible(s, cols) : [''];
+/** A trace tab's keys: export and the store folder for the session's own trace only. */
+const traceKeys = (t: Extract<DocsTabView, { kind: 'trace' }>): string => t.mode === 'diff' ? 'j/k scroll · ctrl+f find · esc back'
+  : `${t.mode === 'view' ? 'j/k move · enter edit diff · v raw JSON' : 'j/k scroll · v rendered'} · ${t.file ? 'n/p next/prev · r reload' : 'x export · o store folder · r rebuild'} · ctrl+f find · q list`;
 const dim = (s: string, depth: string): string => depth === 'none' ? s : `\x1b[2m${s}\x1b[22m`;
 const bold = (s: string, depth: string): string => depth === 'none' ? s : `\x1b[1m${s}\x1b[22m`;
 const inverse = (s: string): string => `\x1b[7m${s}\x1b[27m`;
@@ -352,19 +432,23 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
   const at = location ? list.findIndex((e) => e.file === location.file) : -1;
   const id = tab.view.kind === 'transcript' ? tab.view.id : '';
   const transcript = v.transcripts.find((t) => t.id === id);
-  const sub = v.picker ? `open: ${v.picker.filter}▏  ${choices.length} paths · enter open · esc cancel`
-    : tab.view.kind === 'chooser' ? `filter: ${v.filter}▏  ${listed.length} of ${v.entries.length + v.transcripts.length}`
+  const sub = v.save ? 'Export preview · enter saves · esc cancels'
+    : v.picker ? `open: ${v.picker.filter}▏  ${choices.length} paths · enter open · esc cancel`
+    : tab.view.kind === 'chooser' ? `filter: ${v.filter}▏  ${listed.length} of ${v.entries.length + v.transcripts.length + (v.store ? 1 : 0)}`
     : tab.view.kind === 'transcript' ? (transcript ? `${transcript.kind === 'side-chat' ? 'Side chat' : 'Subagent'} · ${transcript.status}` : 'No longer listed')
+    : tab.view.kind === 'trace' ? (tab.view.mode === 'diff' ? `Diff · edit #${tab.view.edit} · read-only` : doc?.status ?? (tab.view.file ? 'Trace file' : 'Session trace'))
     : file ? `${file}${at >= 0 ? `  ${at + 1}/${list.length}` : ''}` : 'Working tree';
   const out = [strip, ...fit(bold(sanitizeCell(`OAK docs · ${v.title}`), depth), cols).slice(0, 2),
     ...fit(dim(sanitizeCell(sub), depth), cols).slice(0, 2)];
+  if (v.save) out.push(...fit(sanitizeCell(`Save to ${v.save.file}▏${v.save.overwrites ? ' · overwrites existing file' : ''}`), cols).slice(0, 2));
   const search = tab.search && !v.picker ? docMatches(doc, tab.search.query) : undefined;
   const count = search?.matches.length ?? 0;
   const selected = count ? clamp(tab.search!.match, 0, count - 1) : -1;
   if (tab.search && !v.picker) {
     out.push(clip(`Find: ${sanitizeCell(tab.search.query)}▏  ${count ? `${selected + 1}/${count}` : '0 matches'}`, cols));
   }
-  const keys = v.picker ? '' : tab.search ? '↑/↓ next/prev · esc close find'
+  const keys = v.picker || v.save ? '' : tab.search ? '↑/↓ next/prev · esc close find'
+    : tab.view.kind === 'trace' ? traceKeys(tab.view)
     : tab.view.kind === 'file' ? 'j/k scroll · n/p next/prev · e edit · c copy path · d file diff · ctrl+f find · q list'
     : tab.view.kind === 'diff' ? 'j/k scroll · ctrl+f find · q list'
     : tab.view.kind === 'transcript' ? 'j/k scroll · G follow · n/p next/prev · ctrl+f find · q list'
@@ -373,9 +457,17 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
   const page = Math.max(0, rows - out.length - footer.length);
   const body: string[] = [];
   let top = 0;
-  if (!v.picker && tab.view.kind !== 'chooser') {
+  if (v.save) {
+    for (const line of (v.save.lines ?? ['Building the export preview…']).slice(v.save.scroll)) {
+      if (body.length >= page) break;
+      body.push(...fit(sanitizeCell(line), cols).slice(0, page - body.length));
+    }
+  } else if (!v.picker && tab.view.kind !== 'chooser') {
     const first = location?.line && doc ? doc.src[location.line - 1] : undefined;
     const last = location?.line && doc ? doc.src[location.endLine ?? location.line] ?? doc.rows.length : undefined;
+    // A trace's cursor line, drawn inverse: Enter on an edit's line shows its diff.
+    const line = tab.view.kind === 'trace' && tab.view.mode === 'view' && doc?.src.length ? clamp(tab.view.cursor, 0, doc.src.length - 1) : -1;
+    const picked = line < 0 ? null : [doc!.src[line], doc!.src[line + 1] ?? doc!.rows.length];
     for (let i = tab.scroll; doc && i < doc.rows.length && body.length < page; i++) {
       let s = doc.rows[i];
       const plain = stripSgr(doc.rows[i]);
@@ -389,6 +481,7 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
       if (first !== undefined && last !== undefined && i >= first && i < last) {
         s = depth === 'none' ? hover(s) : `\x1b[44m${s.replace(/\x1b\[0m/g, '\x1b[0m\x1b[44m')}${' '.repeat(Math.max(0, cols - displayWidth(plain)))}\x1b[49m`;
       }
+      if (picked && i >= picked[0] && i < picked[1]) s = inverse(s + ' '.repeat(Math.max(0, cols - displayWidth(plain))));
       const links = doc.links?.get(i);
       // A local file link opens in the pane when clicked, as a document link does in Codex's sidebar.
       for (const l of links ?? []) if (/^file:/i.test(l.url)) hits.push({ row: out.length + body.length, from: l.from, to: l.to, kind: 'link', index: i, url: l.url });
@@ -400,14 +493,17 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
       return docsDisplayPath(c.file, v.cwd, v.home) + loc;
     }) : listed.map((item) => item.kind === 'file'
       ? docsDisplayPath(item.entry.file, v.cwd, v.home) + (item.entry.byHand ? ' (opened)' : item.entry.access === 'read' ? ' (read)' : '')
+      : item.kind === 'store' ? item.label
       : `${STATUS_MARK[item.transcript.status]} ${item.transcript.title} · ${item.transcript.status}`);
     const cursor = v.picker?.cursor ?? v.cursor;
     // A section's heading rides on its first row's block, so scrolling and the cursor still count items.
     const heads = (v.picker ? [] : listed).map((item, i): string[] => {
       const before = listed[i - 1];
-      if (item.kind === 'file' || (before?.kind === 'transcript' && before.transcript.kind === item.transcript.kind)) return [];
-      return fit(bold(item.transcript.kind === 'side-chat' ? 'Side chats' : 'Subagents', depth), cols);
+      if (item.kind === 'file' || (item.kind === 'transcript' && before?.kind === 'transcript' && before.transcript.kind === item.transcript.kind)) return [];
+      return fit(bold(item.kind === 'store' ? 'Store' : item.transcript.kind === 'side-chat' ? 'Side chats' : 'Subagents', depth), cols);
     });
+    // The Store section alone: the session has no files, as an empty list said before it was there.
+    if (!v.picker && !v.filter && listed.length === 1 && listed[0].kind === 'store') heads[0] = [...fit('No files from this session yet.', cols), '', ...heads[0]];
     // A subagent's own subagents are indented under it (wrapping starts each row bare, so the indent is added after).
     const blocks = items.map((label, i) => {
       const item = v.picker ? undefined : listed[i];

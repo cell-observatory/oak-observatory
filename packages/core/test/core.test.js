@@ -31490,3 +31490,34 @@ test('month refresh: a refresh claimed a moment ago is seen before Git Bash is l
   fs.statSync = stat;
   assert.equal(probed, 0, 'no PATH entry is looked at while a refresh is claimed');
 });
+
+test('a fetched copy: every core decision refuses it before writing the file it names or a store of its own', () => {
+  freshHome();
+  const S = 'copy-only-0001';
+  const F = path.join(tmpWork(), 'shared.txt');
+  fs.writeFileSync(F, 'after\n');
+  const id = seedEdit(S, F, 'before\n', 'after\n');
+  // Another machine's session, as oak sync fetch keeps it: sync/replicas/<host>/<id>/, with no store folder here.
+  const copy = path.join(core.rootDir(), 'sync', 'replicas', 'abcdefabcdef', S);
+  fs.mkdirSync(path.dirname(copy), { recursive: true });
+  fs.renameSync(core.storeDir(S), copy);
+  assert.equal(core.readLog(S).length, 1, 'the copy is read here');
+  const decisions = {
+    undoGroup: () => core.undoGroup(S, id),
+    undoEdit: () => core.undoEdit(S, id),
+    restoreFile: () => core.restoreFile(S, id),
+    keepGroup: () => core.keepGroup(S, id),
+    setStatusMany: () => core.setStatusMany(S, [id], 'kept'),
+    clearResolved: () => core.clearResolved(S),
+    gcSession: () => core.gcSession(S),
+    dropIgnored: () => core.dropIgnored(S),
+  };
+  for (const [name, decide] of Object.entries(decisions)) {
+    let said;
+    try { said = JSON.stringify(decide()); } catch (e) { said = e.message; }
+    assert.match(said, /read-only copy/, `${name} refuses the copy`);
+    assert.equal(fs.readFileSync(F, 'utf8'), 'after\n', `${name} leaves the file the copy names alone`);
+    assert.equal(fs.existsSync(core.storeDir(S)), false, `${name} makes no store folder of its own`);
+  }
+  assert.equal(core.readLog(S)[0].status, 'pending', 'nothing was recorded');
+});

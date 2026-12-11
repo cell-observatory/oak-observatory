@@ -236,7 +236,7 @@ test('Feed renders live/audit metadata, full recap, note, and working load more'
   let receive;
   const requests = [];
   const sandbox = { timelineShell: () => '', workspaceRoot: () => '/workspace', currentSession: () => 'fixture-session', currentMachine: () => undefined,
-    spawnCliJson: (args) => requests.push(args) };
+    spawnCliJson: (args) => requests.push(args), copyLabelledViews: new Set() };
   vm.runInNewContext(ts.transpile(`globalThis.Provider = class {
     ${methods.get('resolveWebviewView')}
     ${methods.get('closeProcessFollow')}
@@ -966,7 +966,7 @@ test('one session list, QuickPick: newest across machines and failures above row
   const f = mergedFixture(); let qp;
   const sandbox = { workspaceRoot: () => '/synthetic', currentSession: () => '', readSessionListing: async () => ({ sessions: f.local }), readMachineListings: async () => f.machines,
     savedMachineSnapshot: () => ({ machines: f.saved }), savedListeners: new Set(), refreshSavedMachines() {}, remotePin: null,
-    sessionBadgePrefix: () => '', workspaceWindowBtn: {}, revealStoreBtn: {}, deleteSessionBtn: {},
+    sessionBadgePrefix: () => '', workspaceWindowBtn: {}, revealStoreBtn: {}, deleteSessionBtn: {}, sessionRowButtons: () => [],
     core: { relTime: String }, vscode: { QuickPickItemKind: { Separator: -1 }, workspace: { getConfiguration: () => ({ get: () => '' }) }, window: { createQuickPick: () => qp = {
       activeItems: [], selectedItems: [], onDidAccept() {}, onDidHide() {}, onDidTriggerItemButton() {}, show() {}, dispose() {},
     } } } };
@@ -1082,4 +1082,54 @@ test('done sessions, Overview: closed per machine, click, workspaces, pin, pendi
   assert.deepEqual(sessionIds(v.paint()), ['saved-done']);
   s.FILTER = ''; s.ACTIVE_ONLY = true;
   assert.deepEqual(sessionIds(v.paint()), ['local-done'], 'Active still hides finished sessions');
+});
+
+test('a timed-out local VS Code read releases refresh, writes its cache, and caps a wedged child', async () => {
+  const { EventEmitter } = require('node:events');
+  const children = [], timers = [];
+  let cache = false;
+  const sandbox = {
+    process: { platform: 'linux' }, resolveObservatoryBin: () => 'oak',
+    CLI_SPAWN_TIMEOUT_MS: 120000, CLI_READ_HARD_TIMEOUT_MS: 600000,
+    CACHEABLE_CLI_READS: new Set(['views']), cliReads: new Map(),
+    setTimeout(fn, ms) { const timer = { fn, ms, unref() {} }; timers.push(timer); return timer; },
+    clearTimeout(timer) { if (timer) timer.cancelled = true; },
+    core: { spawnTool() {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.killed = false;
+      child.kill = (signal) => { child.killed = true; child.signal = signal; child.emit('close', null); };
+      child.finish = () => {
+        assert.equal(child.killed, false);
+        child.stdout.emit('data', JSON.stringify({ warm: cache }));
+        cache = true;
+        child.emit('close', 0);
+      };
+      if (cache) queueMicrotask(child.finish);
+      children.push(child);
+      return child;
+    } },
+  };
+  const read = vm.runInNewContext(ts.transpile(functions.get('spawnCliJson')) + '; spawnCliJson', sandbox);
+  const refresh = () => new Promise(resolve => read(['views', '--json'], '/fixture', resolve));
+  const fire = ms => timers.findLast(timer => timer.ms === ms && !timer.cancelled).fn();
+
+  const first = refresh();
+  fire(120000);
+  assert.equal(await first, null);
+  assert.equal(children[0].killed, false, 'soft deadline keeps the local child alive');
+  assert.equal(await refresh(), null);
+  assert.equal(children.length, 1, 'another refresh cannot duplicate the cold read');
+  children[0].finish();
+  assert.equal((await refresh()).warm, true, 'the third read starts on the persisted cache');
+  assert.equal(children.length, 2, 'only the cold read and the subsequent warm read ran');
+
+  cache = false;
+  const wedged = refresh();
+  fire(120000);
+  assert.equal(await wedged, null);
+  assert.equal(children[2].killed, false);
+  fire(600000);
+  assert.equal(children[2].signal, 'SIGKILL', 'a wedged child is killed at the hard cap');
 });

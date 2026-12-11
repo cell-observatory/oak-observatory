@@ -9,7 +9,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { diffArrays } from 'diff';
-import { EditRecord, EditStatus, readLog, blobText as storeBlobText, logPath, maxOf, listSessions, SessionInfo, allStoreSessionIds, rootDir, isSafeSessionId, hasInflightCapture, hasBlob, storeBytes, storeDir, hiddenSessions, hideSession, removeSession, withFileMutation, FileBusyError, outsideStoreMoves, isReservedStoreDir, storeIndexHooks, earlierGenerationOf } from './store';
+import { EditRecord, EditStatus, readLog, blobText as storeBlobText, logPath, maxOf, listSessions, SessionInfo, allStoreSessionIds, rootDir, isSafeSessionId, hasInflightCapture, hasBlob, storeBytes, storeDir, hiddenSessions, hideSession, removeSession, withFileMutation, FileBusyError, outsideStoreMoves, isReservedStoreDir, storeIndexHooks, earlierGenerationOf, sessionReplicas } from './store';
 import { lineDelta, plainTitle } from './format';
 import { spawnToolSync } from './spawn';
 import { graphemeHead } from './graphemes';
@@ -28,14 +28,14 @@ import { activeWorkers, ActiveWorker } from './subagents';
 // load. `test/core.test.js` requires each module first in a child process to keep that true.
 import { sessionUsage, sessionVitals } from './metrics';
 import { captureEventsPath, readCaptureEvents } from './capture-events';
-import { findCodexRollout, readCodexAgentMeta, readCodexRollout, codexSessionTitle, codexTurnOpen, codexTitleInputs, codexRolloutSessionIds } from './codex';
+import { findCodexRollout, readCodexAgentMeta, readCodexRollout, codexSessionTitle, codexTurnOpen, codexTitleInputs, codexRolloutSessionIds, codexHome } from './codex';
 import { codexSessionSources, type CodexSessionSource } from './codex';
 import { codexTranscriptFile, codexPromptText, isCodexTranscriptFile, codexDerivedTurnOpen, pruneCodexDerivedCache } from './codex-events';
 import { openRollout, type RolloutReader } from './rollout-file';
 import { remoteSessionTitle } from './remote-titles';
 import { pidAlive } from './daemon';
 import { claudeRanHere, oakSyncOrigin } from './ran-here';
-import { readManifest, type SyncManifest } from './sync-state';
+import { readManifest, manifestKey, syncDir, type SyncManifest } from './sync-state';
 
 /** Locate the Claude Code transcript jsonl for a session, walking up from cwd (like resolveSessionId). */
 export function findTranscript(cwd: string, sessionId: string): string | null {
@@ -48,9 +48,70 @@ function findTranscriptInInventory(cwd: string, sessionId: string): string | nul
     const p = path.join(projectDir(dir), `${sessionId}.jsonl`);
     if (fs.existsSync(p) && !isMirroredTranscript(p, false).mirrored && !isBridgePointer(p)) return claudeSessionTranscript(sessionId);
     const parent = path.dirname(dir);
-    if (parent === dir) { const source = findCodexRollout(sessionId); return source && !isMirroredTranscript(source).mirrored ? codexTranscriptFile(source) : null; }
+    if (parent === dir) {
+      const source = findCodexRollout(sessionId);
+      if (source && (!isMirroredTranscript(source).mirrored || fetchedHere('rollouts', codexHome(), source))) return codexTranscriptFile(source);
+      return fetchedTranscript(sessionId);
+    }
     dir = parent;
   }
+}
+
+/** Whether this machine holds anything of session `id`: its store folder, a copy oak sync keeps of another machine's
+ *  session, a Claude Code transcript (a copy included) or a Codex rollout. */
+export function sessionHere(id: string): boolean {
+  if (!isSafeSessionId(id)) return false;
+  return fs.existsSync(storeDir(id)) || sessionReplicas(id).length > 0 || !!claudeSessionTranscript(id, true) || !!findCodexRollout(id);
+}
+
+/** The ids of the sessions this machine holds anything of (sessionHere) that begin with `prefix`: at least 8 characters,
+ *  the prefix the terminal app and the editors show. An earlier generation of a session (`<id>_earlier-<gen>`) is not
+ *  one: its own id, given whole, still names it. */
+export function sessionIdsWithPrefix(prefix: string): string[] {
+  if (prefix.length < 8 || !isSafeSessionId(prefix)) return [];
+  const out = new Set<string>();
+  const take = (id: string): void => {
+    if (id.startsWith(prefix) && !id.includes('_earlier-') && isSafeSessionId(id)) out.add(id);
+  };
+  const names = (dir: string): string[] => {
+    try {
+      return fs.readdirSync(dir);
+    } catch {
+      return [];
+    }
+  };
+  allStoreSessionIds().forEach(take);
+  const replicas = path.join(rootDir(), 'sync', 'replicas');
+  for (const host of names(replicas)) if (/^[0-9a-f]{12}$/.test(host)) names(path.join(replicas, host)).forEach(take);
+  const projects = path.join(claudeConfigDir(), 'projects');
+  for (const slug of names(projects)) for (const n of names(path.join(projects, slug))) if (n.endsWith('.jsonl')) take(n.slice(0, -'.jsonl'.length));
+  codexRolloutSessionIds().forEach(take);
+  return [...out].sort();
+}
+
+/** Whether `file` is a copy `oak sync fetch` brought here (`cached` in sync's manifest), in the family rooted at `root`. */
+function fetchedHere(family: string, root: string, file: string): boolean {
+  const rel = path.relative(root, file);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;
+  return fetchedManifest().get(manifestKey(family, rel.split(path.sep).join('/')))?.cached === true;
+}
+
+/** oak sync's manifest, read again only when it changes: a transcript lookup that finds none here reads it. */
+function fetchedManifest(): SyncManifest {
+  return cachedByFiles('syncManifest', [path.join(syncDir(), 'manifest.jsonl')], readManifest);
+}
+
+/** The transcript `oak sync fetch` brought here for this session: another machine's, filed under that machine's paths,
+ *  which the walk above passes over as a mirror. Fetched on purpose, it is read as the session's own. */
+function fetchedTranscript(sessionId: string): string | null {
+  for (const e of fetchedManifest().values()) {
+    if (!e.cached || e.family !== 'transcripts') continue;
+    const parts = e.name.split('/');
+    if (parts.length !== 2 || parts[1] !== `${sessionId}.jsonl`) continue;
+    const file = path.join(claudeConfigDir(), 'projects', ...parts);
+    if (fs.existsSync(file)) return file;
+  }
+  return null;
 }
 
 /**

@@ -647,7 +647,7 @@ test('CLI machine add: also installs the oak stack + capture hooks on the remote
   assert.match(l, /scp .*docs-open\.js testtgt:\.local\/lib\/oak\.oak-[a-f0-9]+\/docs-open\.js/, 'pushes the session docs opener, which the launcher loads for `oak docs __open`');
   assert.match(l, /ssh .*\.local\/bin\/oak/, 'writes the oak launcher on the remote PATH');
   assert.match(l, /ssh .*oak init/, 'installs the capture hooks on the remote');
-  assert.match(l, /oak init --no-codex [^\n]*oak init --codex/, 'the unseen remote init installs codex hooks but never wires a codex model');
+  assert.match(l, /oak init --no-codex [^\n]*\nssh [^\n]*oak init --codex /, 'the remote init installs codex hooks but never wires a codex model');
   assert.match(l, /herdr machine add testtgt --label testlbl/, 'still saves the machine in herdr');
   // A machine is saved now: oak sync is offered, until it is set up (or declined) here.
   assert.match(result.stdout, /share memory, plans, skills and sessions with testlbl, and choose where sessions are backed up: `oak sync setup`/);
@@ -810,7 +810,7 @@ cp $r "$srcs" "$dest"
   assert.deepEqual([scps(), fs.existsSync(path.join(remote, '.local', 'lib', 'oak'))], [[], false], 'nothing was copied there');
   assert.ok(r.stdout.includes(`me@box already runs oak from ${path.join(remote, '.local', 'bin', 'oak')}, which \`oak machine add\` did not put there: left as it is`), r.stdout);
   assert.match(r.stdout, /oak on me@box \(oak 9\.9\.9-dev\.0\) \+ capture hooks/);
-  assert.deepEqual(fs.readFileSync(path.join(remote, 'oak.log'), 'utf8').trim().split('\n'), ['oak init --no-codex', 'oak init --codex', 'oak --version'], 'its own capture hooks set up with it');
+  assert.deepEqual(fs.readFileSync(path.join(remote, 'oak.log'), 'utf8').trim().split('\n'), ['oak --version', 'oak init --no-codex', 'oak init --codex'], 'its own capture hooks set up with it');
 
   // A link that leads nowhere is no oak: the launcher goes in its place, never through it (where it would
   // have made the file the link names).
@@ -1634,6 +1634,220 @@ test('CLI --machine: a review verb runs on the saved machine over ssh and answer
   assert.match(command, /^env PATH="\$HOME\/\.local\/bin:\$HOME\/bin:\/opt\/homebrew\/bin:\/usr\/local\/bin:\$PATH"/);
   assert.match(command, / OAK_FORWARDED=1 OAK_FORWARDED_MACHINE='build-box' /, 'the remote learns the label a repair it prints must name');
   assert.ok(command.endsWith("oak 'list' '--json' '--session' 'remote-review'"));
+});
+
+/** One session's store, written by core in the home `env` names: an edit of `file` for each [before, after] pair (text or
+ *  bytes). Its records' [beforeBlob, afterBlob]. */
+function seedStore(env, session, file, hops) {
+  const r = cp.spawnSync(process.execPath, ['-e', `
+    const core = require(${JSON.stringify(path.join(root, 'packages/core/dist'))});
+    const [session, file, hops] = [process.argv[1], process.argv[2], JSON.parse(process.argv[3])];
+    core.ensureStore(session);
+    for (const [b, a] of hops) { const id = core.nextId(session); core.appendLog(session, { id, ts: id * 1000, tool: 'Edit', file,
+      beforeBlob: core.writeBlob(session, Buffer.from(b, 'base64')), afterBlob: core.writeBlob(session, Buffer.from(a, 'base64')), status: 'pending' }); }
+    process.stdout.write(JSON.stringify(core.readLog(session).map((r) => [r.beforeBlob, r.afterBlob])));`,
+  session, file, JSON.stringify(hops.map((h) => h.map((x) => Buffer.from(x).toString('base64'))))], { env, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout);
+}
+const remoteEnvOf = (f) => ({ HOME: f.b.env.FAKE_REMOTE_HOME, PATH: '/usr/bin:/bin', CLAUDE_OBSERVATORY_NO_UPDATE_CHECK: '1' });
+const EXPORT_WROTE = /^✓ wrote the full session trace to \S+ \(\d+ edit\(s\), \d+ action\(s\)\)\n$/;
+
+// Only MACHINE_VERBS ran on the saved machine: every other session read answered from this machine's store, empty,
+// with exit 0, so JetBrains' Export of a saved machine's session wrote `…-on-<machine>.json` holding an empty trace.
+test('CLI --machine: every read of a session\'s store runs on its saved machine, raw bytes and all; --out is written here, whole or not at all', { skip: process.platform === 'win32' && 'POSIX fake ssh' }, t => {
+  const f = machineFixture(t), S = 'remote-trace';
+  f.seed(S);
+  const there = JSON.parse(f.onRemote(['export', '--session', S]).stdout);
+  assert.ok(there.edits.length > 0, 'control: the remote store has edits');
+  const exported = onMachine(f, ['export', '--session', S]);
+  assert.equal(exported.status, 0, exported.stderr);
+  assert.equal(JSON.parse(exported.stdout).edits.length, there.edits.length, 'the saved machine\'s trace, not an empty one from here');
+  const summary = onMachine(f, ['summary', '--json', '--session', S]);
+  assert.equal(summary.status, 0, summary.stderr);
+  assert.deepEqual(JSON.parse(summary.stdout), JSON.parse(f.onRemote(['summary', '--json', '--session', S]).stdout));
+  assert.ok(JSON.parse(summary.stdout).total > 0);
+  for (const args of [['actions', '--json'], ['trace', '--json'], ['timeline', '--json'], ['metrics', '--json'], ['insights', '--json'], ['observe'], ['observations'],
+    ['risk', '--json'], ['egress', '--json'], ['footprint', '--json'], ['tree'], ['changemap'], ['siblings', '--json'], ['agents', '--json'], ['stats', '--json'], ['oplog', '--json']]) {
+    fs.rmSync(f.b.env.MACHINE_EXEC_LOG, { force: true });
+    const r = onMachine(f, [...args, '--session', S]);
+    assert.equal(r.status, 0, `${args[0]}: ${r.stderr}`);
+    const calls = f.sshCalls();
+    assert.equal(calls.length, 1, `${args[0]} ran over ssh`);
+    assert.ok(calls[0].join(' ').includes(`oak '${args[0]}'`), `${args[0]}: ${calls[0].join(' ')}`);
+  }
+  assert.equal(JSON.parse(onMachine(f, ['timeline', '--json', '--session', S]).stdout).edits.length, 2, 'the remote\'s raw history');
+  // A blob's bytes, every one of them, as the saved machine holds them.
+  const bytes = Buffer.concat([Buffer.from([...Array(256).keys()]), Buffer.from([0xff, 0xfe, 0x80, 0x0a, 0x0d])]);
+  const [[, sha]] = seedStore(remoteEnvOf(f), 'remote-bytes', path.join(f.b.env.FAKE_REMOTE_HOME, 'work', 'bytes.bin'), [['', bytes]]);
+  const blobOut = path.join(f.b.home, 'blob.out');
+  const fd = fs.openSync(blobOut, 'w');
+  const blob = cp.spawnSync(process.execPath, [cli, 'blob', sha, '--session', 'remote-bytes', '--machine', 'build-box'], { cwd: f.b.home, env: f.b.env, stdio: ['ignore', fd, 'pipe'], timeout: 120000 });
+  fs.closeSync(fd);
+  assert.equal(blob.status, 0, String(blob.stderr));
+  assert.deepEqual(fs.readFileSync(blobOut), bytes);
+  // `--out`: the remote prints the trace and writes nothing; the file is written here, with the line a local export prints.
+  const dir = path.join(f.b.home, 'exports');
+  fs.mkdirSync(dir);
+  const file = path.join(dir, 'trace.json');
+  fs.rmSync(f.b.env.MACHINE_EXEC_LOG, { force: true });
+  const wrote = onMachine(f, ['export', '--session', S, '--out', file]);
+  assert.equal(wrote.status, 0, wrote.stderr);
+  assert.match(wrote.stdout, EXPORT_WROTE);
+  assert.match(wrote.stdout, new RegExp(`\\(${there.edits.length} edit\\(s\\), 0 action\\(s\\)\\)`));
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).edits.length, there.edits.length);
+  assert.doesNotMatch(f.sshCalls()[0].join(' '), /--out|trace\.json/, 'the remote is not told of a file');
+  const remoteFiles = cp.spawnSync('find', [f.b.env.FAKE_REMOTE_HOME, '-name', 'trace.json'], { encoding: 'utf8' }).stdout;
+  assert.equal(remoteFiles, '', 'the remote wrote no file');
+  const local = path.join(dir, 'local.json');
+  // The local verb's line, for comparison: a session of this machine's own.
+  seedStore(f.b.env, 'local-trace', path.join(f.b.home, 'l.txt'), [['a\n', 'b\n']]);
+  const here = run(f.b, process.execPath, [cli, 'export', '--session', 'local-trace', '--out', local]);
+  assert.equal(here.status, 0, here.stderr);
+  assert.match(here.stdout, EXPORT_WROTE, 'control: the local verb prints the same line');
+  // A failed run there writes no file here, keeps one already there, and leaves no partial file behind.
+  fs.writeFileSync(path.join(dir, 'kept.json'), 'kept');
+  const failed = onMachine(f, ['export', '--session', 'no-such-session-anywhere', '--out', path.join(dir, 'kept.json')]);
+  assert.equal(failed.status, 1, failed.stdout);
+  assert.match(failed.stderr, /no session no-such-session-anywhere on this machine/);
+  // A run there that prints a whole trace and still fails (killed after its answer, say) writes no file either.
+  const remoteOak = path.join(f.b.env.FAKE_REMOTE_HOME, '.local/bin/oak');
+  const realOak = fs.readFileSync(remoteOak);
+  fs.writeFileSync(remoteOak, '#!/bin/sh\nprintf \'{"edits":[],"actions":[]}\'\nexit 3\n');
+  const late = onMachine(f, ['export', '--session', S, '--out', path.join(dir, 'kept.json')]);
+  fs.writeFileSync(remoteOak, realOak);
+  assert.equal(late.status, 3, late.stderr);
+  assert.equal(late.stdout, '');
+  const down = onMachine(f, ['export', '--session', S, '--out', path.join(dir, 'down.json')]);
+  assert.equal(down.status, 0, 'control: reachable');
+  f.b.env.SSH_FAKE_EXIT = '255';
+  const unreachable = onMachine(f, ['export', '--session', S, '--out', path.join(dir, 'unreachable.json')]);
+  delete f.b.env.SSH_FAKE_EXIT;
+  assert.equal(unreachable.status, 255, unreachable.stderr);
+  assert.equal(fs.readFileSync(path.join(dir, 'kept.json'), 'utf8'), 'kept');
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['down.json', 'kept.json', 'local.json', 'trace.json'], 'no partial file, and none named as complete');
+  assert.equal(onMachine(f, ['export', '--session', S, '--out']).status, 1, '--out with no file');
+});
+
+test('CLI --machine: a verb that cannot run on a saved machine refuses the flag by name; the verbs that read it themselves keep it', { skip: process.platform === 'win32' && 'POSIX fake ssh' }, t => {
+  const module = { exports: {} };
+  const code = ts.transpileModule(source.replace(/main\(\);\s*$/, 'module.exports = { machineRefused, MACHINE_VERBS, OWN_MACHINE_VERBS, KNOWN_VERBS };'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  vm.runInNewContext(code, { module, exports: module.exports, Buffer, require, process: { env: {}, stdout: { isTTY: false }, stderr: { write() {} }, platform: 'linux' } });
+  const { machineRefused, MACHINE_VERBS, OWN_MACHINE_VERBS, KNOWN_VERBS } = module.exports;
+  const flag = ['--session', 's', '--machine', 'build-box'];
+  // Every parser of --machine keeps it: prompt and agent (herdr's machine), attach, sync, query, finding list, notify
+  // (another machine's hand), machine and update.
+  for (const verb of ['prompt', 'agent', 'attach', 'sync', 'query', 'machine', 'update', 'notify']) {
+    assert.equal(OWN_MACHINE_VERBS.has(verb), true, verb);
+    assert.equal(machineRefused(verb, flag), false, verb);
+    assert.equal(machineRefused(verb, ['--machine=build-box']), false, `${verb} --machine=`);
+  }
+  assert.equal(machineRefused('finding', ['list', ...flag]), false, 'finding list');
+  assert.equal(machineRefused('finding', ['add', 'x', ...flag]), true, 'finding add');
+  for (const verb of MACHINE_VERBS) assert.equal(machineRefused(verb, flag), false, `${verb} is forwarded`);
+  assert.equal(machineRefused('__tab-sync', flag), false, 'internal verbs are left alone');
+  assert.equal(machineRefused('expotr', flag), false, 'an unknown verb is answered as unknown');
+  const refused = [...KNOWN_VERBS].filter((v) => !MACHINE_VERBS.has(v) && !OWN_MACHINE_VERBS.has(v));
+  for (const verb of refused) {
+    assert.equal(machineRefused(verb, flag), true, verb);
+    assert.equal(machineRefused(verb, ['--session', 's']), false, `${verb} without --machine`);
+  }
+  for (const verb of ['analyze', 'recap', 'suggest', 'tasklog', 'status', 'capture', 'tui']) assert.equal(machineRefused(verb, flag), true, verb);
+  // Run: refused with exit 2, by name, before anything runs.
+  const f = machineFixture(t);
+  for (const args of [['tasklog'], ['analyze', '1', '--session', 's'], ['status'], ['inbox'], ['store'], ['warm'], ['version'], ['finding', 'add', 'synthetic']]) {
+    const r = onMachine(f, args);
+    assert.equal(r.status, 2, `${args[0]}: ${r.stdout}${r.stderr}`);
+    assert.equal(r.stderr, `oak: \`oak ${args[0]}\` does not run on a saved machine: it answers from this machine only — run it on that machine, or leave out --machine\n`);
+    assert.equal(r.stdout, '');
+  }
+  assert.equal(f.sshCalls().length, 0, 'nothing reached the saved machine');
+  // …and the verbs that read the flag still run with it.
+  for (const args of [['query', 'sessions', '--json', '--machine', 'self'], ['finding', 'list', '--json', '--machine', 'self'], ['sync', 'plan', '--json', '--machine', 'build-box']]) {
+    const r = run(f.b, process.execPath, [cli, ...args]);
+    assert.doesNotMatch(r.stderr, /does not run on a saved machine/, args.join(' '));
+    assert.notEqual(r.status, 2, `${args.join(' ')}: ${r.stderr}`);
+  }
+});
+
+// The terminal app, JetBrains and VS Code show a session as its first 8 characters: `oak export --session <those>`
+// wrote an empty trace with exit 0, and `diff 1 --session <those>` said "no edit #1".
+test('CLI session ids: the 8-character prefix the surfaces show names its session, here and on a saved machine; an ambiguous one lists its sessions; an id of nothing here is refused by the one-shot reads', { skip: process.platform === 'win32' && 'POSIX fake ssh' }, t => {
+  const f = machineFixture(t);
+  const A = '1234abcd-0000-4000-8000-000000000001', B = '1234abcd-0000-4000-8000-000000000002', C = 'feedbeef-0000-4000-8000-000000000003';
+  for (const id of [A, B, C]) seedStore(f.b.env, id, path.join(f.b.home, 'work', `${id}.txt`), [['old\n', `new ${id}\n`]]);
+  const local = (args) => run(f.b, process.execPath, [cli, ...args]);
+  const exported = local(['export', '--session', 'feedbeef']);
+  assert.equal(exported.status, 0, exported.stderr);
+  assert.equal(JSON.parse(exported.stdout).session, C);
+  assert.equal(JSON.parse(exported.stdout).edits.length, 1);
+  const diff = local(['diff', '1', '--patch', '--session', 'feedbeef-0000']);
+  assert.equal(diff.status, 0, diff.stderr);
+  assert.match(diff.stdout, new RegExp(`^\\+new ${C}$`, 'm'));
+  assert.equal(JSON.parse(local(['list', '--json', '--session', 'feedbeef']).stdout).session, C);
+  // Two sessions begin with it: refused, each named.
+  const ambiguous = local(['export', '--session', '1234abcd']);
+  assert.equal(ambiguous.status, 1, ambiguous.stdout);
+  assert.equal(ambiguous.stderr, `oak: "1234abcd" begins 2 sessions here — give more of the id:\n  ${A}\n  ${B}\n`);
+  assert.equal(ambiguous.stdout, '', 'no trace written');
+  // A transcript with no store folder is a session too.
+  const D = 'c0ffee00-0000-4000-8000-000000000004', work = path.join(f.b.home, 'work');
+  const project = path.join(f.b.env.CLAUDE_CONFIG_DIR, 'projects', work.replace(/[^a-zA-Z0-9]/g, '-'));
+  fs.mkdirSync(project, { recursive: true });
+  fs.mkdirSync(work, { recursive: true });
+  fs.writeFileSync(path.join(project, `${D}.jsonl`), JSON.stringify({ type: 'user', cwd: work, sessionId: D, timestamp: '2026-10-01T10:00:00Z', message: { role: 'user', content: 'Synthetic ask for the prefix' } }) + '\n');
+  const prompts = run(f.b, process.execPath, [cli, 'prompts', '--json', '--session', 'c0ffee00'], { cwd: work });
+  assert.equal(prompts.status, 0, prompts.stderr);
+  assert.match(prompts.stdout, /Synthetic ask for the prefix/);
+  // Fewer than 8 characters is no prefix; an id of nothing here is refused by export, summary and the other one-shot
+  // reads, and the views the surfaces poll keep their empty answer.
+  for (const args of [['export'], ['summary', '--json'], ['list', '--json'], ['timeline', '--json'], ['metrics', '--json']]) {
+    for (const id of ['feedbee', '99999999-0000-4000-8000-000000000009']) {
+      const r = local([...args, '--session', id]);
+      assert.equal(r.status, 1, `${args[0]} ${id}: ${r.stdout}`);
+      assert.match(r.stderr, new RegExp(`^oak: no session ${id} on this machine`), r.stderr);
+      assert.equal(r.stdout, '');
+    }
+  }
+  assert.equal(local(['review', '--json', '--session', '99999999-0000-4000-8000-000000000009']).status, 0, 'a polled view keeps its empty answer');
+  // On a saved machine, the prefix is that machine's to resolve.
+  const E = 'cafe1234-0000-4000-8000-000000000005';
+  seedStore(remoteEnvOf(f), E, path.join(f.b.env.FAKE_REMOTE_HOME, 'work', 'e.txt'), [['one\n', 'two\n']]);
+  const remoteDiff = onMachine(f, ['diff', '1', '--patch', '--session', 'cafe1234']);
+  assert.equal(remoteDiff.status, 0, remoteDiff.stderr);
+  assert.match(remoteDiff.stdout, /^\+two$/m);
+  const remoteExport = onMachine(f, ['export', '--session', 'cafe1234']);
+  assert.equal(remoteExport.status, 0, remoteExport.stderr);
+  assert.equal(JSON.parse(remoteExport.stdout).session, E);
+});
+
+// A session oak sync fetched is read from its copy (sync/replicas/<machine>/<id>/) when no store folder of the id is here;
+// a copy from each of two machines is refused, naming both, as which session is meant is not known.
+test('CLI replicas: one machine\'s copy is read and says so; copies from two machines are refused by name', t => {
+  const b = fixture(t), id = 'replica-only-session';
+  const replicas = path.join(b.env.CLAUDE_CONFIG_DIR, 'claude-observatory', 'sync', 'replicas');
+  const copy = (host, file) => {
+    const dir = path.join(replicas, host, id);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'log.jsonl'), JSON.stringify({ id: 1, ts: 1000, tool: 'Write', file, beforeBlob: null, afterBlob: null, status: 'pending' }) + '\n');
+  };
+  copy('aaaaaaaaaaaa', '/elsewhere/a.txt');
+  const one = run(b, process.execPath, [cli, 'list', '--json', '--session', id]);
+  assert.equal(one.status, 0, one.stderr);
+  assert.deepEqual(JSON.parse(one.stdout).source, { kind: 'replica', machine: 'aaaaaaaaaaaa', host: 'aaaaaaaaaaaa' });
+  assert.equal(JSON.parse(one.stdout).edits.length, 1);
+  assert.equal(JSON.parse(run(b, process.execPath, [cli, 'list', '--json', '--session', 'replica-only']).stdout).source.host, 'aaaaaaaaaaaa', 'a prefix of a copy');
+  copy('bbbbbbbbbbbb', '/elsewhere/b.txt');
+  const two = run(b, process.execPath, [cli, 'list', '--json', '--session', id]);
+  assert.equal(two.status, 1, two.stdout);
+  assert.match(two.stderr, /has a copy here from each of 2 machines \(aaaaaaaaaaaa, bbbbbbbbbbbb\)/);
+  // This machine's own folder of the id wins over every copy, and its views carry no `source`.
+  fs.mkdirSync(path.join(b.env.CLAUDE_CONFIG_DIR, 'claude-observatory', id), { recursive: true });
+  const own = run(b, process.execPath, [cli, 'list', '--json', '--session', id]);
+  assert.equal(own.status, 0, own.stderr);
+  assert.equal('source' in JSON.parse(own.stdout), false);
 });
 
 test('CLI --machine: OAK\'s ssh never becomes a shared-connection master that ends with it', { skip: process.platform === 'win32' && 'POSIX fake ssh' }, t => {
@@ -2780,11 +2994,12 @@ test('CLI --machine: the help and SECURITY.md list exactly the verbs it runs on 
   assert.deepEqual([...named.matchAll(/`([a-z-]+)`/g)].map((m) => m[1]).sort(), verbs, 'SECURITY.md');
 });
 
-test('CLI --machine: only the review verbs forward; any other verb answers on this machine', { skip: process.platform === 'win32' && 'POSIX fake ssh' }, t => {
+test('CLI --machine: a verb that does not run on a saved machine refuses the flag and never reaches ssh', { skip: process.platform === 'win32' && 'POSIX fake ssh' }, t => {
   const f = machineFixture(t);
   const version = run(f.b, process.execPath, [cli, 'version', '--machine', 'build-box']);
-  assert.equal(version.status, 0, version.stderr);
-  assert.match(version.stdout, /oak /);
+  assert.equal(version.status, 2, version.stderr);
+  assert.match(version.stderr, /`oak version` does not run on a saved machine/);
+  assert.equal(version.stdout, '');
   assert.deepEqual(f.sshCalls(), [], 'never reached ssh');
   const bare = run(f.b, process.execPath, [cli, 'sessions', '--json', '--machine']);
   assert.equal(bare.status, 1);
@@ -2823,6 +3038,10 @@ test('CLI --machine: a forwarded read runs in its session’s workspace, so the 
   assert.equal(summary.title, 'Fixture parser review');
   assert.equal(summary.root, work, 'the map is built for the session’s own workspace on that machine');
   assert.equal(summary.pending, 1, 'the store read is unchanged');
+  // …and named by the 8 characters the surfaces show, it runs in the same workspace.
+  const short = onMachine(f, ['views', '--views', 'changemap', '--json', '--session', 'titled-r']);
+  assert.equal(short.status, 0, short.stderr);
+  assert.equal(JSON.parse(short.stdout).changemap.summary.title, 'Fixture parser review');
 });
 
 test('CLI tui --tab review --session <id>: a session that runs on a saved machine is found there and reviewed there', { skip: process.platform === 'win32' && 'POSIX fake ssh' }, t => {
@@ -3056,7 +3275,7 @@ test('CLI feed keeps thinking dim through the timestamp and label resets', () =>
   }).outputText;
   vm.runInNewContext(code, { module, exports: module.exports, __dirname: path.dirname(cli),
     process: { env: {}, cwd: () => '/workspace', stdout: { isTTY: true, columns: 100, write: text => { output += text; } } },
-    require: name => name === '@oak-observatory/core' ? { isSafeSessionId: () => true, relTime: () => 'now', liveFeed: () => ({
+    require: name => name === '@oak-observatory/core' ? { isSafeSessionId: () => true, sessionHere: () => true, storeDir: () => '/nonexistent', sessionReplicas: () => [], relTime: () => 'now', liveFeed: () => ({
       title: 'Fixture', mode: 'audit', lastTs: 1, entries: [{ ts: 1, kind: 'reasoning', label: 'thinking', reasoningKind: 'thinking', reasoning: 'Complete thought words' }],
     }) } : name === '@oak-observatory/tui' ? require('../packages/tui/dist') : require(name),
   });
@@ -3252,6 +3471,36 @@ test('CLI --machine: a patch shown on a terminal shows a hidden character in the
   };
   assert.equal(await forwarded('diff', ['12', '--patch', '--machine', 'box']), '+if (ok\x1b[2m⟨U+202E⟩\x1b[22m) {}\n');
   assert.equal(await forwarded('sessions', ['--machine', 'box']), '+if (ok\u202e) {}\n', 'control: another command\'s output goes on to the filter as it came');
+});
+
+test('CLI --machine: agent start and export have deadlines of their own, longer than their waits there; every other verb keeps 120 s (init-stuck finding 2)', async () => {
+  const { EventEmitter } = require('node:events');
+  const code = ts.transpileModule(source.replace(/main\(\);\s*$/, 'module.exports = { forwardToMachine };'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const deadline = async (verb, args, env = {}) => {
+    const timers = [], child = new EventEmitter();
+    child.stderr = new EventEmitter(); child.kill = () => true;
+    const module = { exports: {} };
+    const core = { findHerdrBin: () => '/fake/herdr', herdrMachines: async () => [{ id: 'm', label: 'box', target: 'box.example', enabled: true }],
+      machineSshEnv: () => ({}), sshMuxOptions: realCore.sshMuxOptions, remoteShellCommand: realCore.remoteShellCommand, spawnTool: () => child, spawnToolSync: () => ({ status: 0, stdout: 'controlmaster false\ncontrolpersist no\n' }),
+      machinePlatform: () => 'posix', windowsOakRequest: realCore.windowsOakRequest };
+    const proc = { env, platform: 'linux', stdout: { isTTY: false }, stderr: { write() {} }, pid: 4242, exit: (c) => { throw new Error('exit ' + c); }, once() {}, kill() {} };
+    vm.runInNewContext(code, { module, exports: module.exports, Buffer, require: name => name === '@oak-observatory/core' ? core : require(name), process: proc,
+      setTimeout(fn, ms) { const timer = { fn, ms, unref() {} }; timers.push(timer); return timer; }, clearTimeout() {} });
+    await module.exports.forwardToMachine(verb, args);
+    return timers[0].ms;
+  };
+  // The start there waits up to 381 s of its own (its shell, herdr's start, the composer, the brief, a turn at work).
+  assert.equal(await deadline('agent', ['start', '--kind', 'codex', '--brief', 'b.md', '--json', '--machine', 'box']), 600000);
+  assert.equal(await deadline('agent', ['list', '--all', '--json', '--machine', 'box']), 120000);
+  assert.equal(await deadline('agent', ['close', 'a1', '--json', '--machine', 'box']), 120000);
+  assert.equal(await deadline('views', ['--json', '--machine', 'box']), 120000);
+  // An export builds the whole trace there and sends it back: a large session over a slow link outlasts 120 s.
+  assert.equal(await deadline('export', ['--session', 's', '--machine', 'box']), 600000);
+  assert.equal(await deadline('summary', ['--session', 's', '--machine', 'box']), 120000);
+  assert.equal(await deadline('agent', ['start', '--kind', 'codex', '--machine', 'box'], { OAK_MACHINE_TIMEOUT_MS: '250' }), 250, 'OAK_MACHINE_TIMEOUT_MS still sets it');
+  assert.equal(await deadline('export', ['--session', 's', '--machine', 'box'], { OAK_MACHINE_TIMEOUT_MS: '250' }), 250, 'and an export\'s');
 });
 
 test('CLI --machine: a configurable overall deadline fails loudly and escalates a stuck SSH child', async () => {
@@ -3880,7 +4129,8 @@ test('CLI --root=: an empty inline root is refused by every verb, export and the
     assert.equal(r.stderr, 'oak: `--root` requires a path\n', args.join(' '));
     assert.equal(r.stdout, '', args.join(' '));
   }
-  // Control: a named root still exports, and says so.
+  // Control: a named root still exports, and says so (of a session this machine has: one it has nothing of exits 1).
+  fs.mkdirSync(path.join(b.env.CLAUDE_CONFIG_DIR, 'claude-observatory', 'fixture-root-session'), { recursive: true });
   const named = run(b, process.execPath, [cli, 'export', `--root=${b.home}`, '--session', 'fixture-root-session']);
   assert.equal(named.status, 0, named.stderr);
   assert.equal(JSON.parse(named.stdout).root, b.home);
@@ -5077,7 +5327,8 @@ test('CLI --machine: task decisions use the remote strict span and never the loc
     } else assert.deepEqual(value.ids, [1], 'only the first edit is in the strict task span');
     assert.ok(f.sshCalls().some(args => args.at(-1).includes('task-')));
     const local = run(f.b, process.execPath, [cli, 'list', '--session', session, '--json']);
-    assert.equal(JSON.parse(local.stdout).edits.length, 0, 'nothing was created in the local session');
+    assert.equal(local.status, 1, 'nothing was created in the local session');
+    assert.match(local.stderr, /no session remote-[a-z-]+ on this machine/);
   }
 });
 

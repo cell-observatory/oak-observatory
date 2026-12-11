@@ -462,3 +462,411 @@ test('docs pane: the dashboard\'s e runs the same launcher, not a copy of it', (
   assert.match(app, /import \{ launchEditorHere as launchEditor \} from '\.\/editor'/);
   assert.doesNotMatch(app, /core\.spawnTool\(parts\[0\]/, 'the spawn lives in editor.ts only');
 });
+
+
+test('tui --open shows a shared trace and strips terminal sequences', t => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'shared-trace-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'shared trace.json');
+  const secret = 'sk-proj-synthetic-only';
+  fs.writeFileSync(file, JSON.stringify({
+    format: 'oak-trace', formatVersion: 1, exportedAt: '2026-01-01T00:00:00Z',
+    tool: 'oak-fixture', session: 'shared-fixture', title: 'Shared fixture', root: '/synthetic',
+    edits: [{ id: 1, file: 'example.txt', tool: 'Edit', beforeBlob: 'a', afterBlob: 'b',
+      status: 'pending', added: 1, removed: 1, ts: 1, diff: '-old\n+new\x1b[31m\n' }],
+    skips: [], prompts: [{ id: 'p1', text: secret + '\x1b]0;BAD TITLE\x07', title: '', index: 0, ts: 1 }],
+    actions: [{ tool: 'Read', category: 'read', target: 'example.txt', ts: 1, ok: true, isError: false }],
+    subagents: null, tasks: null, egress: null, outsideWrites: null, observations: null, usage: null, summary: null,
+    errors: [], secrets: [{ kind: 'api-key', section: 'prompts', index: 0, field: 'text', preview: 'sk-…' }],
+  }));
+  const cli = path.resolve(__dirname, '../../cli/dist/index.js');
+  const { spawnSync } = require('node:child_process');
+  const probe = spawnSync(process.execPath, ['-e', 'process.stdout.write("ready")'], { encoding: 'utf8', cwd: dir });
+  if (probe.error?.code === 'EPERM') return t.skip('sandbox refuses child stdio pipes');
+  assert.equal(probe.stdout, 'ready');
+  const run = () => spawnSync(process.execPath,
+    [cli, 'tui', '--open', file, '--once'], { encoding: 'utf8', cwd: dir });
+  const opened = run();
+  assert.equal(opened.status, 0, opened.stderr);
+  assert.match(opened.stdout, /Read from a file[^\n]*\nExported .*oak-fixture/);
+  assert.match(opened.stdout, /Likely secret · api-key · prompts\[0\]\.text · sk-…/);
+  assert.match(opened.stdout, /example\.txt[\s\S]*#1 modify[\s\S]*Prompts[\s\S]*Actions/);
+  assert.ok(opened.stdout.includes(secret));
+  assert.doesNotMatch(opened.stdout, /\x1b|BAD TITLE/);
+  fs.writeFileSync(file, '{');
+  const refused = run();
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /invalid JSON in trace file/);
+});
+
+
+test('trace viewer renders CLI text as data and keeps edit navigation separate', () => {
+  const { TraceViewer } = require('../dist/shared-trace');
+  const model = new TraceViewer(JSON.stringify({
+    source: { kind: 'trace-file', title: 'Fixture', path: 'trace.json', exportedAt: '2026-01-01', tool: 'oak-fixture' },
+    files: [{ path: 'example.txt', added: 1, removed: 0, edits: [12] }],
+    edits: [{ n: 12, op: 'modify', added: 1, removed: 0, diff: '+new' }],
+    prompts: [{ index: 0, text: 'a fake value\x1b[31m' }],
+    actions: [{ tool: 'Read', target: 'example.txt' }],
+    secrets: [{ kind: 'api-key', section: 'prompts', index: 0, field: 'text', preview: 'sk-…' }],
+    errors: [],
+  }));
+  assert.match(model.heading, /Read from a file/);
+  assert.match(model.lines.join('\n'), /oak-fixture[\s\S]*api-key.*sk-…[\s\S]*example\.txt[\s\S]*a fake value[\s\S]*Read · example/);
+  assert.doesNotMatch(model.lines.join('\n'), /\x1b/);
+  assert.equal(model.edits.get(model.lines.findIndex(line => line.includes('#12'))).diff, '+new');
+});
+
+// --- the Store section and rendered traces ----------------------------------------------------------------------------
+
+test('docs pane: the Store section sits after the files and the transcripts; the newest file keeps the default selection', { skip: process.platform === 'win32' && 'the session docs pane is Linux and macOS only' }, () => {
+  let v = { ...withTranscripts(), store: { copy: null } };
+  v.entries = [{ file: '/w/docs/newest.md', ts: 200 }, ...v.entries];
+  const items = tui.chooserItems(v);
+  assert.deepEqual(items.map((i) => i.kind), ['file', 'file', 'transcript', 'transcript', 'transcript', 'transcript', 'transcript', 'store']);
+  const text = tui.docsFrame(v, 60, 24, null, 'none').map((l) => stripSgr(l).trimEnd());
+  const at = (s) => text.findIndex((l) => l === s);
+  assert.ok(at('Store') > at('  ○ Retry question · stopped') && at('Side chats') > at('Subagents'), text.join('\n'));
+  assert.equal(text[at('Store') + 1], '  Session trace');
+  assert.equal(text.find((l) => l.startsWith('› ')), '› docs/newest.md', 'the cursor starts on the newest file');
+  assert.match(text.join('\n'), /filter: ▏  8 of 8/);
+  const press = (k, mods) => { const r = tui.docsKey(v, key(k, mods), 10, null); v = r.v; return r.effect; };
+  assert.deepEqual(press('enter'), { t: 'show', file: '/w/docs/newest.md' });
+  press('end');
+  assert.deepEqual(press('enter'), { t: 'trace' }, 'Enter on the entry opens the session\'s trace');
+  assert.equal(press('e', { ctrl: true }), null, 'nothing to edit');
+  // A click on it opens it too; the heading is not a row of the list.
+  const layout = tui.docsLayout(v, 60, 24, null, 'none');
+  const row = layout.hits.find((h) => h.kind === 'item' && h.index === 7);
+  assert.equal(stripSgr(layout.lines[row.row - 1]).trim(), 'Store');
+  assert.deepEqual(tui.docsMouse(v, { t: 'mouse', kind: 'down', button: 0, row: row.row, col: 3, ctrl: false, alt: false, shift: false }, layout, null).effect, { t: 'trace' });
+  // The filter matches its label as it matches a title; a filter it does not match hides the section.
+  assert.deepEqual(tui.chooserItems({ ...v, filter: 'sesstrace' }).map((i) => i.kind), ['store']);
+  assert.ok(!tui.chooserItems({ ...v, filter: 'newest' }).some((i) => i.kind === 'store'));
+  assert.ok(!tui.docsFrame({ ...v, filter: 'newest' }, 60, 24, null, 'none').some((l) => stripSgr(l).trimEnd() === 'Store'));
+  // A copy oak sync fetched is labelled with its machine; no store and no transcript, no section.
+  assert.match(tui.docsFrame({ ...v, store: { copy: 'build-box' } }, 60, 24, null, 'none').map(stripSgr).join('\n'), /Session trace · copy from build-box/);
+  assert.ok(!tui.chooserItems({ ...v, store: null }).some((i) => i.kind === 'store'));
+  // Alone in the list, it still says the session has no files yet.
+  const alone = tui.docsFrame({ ...tui.emptyDocsView('claude', '/w', '/h'), store: { copy: null } }, 60, 16, null, 'none').map((l) => stripSgr(l).trimEnd());
+  assert.deepEqual(alone.slice(alone.indexOf('No files from this session yet.'), alone.indexOf('No files from this session yet.') + 4), ['No files from this session yet.', '', 'Store', '› Session trace']);
+});
+
+/** A trace tab and the rows the pane renders for its view: a heading, then the viewer's lines, one per row. */
+function traceTab(view = {}) {
+  const v = tui.showDocsTab({ ...view_(), store: { copy: null } }, { kind: 'trace', title: 'Session trace', mode: 'view', cursor: 0, ...view }, `trace:${view.file ?? ''}`);
+  const rows = ['Built from the session store · Fixture', 'Built 2026-01-01 · oak', '/store/s', '', 'Files and edits', 'a.txt  +1 −1', '  #4 modify  +1 −1', ...Array.from({ length: 30 }, (_, i) => `prompt ${i}`)];
+  return { v, doc: { rows, src: rows.map((_, i) => i), logicalRows: rows, edits: new Map([[6, 4]]), status: 'Session trace · built 12:00:00' } };
+}
+const view_ = () => view(['/w/a.md', '/w/shared.json', '/w/b.md']);
+
+test('docs pane: a trace tab moves a cursor over its lines, opens an edit\'s diff, switches to the raw JSON and asks for export, reveal and a rebuild', () => {
+  let { v, doc } = traceTab();
+  const press = (k, mods, d = doc) => { const r = tui.docsKey(v, key(k, mods), 10, d); v = r.v; return r.effect; };
+  const tab = () => tui.activeDocsTab(v);
+  const frame = (d = doc) => tui.docsFrame(v, 160, 16, d, 'none').map((l) => stripSgr(l).trimEnd()).join('\n');
+  assert.match(frame(), /Session trace · built 12:00:00/);
+  assert.match(frame(), /j\/k move · enter edit diff · v raw JSON · x export · o store folder · r rebuild · ctrl\+f find · q list/);
+  // Enter acts on an edit's line only.
+  assert.equal(press('enter'), null);
+  assert.equal(tab().view.mode, 'view');
+  for (let i = 0; i < 6; i++) press('j');
+  assert.equal(tab().view.cursor, 6);
+  // The cursor's line is drawn inverse.
+  const lines = tui.docsFrame(v, 80, 16, doc, 'none');
+  assert.ok(lines.some((l) => l.includes('\x1b[7m  #4 modify')), lines.join('\n'));
+  press('enter');
+  assert.deepEqual([tab().view.mode, tab().view.edit, tab().scroll], ['diff', 4, 0]);
+  assert.match(frame(require('../dist/docs-diff').renderDocsDiff('-a\n+b', 80, 'none')), /Diff · edit #4 · read-only[\s\S]*j\/k scroll · ctrl\+f find · esc back/);
+  press('escape');
+  assert.deepEqual([tab().view.mode, tab().view.cursor, v.active], ['view', 6, 1], 'back on the view, on the same line');
+  // Paging moves the cursor, and the page follows it; G and g go to the ends.
+  press('G');
+  assert.deepEqual([tab().view.cursor, tab().scroll], [doc.rows.length - 1, doc.rows.length - 10]);
+  press('g');
+  assert.deepEqual([tab().view.cursor, tab().scroll], [0, 0]);
+  press('pgdn');
+  assert.equal(tab().view.cursor, 9);
+  // A cursor that find or the wheel left out of sight moves on from the top of the page.
+  v = tui.setDocsTab(v, { ...tab(), scroll: 20 });
+  press('j');
+  assert.equal(tab().view.cursor, 21);
+  // v: the raw JSON, scrolled as a file is; v again: back to the view where it was.
+  press('v');
+  assert.deepEqual([tab().view.mode, tab().scroll], ['raw', 0]);
+  const raw = { rows: Array.from({ length: 40 }, (_, i) => `"row": ${i}`), src: [], status: 'Session trace · raw JSON · built 12:00:01' };
+  assert.match(frame(raw), /raw JSON · built 12:00:01[\s\S]*j\/k scroll · v rendered · x export · o store folder · r rebuild/);
+  press('j', {}, raw);
+  assert.equal(tab().scroll, 1);
+  press('v', {}, raw);
+  assert.deepEqual([tab().view.mode, tab().scroll, tab().view.cursor], ['view', 20, 21]);
+  assert.deepEqual(press('x'), { t: 'export' });
+  assert.deepEqual(press('o'), { t: 'reveal' });
+  assert.deepEqual(press('r'), { t: 'trace-rebuild' });
+  // None of these keys is taken by anything else in a file's tab or the list: a file tab ignores them, the list filters.
+  let f = tui.showDocsTab(view_(), { kind: 'file', title: 'a.md', file: '/w/a.md' });
+  for (const k of ['v', 'x', 'o', 'r']) assert.equal(tui.docsKey(f, key(k), 10, doc).effect, null, k);
+  for (const k of ['v', 'x', 'o', 'r']) f = tui.docsKey({ ...f, active: 0 }, key(k), 10, null).v;
+  assert.equal(f.filter, 'vxor');
+  press('q');
+  assert.equal(v.active, 0);
+});
+
+test('docs pane: a trace file\'s tab has no export or store folder, and n and p step through the list as a file\'s do', () => {
+  let { v, doc } = traceTab({ file: '/w/shared.json', title: 'shared.json' });
+  const press = (k) => { const r = tui.docsKey(v, key(k), 10, doc); v = r.v; return r.effect; };
+  assert.match(tui.docsFrame(v, 100, 16, doc, 'none').map(stripSgr).join('\n'), /v raw JSON · n\/p next\/prev · r reload · ctrl\+f find · q list/);
+  assert.equal(press('x'), null);
+  assert.equal(press('o'), null);
+  assert.deepEqual(press('n'), { t: 'show', file: '/w/b.md' });
+  v = traceTab({ file: '/w/shared.json', title: 'shared.json' }).v;
+  assert.deepEqual(press('p'), { t: 'show', file: '/w/a.md' });
+});
+
+test('docs pane: the export prompt shows the preview, edits its destination, and saves only on Enter', () => {
+  let { v } = traceTab();
+  v = { ...v, save: { file: 'oak-trace-0d0c0000.json', lines: null, scroll: 0, overwrites: false } };
+  const press = (k, mods) => { const r = tui.docsKey(v, key(k, mods), 10, null); v = r.v; return r.effect; };
+  const frame = () => tui.docsFrame(v, 80, 16, null, 'none').map((l) => stripSgr(l).trimEnd()).join('\n');
+  assert.match(frame(), /Export preview · enter saves · esc cancels\nSave to oak-trace-0d0c0000\.json▏\nBuilding the export preview…/);
+  assert.equal(press('enter'), null, 'nothing is saved before the preview is read');
+  v = { ...v, save: { ...v.save, lines: ['Trace size · 120 bytes', 'Likely secret · api-key · prompts[0].text · sk-…'], overwrites: true } };
+  assert.match(frame(), /Save to oak-trace-0d0c0000\.json▏ · overwrites existing file\nTrace size · 120 bytes\nLikely secret · api-key/);
+  for (let i = 0; i < 5; i++) press('backspace');
+  for (const ch of 'x.json') press(ch);
+  assert.equal(v.save.file, 'oak-trace-0d0c0000x.json');
+  assert.deepEqual(press('enter'), { t: 'export-save', file: 'oak-trace-0d0c0000x.json' });
+  press('u', { ctrl: true });
+  assert.equal(press('enter'), null, 'no destination, no save');
+  press('escape');
+  assert.equal(v.save, null);
+  assert.equal(tui.activeDocsTab(v).view.kind, 'trace', 'Esc cancels back to the trace');
+});
+
+test('docs pane: a listed trace file is told apart by its first bytes; any other JSON file is pretty-printed, or drawn as written', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-docs-json-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const write = (name, body) => { const file = path.join(dir, name); fs.writeFileSync(file, body); return file; };
+  assert.equal(tui.isTraceFile(write('trace.json', '{\n  "format": "oak-trace",\n  "formatVersion": 1\n}\n')), true);
+  assert.equal(tui.isTraceFile(write('TRACE.JSON', '﻿{"format":"oak-trace"}')), true);
+  assert.equal(tui.isTraceFile(write('other.json', '{"name": "format", "format": "oak-trace"}')), false, 'the first key only');
+  assert.equal(tui.isTraceFile(write('trace.txt', '{"format": "oak-trace"}')), false, '.json files only');
+  assert.equal(tui.isTraceFile(path.join(dir, 'missing.json')), false);
+  fs.mkdirSync(path.join(dir, 'folder.json'));
+  assert.equal(tui.isTraceFile(path.join(dir, 'folder.json')), false, 'regular files only');
+  if (process.platform !== 'win32') {
+    // A named pipe nobody writes to: opening it to read must not wait for a writer.
+    require('child_process').execFileSync('mkfifo', [path.join(dir, 'pipe.json')]);
+    assert.equal(tui.isTraceFile(path.join(dir, 'pipe.json')), false, 'a pipe is not read');
+  }
+  // A big trace: only its head is read.
+  const big = write('big.json', '{"format":"oak-trace","edits":"' + 'x'.repeat(3 * 1024 * 1024) + '"}');
+  const reads = [];
+  const read = fs.readSync;
+  t.mock.method(fs, 'readSync', (fd, buf, ...rest) => { const n = read(fd, buf, ...rest); reads.push(n); return n; });
+  assert.equal(tui.isTraceFile(big), true);
+  assert.deepEqual(reads, [4096]);
+  t.mock.restoreAll();
+  assert.equal(tui.prettyJson('{"a":1,"b":[true,null]}'), '{\n  "a": 1,\n  "b": [\n    true,\n    null\n  ]\n}');
+  assert.equal(tui.prettyJson('{"a":'), '{"a":', 'does not parse: as written');
+  const wide = '[' + Array(900000).fill(0).join(',') + ']';
+  assert.equal(tui.prettyJson(wide), wide, 'pretty-printed past the bound: as written');
+  assert.ok(tui.prettyJson('[' + Array(1000).fill(0).join(',') + ']').startsWith('[\n  0,'));
+});
+
+// The pane process itself, with a scripted herdr inside it and a stub CLI: the session's trace builds in a child
+// process while keys keep working, and every string a hostile trace carries is drawn as plain text.
+test('docs pane: the session\'s trace builds off the input path; its view, raw JSON, export and store folder; listed JSON files', {
+  skip: (process.platform === 'win32' && 'the session docs pane is Linux and macOS only'), timeout: 90000,
+}, async (t) => {
+  const core = require('../../core/dist');
+  if (!core.indexRuntime().ok) return t.skip('no node:sqlite');
+  const { indexFixture } = require('../../core/test/fixtures/index-fixture.cjs');
+  const f = indexFixture(t, core);
+  const SID = '0d0c0000-0000-4000-8000-00000000d0c5';
+  const file = (name, body) => { fs.writeFileSync(path.join(f.work, name), body); return name; };
+  const shared = { format: 'oak-trace', formatVersion: 1, exportedAt: '2026-01-01T00:00:00Z', tool: 'oak-fixture', session: 'shared', title: 'Shared', root: '/synthetic' };
+  // The session wrote a trace someone sent, another JSON file, and (newest) a note.
+  f.store(SID, f.work, [
+    [file('shared.json', JSON.stringify(shared, null, 2)), null, '{}', 1000],
+    [file('other.json', '{"name":"fixture","list":[1,2]}'), null, '{}', 2000],
+    [file('notes.md', '# Notes\n'), null, '# Notes\n', 3000],
+  ]);
+  // Every string a trace holds, written to drive a terminal: an OSC title, a cursor move, an SGR colour, C1 and bidi.
+  const hostile = (s) => `${s}\x1b]0;PWNED\x07\x1b[5;5H\x1b[38;5;196m\x9b2J\u202e\u2066${s}-end`;
+  const view = { source: { kind: 'session-store', store: core.storeDir(SID), replica: null, exportedAt: '2026-01-01T00:00:00Z', tool: 'oak-fixture', session: SID, title: hostile('Title'), root: f.work },
+    files: [{ path: hostile('a.txt'), added: 1, removed: 1, edits: [7] }],
+    edits: [{ n: 7, file: 'a.txt', op: 'modify', added: 1, removed: 1, diff: `--- a/a.txt\n+++ b/a.txt\n-old\n+${hostile('new')}\n`, ts: 1 }],
+    prompts: [{ index: 0, text: hostile('Prompt') }], actions: [{ tool: 'Read', target: hostile('target') }], subagents: null, usage: null,
+    secrets: [{ kind: 'api-key', section: 'prompts', index: 0, field: 'text', preview: 'sk-…' }], errors: [] };
+  const fileView = { ...view, source: { kind: 'trace-file', path: path.join(f.work, 'shared.json'), exportedAt: '2026-01-01T00:00:00Z', tool: 'oak-fixture', title: 'Shared' } };
+  const stub = path.join(f.dir, 'stub-cli.js');
+  const log = path.join(f.dir, 'cli-log');
+  const built = path.join(f.dir, 'built');
+  fs.writeFileSync(stub, `
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');
+fs.appendFileSync(${JSON.stringify(log + '-cwd')}, process.cwd() + '\\n');
+const has = (a) => args.includes(a);
+if (args[0] === 'open' && has('--session') && has('--json')) {
+  // A big session: seconds to build.
+  setTimeout(() => { process.stdout.write(${JSON.stringify(JSON.stringify(view))}); fs.writeFileSync(${JSON.stringify(built)}, ''); }, 3000);
+} else if (args[0] === 'open' && has('--raw')) process.stdout.write(JSON.stringify({ format: 'oak-trace', title: ${JSON.stringify(hostile('Raw'))} }, null, 2) + '\\n');
+else if (args[0] === 'open' && has('--json')) process.stdout.write(${JSON.stringify(JSON.stringify(fileView))});
+else if (args[0] === 'export' && has('--preview')) process.stdout.write(JSON.stringify({ counts: { edits: 1, prompts: 1 }, sizeBytes: 321, dropped: [], errors: [], secrets: [{ kind: 'api-key', section: 'prompts', index: 0, field: 'text', preview: 'sk-…' }] }));
+else if (args[0] === 'export' && has('--out')) fs.writeFileSync(args[args.indexOf('--out') + 1], '{"format":"oak-trace"}');
+else { process.stderr.write('stub: unexpected ' + args.join(' ')); process.exitCode = 2; }
+`);
+  // A file manager that records what it was asked to open.
+  const bin = path.join(f.dir, 'bin');
+  fs.mkdirSync(bin);
+  const opened = path.join(f.dir, 'opened');
+  for (const name of ['xdg-open', 'open']) fs.writeFileSync(path.join(bin, name), `#!/bin/sh\nprintf '%s\\n' "$1" >> '${opened}'\n`, { mode: 0o755 });
+  const fake = path.join(f.dir, 'fake-herdr.cjs');
+  fs.writeFileSync(fake, `
+const fs = require('node:fs');
+const { EventEmitter } = require('node:events');
+const net = require('node:net');
+net.createConnection = () => {
+  const socket = new EventEmitter();
+  socket.setEncoding = () => {};
+  socket.destroy = () => {};
+  socket.end = () => {};
+  socket.write = (bytes) => {
+    const q = JSON.parse(bytes);
+    let result;
+    if (q.method === 'pane.get') result = { type: 'pane', pane: { pane_id: q.params.pane_id, tab_id: 'w1:t1', terminal_id: q.params.pane_id === 'w1:p2' ? 't-docs' : 't-agent',
+      foreground_cwd: ${JSON.stringify(f.work)}, agent: 'claude', agent_session: { kind: 'id', value: ${JSON.stringify(SID)} } } };
+    if (q.method === 'events.subscribe') result = { type: 'subscription_started' };
+    if (!result) throw new Error('unexpected fake herdr request: ' + q.method);
+    queueMicrotask(() => socket.emit('data', JSON.stringify({ id: q.id, result }) + '\\n'));
+  };
+  queueMicrotask(() => socket.emit('connect'));
+  return socket;
+};
+setInterval(() => {
+  const file = process.env.FIXTURE_INPUT;
+  if (!fs.existsSync(file)) return;
+  const input = fs.readFileSync(file);
+  fs.unlinkSync(file);
+  process.stdin.emit('data', input);
+}, 40);
+`);
+  const output = path.join(f.dir, 'frames');
+  const input = path.join(f.dir, 'input');
+  const fd = fs.openSync(output, 'w');
+  const env = { ...process.env, HERDR_PANE_ID: 'w1:p2', OAK_DOCS_AGENT: 'w1:p1', HERDR_PLUGIN_STATE_DIR: path.join(f.dir, 'plugin-state'),
+    HERDR_SOCKET_PATH: path.join(f.dir, 'no-socket'), HERDR_BIN: path.join(f.dir, 'absent-herdr'), XDG_CONFIG_HOME: path.join(f.dir, 'xdg'),
+    OAK_NO_BACKGROUND: '1', FIXTURE_INPUT: input, PATH: `${bin}${path.delimiter}${process.env.PATH}` };
+  for (const name of Object.keys(env)) if (name.startsWith('HERDR_') && !['HERDR_PANE_ID', 'HERDR_PLUGIN_STATE_DIR', 'HERDR_SOCKET_PATH', 'HERDR_BIN'].includes(name)) delete env[name];
+  delete env.OAK_INDEX;
+  const pane = require('node:child_process').spawn(process.execPath, ['--require', fake, '-e',
+    `require(${JSON.stringify(path.join(__dirname, '../dist'))}).runDocsPane({ cli: ${JSON.stringify(stub)} })`], { env, stdio: ['ignore', fd, fd] });
+  fs.closeSync(fd);
+  const exited = require('node:events').once(pane, 'exit');
+  t.after(() => { if (pane.exitCode === null) pane.kill(); });
+  const raw = () => fs.readFileSync(output, 'utf8');
+  const frames = () => raw().split('\x1b[1;1H').slice(1).map((frame) => frame.split(/\x1b\[\d+;1H/).map((row) => stripSgr(row.replace(/\x1b\[K/g, ''))));
+  const screen = () => (frames().at(-1) ?? []).join('\n');
+  const seen = async (...markers) => {
+    for (let i = 0; i < 250; i++) {
+      // A long message wraps, at a space or within a word: a marker may run across rows.
+      const text = screen();
+      if (markers.every((m) => text.includes(m) || text.replace(/\s/g, '').includes(m.replace(/\s/g, '')))) return;
+      if (pane.exitCode !== null) break;
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+    assert.fail(`the pane did not show ${JSON.stringify(markers)}. Last frame:\n${screen()}`);
+  };
+  const type = async (bytes) => {
+    fs.writeFileSync(input, bytes);
+    for (let i = 0; i < 250 && fs.existsSync(input); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  };
+  const calls = () => fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
+  /** The stub's last call, once it has started: the pane draws before its child process is up. */
+  const called = async (want) => {
+    for (let i = 0; i < 250 && JSON.stringify(calls().at(-1)) !== JSON.stringify(want); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(calls().at(-1), want);
+  };
+
+  // The list: the files newest first, the Store section last, the cursor on the newest file.
+  await seen('› notes.md', 'other.json', 'shared.json', 'Store', '  Session trace');
+  const list = screen().split('\n');
+  assert.ok(list.indexOf('Store') > list.findIndex((l) => l.includes('shared.json')), list.join('\n'));
+  // Selecting the entry starts the build; the keys work while the CLI takes seconds.
+  await type('\x1b[B\x1b[B\x1b[B\r');
+  await seen('Session trace ×', 'Session trace · building…', 'Building the session\'s trace from its store');
+  await called(['open', '--session', SID, '--json']);
+  assert.equal(fs.readFileSync(log + '-cwd', 'utf8').split('\n')[0], f.work, 'the CLI runs in the session\'s folder');
+  await type('q');
+  await type('zz');
+  await seen('filter: zz▏');
+  assert.ok(!fs.existsSync(built), 'the list answered keys while the trace was still being built');
+  await type('\x7f\x7f\x1b[C');
+  await seen('Session trace · building…');
+  await seen('Built from the session store · Title', 'Files and edits', 'Likely secret · api-key', 'Prompt', 'Read · target');
+  assert.match(screen(), /Session trace · built \d\d:\d\d:\d\d/);
+  // Nothing the trace carried drives the terminal: no title, cursor move, colour, C1 or bidi control reaches the screen.
+  const all = raw();
+  for (const bad of ['PWNED', '\x1b[5;5H', '\x1b[38;5;196m', '\u009b', '\u202e', '\u2066']) assert.ok(!all.includes(bad), JSON.stringify(bad));
+  // Enter on the edit's line shows its diff, read-only, in the pane's diff rendering; Esc goes back.
+  // The cursor moves by line (a long one wraps to rows): the heading, built, store, the secret, a blank, the section,
+  // the file, then its edit.
+  await type('j'.repeat(7));
+  assert.match(fs.readFileSync(output, 'utf8').split('\x1b[1;1H').at(-1), /\x1b\[7m {2}#7 modify/);
+  await type('\r');
+  await seen('Diff · edit #7 · read-only', '-old', '+new');
+  assert.doesNotMatch(screen(), /x export/, 'a diff offers no keep, undo or export');
+  await type('\x1b');
+  await seen('Files and edits', 'x export');
+  // v: the raw JSON, cleaned as the view is; v again: the view.
+  await type('v');
+  await seen('Session trace · raw JSON · built', '"format": "oak-trace"', 'Raw');
+  await called(['open', '--session', SID, '--raw']);
+  // JSON escapes C0 controls (ESC is the six characters \u001b, drawn as text); C1 and bidi controls it leaves as they are.
+  assert.match(screen(), /\\u001b\]0;PWNED/);
+  for (const bad of ['\x1b]0;PWNED', '\x1b[5;5H', '\x1b[38;5;196m', '\u009b', '\u202e', '\u2066']) assert.ok(!raw().includes(bad), JSON.stringify(bad));
+  await type('v');
+  await seen('Files and edits');
+  // x: the export's preview first; the file is written only on Enter.
+  const dest = path.join(f.work, 'oak-trace-0d0c0000.json');
+  await type('x');
+  await seen('Export preview · enter saves · esc cancels', 'Save to oak-trace-0d0c0000.json▏', 'Trace size · 321 bytes', 'Likely secret · api-key');
+  await called(['export', '--session', SID, '--preview', '--json']);
+  assert.ok(!fs.existsSync(dest) && !calls().some((c) => c.includes('--out')), 'nothing is written before the confirm');
+  await type('\r');
+  await seen(`Wrote ${dest}`);
+  await called(['export', '--session', SID, '--out', dest]);
+  assert.equal(fs.readFileSync(dest, 'utf8'), '{"format":"oak-trace"}');
+  // o: the store folder's path, and the file manager asked to open it.
+  await type('o');
+  await seen(`Store: ${core.storeDir(SID)}`);
+  for (let i = 0; i < 100 && !fs.existsSync(opened); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(fs.readFileSync(opened, 'utf8'), core.storeDir(SID) + '\n');
+  // A listed trace file renders through `oak open <file> --json`, labelled as read from a file.
+  await type('q');
+  await type('shared');
+  await type('\r');
+  await seen('shared.json ×', 'Read from a file · Shared', 'Trace file · read');
+  await called(['open', path.join(f.work, 'shared.json'), '--json']);
+  // Any other JSON file is pretty-printed.
+  await type('q');
+  await type('\x7f'.repeat(6) + 'other');
+  await type('\r');
+  await seen('other.json ×', '  "name": "fixture",', '  "list": [');
+  // A trace opened by path (`oak docs open <path>`, a selection, the picker): the opener's request, as it sends one.
+  const sent = path.join(f.dir, 'sent', 'trace from a colleague.json');
+  fs.mkdirSync(path.dirname(sent));
+  fs.writeFileSync(sent, JSON.stringify(shared, null, 2));
+  fs.writeFileSync(core.docsLockFile(path.join(f.dir, 'plugin-state'), 'w1:t1').replace(/\.lock$/, '.request'), JSON.stringify({ kind: 'show', file: sent }));
+  await seen('trace from a colleague.json ×', 'Read from a file');
+  await called(['open', sent, '--json']);
+  await type('q');
+  await type('\x7f'.repeat(5));
+  await seen('trace from a colleague.json (opened)');
+  await type('\x11');
+  assert.deepEqual(await exited, [0, null]);
+});

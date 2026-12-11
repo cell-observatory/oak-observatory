@@ -416,6 +416,27 @@ const ROWS_TABLE = [
   { id: '? opens the help', keys: ['?'], help: '?', check: (r) => assert.match(r.text, /keys {2}— {2}esc or \? to close/) },
   // ---- Review: fixed keys ----
   { id: ': opens the palette', keys: [':'], help: ':', check: (r) => assert.match(r.text, /: ▏ {2}· a command, or type to find/) },
+  { id: 'palette export previews and saves to an edited destination', help: ':',
+    keys: [':', ...'export', K.enter, async (child, { fx, until }) => {
+      const destination = path.join(fx.ws, 'shared trace.json');
+      await until(/Export preview/);
+      await until(/Trace size/);
+      assert.equal(fs.existsSync(path.join(fx.ws, 'oak-trace-keysSess.json')), false);
+      child.write(K.ctrl('u') + PASTE('shared trace.json') + K.enter);
+      await until(/wrote .*shared trace.json/);
+      const saved = JSON.parse(fs.readFileSync(destination, 'utf8'));
+      assert.equal(saved.session, fx.session);
+      assert.equal(saved.edits.length, 2);
+    }], check: status(/wrote .*shared trace.json/) },
+  { id: 'palette summary saves Markdown', help: ':',
+    keys: [':', ...'summary', K.enter, async (child, { fx, until }) => {
+      await until(/Markdown summary/);
+      child.write(K.enter);
+      await until(/wrote .*oak-summary-keysSess.md/);
+      assert.match(fs.readFileSync(path.join(fx.ws, 'oak-summary-keysSess.md'), 'utf8'), /keysSess/);
+    }], check: status(/wrote .*oak-summary-keysSess.md/) },
+  { id: 'Observatory copies the full session id', tab: 'observatory', unlisted: true,
+    keys: [K.down, 'y'], check: r => assert.deepEqual(r.copied, ['keysSess']) },
   { id: 'the palette runs a typed command', keys: [':', ...'version', K.enter], mentions: 'type a command (status, doctor, store, ignore, version', wait: 1500, check: status(/oak \d+\.\d+\.\d+/) },
   { id: 'the palette row "Open in the terminal editor" opens the selection', keys: [...OPEN_B, ':', ...'Open in the terminal editor', K.enter], mentions: 'find sessions, tabs, workspaces and actions', wait: 500,
     check: (r) => assert.deepEqual(r.editor, [['code', 'b.ts']]) },

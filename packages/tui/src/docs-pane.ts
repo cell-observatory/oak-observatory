@@ -10,6 +10,7 @@
  * The view is a pure function of `DocsView` (docsFrame, docsKey, renderDoc); `runDocsPane` wires it to the terminal,
  * herdr, the index and the file system.
  */
+import type { ChildProcess } from 'child_process';
 import * as fs from 'fs';
 import { isUtf8 } from 'node:buffer';
 import * as os from 'os';
@@ -27,6 +28,7 @@ import { launchEditorHere } from './editor';
 import { createKittyImages, renderImageDoc, type DocImage, type ImageCaps } from './doc-images';
 import { isImagePath } from './doc-image-decode';
 import { renderMarkdown, type DocLink } from './doc-markdown';
+import { openTraceArgs, previewRows, TraceViewer, traceText, type ExportPreview } from './shared-trace';
 
 // --- reading and rendering a file -----------------------------------------------------------------------------------
 
@@ -91,6 +93,37 @@ const expandTabs = (s: string): string => {
   return out;
 };
 
+/** Whether `file` is a trace `oak export` wrote: a `.json` file whose first key is `"format": "oak-trace"`. Only its first
+ *  4 KiB are read: a trace may be far larger than the pane reads a file (`oak open` reads it, under its own bound). */
+export function isTraceFile(file: string): boolean {
+  if (path.extname(file).toLowerCase() !== '.json') return false;
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    if (!fs.fstatSync(fd).isFile()) return false;
+    const head = Buffer.alloc(4096);
+    const n = fs.readSync(fd, head, 0, head.length, 0);
+    return /^\uFEFF?\s*\{\s*"format"\s*:\s*"oak-trace"/.test(head.subarray(0, n).toString('utf8'));
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+/** The most text a JSON file is pretty-printed to; a larger result is drawn as written. */
+export const PRETTY_JSON_MAX = 4 * core.DOCS_MAX_BYTES;
+
+/** A JSON file's text pretty-printed, or as written when it does not parse or would come out too large. */
+export function prettyJson(text: string): string {
+  try {
+    const pretty = JSON.stringify(JSON.parse(text), null, 2);
+    return typeof pretty === 'string' && pretty.length <= PRETTY_JSON_MAX ? pretty : text;
+  } catch {
+    return text; // not JSON, or nested past what JSON.stringify can walk
+  }
+}
+
 /** One line of a file as the pane may draw it: every terminal control sequence and control character removed. */
 export function cleanLine(s: string): string {
   return sanitizeCell(stripSgr(expandTabs(s)));
@@ -108,6 +141,10 @@ export interface RenderedDoc {
   links?: Map<number, DocLink[]>;
   /** The images the rows draw: the pane uploads each once (doc-images.ts). */
   images?: DocImage[];
+  /** A trace tab's header line: where the trace came from and when it was built. */
+  status?: string;
+  /** A trace's edit lines: the edit each one shows, by its source line. */
+  edits?: Map<number, number>;
 }
 
 /**
@@ -150,11 +187,13 @@ const TRANSCRIPT_TURNS = 50;
 
 /** What the Files chooser's cursor is on, kept across a new listing. */
 const itemKey = (item: DocsItem | undefined): string | undefined =>
-  !item ? undefined : item.kind === 'file' ? item.entry.file : `transcript:${item.transcript.id}`;
+  !item ? undefined : item.kind === 'file' ? item.entry.file : item.kind === 'store' ? 'store' : `transcript:${item.transcript.id}`;
 
 /** The cursor back on the item it was on in `before`, or within the list. */
 function keepCursor(before: DocsView, v: DocsView): DocsView {
-  const key = itemKey(chooserItems(before)[before.cursor]);
+  const listed = chooserItems(before);
+  // The Store entry alone in the list has the cursor by default, not by choice: the first item listed above it takes it.
+  const key = listed.length === 1 && listed[0].kind === 'store' ? undefined : itemKey(listed[before.cursor]);
   const items = chooserItems(v);
   const at = key ? items.findIndex((item) => itemKey(item) === key) : -1;
   return { ...v, cursor: at >= 0 ? at : clamp(v.cursor, 0, Math.max(0, items.length - 1)) };
@@ -174,6 +213,37 @@ interface TranscriptTab {
   width: number;
 }
 
+/** A trace tab's two builds, each by the CLI in a child process: the view (`oak open … --json`) and the raw JSON
+ *  (`oak open … --raw`), which is built when it is first shown. `at` is when the last one finished. */
+interface TraceRun { child: ChildProcess | null; at: number; error: string }
+interface TraceTab {
+  /** A trace file; the session's own trace has none. */
+  file?: string;
+  view: TraceRun & { viewer: TraceViewer | null };
+  raw: TraceRun & { text: string | null; truncated: boolean };
+  doc: { key: string; doc: RenderedDoc } | null;
+}
+const traceRun = (): TraceRun => ({ child: null, at: 0, error: '' });
+const clock = (ms: number): string => new Date(ms).toTimeString().slice(0, 8);
+const firstLine = (s: string): string => traceText(s).trim().split('\n')[0] ?? '';
+
+/** Reveal a session's store folder as the terminal app's `store` button does: the path always shows, and a file manager
+ *  opens where there is one (a headless machine over ssh has none). */
+function revealStoreFolder(session: string): string {
+  const dir = core.storeDir(session);
+  try {
+    if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return `Store folder does not exist: ${dir}`;
+  } catch {
+    return `Store folder cannot be read: ${dir}`;
+  }
+  const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
+  try {
+    const child = core.spawnTool(cmd, [dir], { stdio: 'ignore', detached: true, windowsHide: false });
+    child.on('error', () => { /* no file manager: the path still shows */ });
+    child.unref();
+  } catch { /* no file manager: the path still shows */ }
+  return `Store: ${dir}`;
+}
 
 export interface DocsPaneOptions {
   env?: NodeJS.ProcessEnv;
@@ -210,6 +280,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
   const docs = new Map<string, { content: DocContent; rendered: RenderedDoc | null; width: number }>();
   const diffs = new Map<string, { patch: string; rendered: RenderedDoc | null; width: number; loading: boolean; checked: number }>();
   const transcripts = new Map<string, TranscriptTab>();
+  const traces = new Map<string, TraceTab>();
   let sourcePaths: string[] = [];
   let editing = false;
   let ended = false;
@@ -244,13 +315,16 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
     const s = state;
     if (!agent.session) {
       retryListing = false;
-      state = { ...s, entries: s.entries.filter((e) => e.byHand), notice: 'This pane has no agent session that herdr knows of.' };
+      state = { ...s, entries: s.entries.filter((e) => e.byHand), store: null, notice: 'This pane has no agent session that herdr knows of.' };
       return;
     }
+    // The Store section: this machine holds the session's store or transcript, or a copy oak sync fetched of it.
+    let store: DocsView['store'] = null;
+    try { store = core.sessionHere(agent.session) ? { copy: core.sessionReplica(agent.session)?.machine ?? null } : null; } catch { /* unreadable */ }
     const listed = core.listSessionDocs(agent.session, catchUp ? { catchUp: true, budgetMs: 1500 } : {});
     retryListing = !listed.ok || listed.indexBehind;
     if (!listed.ok) {
-      state = { ...s, notice: `The index cannot be read, so the list may be incomplete: ${listed.reason}` };
+      state = keepCursor(s, { ...s, store, notice: `The index cannot be read, so the list may be incomplete: ${listed.reason}` });
       refreshTranscripts();
       return;
     }
@@ -261,7 +335,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
     const entries: DocsEntry[] = [...listed.files, ...byHand];
     const title = [agent.kind ?? listed.agent ?? 'agent', listed.title, agent.session.slice(0, 8)].filter(Boolean).join(' · ');
     listedAgent = listed.agent;
-    state = keepCursor(s, { ...s, entries, title, cwd: listed.cwd ?? agent.cwd, notice: listed.behind ? 'The session file listing is incomplete.' : '' });
+    state = keepCursor(s, { ...s, entries, store, title, cwd: listed.cwd ?? agent.cwd, notice: listed.behind ? 'The session file listing is incomplete.' : '' });
     refreshTranscripts();
   };
 
@@ -294,6 +368,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
       const tr = transcripts.get(view.id);
       return tr ? transcriptDoc(tr) : null;
     }
+    if (view.kind === 'trace') return traceDoc(activeDocsTab(state).id, view);
     if (view.kind === 'diff') {
       const d = diffs.get(view.file ?? '');
       if (!d) return null;
@@ -312,7 +387,8 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
       const c = d.content;
       // An image file is drawn fitted to the pane's body (doc-images.ts).
       d.rendered = c.kind === 'image' ? renderImageDoc(view.file, cols(), docsLayout(state, cols(), rows(), null, depth).page, { depth, images: kitty.caps })
-        : c.kind === 'text' ? renderDoc(c.text, cols(), { markdown: core.isDocFile(view.file), depth, file: view.file, images: kitty.caps })
+        : c.kind === 'text' ? renderDoc(path.extname(view.file).toLowerCase() === '.json' ? prettyJson(c.text) : c.text, cols(),
+          { markdown: core.isDocFile(view.file), depth, file: view.file, images: kitty.caps })
         : { rows: [c.kind === 'binary' ? `This is a binary file (${c.size} bytes).` : c.message].flatMap((line) => wrapVisible(line, cols())), src: [] };
       d.width = cols();
     }
@@ -352,6 +428,8 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
   const show = (location: core.DocsLocation, byHand?: boolean): void => {
     const { file, line, endLine, col } = location;
     if (byHand && !state.entries.some((e) => e.file === file)) state = { ...state, entries: [...state.entries, { file, ts: Date.now(), byHand: true }] };
+    // A trace someone exported is rendered as `oak open` renders it, read from the file by the CLI.
+    if (isTraceFile(file)) return openTrace(file);
     state = showDocsTab(state, { kind: 'file', title: path.basename(file), file, line, endLine, col });
     reloadIfChanged();
     const r = rendered();
@@ -419,6 +497,163 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
     readTranscript(id);
   };
 
+  // --- traces: the session's own, built live from its store, and trace files, each built by the CLI in a child process,
+  // never on the input path: a large session takes seconds (jsdiff is slow on scattered changes).
+  /** Run the CLI; its stdout is kept up to `cap` bytes, and a child that writes more is stopped there. */
+  const cliRun = (args: string[], cap: number, done: (r: { code: number | null; stdout: string; stderr: string; truncated: boolean }) => void): ChildProcess | null => {
+    if (!o.cli) {
+      done({ code: null, stdout: '', stderr: 'OAK\'s command line is not known to this pane.', truncated: false });
+      return null;
+    }
+    // In the session's folder, as a command run there: a session without a transcript has its trace rooted there.
+    const where = state.cwd ?? agent.cwd;
+    let cwd: string | undefined;
+    try { cwd = where && fs.statSync(where).isDirectory() ? where : undefined; } catch { /* gone: the pane's own */ }
+    let child: ChildProcess;
+    try { child = core.spawnTool(process.execPath, [o.cli, ...args], { cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); }
+    catch (e) {
+      done({ code: null, stdout: '', stderr: String((e as Error).message || e), truncated: false });
+      return null;
+    }
+    const out: Buffer[] = [];
+    let size = 0, truncated = false, err = '', ended = false;
+    child.stdout!.on('data', (b: Buffer) => {
+      if (truncated) return;
+      if (size + b.length > cap) { out.push(b.subarray(0, cap - size)); truncated = true; child.kill(); return; }
+      out.push(b);
+      size += b.length;
+    });
+    child.stderr!.on('data', (b: Buffer) => { if (err.length < 65536) err += b.toString(); });
+    const end = (code: number | null, error?: string): void => {
+      if (ended) return;
+      ended = true;
+      done({ code, stdout: Buffer.concat(out).toString('utf8'), stderr: error ?? err, truncated });
+    };
+    child.on('error', (e) => end(null, e.message));
+    child.on('close', (code) => end(code));
+    return child;
+  };
+  const stopTrace = (tr: TraceTab): void => { tr.view.child?.kill(); tr.raw.child?.kill(); };
+  /** Build a trace tab's view or raw JSON, unless that build is under way. */
+  const runTrace = (id: string, which: 'view' | 'raw'): void => {
+    const tr = traces.get(id);
+    if (!tr || tr[which].child) return;
+    if (!tr.file && !agent.session) return;
+    const args = tr.file ? (which === 'view' ? openTraceArgs(tr.file) : ['open', path.resolve(tr.file), '--raw'])
+      : ['open', '--session', agent.session!, which === 'view' ? '--json' : '--raw'];
+    // The raw JSON is drawn as a file is, so it is read up to the same bound.
+    const run = tr[which];
+    run.child = cliRun(args, which === 'raw' ? core.DOCS_MAX_BYTES : 2 * core.TRACE_MAX_BYTES, (r) => {
+      if (traces.get(id) !== tr) return; // closed, or the pane moved to another agent
+      run.child = null;
+      run.at = Date.now();
+      run.error = '';
+      if (r.code !== 0 && !r.truncated) run.error = firstLine(r.stderr) || `oak open exited ${r.code ?? 'on a signal'}`;
+      else if (which === 'raw') { tr.raw.text = r.stdout; tr.raw.truncated = r.truncated; }
+      else {
+        try { tr.view.viewer = new TraceViewer(r.stdout); }
+        catch (e) { run.error = `the trace could not be read: ${firstLine(String((e as Error).message || e))}`; }
+      }
+      if (run.error && activeDocsTab(state).id === id) state = { ...state, message: run.error };
+      if (activeDocsTab(state).id === id) constrainScroll();
+      paint();
+    });
+  };
+  /** Open the session's trace (no `file`) or a trace file in its tab, on its rendered view, and build it again. */
+  const openTrace = (file?: string): void => {
+    if (!file && !agent.session) return;
+    const id = `trace:${file ?? ''}`;
+    state = showDocsTab(state, { kind: 'trace', title: file ? path.basename(file) : 'Session trace', ...(file ? { file } : {}), mode: 'view', cursor: 0 }, id);
+    const tab = activeDocsTab(state);
+    if (tab.view.kind === 'trace' && tab.view.mode !== 'view') {
+      state = setDocsTab(state, { ...tab, view: { ...tab.view, mode: 'view', edit: undefined }, scroll: tab.view.viewScroll ?? 0, search: undefined });
+    }
+    let tr = traces.get(id);
+    if (!tr) traces.set(id, tr = { file, view: { ...traceRun(), viewer: null }, raw: { ...traceRun(), text: null, truncated: false }, doc: null });
+    // The raw JSON is built again when it is next shown.
+    tr.raw.child?.kill();
+    tr.raw = { ...traceRun(), text: null, truncated: false };
+    runTrace(id, 'view');
+  };
+  const rebuildTrace = (): void => {
+    const { id, view } = activeDocsTab(state);
+    const tr = traces.get(id);
+    if (view.kind !== 'trace' || !tr) return;
+    if (view.mode === 'raw') return runTrace(id, 'raw');
+    if (!tr.raw.child) tr.raw = { ...traceRun(), text: null, truncated: false };
+    runTrace(id, 'view');
+  };
+  /** A trace tab's rows: its view, its raw JSON or an edit's diff, each line cleaned as a file's is (renderDoc). */
+  const traceDoc = (id: string, view: Extract<DocsView['tabs'][number]['view'], { kind: 'trace' }>): RenderedDoc | null => {
+    const tr = traces.get(id);
+    if (!tr) return null;
+    const run = view.mode === 'raw' ? tr.raw : tr.view;
+    const key = [view.mode, view.edit, cols(), tr.view.at, tr.raw.at, !!run.child, run.error].join(':');
+    if (tr.doc?.key === key) return tr.doc.doc;
+    const what = tr.file ? 'Trace file' : `Session trace${state.store?.copy ? ` · copy from ${state.store.copy}` : ''}`;
+    const verb = tr.file ? 'read' : 'built';
+    const when = run.child ? (run.at ? `${verb} ${clock(run.at)} · building again…` : 'building…')
+      : run.error ? `could not be ${verb} at ${clock(run.at)}` : run.at ? `${verb} ${clock(run.at)}` : 'not built yet';
+    const message = (text: string): RenderedDoc => renderDoc(text, cols(), { markdown: false, depth });
+    let doc: RenderedDoc;
+    const viewer = tr.view.viewer;
+    if (view.mode === 'diff') {
+      const edit = viewer ? [...viewer.edits.values()].find((e) => e.n === view.edit) : undefined;
+      doc = !edit ? message('This edit is no longer in the trace.') : edit.diff ? renderDocsDiff(traceText(edit.diff), cols(), depth) : message('No diff recorded.');
+    } else if (view.mode === 'raw') {
+      doc = tr.raw.text === null ? message(run.error || (run.child ? 'Building the raw JSON…' : 'Press r to build the raw JSON.'))
+        : renderDoc(tr.raw.text + (tr.raw.truncated ? `\n\n[The first ${core.DOCS_MAX_BYTES} bytes are shown.${tr.file ? '' : ' x exports the whole trace.'}]` : ''), cols(), { markdown: false, depth });
+      doc.status = `${what} · raw JSON · ${when}`;
+    } else {
+      doc = !viewer ? message(run.error || (tr.file ? 'Reading the trace file…' : 'Building the session\'s trace from its store… a large session takes a few seconds.'))
+        : { ...renderDoc([viewer.heading, ...viewer.lines].join('\n'), cols(), { markdown: false, depth }),
+          edits: new Map([...viewer.edits].map(([line, edit]) => [line + 1, edit.n])) };
+      doc.status = `${what} · ${when}`;
+    }
+    tr.doc = { key, doc };
+    return doc;
+  };
+
+  // --- the export prompt and the store folder
+  let preview: object | null = null;
+  const saveDest = (file: string): string => path.resolve(state.cwd ?? agent.cwd ?? os.homedir(), file);
+  const exportTrace = (): void => {
+    const session = agent.session;
+    if (!session) return;
+    state = { ...state, save: { file: `oak-trace-${session.slice(0, 8)}.json`, lines: null, scroll: 0, overwrites: false } };
+    const token = preview = {};
+    cliRun(['export', '--session', session, '--preview', '--json'], 16 * 1024 * 1024, (r) => {
+      if (preview !== token || !state.save) return;
+      preview = null;
+      let lines: string[];
+      try {
+        if (r.code !== 0) throw new Error(firstLine(r.stderr) || `oak export exited ${r.code ?? 'on a signal'}`);
+        lines = previewRows(JSON.parse(r.stdout) as ExportPreview);
+      } catch (e) {
+        state = { ...state, save: null, message: `The export preview failed: ${firstLine(String((e as Error).message || e))}` };
+        return paint();
+      }
+      state = { ...state, save: { ...state.save, lines } };
+      paint();
+    });
+  };
+  const saveExport = (file: string): void => {
+    const session = agent.session;
+    if (!session) return;
+    const dest = saveDest(file);
+    state = { ...state, save: null, message: `Writing ${dest}…` };
+    cliRun(['export', '--session', session, '--out', dest], 1024 * 1024, (r) => {
+      state = { ...state, message: r.code === 0 ? `Wrote ${dest}` : `The export failed: ${firstLine(r.stderr) || `oak export exited ${r.code ?? 'on a signal'}`}` };
+      paint();
+    });
+  };
+  const reveal = (): void => {
+    const session = agent.session;
+    if (!session) return;
+    const copy = state.store?.copy;
+    state = { ...state, message: copy ? `This is ${copy}'s session: its store is on ${copy}, and this machine holds the copy oak sync fetched.` : revealStoreFolder(session) };
+  };
+
   // --- the terminal
   const enter = (): void => {
     out.write(ALT_ON + CURSOR_HIDE + MOUSE_ON);
@@ -443,6 +678,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
     lock('ended');
     sub?.close();
     clearInterval(tick);
+    for (const tr of traces.values()) stopTrace(tr);
     leave();
     if (opts.handoff && o.cli) {
       // An opener places a new pane beside the agent that took focus; it waits its dwell and checks everything again.
@@ -534,6 +770,9 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
         docs.clear();
         diffs.clear();
         transcripts.clear();
+        for (const tr of traces.values()) stopTrace(tr);
+        traces.clear();
+        preview = null;
         sourcePaths = [];
         sourcesStamp = '';
         refreshList(true);
@@ -623,15 +862,29 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
         refreshDiff(e.file, true);
       }
       if (e?.t === 'transcript') openTranscript(e.id);
+      if (e?.t === 'trace') openTrace();
+      if (e?.t === 'trace-rebuild') rebuildTrace();
+      if (e?.t === 'export') exportTrace();
+      if (e?.t === 'export-save') saveExport(e.file);
+      if (e?.t === 'reveal') reveal();
+      if (!state.save) preview = null;
+      else {
+        const file = state.save.file.trim();
+        const overwrites = !!file && fs.existsSync(saveDest(file));
+        if (overwrites !== state.save.overwrites) state = { ...state, save: { ...state.save, overwrites } };
+      }
       const after = activeDocsTab(state);
       if (active.view !== after.view) {
         reloadIfChanged();
         if (after.view.kind === 'diff') refreshDiff(after.view.file);
+        // The raw JSON is built when it is first shown.
+        if (after.view.kind === 'trace' && after.view.mode === 'raw' && traces.get(after.id)?.raw.at === 0) runTrace(after.id, 'raw');
         constrainScroll();
       }
       for (const file of docs.keys()) if (!state.tabs.some(({ view }) => view.kind === 'file' && view.file === file)) docs.delete(file);
       for (const file of diffs.keys()) if (!state.tabs.some(({ view }) => view.kind === 'diff' && (view.file ?? '') === file)) diffs.delete(file);
       for (const id of transcripts.keys()) if (!state.tabs.some(({ view }) => view.kind === 'transcript' && view.id === id)) transcripts.delete(id);
+      for (const [id, tr] of traces) if (!state.tabs.some((tab) => tab.id === id)) { stopTrace(tr); traces.delete(id); }
     }
     paint();
   };

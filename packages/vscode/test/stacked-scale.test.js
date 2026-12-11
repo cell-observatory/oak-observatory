@@ -37,7 +37,7 @@ function harness(recs) {
   let receive;
   const posts = [], commands = [], calls = [];
   const panel = { title:'', dispose(){}, onDidDispose(){}, webview:{html:'', onDidReceiveMessage:f=>{receive=f;}, postMessage:async m=>posts.push(m)} };
-  const box = { core, fs, path, process, setTimeout, setImmediate, Map, Set,
+  const box = { core, fs, path, process, setTimeout, setImmediate, Map, Set, refuseOnCopy: () => false,
     workspaceRoot:()=>'/synthetic', currentMachine:()=> 'lab-a', currentSession:()=> 'synthetic-stacked',
     readRemoteReview:()=>({data:{units:recs.map(r=>({...r, members:[r.id], rel:r.file})), ids:recs.map(r=>r.id)}}),
     runOak:async args=>new Promise(resolve=>{require('node:child_process').execFile(process.execPath,[path.resolve(__dirname,'../../cli/dist/cli.js'),...args],{maxBuffer:16*1024*1024},(e,stdout,stderr)=>resolve({code:e?1:0,stdout,stderr}));}),

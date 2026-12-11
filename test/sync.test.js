@@ -2615,6 +2615,93 @@ test('sync store: a session fetched here is listed at every read while its machi
   }
 });
 
+// `oak sync fetch` puts another machine's session in sync/replicas/<machine>/<id>/ and its transcript under that
+// machine's folder name; every reader looked only at <store>/<id> and at transcripts filed under this machine's paths,
+// so a fetched session showed nothing here, and with its machine offline could not be read at all.
+test('sync fetch: a fetched session reads here with its machine offline, says it is a copy, and refuses every decision', { skip: POSIX }, (t) => {
+  const w = world(t);
+  const s = seed(w);
+  only(w, ['linux-a', 'mac']);
+  const S = ID(46);
+  const other = path.join(s.M, 'src', 'other');
+  conversation(s.M, other, S, 'Rename the helper');
+  const file = path.join(other, 'helper.txt');
+  const before = 'one\ntwo\n', after = 'one\nTWO\n';
+  write(file, after);
+  const comment = { id: 'c-46', unit: 1, pair: 'p', file, line: 2, text: 'synthetic note', createdAt: Date.now() - 30_000 };
+  storeSession(w, 'mac', S, { records: [{ id: 1, uid: 'mac-46', ts: Date.now() - 60_000, tool: 'Edit', file, beforeBlob: sha(before), afterBlob: sha(after), status: 'pending' }],
+    blobs: [before, after], comments: { version: 1, comments: [comment] } });
+  w.json('mac', ['sessions']);
+  rounds(w, ['linux-a'], 1);
+  assert.equal(w.json('linux-a', ['sync', 'fetch', S]).from, 'mac', 'control: fetched');
+  const hM = hostOf(w, 'mac');
+  assert.ok(!fs.existsSync(storeOf(w, 'linux-a', S)), 'control: no store folder of the id here, only the replica');
+  const down = { SSH_FAKE_DOWN: 'u@mac', SSH_FAKE_STDERR: 'ssh: connect to host mac port 22: No route to host' };
+  const at = (args) => w.runAs('linux-a', args, down);
+  const copy = { kind: 'replica', machine: 'mac', host: hM };
+  // The patch, the edits of the export, the Mac's comment, the prompt and the conversation, all from the copy.
+  const diff = at(['diff', '1', '--patch', '--session', S]);
+  assert.equal(diff.status, 0, diff.stderr);
+  assert.match(diff.stdout, /^-two$/m);
+  assert.match(diff.stdout, /^\+TWO$/m);
+  const exp = at(['export', '--session', S]);
+  assert.equal(exp.status, 0, exp.stderr);
+  assert.equal(JSON.parse(exp.stdout).edits.length, 1, 'the export has the copy\'s edit');
+  assert.deepEqual(JSON.parse(exp.stdout).source, copy, 'the export says it is a copy');
+  const comments = JSON.parse(at(['comment', 'list', '--session', S, '--json']).stdout);
+  assert.deepEqual(comments.comments.map((c) => c.text), ['synthetic note']);
+  assert.deepEqual(comments.source, copy, 'the comment list says it is a copy');
+  const prompts = at(['prompts', '--session', S, '--json']);
+  assert.equal(prompts.status, 0, prompts.stderr);
+  assert.match(prompts.stdout, /Rename the helper/, 'the fetched transcript is read as the session\'s');
+  // Every --json view carries the copy's machine.
+  for (const args of [['list', '--json'], ['diff', '1', '--json'], ['review', '--json'], ['prompts', '--json']]) {
+    const r = at([...args, '--session', S]);
+    assert.equal(r.status, 0, `${args[0]}: ${r.stderr}`);
+    assert.deepEqual(JSON.parse(r.stdout).source, copy, `${args[0]} says the data is the Mac's copy`);
+  }
+  assert.equal(JSON.parse(at(['list', '--json', '--session', S]).stdout).edits.length, 1);
+  // Decisions refuse, naming the copy, and nothing follows the Mac's paths.
+  for (const args of [['undo', '1'], ['keep', '1'], ['redo', '1'], ['resolve'], ['clean', '--resolved'], ['task-keep', 't1'], ['comment', 'add', '--edit', '1', '--text', 'x'], ['ignore'], ['oplog', '--revert-last']]) {
+    const r = at([...args, '--session', S]);
+    assert.equal(r.status, 1, `${args[0]} refused: ${r.stdout}${r.stderr}`);
+    assert.match(r.stderr, /mac's session, which oak sync fetched here/, `${args[0]}: ${r.stderr}`);
+  }
+  // …and their read-only forms still read it.
+  for (const args of [['ignore', '--dry-run', '--json'], ['oplog', '--json'], ['comment', 'list', '--json']]) {
+    const r = at([...args, '--session', S]);
+    assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`);
+  }
+  assert.equal(read(file), after, 'undo wrote nothing to the path the copy names');
+  assert.ok(!fs.existsSync(storeOf(w, 'linux-a', S)), 'no refused decision made a store folder here');
+  // Evicted: the log stays (oak sync mirrors it), the content went, and a diff says so instead of showing a wrong patch.
+  only(w, ['linux-a', 'mac'], { cacheMB: 0 });
+  w.json('linux-a', ['sync', 'now']);
+  assert.ok(!fs.existsSync(storeOf(w, 'linux-a', 'sync', 'replicas', hM, S, 'blobs', sha(after))), 'control: evicted');
+  const gone = at(['diff', '1', '--patch', '--session', S]);
+  assert.equal(gone.status, 1, gone.stdout);
+  assert.match(gone.stderr, /not on this machine.*oak sync fetch/);
+});
+
+test('sync fetch: a fetched Codex session reads here from its rollout, with its machine offline', { skip: POSIX }, (t) => {
+  const w = world(t);
+  const s = seed(w);
+  only(w, ['linux-a', 'mac']);
+  // Recorded in a macOS home, which on Linux reads as another machine's copy (isMirroredTranscript): the rollout is
+  // passed over unless sync's manifest says it was fetched here.
+  const S = '00000000-0000-7000-8000-000000000047';
+  const cwd = process.platform === 'linux' ? '/Users/synthetic/app' : s.appM;
+  write(path.join(s.M, '.codex', 'sessions', '2026', '10', '30', `rollout-2026-10-30T10-00-00-${S}.jsonl`),
+    line({ type: 'session_meta', payload: { id: S, cwd } }) +
+    line({ timestamp: '2026-10-30T10:00:01Z', type: 'event_msg', payload: { type: 'user_message', message: 'Tidy the synthetic notes' } }));
+  w.json('mac', ['sessions']);
+  rounds(w, ['linux-a'], 1);
+  assert.equal(w.json('linux-a', ['sync', 'fetch', S]).from, 'mac', 'control: fetched');
+  const prompts = w.runAs('linux-a', ['prompts', '--session', S, '--json'], { SSH_FAKE_DOWN: 'u@mac' });
+  assert.equal(prompts.status, 0, prompts.stderr);
+  assert.match(prompts.stdout, /Tidy the synthetic notes/, 'the fetched rollout is read as the session\'s');
+});
+
 test('sync store: the backup keeps every machine\'s snapshots and hook events; a log rewritten at the same size and time is mirrored whole, the old copy to the trash', { skip: POSIX }, (t) => {
   const w = world(t);
   seed(w);

@@ -102,8 +102,44 @@ object ObservatoryCli {
         ObservatorySettings.instance.state.configDir?.takeIf { it.isNotBlank() }?.let {
             cmd.withEnvironment("CLAUDE_CONFIG_DIR", it)
         }
-        if ("--machine" in targetArgs(args)) cmd.withEnvironment("OAK_MACHINE_TIMEOUT_MS", (if (args.firstOrNull() == "install-extensions") 180_000 else SavedMachines.DEADLINE_MS).toString())
+        if ("--machine" in targetArgs(args)) cmd.withEnvironment("OAK_MACHINE_TIMEOUT_MS", machineTimeoutMs(args).toString())
         return cmd
+    }
+
+    /** How long a call forwarded to a saved machine may run there (`OAK_MACHINE_TIMEOUT_MS`): a whole session's trace is
+     *  built there and copied back, which the CLI gives ten minutes, and its review summary two; anything else is a view. */
+    internal fun machineTimeoutMs(args: List<String>): Int = when (args.firstOrNull()) {
+        "install-extensions" -> 180_000
+        "export" -> 600_000
+        "summary" -> 120_000
+        else -> SavedMachines.DEADLINE_MS
+    }
+
+    /** `export`, its `--preview --json`, or its `--out <file>`, of [session], on [machine] when it is that machine's. */
+    internal fun exportArgs(session: String, machine: String?, out: String? = null): List<String> =
+        listOf("export") + (if (out == null) listOf("--preview", "--json") else listOf("--out", out)) +
+            listOf("--session", session) + (machine?.let { listOf("--machine", it) } ?: emptyList())
+
+    internal fun summaryArgs(session: String, machine: String?): List<String> =
+        listOf("summary", "--markdown", "--session", session) + (machine?.let { listOf("--machine", it) } ?: emptyList())
+
+    /** `oak open <file> --json`: a trace file someone exported, read and checked by the CLI. `--` keeps a file whose name
+     *  starts with a dash a file. */
+    internal fun openTraceArgs(file: String): List<String> = listOf("open", "--json", "--", file)
+
+    /** A run that can take minutes (a trace export, a summary from a saved machine, a trace file read), with progress
+     *  and a Cancel that stops it, the ssh it started with it; past its deadline it is a failure, never an empty answer. */
+    fun runCancellable(args: List<String>, workDir: String?, indicator: com.intellij.openapi.progress.ProgressIndicator): CliResult = try {
+        val deadline = if (args.firstOrNull() == "open") 120_000 else machineTimeoutMs(args) + 15_000
+        val o = com.intellij.execution.process.CapturingProcessHandler(commandLine(args, workDir))
+            .runProcessWithProgressIndicator(indicator, deadline)
+        when {
+            o.isCancelled -> CliResult(-1, o.stdout, "stopped")
+            o.isTimeout -> CliResult(-1, o.stdout, "oak timed out after ${deadline / 1000} s")
+            else -> CliResult(o.exitCode, o.stdout, o.stderr)
+        }
+    } catch (e: Exception) {
+        CliResult(-1, "", e.message ?: "failed to launch oak")
     }
 
     /**
@@ -116,6 +152,12 @@ object ObservatoryCli {
      * never rendered. Letting the cold build finish once is what makes every later one ~0.1 s.
      */
     const val HEAVY_TIMEOUT_MS = 180_000
+
+    private val cacheableReads = setOf(
+        "views", "changemap", "multitask", "sessions", "stats", "prompts", "processes",
+        "observations", "observe", "risk", "egress", "feed", "conversation", "review", "tree", "usage",
+    )
+    private val cliReads = CliReadDeadline()
 
     /**
      * One spawn for the whole refresh tick.
@@ -244,9 +286,13 @@ object ObservatoryCli {
 
     fun run(args: List<String>, workDir: String? = null, stdin: String? = null, timeoutMs: Int = 30_000): CliResult {
         val cmd = commandLine(args, workDir)
-        val deadline = if ("--machine" in targetArgs(args)) (if (args.firstOrNull() == "install-extensions") 185_000 else SavedMachines.DEADLINE_MS + 5_000) else timeoutMs
+        val remote = "--machine" in targetArgs(args)
+        val deadline = if (remote) machineTimeoutMs(args) + 5_000 else timeoutMs
         return try {
-            val out = if (stdin != null) {
+            val out = if (stdin == null && !remote && args.firstOrNull().orEmpty() in cacheableReads && args.none { it in sessionMutationFlags }) {
+                val key = listOf(workDir, cmd.environment["CLAUDE_CONFIG_DIR"], cmd.exePath) + cmd.parametersList.list
+                cliReads.run(key, deadline) { cmd.createProcess().also { it.outputStream.close() } }
+            } else if (stdin != null) {
                 val proc = cmd.createProcess()
                 proc.outputStream.use { it.write(stdin.toByteArray(Charsets.UTF_8)) }
                 // Drain stdout AND stderr on separate threads with a bounded wait: reading stdout to
@@ -278,6 +324,8 @@ object ObservatoryCli {
             CliResult(-1, "", e.message ?: "failed to launch $cmd")
         }
     }
+
+    private val sessionMutationFlags = setOf("--delete", "--undelete")
 
     // --- typed wrappers over the CLI's --json surface ---
 
@@ -1340,19 +1388,6 @@ object ObservatoryCli {
         }
         val r = run(args, workDir)
         return if (r.ok && r.stdout.isNotBlank()) r.stdout else null
-    }
-
-    /** Portable markdown review summary (kept/reverted per file) for export. */
-    fun summaryMarkdown(session: String, workDir: String?): String? {
-        val r = run(listOf("summary", "--markdown", "--session", session), workDir)
-        return if (r.ok) r.stdout else null
-    }
-
-    /** The FULL session trace — everything the observatory recorded — as JSON (`export`). Core
-     *  composes it, so this plugin, VS Code, and the CLI export the identical document. */
-    fun traceJson(session: String, workDir: String?): String? {
-        val r = run(listOf("export", "--session", session), workDir)
-        return if (r.ok) r.stdout else null
     }
 
     data class VersionCheck(

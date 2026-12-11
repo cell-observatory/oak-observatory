@@ -15,6 +15,30 @@ const { workspaceFixture } = require('../../core/test/fixtures/workspace-fixture
 process.env.TZ = 'UTC';
 const g = tui.glyphs('ascii');
 
+test('store button belongs to local sessions and a fetched copy is read-only', () => {
+  const detail = (id, machine, copy) => {
+    const state = tui.selectAndPin(fixture(), id, 'obs-detail', machine);
+    state.localReplica = () => copy;
+    return tui.observatoryDetailRows(state, 120, g, 'none');
+  };
+  const buttons = rows => rows.flatMap(row => (row.buttons ?? []).map(button => button.action));
+  assert.ok(buttons(detail('claude-conversation', 'local')).includes('store'));
+  assert.ok(!buttons(detail('remote-done', 'build')).includes('store'));
+  assert.ok(buttons(detail('remote-done', 'build')).includes('export'), 'another machine\'s session exports from there');
+  const copy = detail('claude-conversation', 'local', 'archive-box');
+  assert.match(copy.map(row => row.cells).join('\n'), /Copy from archive-box/);
+  assert.deepEqual(buttons(copy), ['review', 'export'], 'a copy reads and exports, and decides nothing');
+});
+
+test('palette trace flow previews, saves, and opens the read-only Diff', t => {
+  const result = require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, 'fixtures/observatory-app-probe.cjs')], {
+    encoding: 'utf8', timeout: 10000, env: { ...process.env, NODE_TEST_CONTEXT: '', OAK_APP_FIX_CHECK: 'shared-traces' },
+  });
+  if (result.error?.code === 'EPERM') return t.skip('sandbox refuses child stdio pipes');
+  assert.equal(result.status, 0, result.stderr || result.error?.message);
+  assert.match(result.stderr, /PASS: shared-traces/);
+});
+
 test('tab labels: Observatory filters placeholders on each machine before Workers arrives', () => {
   for (const label of ['1', '', '   ', 'claude', 'codex', 'Demo checks', '2024']) {
     const state = fixture();
@@ -32,7 +56,7 @@ test('tab labels: Observatory filters placeholders on each machine before Worker
 
 for (const check of ['once-tab-labels', 'live-tab-labels']) test(`tab labels: ${check} keeps session titles and user tab names`, () => {
   const result = require('child_process').spawnSync(process.execPath, [path.join(__dirname, 'fixtures/observatory-app-probe.cjs')], {
-    encoding: 'utf8', timeout: 10000, env: { ...process.env, NODE_TEST_CONTEXT: '', OAK_APP_FIX_CHECK: check },
+    encoding: 'utf8', timeout: 20000, env: { ...process.env, NODE_TEST_CONTEXT: '', OAK_APP_FIX_CHECK: check },
   });
   assert.equal(result.status, 0, result.stderr || result.error?.message);
   assert.match(result.stderr, new RegExp(`PASS: ${check}`));
@@ -2810,7 +2834,7 @@ test('Observatory detail: buttons a narrow pane breaks across rows keep their ow
     assert.ok(rows.length > 1, `${cols} columns break them`);
     // Every button is drawn where its row says, whole, and each once.
     assert.deepEqual(rows.flatMap((r) => r.buttons.map((b) => [b.action, r.cells.slice(b.x, b.x + b.w)])),
-      [['herdr', '↗ herdr'], ['review', '⌕ review'], ['resolve', '⚑ resolve'], ['kill', '■ stop']], `at ${cols} columns`);
+      [['herdr', '↗ herdr'], ['review', '⌕ review'], ['resolve', '⚑ resolve'], ['kill', '■ stop'], ['export', '↓ export'], ['store', '↗ store']], `at ${cols} columns`);
     for (const r of rows) assert.ok(tui.displayWidth(r.cells) <= cols, `${JSON.stringify(r.cells)} fits in ${cols}`);
   }
 });

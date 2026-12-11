@@ -682,22 +682,30 @@ new file is built.
 - What changed is derived with core's own readers, so the database cannot disagree with the views about what a file says:
   the listing's facts (`listingFacts`), the search's fold (`foldSearchDocs`), the log's fold with its re-keying
   (`readLog`), and the transcript facts behind actions, workers and workflow runs.
+- A session's facts are recorded with the stamps its transcripts and rollouts had just before they were read, never
+  later ones. One an agent writes to while it is read is caught up as of those stamps: it no longer matches them, so it
+  stays due and the next catch-up reads what was added. It is no failure, and the catch-up can say it caught up.
 - A transcript's asks and answers are folded from a byte cursor kept beside a hash of the file's head and of the bytes
   before the cursor. A new inode, a shorter file or a changed hash means the file was replaced or rewritten, and its rows
   are rebuilt from the start. Rows and cursor are written in one transaction, so a catch-up killed partway resumes where
   its last commit left it, with nothing twice. A line still being written waits for its newline.
 - Writers use `BEGIN IMMEDIATE` with a 5-second busy timeout (a deferred `BEGIN` fails with SQLITE_BUSY rather than
   waiting) and hold each transaction to at most 5,000 rows or about 50 ms.
-- One process at a time catches up: it holds the lease, a row naming it that expires, which a process that has died or
-  stopped renewing loses. One that lost it (it stalled past it while another process took it over) writes nothing more:
+- One process at a time catches up: it holds the lease, a row naming it that expires, which it renews as it commits
+  and between the parses of a session's tool calls, workers and workflow runs. A process that has died loses it at
+  once. A live one past its lease (still parsing a large transcript on a slow machine) keeps it from every reader, and
+  from a background build until it has renewed nothing for 10 minutes (hung); a reader that finds a hung holder
+  starts a build. One that lost it (it stalled past it while another process took it over) writes nothing more:
   each of its write transactions first checks that the lease is still its own. A reader that finds the lease held
   answers from what the database holds and says so (`caughtUp: false`). OAK's cleanup, which must record the sessions
   it removes, asks for the lease instead: the holder hands it over at its next session, and the cleanup says so when it
   could not record them (the lease still held after 30 seconds, or the database not writable).
 - A listing's catch-up re-reads a changing session's tool calls and workers, which no listing shows, at most every
   30 seconds: each read parses the whole transcript. `oak query` reads them whenever they changed.
-- A reader gives the catch-up two seconds, checked between sessions, and never waits for a first build that would read
-  more than 64 MB of transcripts: it
+- A reader gives the catch-up two seconds, checked between sessions, and never waits for a catch-up that would read
+  more than 64 MB of transcripts, as a first build does. Nor for a re-read of a session's tool calls and workers that
+  would take it past 64 MB, which parses the whole transcript: it reads the rest, and is caught up when it is a listing,
+  which shows none of them. For what it leaves, it
   starts `oak __index-build` detached (at most once a minute, never under `OAK_NO_BACKGROUND`), which builds newest
   sessions first and can be stopped and resumed. The hooks never write SQLite: once oak sync has run on the machine
   (`sync/status.json`), each hook starts that same build, under the same once-a-minute claim (`build.kick`, one stat

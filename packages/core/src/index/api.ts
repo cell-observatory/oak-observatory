@@ -13,7 +13,7 @@ import * as path from 'path';
 import type { DatabaseSync } from 'node:sqlite';
 import { indexRuntime, INDEX_NODE_FLOOR, INDEX_NODES, type IndexUnavailable } from './runtime';
 import { indexFile, indexFiles, kickIndexBuild, INDEX_FORMAT } from './location';
-import { openIndex, openIndexReadOnly, leaseHolder, getMeta, dataVersion, forgetInLog, forgetElsewhere, isCorrupt } from './db';
+import { openIndex, openIndexReadOnly, leaseHolder, getMeta, dataVersion, forgetInLog, forgetElsewhere, isCorrupt, LEASE_HUNG_MS } from './db';
 import { syncedSessionRows, syncedSessionRow, syncedHands, indexedMachineListings, indexedMachineSearch as searchMachineRecords, indexedSessionMeta, type MachineListing } from './listing';
 import { catchUp, beforeCleanup, forgetSession, catchUpUsage, failedSessions, usageRecordsSince, applyUsageRecords, usagePullCursor as ingestPullCursor, logState, ownLogLost, missingRecordParts, type CatchUpResult, type UsageRecords } from './ingest';
 import { codexAccountOf, codexWindowTotals, usageTotals, machineReadingEntries, holdsOtherUsage, type UsageTotals } from './usage';
@@ -42,7 +42,7 @@ export type { CatchUpResult, CatchUpOptions, FailedSession, UsageMessage, UsageR
 export { usageFreshness, codexWindowTotals, usageTotals, windowTotals, rollingWindow, billCycle, namedWindow, latestReset, countedAccount, selfIds, usageBreakdownSql, machineReadingEntries, othersMeasured, USAGE_WINDOWS, USAGE_GROUPS, FIVE_HOURS_MS, WEEK_MS } from './usage';
 export type { UsageTotals, UsageWindowTotals, UsageWindowSpan } from './usage';
 export { RECORDS_DIR, RECORD_FORMAT, RECORD_TABLES, USAGE_RECORD_TABLES, SEGMENT_MAX_BYTES, RECORD_HOST, recordsRoot, segments, recordHosts, wholeBase, baseHeader, readRecordLog, dropCovered } from './records';
-export { openIndex, openIndexReadOnly, tryLease, releaseLease, dataVersion, LEASE_HOLDER, write as indexWrite } from './db';
+export { openIndex, openIndexReadOnly, tryLease, releaseLease, dataVersion, LEASE_HOLDER, LEASE_HUNG_MS, write as indexWrite } from './db';
 export { indexedSessionMeta, indexedSearch, indexedInbox, indexedMachineListings, syncedHands, listingDifference, recordShadow } from './listing';
 export type { MachineListing } from './listing';
 
@@ -71,7 +71,8 @@ export const LISTING_WORK_REFRESH_MS = 30_000;
 /**
  * Open this store's index and catch it up for a read: the archive is carried into a new file first, then the catch-up
  * runs within `budgetMs`. When the catch-up is left undone (another process holds it, or there is too much for a
- * reader to wait for), `catchUp.caughtUp` is false and, if `kick` is set, a detached build is started.
+ * reader to wait for), `catchUp.caughtUp` is false and, if `kick` is set, a detached build is started. So is one for a
+ * re-read of a large transcript's tool calls left to it (`workLeft`), which leaves a listing caught up.
  */
 export function useIndex(opts: { budgetMs?: number; inlineBytes?: number; kick?: boolean; workRefreshMs?: number } = {}): IndexSession | IndexUnavailable {
   const opened = openIndex();
@@ -81,7 +82,7 @@ export function useIndex(opts: { budgetMs?: number; inlineBytes?: number; kick?:
     const carried = carryArchive(db, file);
     const res = catchUp(db, { budgetMs: opts.budgetMs ?? READ_BUDGET_MS, inlineBytes: opts.inlineBytes ?? READ_INLINE_BYTES, workRefreshMs: opts.workRefreshMs });
     if (carried.problem) res.problems.push(carried.problem);
-    if (!res.caughtUp && opts.kick && (res.deferredBytes !== undefined || res.left > 0)) kickIndexBuild();
+    if (opts.kick && ((!res.caughtUp && (res.deferredBytes !== undefined || res.left > 0)) || res.workLeft)) kickIndexBuild();
     return { ok: true, db, file, catchUp: res, close: opened.close };
   } catch (e) {
     opened.close();
@@ -316,7 +317,8 @@ export function indexStatus(): IndexStatus {
       archived: n('SELECT count(*) AS n FROM sessions WHERE archived_ms IS NOT NULL'),
       indexedAt: at ? Number(at) : null,
       firstBuildAt: first ? Number(first) : null,
-      building: leaseHolder(db),
+      // A build past its lease is still running while it parses a large transcript, until it is hung (catchUp's rule).
+      building: leaseHolder(db, Date.now(), LEASE_HUNG_MS),
       dataVersion: dataVersion(db),
       failed: failedSessions(db),
     };

@@ -40,7 +40,7 @@ export const REBINDABLE = [
   { action: 'next', label: 'Next edit', fallback: 'n' },
   { action: 'prev', label: 'Previous edit', fallback: 'p' },
   { action: 'editor', label: 'Open in the terminal editor', fallback: 'e' },
-  { action: 'copy', label: 'Copy the path, or the diff', fallback: 'y' },
+  { action: 'copy', label: 'Copy the path, the diff, or the session id', fallback: 'y' },
   { action: 'wrap', label: 'Wrap long diff lines, or scroll them', fallback: 'w' },
   // `s` for sort and `b` for the session picker, which is a SWAP: sort was `S` beside session's `s`.
   // Same objection as `o`-not-`M` below, and worse here, because `a`/`A` and `u`/`U` teach the reader a

@@ -10,6 +10,37 @@ the release notes.
 
 ### Added
 
+- `oak open <file>` reads a session trace someone exported, without OAK's store or the files it names. It shows the
+  session, its files with their line counts and any likely secrets; `--edit N` prints an edit's diff, `--prompts` and
+  `--actions` list those, and `--json` gives the whole view. Terminal control sequences in the file are removed.
+- `oak export --preview [--json]` shows what an export would hold before it is written: each section's count, the
+  file size, anything left out to fit, and likely secrets (cloud and API keys, tokens, private keys, credential
+  assignments and files), each masked to its first characters. An export keeps everything and warns about those on
+  stderr. The document now carries `format: "oak-trace"` and `formatVersion: 1`.
+- Every surface opens a shared trace file: **Open Trace File…** in VS Code (the command palette and the Review view's
+  menu) and JetBrains (Tools > OAK, the Traces window's options menu, and Find Action), `oak tui --open <file>` and the terminal palette's `open <file>`, and the herdr
+  plugin's **Open trace file** for a path selected in copy mode (Linux and macOS). Each shows what `oak open --json`
+  reads, as plain text and read-only: a header saying it was read from a file, the likely secrets (masked), the files
+  with their edits and each edit's diff, and the prompts and actions. None offers keep, undo, comment or send, or opens
+  a file the trace names; a file the CLI refuses shows its reason.
+- The session docs pane (OAK docs, in OAK's herdr plugin on Linux and macOS) lists the session's trace last, under
+  **Store**, and shows it read-only as `oak open` shows an exported trace: the files with each edit's diff, the
+  prompts, the actions and the likely secrets. `oak open --session <id> [--json]` builds that view live from the
+  store, and the pane runs it in a separate process, so a large session no longer holds up its keys while it builds;
+  `r` builds it again. `v` switches to the trace document's JSON (`oak open --raw`), `x` exports it with the preview
+  and confirm of the terminal palette's `export`, and `o` shows the store folder. A `.json` file in the list that is
+  an exported trace, or one opened with `oak docs open <path>`, renders the same way instead of as plain text, beyond
+  the pane's 1 MiB preview limit; any other `.json` file is pretty-printed. A trace's text is drawn without terminal
+  controls or bidirectional characters.
+- Export Session Trace shows the preview first on every surface, then saves the trace to a file you choose: VS Code,
+  JetBrains (Tools > OAK, the Traces window's options menu, and Find Action as **OAK: Export Session Trace…**), the
+  terminal palette's `export`, and an **export** button in a terminal Observatory session's detail, which a copy
+  `oak sync fetch` brought and another machine's session offer too. The palette also gains `summary`, which saves the Markdown review summary. VS Code no longer opens the trace as an
+  untitled JSON document.
+- Copy a session's full id, and for this machine's own session the path of its store folder: row buttons in VS Code's
+  Switch Session and Timeline pickers, a right-click in JetBrains' session chooser, and the copy key (`y`, whose help
+  now says so) on a terminal Observatory row, whose session detail also gains a **store** button. Another machine's session, or a copy
+  `oak sync fetch` brought, offers its id only.
 - Session Docs discovers Markdown written through shell commands and scripts in Claude and Codex sessions.
   It checks write targets and scans working folders within each command’s time window, skipping unchanged
   tracked files in the scan. Focus auto-open reuses the latest discovery for unchanged transcripts.
@@ -125,6 +156,81 @@ the release notes.
 
 ### Fixed
 
+- `oak export` run outside a session's workspace has its prompts, actions, tasks and subagents. It looked for the
+  transcript from the current folder, so an editor exporting a session of another workspace got the edits alone,
+  with no error. It now reads the session's own workspace, and names a transcript it cannot find in `errors`. The
+  64 MiB limit, which counted only diff text (an export could be larger), now bounds the whole file, and `errors`
+  names each diff or section left out to fit it.
+- `--machine` is no longer ignored. `export`, `summary`, `actions` (`trace`), `blob`, `insights`, `observe`,
+  `observations`, `metrics`, `timeline`, `egress`, `risk`, `stats` and the other verbs that read one session answered
+  from this machine's store, empty, with exit 0, so JetBrains' Export of a saved machine's session wrote a
+  `…-on-<machine>.json` file holding an empty trace. They now run on the saved machine, as `diff` and `review` do, and
+  `blob` returns its bytes unchanged. `export --out <file> --machine <label>` writes the file here, only once that
+  machine's export has succeeded, and that machine writes no file; an export there has 600 seconds rather than 120. Any
+  other verb given `--machine` exits 2 and says it does not run on a saved machine.
+- The 8-character session id the terminal app and the editors show is a session id. `oak export --session <8
+  characters>` wrote an empty trace with exit 0, and `oak diff 1 --session <8 characters>` said "no edit #1". A prefix
+  of 8 or more characters now names the one session here it begins (a store, a transcript, a Codex rollout or a copy
+  `oak sync fetch` brought), on a saved machine too with `--machine`. One that begins two or more sessions exits 1 and
+  lists them. `export`, `summary`, `list`, `timeline`, `actions`, `metrics`, `insights` and `oplog` given an id this
+  machine holds nothing of exit 1 instead of answering for an empty session.
+- A session brought here by `oak sync fetch` can be read here, with its machine offline. `diff`, `export`, `review`,
+  `prompts`, `conversation` and `comment list` showed nothing, since they looked only at this machine's own store
+  folder and passed over a transcript filed under the other machine's paths. They now read the copy oak sync keeps,
+  when no store folder of the id is here and one machine's copy is; copies from two machines are refused, naming them.
+  Each `--json` view of such a session adds `source: { kind: "replica", machine, host }`. Keep, undo, redo, resolve,
+  clean, the task decisions, `assign`, `analyze`, `recap`, `suggest`, the ignore sweep, `oplog --revert-last` and
+  every comment change refuse it, saying it is the other machine's copy, and nothing follows its file paths. A diff
+  whose content was evicted from the copy says so and names `oak sync fetch` instead of showing a wrong patch. VS Code,
+  JetBrains and the terminal app label such a session as a copy from its machine and refuse its decisions before any
+  dialog (VS Code and the terminal app also hide or disable them). JetBrains, which showed it as an empty session,
+  reads it too.
+- Export Session Trace and Export Review Summary of a saved machine's session come from that machine, with progress
+  and a Cancel. VS Code built both from this machine's store, which holds nothing of that session; JetBrains forwarded
+  them with a 45-second limit (`OAK_MACHINE_TIMEOUT_MS`), which cut off an export the CLI allows 600 seconds, and
+  reported any failure as "is the oak CLI installed?". A failure now shows the CLI's reason and saves nothing.
+- The terminal palette's conversation search covers saved machines, as its session picker and both editors' searches
+  do, and opens a hit on its machine.
+- The local database indexes a session an agent is writing to. A large session written every few seconds, more often
+  than its transcript can be read, failed on every catch-up ("Session transcript changed while reading its listing"):
+  it never reached the database, `oak doctor` kept saying the database was not built yet, every listing read the files
+  instead, and a background build started every minute failed it again. Such a session is now recorded as it was when
+  its read began, and the next catch-up reads what was added. A session whose transcript goes while it is read is
+  still reported.
+- A slow first build of the local database is no longer interrupted by readers. A build parsing a large transcript on
+  a slow machine went past its 30-second lease, and the next listing, search or status line took the lease over, which
+  ended the build's pass and discarded its work on that session. A reader now never takes the lease from a process
+  that is still running; the build renews it between parses, and a background build takes it over only from one that
+  has renewed nothing for 10 minutes. `oak doctor` reports such a build as running until then.
+- Listings and `oak query` no longer stall for seconds after an agent writes to a large session. A reader of the
+  local database re-parsed the whole transcript to bring the session's tool calls up to date, about 4 seconds on a
+  420 MB transcript against its 2-second budget. It now leaves that parse to the background build, which it starts,
+  and reads the rest: a listing is current, and other readers say the database is still catching up until that build
+  has run. `oak stats --json` loses the same wait; its own read of the changed transcript remains.
+- `oak agent start` no longer marks an agent gone when its CLI shows no composer within two minutes, as when Codex starts
+  slow MCP servers or a first `claude` run is slow. The row was final, `oak agent wait --until done` exited 1, the
+  brief was never sent once the composer appeared, and a retry opened a second tab. While the CLI still runs, the start
+  now returns with the row `starting`, its reason saying the CLI is still starting, and the job that waits out a
+  folder-trust prompt sends the brief, once, when the composer shows. If the folder-trust prompt shows first, the row
+  waits on the user, as when the start sees it. A CLI that has ended is still gone.
+- `oak agent start --machine` no longer loses the agent, or starts it twice, when the start there takes more than two
+  minutes. ssh was stopped at the 120-second deadline of other `--machine` commands while the start there went on:
+  this machine kept no row, a retry started a second agent there, and a queued (`--after`) start was marked gone while
+  its agent ran. The start now has 10 minutes, more than its own waits there (`OAK_MACHINE_TIMEOUT_MS` still sets it),
+  and its row is written before that machine is asked, under an id free on both machines that the start there is told
+  to use. A start that does not answer in time exits 124 and leaves the row `starting`, its reason saying it is not
+  confirmed; `oak agent list` reads it from that machine, or marks it gone if that machine never recorded it, and
+  `oak agent close` then closes it here. Starting the same brief on that machine again is refused while that agent
+  lives, unless the new start has another `--name`.
+- VS Code and JetBrains no longer kill a slow local read at their refresh deadline. A read killed before it wrote its
+  caches left the next refresh the same cold work, which was killed again. The read now runs on, for up to 10 minutes,
+  and writes them; the panel falls back meanwhile, and a later refresh joins the running read instead of starting
+  another.
+- JetBrains' index reads (5 seconds) and the terminal's views worker (60 seconds) keep their warm worker when a read
+  misses its deadline, instead of killing it and starting a cold one. The read falls back, and the same worker answers
+  the next one.
+- `oak machine add` warns when capture hook setup fails or times out and leaves the working OAK bundle in place.
+  SSH and bundle copy timeouts name the step or file and the time limit.
 - OAK's herdr plugin starts OAK with the Node it was installed with. On a machine whose system Node is older than OAK
   needs (a `/usr/bin/node` ahead of a newer one under `~/.local`), every plugin action failed with "needs Node.js 24 or
   newer", so **Open in OAK**, `prefix+f` and the docs pane did nothing; herdr runs plugins with its server's PATH,

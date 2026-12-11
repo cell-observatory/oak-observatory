@@ -2383,21 +2383,10 @@ class ChangeMapPanel(private val project: Project) : SimpleToolWindowPanel(true,
             templatePresentation.description =
                 "Export — a shareable review summary (markdown), or the full session trace of everything recorded (JSON)"
             add(action("Review Summary (markdown)", AllIcons.FileTypes.Text) {
-                withSession { s ->
-                    ReviewOps.openMarkdown(
-                        project, "claude-observatory-review-summary",
-                        "Could not export the review summary (is the oak CLI installed?)",
-                    ) { ObservatoryCli.summaryMarkdown(s, project.basePath) }
-                }
+                withSession { ReviewOps.exportSummary(project) }
             })
-            add(action("Full Session Trace (JSON)", AllIcons.FileTypes.Json) {
-                withSession { s ->
-                    ReviewOps.openJson(
-                        project, "claude-observatory-trace",
-                        "Could not export the session trace — is the oak CLI installed? " +
-                            "For very large sessions, run `oak export --out trace.json` in a terminal.",
-                    ) { ObservatoryCli.traceJson(s, project.basePath) }
-                }
+            add(action("Full Session Trace (JSON)…", AllIcons.FileTypes.Json) {
+                withSession { ReviewOps.exportTrace(project) }
             })
         }
 

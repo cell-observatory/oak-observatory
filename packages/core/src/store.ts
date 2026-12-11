@@ -901,6 +901,95 @@ export function storeDir(sessionId: string): string {
   return path.join(rootDir(), sessionId);
 }
 
+/** A copy oak sync keeps here of another machine's session (sync-store.ts): its folder, the machine's id (its host tag)
+ *  and the name this machine knows it by (the label its inventory was read under, else the id). */
+export interface SessionReplica {
+  dir: string;
+  host: string;
+  machine: string;
+}
+
+/** Every machine's copy of session `sessionId` that oak sync keeps here (`sync/replicas/<host>/<id>/`), by machine. */
+export function sessionReplicas(sessionId: string): SessionReplica[] {
+  if (!isSafeSessionId(sessionId)) return [];
+  const base = path.join(rootDir(), 'sync', 'replicas');
+  let hosts: string[];
+  try {
+    hosts = fs.readdirSync(base).filter((h) => /^[0-9a-f]{12}$/.test(h)).sort();
+  } catch {
+    return [];
+  }
+  const found = hosts.filter((h) => {
+    try {
+      return fs.statSync(path.join(base, h, sessionId)).isDirectory();
+    } catch {
+      return false;
+    }
+  });
+  if (!found.length) return [];
+  const labels = replicaLabels();
+  return found.map((host) => ({ dir: path.join(base, host, sessionId), host, machine: labels.get(host) ?? host }));
+}
+
+/** Each machine's label, by its id, as oak sync last read its inventory (`sync/index/<host>.json`): read again only when
+ *  that folder changes, since an inventory lists every file of its machine. */
+let labelMemo: { key: string; labels: Map<string, string> } | null = null;
+function replicaLabels(): Map<string, string> {
+  const dir = path.join(rootDir(), 'sync', 'index');
+  let key: string;
+  try {
+    const st = fs.statSync(dir);
+    key = `${dir}:${st.mtimeMs}`;
+  } catch {
+    return new Map(); // no inventory read yet: each machine is named by its id
+  }
+  if (labelMemo?.key === key) return labelMemo.labels;
+  const labels = new Map<string, string>();
+  try {
+    for (const x of (require('./sync-state') as typeof import('./sync-state')).readIndex()) if (x.label) labels.set(x.host, x.label);
+  } catch {
+    /* unreadable: named by id */
+  }
+  labelMemo = { key, labels };
+  return labels;
+}
+
+/**
+ * The copy of another machine's session that READS of `sessionId` take: the one oak sync keeps here, when this machine
+ * has no store folder of the id and exactly one machine's copy is here; null otherwise. Never a place to write: its file
+ * paths are the other machine's, every write goes to storeDir, and a verb that writes refuses a session read from here
+ * (the CLI's refuseReplicaWrite). A capture makes the store folder before anything else, so a session resumed here reads its
+ * own store from its first captured edit on.
+ */
+/** A change to a session this machine holds only a copy of (sessionReplica): the copy oak sync fetched is read-only, and
+ *  its edits name the other machine's paths, so no decision may record into it or write a file it names. */
+export class CopyWriteError extends Error {
+  constructor(sessionId: string, machine: string) {
+    super(`session ${sessionId} is ${machine}'s session, which oak sync fetched here: this machine holds a read-only copy, and its file paths are ${machine}'s — decide it on ${machine}`);
+  }
+}
+
+/** Throws CopyWriteError when `sessionId` is read from another machine's copy. Every decision checks it in core, so a
+ *  front-end that calls core directly (VS Code) is held to it as the CLI is. One stat for a session of this machine. */
+export function refuseCopyWrite(sessionId: string): void {
+  const copy = sessionReplica(sessionId);
+  if (copy) throw new CopyWriteError(sessionId, copy.machine);
+}
+
+export function sessionReplica(sessionId: string): SessionReplica | null {
+  if (!isSafeSessionId(sessionId) || fs.existsSync(storeDir(sessionId))) return null;
+  const all = sessionReplicas(sessionId);
+  return all.length === 1 ? all[0] : null;
+}
+
+/** A file of a session's store as reads find it: its own, else the copy of another machine's (sessionReplica). */
+function readablePath(sessionId: string, rel: string): string {
+  const own = path.join(storeDir(sessionId), rel);
+  if (fs.existsSync(own)) return own;
+  const copy = sessionReplica(sessionId);
+  return copy ? path.join(copy.dir, rel) : own;
+}
+
 function blobsDir(sessionId: string): string {
   return path.join(storeDir(sessionId), 'blobs');
 }
@@ -993,7 +1082,7 @@ export function storeBytes(sessionId: string): number {
 export function hasBlob(sessionId: string, sha: string | null): boolean {
   if (!sha) return true; // no snapshot recorded is a legitimate state, not a missing one
   try {
-    return fs.existsSync(path.join(blobsDir(sessionId), sha));
+    return fs.existsSync(readablePath(sessionId, path.join('blobs', sha)));
   } catch {
     return false;
   }
@@ -1285,7 +1374,13 @@ export function writeBlob(sessionId: string, content: Buffer): string {
 }
 
 export function readBlob(sessionId: string, sha: string): Buffer {
-  return fs.readFileSync(path.join(blobsDir(sessionId), sha));
+  try {
+    return fs.readFileSync(path.join(blobsDir(sessionId), sha));
+  } catch (e) {
+    const copy = (e as NodeJS.ErrnoException)?.code === 'ENOENT' ? sessionReplica(sessionId) : null;
+    if (!copy) throw e;
+    return fs.readFileSync(path.join(copy.dir, 'blobs', sha));
+  }
 }
 
 /**
@@ -1297,7 +1392,13 @@ export function readBlob(sessionId: string, sha: string): Buffer {
  * and the undo/capture paths hand theirs straight to writers, so they keep the raw uncached read.
  */
 export function blobText(sessionId: string, sha: string): string {
-  return readText(path.join(blobsDir(sessionId), sha));
+  try {
+    return readText(path.join(blobsDir(sessionId), sha));
+  } catch (e) {
+    const copy = (e as NodeJS.ErrnoException)?.code === 'ENOENT' ? sessionReplica(sessionId) : null;
+    if (!copy) throw e;
+    return readText(path.join(copy.dir, 'blobs', sha));
+  }
 }
 
 // --- staging (transient before-snapshot) ---
@@ -1797,7 +1898,7 @@ export function writeBashStatCache(sessionId: string, cache: BashStatCache): voi
 /** Blob names present right now — one readdir beats a per-cached-file existsSync by ~10x. */
 export function blobPresence(sessionId: string): Set<string> {
   try {
-    return new Set(fs.readdirSync(blobsDir(sessionId)));
+    return new Set(fs.readdirSync(readablePath(sessionId, 'blobs')));
   } catch {
     return new Set();
   }
@@ -1839,7 +1940,7 @@ export interface SkipOp {
  * concurrent caller.
  */
 export function readLog(sessionId: string): EditRecord[] {
-  const p = logPath(sessionId);
+  const p = readablePath(sessionId, 'log.jsonl');
   if (!fs.existsSync(p)) return [];
   // canonPath on the COPY: existing stores written before #43's fix hold drive-letter case twins for
   // one file — normalizing here makes every reader (grouping, counts, trees) see one file without
@@ -1859,7 +1960,7 @@ export function readLogFile(p: string): EditRecord[] {
  *  copies agree by construction, so they cannot discriminate a phantom from a genuine
  *  create→delete→re-create chain on one consistent path. Same memoized parse; fresh shallow copies. */
 export function readLogRaw(sessionId: string): EditRecord[] {
-  const p = logPath(sessionId);
+  const p = readablePath(sessionId, 'log.jsonl');
   if (!fs.existsSync(p)) return [];
   return cachedByFiles('readLog', [p], () => parseLogFile(p)).map((r) => ({ ...r }));
 }
@@ -2100,7 +2201,7 @@ const OP_LABEL: Record<BatchOp['kind'], string> = {
 
 /** The journaled reviewer operations, NEWEST first. An empty store answers an empty list, never an error. */
 export function readOperations(sessionId: string): OperationEntry[] {
-  const p = logPath(sessionId);
+  const p = readablePath(sessionId, 'log.jsonl');
   if (!fs.existsSync(p)) return [];
   const out: OperationEntry[] = [];
   for (const line of fs.readFileSync(p, 'utf8').split('\n')) {
@@ -2134,6 +2235,7 @@ export interface ScopeOp {
 
 /** Append an attribution override for `ids` (raw record ids). `promptId` null clears them. */
 export function appendScopeOverride(sessionId: string, ids: number[], promptId: string | null): void {
+  refuseCopyWrite(sessionId);
   if (!ids.length) return;
   const op: ScopeOp = { op: 'scope', ids, ...(promptId ? { prompt: promptId } : {}), ts: Date.now() };
   withLock(sessionId, APPEND_LOCK_BUDGET_MS, () =>
@@ -2144,9 +2246,9 @@ export function appendScopeOverride(sessionId: string, ids: number[], promptId: 
 /** Raw record id → its overriding prompt id, LAST op wins (a clear removes the entry). Memoized on
  *  the log like every derived fact. */
 export function readScopeOverrides(sessionId: string): Map<number, string> {
-  return cachedByFiles('scopeOverrides', [logPath(sessionId)], () => {
+  const p = readablePath(sessionId, 'log.jsonl');
+  return cachedByFiles('scopeOverrides', [p], () => {
     const out = new Map<number, string>();
-    const p = logPath(sessionId);
     if (!fs.existsSync(p)) return out;
     for (const line of fs.readFileSync(p, 'utf8').split('\n')) {
       const t = line.trim();
@@ -2169,7 +2271,7 @@ export function readScopeOverrides(sessionId: string): Map<number, string> {
 
 /** The 'skip' markers in a session's log (dropped, untracked changes). */
 export function readSkips(sessionId: string): SkipOp[] {
-  const p = logPath(sessionId);
+  const p = readablePath(sessionId, 'log.jsonl');
   const out: SkipOp[] = contentionSkips(sessionId).map(({ op }) => op);
   if (!fs.existsSync(p)) return out;
   for (const line of fs.readFileSync(p, 'utf8').split('\n')) {
@@ -2366,6 +2468,7 @@ export function sidecarMemo<T>(sessionId: string, field: string, stamp: string, 
  * which is what keeps the log from doubling on a second Accept All.
  */
 export function setStatusMany(sessionId: string, ids: Iterable<number>, status: EditStatus, budgetMs = MAINT_LOCK_BUDGET_MS): number[] {
+  refuseCopyWrite(sessionId);
   const want = new Set(ids);
   if (!want.size) return [];
   const changedRecs = readLog(sessionId).filter((r) => want.has(r.id) && r.status !== status);
@@ -2504,6 +2607,7 @@ function gcSessionCore(sessionId: string): { removed: number; bytes: number } {
 
 /** Delete blobs in a session not referenced by any log record (or in-flight capture). Freed count + bytes. */
 export function gcSession(sessionId: string): { removed: number; bytes: number } {
+  refuseCopyWrite(sessionId);
   return withLock(sessionId, MAINT_LOCK_BUDGET_MS, () => gcSessionCore(sessionId));
 }
 
@@ -2756,6 +2860,7 @@ export function countIgnored(sessionId: string): number {
 }
 
 export function dropIgnored(sessionId: string): { dropped: number; files: string[] } {
+  refuseCopyWrite(sessionId);
   // A fully ignored first edit has no store or log to sweep. Do not turn that normal absence
   // into a lock failure and a capture-gap diagnostic for a path the user excluded.
   if (!fs.existsSync(logPath(sessionId))) return { dropped: 0, files: [] };
@@ -3060,6 +3165,7 @@ export function isUnderPath(file: string, scope: string): boolean {
  * or folder); pending edits and resolved edits outside the scope are preserved.
  */
 export function clearResolved(sessionId: string, under?: string): number {
+  refuseCopyWrite(sessionId);
   beforeIndexCleanup(sessionId, false);
   // Whole read→rewrite→rename→GC runs under the lock so a concurrent capture appendLog (which also
   // takes the lock) can't be silently clobbered by the rename.
@@ -3088,6 +3194,7 @@ export function clearResolved(sessionId: string, under?: string): number {
  * Returns the count + the ids actually dropped.
  */
 export function clearResolvedIds(sessionId: string, ids: number[]): { cleared: number; ids: number[] } {
+  refuseCopyWrite(sessionId);
   const want = new Set(ids);
   if (want.size) beforeIndexCleanup(sessionId, false);
   return withLock(sessionId, MAINT_LOCK_BUDGET_MS, () => {
