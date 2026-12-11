@@ -343,8 +343,11 @@ const masterCols = Math.floor(140 * 0.3); // the Observatory master's width at 1
       await key(':open refused.json\r');
       assert.match(state.status, /oak: invalid JSON in trace file/);
     } else if (check?.endsWith('tab-labels')) {
-      const master = lastFrame.map(line => line.slice(0, masterCols)).join('\n');
-      assert.match(master, /Fix the demo/);
+      // A loaded runner may still show "connecting…" here: wait for the sessions to paint before reading them.
+      const read = () => lastFrame.map(line => line.slice(0, masterCols)).join('\n');
+      for (const deadline = Date.now() + 8000; Date.now() < deadline && !(/Fix the demo/.test(read()) && /My checks/.test(read()));) await wait();
+      const master = read();
+      assert.match(master, /Fix the demo/, `the sessions did not paint:\n${master}`);
       assert.match(master, /My checks/);
       assert.match(master, /Waiting for prompt/);
       assert.match(master, /Remote review/);

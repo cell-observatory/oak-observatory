@@ -56,7 +56,7 @@ test('tab labels: Observatory filters placeholders on each machine before Worker
 
 for (const check of ['once-tab-labels', 'live-tab-labels']) test(`tab labels: ${check} keeps session titles and user tab names`, () => {
   const result = require('child_process').spawnSync(process.execPath, [path.join(__dirname, 'fixtures/observatory-app-probe.cjs')], {
-    encoding: 'utf8', timeout: 10000, env: { ...process.env, NODE_TEST_CONTEXT: '', OAK_APP_FIX_CHECK: check },
+    encoding: 'utf8', timeout: 20000, env: { ...process.env, NODE_TEST_CONTEXT: '', OAK_APP_FIX_CHECK: check },
   });
   assert.equal(result.status, 0, result.stderr || result.error?.message);
   assert.match(result.stderr, new RegExp(`PASS: ${check}`));
