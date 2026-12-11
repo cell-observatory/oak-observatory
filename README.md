@@ -153,6 +153,16 @@ take effect on a fresh session — after installing, tell me to quit you, run
 > Full install options (Windows, build-from-source, per-editor, teams) are in [Install](#install) below;
 > remote/SSH/devcontainer setup is in **[docs/REMOTE.md](docs/REMOTE.md)**.
 
+### Share a session trace
+
+Run `oak export --session <id> --preview` to review the size, section counts, omissions and masked
+flags for likely secrets. Run `oak export --session <id> --out trace.json` to save it. The trace
+retains the flagged text and lists any diffs or sections omitted to fit the 64 MiB limit.
+
+A recipient can run `oak open trace.json` to see the file totals. Use `--edit N` for an edit's diff,
+`--prompts` or `--actions` for those sections, or `--json` for the full viewer payload. Opening a
+trace reads the given JSON file and operates independently of the local session store.
+
 ## The terminal app
 
 `oak` (or `oak tui`) opens the terminal app, which has three tabs: **herdr · Observatory · Review**.
@@ -239,8 +249,8 @@ puts `~/.local/bin` on the remote's PATH and installs the capture hooks there), 
 <label> <ssh-target>` does that provisioning alone. An `oak` already on the remote's PATH that it did not
 put there is left as it is. Where it copied OAK, `oak update` leaves the copied CLI alone, and re-running
 `oak machine add` updates it. Scripts use `--machine <label>` on the
-review and conversation verbs
-([docs/REMOTE.md](docs/REMOTE.md)). Observatory reads a remote conversation, its metadata and edit
+review and conversation verbs and every other read of one session, `export` included
+([docs/REMOTE.md](docs/REMOTE.md)); any other verb given `--machine` exits 2. Observatory reads a remote conversation, its metadata and edit
 previews on the owning machine, with throttled refreshes and visible connection errors. Local sync
 mirrors never supply those reads. `oak sessions --json --machine build-box` reads one saved machine's
 captured sessions: from the local database, saying how fresh they are, when `oak sync` read that machine in the
@@ -352,7 +362,8 @@ oak query readings --kind five                # each machine's 5-hour shares, ne
 writes another's files. Claude Code's auto memory, plans, skills, agents and commands are kept on every machine and
 merged three ways; changes to the same lines keep both copies, as a sync conflict for you to resolve. Each session's transcript or rollout and its OAK
 snapshots stay on the machine that made it and on one backup, and any other machine fetches one with
-`oak sync fetch <session>`. Each machine's record log, what its local database derives of its own sessions, is kept on
+`oak sync fetch <session>`, which the review, diff, export and conversation commands then read here, read-only, with
+its machine offline. Each machine's record log, what its local database derives of its own sessions, is kept on
 every machine. Every machine's database therefore lists and searches every machine's sessions and counts their usage,
 each message once, and `oak inbox` lists the sessions waiting on you on every machine. The backup is a saved machine or a folder every machine reaches, such as a network share. Into a
 backup folder, each machine writes its own files encrypted with a key the folder never holds (`oak sync setup`). The terminal app,

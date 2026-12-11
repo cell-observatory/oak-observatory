@@ -67,8 +67,18 @@ const c = {
  *  and its writes. Read while a move had renamed the store, before the new location was recorded, a keep found no edit
  *  to keep and an undo said there was none; only the writes waited for the move. */
 function deciding(run: () => void): void {
-  (require('@oak-observatory/core') as typeof import('@oak-observatory/core')).outsideStoreMoves(run);
+  (require('@oak-observatory/core') as typeof import('@oak-observatory/core')).outsideStoreMoves(() => {
+    checkSession(); // it looks at the store too
+    run();
+  });
 }
+
+/** Set by main: refuses a write to another machine's session read from the copy oak sync keeps here
+ *  (refuseReplicaWrite) and a one-shot read of a session this machine holds nothing of (requireSessionHere); a
+ *  decision runs it first inside its guard. */
+let checkSession: () => void = () => {};
+/** The verbs main runs inside `deciding`. */
+const DECIDING_VERBS = new Set(['resolve', 'keep', 'undo', 'oplog', 'assign', 'redo', 'task-keep', 'task-undo', 'task-clear', 'clean', 'ignore']);
 
 function fail(msg: string): never {
   process.stderr.write(c.red('oak: ') + msg + '\n');
@@ -86,6 +96,10 @@ function refuseInsideDesktopApp(verb: string): void {
  *  answers in JSON without `--json` (`chat-context`). */
 let writingJson = false;
 
+/** Set by getSessionId when the session is another machine's, read from the copy oak sync keeps here (core
+ *  sessionReplica): every `--json` view of it carries this as `source`, so no surface shows a copy as this machine's. */
+let replicaSource: { kind: 'replica'; machine: string; host: string } | null = null;
+
 /** Machine-readable output for non-Node front-ends (the JetBrains plugin drives these). A verb that
  *  emits JSON and then sets an exit status sets `process.exitCode` and returns, never `process.exit()`:
  *  exit drops whatever a pipe has not taken yet, which cut the JSON off at the pipe's buffer (8 KB on
@@ -94,7 +108,9 @@ let writingJson = false;
 function emitJson(v: unknown, written?: () => void): void {
   writingJson = true;
   try {
-    process.stdout.write(JSON.stringify(v), written);
+    // Another machine's session, read from the copy oak sync keeps here, says so in every view of it (getSessionId).
+    const out = replicaSource && v && typeof v === 'object' && !Array.isArray(v) && !('source' in v) ? { ...v, source: replicaSource } : v;
+    process.stdout.write(JSON.stringify(out), written);
   } finally {
     writingJson = false;
   }
@@ -194,7 +210,17 @@ function getSessionId(args: string[]): string {
   if (!core.isSafeSessionId(id)) {
     fail(`invalid session id "${id}" (letters, digits, dot, dash, underscore only).`);
   }
-  return id;
+  // The 8 characters the terminal app and the editors show, or any longer prefix, name the one session here they begin.
+  if (given && !core.sessionHere(id)) {
+    const full = core.sessionIdsWithPrefix(id);
+    if (full.length > 1) fail(`"${id}" begins ${full.length} sessions here — give more of the id:\n${full.map((x) => `  ${x}`).join('\n')}`);
+    if (full.length === 1) id = full[0];
+  }
+  // Another machine's session, with no store folder of it here: read from the one copy oak sync keeps of it.
+  const copies = require('fs').existsSync(core.storeDir(id)) ? [] : core.sessionReplicas(id);
+  if (copies.length > 1) fail(`session ${id} has a copy here from each of ${copies.length} machines (${copies.map((r) => r.machine).join(', ')}): it ran on each of them, so which one is meant is not known here — run the command on that machine (\`--machine <label>\`)`);
+  replicaSource = copies.length ? { kind: 'replica', machine: copies[0].machine, host: copies[0].host } : null;
+  return id as string;
 }
 
 // --- init / uninstall: delegate the settings.json merge to the shared core installer ---
@@ -1410,11 +1436,33 @@ function stopDetachedOnSignals(): void {
  *  for a session whose store and files live there, `search`, with which the terminal app's session picker
  *  matches what was said in that machine's conversations, and `__tab-sync`, with which the terminal app has a
  *  saved machine name its own session's herdr tab. `prompt` and `agent start` are deliberately absent:
- *  their `--machine` is herdr's (deliver to, or start in, that machine's pane) and keeps that meaning. */
-const MACHINE_VERBS = new Set(['processes', 'fleet', 'views', 'review', 'list', 'sessions', 'prompts', 'conversation', 'feed', 'multitask', 'subagents', 'diff', 'keep', 'undo', 'redo', 'resolve', 'clean', 'task-keep', 'task-undo', 'task-clear', 'chat-context', 'comment', 'quote', 'ignore', 'search', '__tab-sync', 'editor-review', 'locate', 'install-extensions']);
+ *  their `--machine` is herdr's (deliver to, or start in, that machine's pane) and keeps that meaning.
+ *  The second line: every other read of one session's store or transcript (its export, summary, actions, raw
+ *  blobs, observations, metrics, timeline, egress, risk, tree, change map, siblings and stats, its usage, and its
+ *  journal), and `assign`, a decision as `keep` is. */
+const MACHINE_VERBS = new Set(['processes', 'fleet', 'views', 'review', 'list', 'sessions', 'prompts', 'conversation', 'feed', 'multitask', 'subagents', 'diff', 'keep', 'undo', 'redo', 'resolve', 'clean', 'task-keep', 'task-undo', 'task-clear', 'chat-context', 'comment', 'quote', 'ignore', 'search', '__tab-sync', 'editor-review', 'locate', 'install-extensions',
+  'export', 'summary', 'actions', 'trace', 'blob', 'insights', 'observe', 'observations', 'metrics', 'timeline', 'egress', 'risk', 'footprint', 'capabilities', 'tree', 'changemap', 'siblings', 'agents', 'stats', 'usage', 'oplog', 'assign']);
+/** The verbs that read `--machine` themselves, with a meaning of their own: herdr's machine (`prompt`, `agent`), the
+ *  machine to attach to, sync with or ask the database about (`attach`, `sync`, `query`, `finding list`), another
+ *  machine's raised hand (`notify --host`), and the verbs that manage machines (`machine`, `update`). Every other verb
+ *  given `--machine` is refused (main): it would answer from this machine as if from that one. Not forwarded either:
+ *  `analyze`, `recap` and `suggest` run this machine's Claude Code, `tasklog` reads this workspace, and the rest
+ *  manage this machine's install, store and terminal app. */
+const OWN_MACHINE_VERBS = new Set(['prompt', 'agent', 'attach', 'sync', 'query', 'machine', 'update', 'notify']);
+
+/** Whether `oak <cmd> …rest` names a saved machine it neither runs on (MACHINE_VERBS) nor reads itself. */
+function machineRefused(cmd: string, rest: string[]): boolean {
+  // An unknown verb is answered as unknown, and an internal one (`__…`, none of them in KNOWN_VERBS) is left alone.
+  if (!(KNOWN_VERBS.has(cmd) || cmd === 'finding') || MACHINE_VERBS.has(cmd) || OWN_MACHINE_VERBS.has(cmd) || (cmd === 'finding' && rest[0] === 'list')) return false;
+  return rest.some((a) => a === '--machine' || a.startsWith('--machine='));
+}
 /** End to end, for one command on a saved machine. A cold review read there takes seconds;
  *  connection setup allows 8 s; OAK_MACHINE_TIMEOUT_MS can extend this command deadline. */
 const MACHINE_TIMEOUT_MS = 120_000;
+/** `export` on a saved machine, end to end: it builds the whole trace there (every edit's diff, up to the trace's
+ *  64 MB budget of diff text, and the transcript's actions), then sends it through ssh's stdout. Read-only, so a long
+ *  wait risks nothing, and the time grows with the session and the link: 70 MB takes about a minute at 10 Mbit/s. */
+const EXPORT_TIMEOUT_MS = 600_000;
 /** `agent start` on a saved machine, end to end: longer than the start's own waits there (core startDelegatedAgent:
  *  its shell 30 s; herdr's start 95 s, then 10 s to find the CLI; the shared Codex server 2 × 10 s and herdr's report
  *  of its pane 15 s; the composer 120 s; herdr naming the agent 30 s and 1 s; a turn at work 60 s — 381 s), with room for
@@ -1433,8 +1481,10 @@ const AGENT_START_TIMEOUT_MS = 600_000;
  * stdout would corrupt the JSON; each argument is single-quoted for the remote shell, so a comment or
  * a path with spaces arrives as one argument, unexpanded.
  */
-async function forwardToMachine(verb: string, args: string[]): Promise<void> {
+async function forwardToMachine(verb: string, args: string[], out?: string): Promise<void> {
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
+  const fs = require('fs') as typeof import('fs');
+  const path = require('path') as typeof import('path');
   const isMachine = (a: string) => a === '--machine' || a.startsWith('--machine=');
   const at = args.findIndex(isMachine);
   const inline = args[at]?.startsWith('--machine=');
@@ -1488,7 +1538,19 @@ async function forwardToMachine(verb: string, args: string[]): Promise<void> {
       : reviewLevel ? { need: { argv: ['__review-protocol', '--level'], min: reviewLevel, msg: refused('review') } } : {}),
   });
   const env = core.machineSshEnv();
-  const timeout = machineTimeout(verb === 'agent' && args[0] === 'start' ? AGENT_START_TIMEOUT_MS : MACHINE_TIMEOUT_MS);
+  const timeout = machineTimeout(verb === 'agent' && args[0] === 'start' ? AGENT_START_TIMEOUT_MS : verb === 'export' ? EXPORT_TIMEOUT_MS : MACHINE_TIMEOUT_MS);
+  // `--out <file>` (taken off the command before it gets here, so the remote writes no file): its stdout goes to a
+  // partial file beside it, which becomes the file only once the remote ends with 0 and its answer is whole, and is
+  // removed on any other end. A file of that name is never left half written.
+  const partialFile = out ? path.join(path.dirname(path.resolve(out)), `.${path.basename(out)}.oak-${process.pid}-${require('crypto').randomBytes(4).toString('hex')}.partial`) : null;
+  let landed = false;
+  const dropPartial = (): void => {
+    if (partialFile && !landed) try { fs.rmSync(partialFile, { force: true }); } catch { /* gone already */ }
+  };
+  let sink: number | null = null;
+  if (partialFile) {
+    try { sink = fs.openSync(partialFile, 'wx'); } catch (e) { fail(`could not write ${relFile(path.resolve(out!))}: ${String((e as Error)?.message || e)}`); }
+  }
   // stdin is forwarded only to a verb told to read it (`ignore --stdin`, `locate`): unforwarded, the remote read no
   // paths, and ssh must not swallow the caller's otherwise. It is read whole before ssh starts, as every such verb reads
   // it there before it writes: a run repeated through the bootstrap (a Windows host found by its first failure) sends
@@ -1507,11 +1569,12 @@ async function forwardToMachine(verb: string, args: string[]): Promise<void> {
   for (const [sig, n] of SSH_STOP_SIGNALS) {
     process.once(sig, () => {
       child?.kill();
+      dropPartial();
       endBySignal(sig, n);
     });
   }
   // So does any other exit (an uncaught exception), unless a handler above has stopped it already.
-  process.once('exit', () => { if (child && !child.killed) child.kill(); });
+  process.once('exit', () => { if (child && !child.killed) child.kill(); dropPartial(); });
   const start = (windows: boolean): void => {
     // -T: never a remote terminal, even where ssh_config asks for one (a pty turns \n into \r\n). `direct`: ssh is a
     // real executable, and the Windows shell route would drop the command's double quotes.
@@ -1527,14 +1590,21 @@ async function forwardToMachine(verb: string, args: string[]): Promise<void> {
     // windowsHide: false — on Windows ssh shares this command's console: a terminal's, where a jump host's ssh asks its
     // questions, or the unseen one an editor runs this command in, so it opens no window either way. Hidden, with every
     // stdio a pipe, it got an unseen console of its own, where a jump host's question waited out the deadline.
-    const ssh = core.spawnTool('ssh', ['-T', ...SSH_OPTS, ...sshMux(m.target), m.target, windows ? core.windowsOakCommand() : remote], { stdio: [windows || input ? 'pipe' : 'ignore', isTTY() ? 'pipe' : 'inherit', 'pipe'], direct: true, env, detached: process.platform !== 'win32', windowsHide: false });
+    const ssh = core.spawnTool('ssh', ['-T', ...SSH_OPTS, ...sshMux(m.target), m.target, windows ? core.windowsOakCommand() : remote], { stdio: [windows || input ? 'pipe' : 'ignore', isTTY() || sink !== null ? 'pipe' : 'inherit', 'pipe'], direct: true, env, detached: process.platform !== 'win32', windowsHide: false });
     child = ssh;
     if (ssh.stdin) {
       ssh.stdin.on('error', () => { /* ssh closed first: its close below reports why */ });
       if (windows) ssh.stdin.write(request);
       ssh.stdin.end(input ?? undefined);
     }
-    ssh.stdout?.setEncoding('utf8');
+    // To `--out`: the bytes as they come, unfiltered, as the verb here writes its file.
+    // A second start (a Windows host found by the first's failure) begins the file again.
+    if (sink !== null) {
+      const fd = sink;
+      let at = 0;
+      fs.ftruncateSync(fd, 0);
+      ssh.stdout?.on('data', (d: Buffer) => { fs.writeSync(fd, d, 0, d.length, at); at += d.length; });
+    } else ssh.stdout?.setEncoding('utf8');
     // Whole lines at a time: the filter reads a line on its own, and an escape sequence that one read of
     // the pipe split in two it took for two broken ones, printing what was left of them (`[31m`).
     // A line longer than 64 KB goes out without waiting for its end, less a trailing escape sequence
@@ -1546,7 +1616,7 @@ async function forwardToMachine(verb: string, args: string[]): Promise<void> {
     // names it, as `oak diff` does here: the saved machine prints `--patch` into its pipe byte for byte, and the filter
     // on this terminal would drop them.
     const write = verb === 'diff' && args.includes('--patch') && isTTY() ? (text: string) => process.stdout.write(core.revealHidden(text, true)) : (text: string) => process.stdout.write(text);
-    ssh.stdout?.on('data', (d: string) => {
+    if (sink === null) ssh.stdout?.on('data', (d: string) => {
       const cut = d.lastIndexOf('\n') + 1;
       if (!cut) {
         partial.push(d);
@@ -1564,7 +1634,7 @@ async function forwardToMachine(verb: string, args: string[]): Promise<void> {
       partial = cut < d.length ? [d.slice(cut)] : [];
       held = d.length - cut;
     });
-    ssh.stdout?.on('end', () => { if (partial.length) write(partial.join('')); });
+    ssh.stdout?.on('end', () => { if (sink === null && partial.length) write(partial.join('')); });
     const errChunks: Buffer[] = [];
     ssh.stderr?.on('data', (d: Buffer) => errChunks.push(d));
     let timedOut = false;
@@ -1592,12 +1662,28 @@ async function forwardToMachine(verb: string, args: string[]): Promise<void> {
         process.exit(status);
       };
       if (timedOut) refuse(124, `${m.label} did not finish within ${timeout / 1000} s (OAK_MACHINE_TIMEOUT_MS); a decision may already have run — refresh before retrying`);
+      // The remote's answer, whole, becomes the `--out` file, with the confirmation the verb prints here.
+      const landOut = (): void => {
+        fs.closeSync(sink!);
+        const dest = path.resolve(out!);
+        const body = fs.readFileSync(partialFile!);
+        let wrote = `wrote ${relFile(dest)} (${body.length} bytes)`;
+        if (verb === 'export') {
+          let trace: { edits?: unknown[]; actions?: unknown[] };
+          try { trace = JSON.parse(body.toString('utf8')); } catch { return refuse(1, `${m.label} answered \`oak export\` with ${body.length} bytes that are not a trace; nothing was written to ${relFile(dest)}`); }
+          wrote = `wrote the full session trace to ${relFile(dest)} (${trace.edits?.length ?? 0} edit(s), ${trace.actions?.length ?? 0} action(s))`;
+        }
+        fs.renameSync(partialFile!, dest);
+        landed = true;
+        process.stdout.write(c.green('✓ ') + wrote + '\n');
+      };
       const finish = (): void => {
         const reason = sshReason(err);
         // Without the completion receipt, 255 is an SSH failure, not a remote program result.
         if (code === 255 && !receipt) refuse(255, `${m.label} is not reachable over ssh (${m.target})${reason ? `: ${reason}` : ''}`);
         if (code === 127 && (missing || (!receipt && /(?:oak: (?:not found|No such file)|(?:env|sh):.*oak.*(?:not found|No such file))/.test(err)))) refuse(127, `OAK is not installed on ${m.label} — run \`oak machine add ${m.label} ${m.target}\` from here`);
         process.stderr.write(err);
+        if (sink !== null && code === 0) landOut();
         process.exit(code ?? 1);
       };
       // No receipt from the POSIX command: a Windows host saved before OAK recorded platforms refuses it in its login
@@ -1607,6 +1693,35 @@ async function forwardToMachine(verb: string, args: string[]): Promise<void> {
     });
   };
   start(core.machinePlatform(m.target) === 'windows');
+}
+
+/** The verbs that change a session's store, its files or its comments, or write beside its store (`analyze`, `recap`
+ *  and `suggest` keep their results in it): refused for another machine's session read from the copy oak sync keeps
+ *  here, whose paths are that machine's (refuseReplicaWrite). `comment`, `ignore` and `oplog` write only in some forms. */
+const REPLICA_WRITES = new Set(['keep', 'undo', 'redo', 'resolve', 'clean', 'task-keep', 'task-undo', 'task-clear', 'assign', 'analyze', 'recap', 'suggest']);
+
+function refuseReplicaWrite(cmd: string, rest: string[]): void {
+  if (!rest.some((a) => a === '--session' || a.startsWith('--session='))) return;
+  const sub = rest.find((a) => !a.startsWith('--')) ?? 'list';
+  const writes = REPLICA_WRITES.has(cmd) || (cmd === 'comment' && sub !== 'list' && sub !== 'compose')
+    || (cmd === 'ignore' && !rest.includes('--dry-run') && !rest.includes('--stdin') && !rest.some((a) => a === '--check' || a.startsWith('--check=')))
+    || (cmd === 'oplog' && rest.includes('--revert-last'));
+  if (!writes) return;
+  const session = getSessionId(rest);
+  if (replicaSource) fail(`session ${session} is ${replicaSource.machine}'s session, which oak sync fetched here: this machine holds a read-only copy, and its file paths are ${replicaSource.machine}'s — run \`oak ${cmd}\` on ${replicaSource.machine}`);
+}
+
+/** The reads a person or a script runs once, whose empty answer for an id this machine holds nothing of (a mistyped
+ *  id, a prefix of none) read as a real empty session: `export` wrote an empty trace and `summary` reported 0 edits,
+ *  both with exit 0. The views the terminal app and the editors poll keep their empty answer: they ask for a session
+ *  as soon as it is named, before it has written anything (the status line's `usage --session`, a new agent's view). */
+const ONE_SHOT_READS = new Set(['export', 'summary', 'list', 'timeline', 'actions', 'trace', 'metrics', 'insights', 'oplog']);
+
+function requireSessionHere(rest: string[]): void {
+  const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
+  if (!rest.some((a) => a === '--session' || a.startsWith('--session='))) return; // the cwd's own session: as it was
+  const session = getSessionId(rest);
+  if (!core.sessionHere(session)) fail(`no session ${session} on this machine: no store, transcript or copy oak sync fetched — check the id (\`oak sessions\` lists them), or read it where it ran (\`--machine <label>\`)`);
 }
 
 /**
@@ -1621,8 +1736,11 @@ async function forwardToMachine(verb: string, args: string[]): Promise<void> {
  */
 function enterSessionWorkspace(args: string[]): void {
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
-  const id = flagValue(args, '--session');
+  const given = flagValue(args, '--session');
   try {
+    // A prefix (the 8 characters the surfaces show) names its session here, as getSessionId reads it.
+    const full = given && core.isSafeSessionId(given) && !core.sessionHere(given) ? core.sessionIdsWithPrefix(given) : [];
+    const id = full.length === 1 ? full[0] : given;
     const dir = id && core.isSafeSessionId(id) ? core.sessionWorkspace(id) : null;
     if (dir) process.chdir(dir);
   } catch {
@@ -3109,7 +3227,7 @@ async function cmdQuote(args: string[]): Promise<void> {
 async function cmdComment(args: string[]): Promise<void> {
   const core = require('@oak-observatory/core') as Core;
   const sub = args.find((a) => !a.startsWith('--')) ?? 'list';
-  const session = flagValue(args, '--session');
+  const session = flagValue(args, '--session') !== undefined ? getSessionId(args) : undefined;
   const json = args.includes('--json');
   const cwd = flagValue(args, '--cwd') ?? process.cwd();
   if (!session) return fail('comment needs --session <id>');
@@ -4958,6 +5076,10 @@ function cmdDiff(args: string[]): void {
   // hand-typed member id keeps meaning the single record it names.
   const rec = core.reviewEdits(session).find((r) => r.id === id) ?? core.findRecord(session, id);
   if (!rec) fail(`no edit #${id} in session ${session}`);
+  // Another machine's copy keeps its edit log always and their content only while fetched: without it, the patch
+  // would read as the whole file added or removed.
+  if (replicaSource && (!core.hasBlob(session, rec.beforeBlob) || !core.hasBlob(session, rec.afterBlob)))
+    fail(`the content of edit #${id} is not on this machine: the copy of ${replicaSource.machine}'s session here holds its edit log only (never fetched, or evicted since) — run \`oak sync fetch ${session}\` to bring it here`);
   if (args.includes('--json')) {
     const text = (sha: string | null): string => sha ? core.readBlob(session, sha).toString('utf8') : '';
     return emitJson({ session, id, file: rec.file, patch: core.coloredDiff(session, rec as EditRecord, false),
@@ -6002,31 +6124,64 @@ function cmdStats(args: string[]): void {
  *  subagents, egress, outside-workspace writes, observations, token usage, and the change-map
  *  summary) as ONE JSON document. Core composes it (`buildSessionTrace`), so the CLI and both
  *  editors export the identical thing. `--out <file>` writes it; otherwise it prints to stdout. */
-function cmdExport(args: string[]): void {
+async function cmdExport(args: string[]): Promise<void> {
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
-  const fs = require('fs');
-  const path = require('path');
+  const { formatSecretFlag } = require('./open') as typeof import('./open');
+  const fs = require('fs') as typeof import('fs');
+  const path = require('path') as typeof import('path');
   const session = getSessionId(args);
-  const ri = args.indexOf('--root');
   const root = flagValue(args, '--root');
-  if (ri >= 0 && !root) fail('`export --root <path>` requires a value');
-  const oi = args.indexOf('--out');
+  if (args.includes('--root') && !root) fail('`export --root <path>` requires a value');
   const out = flagValue(args, '--out');
-  if (oi >= 0 && !out) fail('`export --out <file>` requires a value');
-  const trace = core.buildSessionTrace(process.cwd(), session, { root: root ?? process.cwd(), toolVersion: version() });
-  const body = JSON.stringify(trace, null, 2) + '\n';
+  if (args.includes('--out') && !out) fail('`export --out <file>` requires a value');
+  const trace = core.buildSessionTrace(process.cwd(), session, { root, toolVersion: version() });
+  if (args.includes('--preview')) {
+    const counts = {
+      summary: trace.summary ? 1 : null,
+      edits: trace.edits.length,
+      skips: trace.skips.length,
+      prompts: trace.prompts?.length ?? null,
+      actions: trace.actions?.length ?? null,
+      tasks: trace.tasks?.length ?? null,
+      subagents: trace.subagents?.length ?? null,
+      egress: trace.egress?.length ?? null,
+      outsideWrites: trace.outsideWrites?.length ?? null,
+      observations: trace.observations ? 1 : null,
+      usage: trace.usage ? 1 : null,
+    };
+    const { errors, secrets } = trace;
+    const sizeBytes = core.traceSizeBytes(trace);
+    const dropped = errors.filter((error) => error.startsWith('size limit:'));
+    if (args.includes('--json')) emitJson({ counts, sizeBytes, dropped, secrets, errors });
+    else {
+      process.stdout.write(`Trace preview · ${sizeBytes} bytes\n`);
+      for (const [name, count] of Object.entries(counts))
+        process.stdout.write(`  ${name}  ${count ?? 'unavailable'}\n`);
+      for (const error of errors) process.stdout.write(`  Trace warning · ${error}\n`);
+      for (const flag of secrets) process.stdout.write(`  Likely secret · ${formatSecretFlag(flag)}\n`);
+    }
+    return;
+  }
   if (out) {
-    fs.writeFileSync(out, body);
+    const fd = fs.openSync(out, 'w');
+    try {
+      for (const chunk of core.traceJsonChunks(trace)) fs.writeFileSync(fd, chunk);
+    } finally {
+      fs.closeSync(fd);
+    }
     process.stdout.write(
       c.green('✓ ') +
         `wrote the full session trace to ${relFile(path.resolve(out))} ` +
         `(${trace.edits.length} edit(s), ${trace.actions?.length ?? 0} action(s))\n`
     );
   } else {
-    process.stdout.write(body);
+    const { once } = require('node:events') as typeof import('node:events');
+    for (const chunk of core.traceJsonChunks(trace)) {
+      if (!process.stdout.write(chunk)) await once(process.stdout, 'drain');
+    }
   }
-  if (trace.errors.length)
-    process.stderr.write(c.yellow('⚠ ') + `sections that failed to build: ${trace.errors.join(', ')}\n`);
+  for (const error of trace.errors) process.stderr.write(c.yellow('⚠ ') + `trace: ${error}\n`);
+  for (const flag of trace.secrets) process.stderr.write(c.yellow('⚠ ') + `likely secret: ${formatSecretFlag(flag)}\n`);
 }
 
 function cmdSummary(args: string[]): void {
@@ -6058,7 +6213,7 @@ function cmdSummary(args: string[]): void {
     process.stdout.write('\n' + c.dim('reverted: ') + s.reverted.map((r) => '#' + r.id).join(' ') + '\n');
   }
   process.stdout.write(c.dim('\nexport:  oak summary --markdown > review.md\n'));
-  process.stdout.write(c.dim('         oak export --out trace.json   (the full session trace)\n'));
+  process.stdout.write(c.dim('         oak export --preview         (check the session trace before saving)\n'));
 }
 
 // --- machine-readable commands for non-Node front-ends (JetBrains plugin, scripts) ---
@@ -6460,6 +6615,7 @@ async function buildViews(names: string[], viewArgs: string[]): Promise<Record<s
         throw new Error(`view ${name} exited ${code ?? 0}`);
       }) as (code?: number) => never;
       try {
+        replicaSource = null; // each view says it is a copy only when it read one (getSessionId)
         runView(name, viewArgs);
         out[name] = buf ? JSON.parse(buf) : null;
         if (out[name] === null) problems[name] = 'produced no output';
@@ -9372,14 +9528,20 @@ function usage(): void {
       `  <verb> … --machine <label>\n` +
       `                       fleet, views, review, list, sessions, prompts, conversation, feed, processes, multitask, subagents, diff,\n` +
       `                       keep, undo, redo, resolve, clean, task-keep, task-undo, task-clear, chat-context, comment, quote, ignore, search,\n` +
+      `                       export, summary, actions, trace, blob, insights, observe, observations, metrics, timeline, egress, risk,\n` +
+      `                       footprint, capabilities, tree, changemap, siblings, agents, stats, usage, oplog, assign,\n` +
       `                       editor-review, locate and install-extensions run on that saved\n` +
-      `                       machine over ssh.\n` +
+      `                       machine over ssh. \`export --out <file>\` writes the file here, only once that\n` +
+      `                       machine's export succeeded; that machine writes none. Any other verb given\n` +
+      `                       --machine exits 2 (prompt, agent, attach, sync, query, finding list, notify,\n` +
+      `                       machine and update read the flag themselves).\n` +
       `                       Its own oak answers (from ~/.local/bin, /opt/homebrew/bin or\n` +
       `                       /usr/local/bin), in the session's own workspace there, with output and exit\n` +
       `                       status passed back unchanged (output is filtered when printed to a terminal).\n` +
       `                       Review (its session picker lists every saved machine's sessions; --session\n` +
       `                       and --once too) and Observatory read sessions on their owning machine.\n` +
-      `                       OAK_MACHINE_TIMEOUT_MS overrides the 120-second command deadline; unit and\n` +
+      `                       OAK_MACHINE_TIMEOUT_MS overrides the 120-second command deadline (600 seconds\n` +
+      `                       for export); unit and\n` +
       `                       mark-sent operations, ignore --dry-run and conversations require a compatible\n` +
       `                       remote build.\n` +
       `  list [filters]       list edits (grouped by file); filters: --pending|--kept|--undone, --file <substr>\n` +
@@ -9472,8 +9634,10 @@ function usage(): void {
       `                       --phantoms [--session <id>]  remove Windows path-case phantom pairs (#43)\n` +
       `  stats [--json]       usage stats (edits/tokens/messages/thinking/output) by session & window\n` +
       `  summary [--markdown] per-session review recap (kept/reverted per file); --markdown to export\n` +
-      `  export [--out <f>]   the FULL session trace as JSON — every edit with its diff, skips, prompts,\n` +
-      `                       actions, tasks, subagents, egress, outside writes, observations, usage\n` +
+      `  export [--out <f>]   the session trace as JSON (up to 64 MiB), with likely secrets flagged.\n` +
+      `                       --preview [--json] shows counts, size, omissions and secret flags without saving\n` +
+      `  open <file> [--json] read a saved trace\n` +
+      `                       --edit N shows its diff, --prompts and --actions list those sections\n` +
       `  insights [--json]    Observations view: recap + per-edit reasoning/flags/file-memory + next steps\n` +
       `  ignore [--json]      what .observatoryignore is hiding in this session, and which files set it\n` +
       `  ignore --dry-run [--json]   how many recorded edits the ignore sweep would drop, dropping none\n` +
@@ -9543,7 +9707,10 @@ function usage(): void {
       `  analyze <id>         deep-analyze one edit    [--json --fresh --claude-bin <path>]\n` +
       `  recap                one-line session recap   [--json --fresh --claude-bin <path>]\n` +
       `  suggest              next-steps + suggestions [--json --fresh --claude-bin <path>]\n\n` +
-      `  --session <id>       target a specific session instead of the newest\n` +
+      `  --session <id>       target a specific session instead of the newest; a prefix of 8 or more characters\n` +
+      `                       (the one the terminal app and the editors show) names the one session it begins.\n` +
+      `                       A session \`oak sync fetch\` brought here is read from its copy, read-only: its\n` +
+      `                       --json views add source: { kind: "replica", machine, host }, and decisions refuse it\n` +
       `  version [--check] [--json] [--compare <version>]\n` +
       `                       print the installed version (--json adds the channel); --check (or --latest)\n` +
       `                       also shows the newest release of BOTH channels (--json feeds the editors' chip);\n` +
@@ -9703,7 +9870,7 @@ function sayKeptPrefsAtExit(cmd: string): void {
  *  to tell a swallowed command apart from a flag's argument at the front door. Derived from
  *  the same switch that runs them, so the two cannot drift. */
 const KNOWN_VERBS = new Set([
-  'actions', 'agent', 'agents', 'analyze', 'assign', 'attach', 'blob', 'capabilities', 'capture', 'changemap', 'chat-context', 'clean', 'comment', 'conversation', 'quote', 'demo', 'diff', 'docs', 'doctor', 'editor-review', 'egress', 'export', 'feed', 'fleet', 'footprint', 'focus', 'help', 'ignore', 'inbox', 'init', 'integrity', 'insights', 'install-extensions', 'keep', 'list', 'locate', 'machine', 'metrics', 'models', 'multitask', 'notify', 'observations', 'observe', 'oplog', 'processes', 'prompt', 'prompts', 'query', 'recap', 'review', 'store', 'redo', 'resolve', 'risk', 'search', 'server', 'sessions', 'siblings', 'stats', 'status', 'statusline', 'subagents', 'sync', 'tui', 'suggest', 'summary', 'task-clear', 'task-keep', 'task-undo', 'tasklog', 'timeline', 'titles', 'trace', 'tree', 'undo', 'uninstall', 'update', 'usage', 'version', 'views', 'warm',
+  'actions', 'agent', 'agents', 'analyze', 'assign', 'attach', 'blob', 'capabilities', 'capture', 'changemap', 'chat-context', 'clean', 'comment', 'conversation', 'quote', 'demo', 'diff', 'docs', 'doctor', 'editor-review', 'egress', 'export', 'feed', 'fleet', 'footprint', 'focus', 'help', 'ignore', 'inbox', 'init', 'integrity', 'insights', 'install-extensions', 'keep', 'list', 'locate', 'machine', 'metrics', 'models', 'multitask', 'notify', 'observations', 'observe', 'open', 'oplog', 'processes', 'prompt', 'prompts', 'query', 'recap', 'review', 'store', 'redo', 'resolve', 'risk', 'search', 'server', 'sessions', 'siblings', 'stats', 'status', 'statusline', 'subagents', 'sync', 'tui', 'suggest', 'summary', 'task-clear', 'task-keep', 'task-undo', 'tasklog', 'timeline', 'titles', 'trace', 'tree', 'undo', 'uninstall', 'update', 'usage', 'version', 'views', 'warm',
 ]);
 // NOTE: this is the SECOND list of value-taking flags in this file (see `VALUE_FLAGS` above). They
 // serve different parsers — that one strips flag/value pairs, this one decides whether a bare token
@@ -9736,6 +9903,18 @@ function main(): void {
   const argv = process.argv.slice(2);
   const cmd = argv[0];
   const rest = argv.slice(1);
+  // Opening a shared file needs no session resolution, store, or update hooks.
+  if (cmd === 'open') {
+    if (rest.includes('--help') || rest.includes('-h')) usage();
+    else {
+      try {
+        require('./open').cmdOpen(rest, emitJson);
+      } catch (e) {
+        fail(require('./open').cleanTraceText(String((e as Error).message)));
+      }
+    }
+    return;
+  }
   if (cmd === 'agent' && rest[0] === 'tell') {
     void cmdAgentTell(rest.slice(1)).catch(e => fail(String(e?.message || e)));
     return;
@@ -9828,11 +10007,33 @@ function main(): void {
     }
     if (cmd === 'processes' && flagValue(rest, '--follow')) { followMachineWorker(rest, flagValue(rest, '--follow')); return; }
     if (cmd === 'feed' && rest.includes('--follow')) { followMachineWorker(rest); return; }
+    // `--out <file>` is written here, from what the verb prints there: that machine writes no file.
+    const outAt = rest.findIndex((a) => a === '--out' || a.startsWith('--out='));
+    if (outAt >= 0) {
+      const out = flagValue(rest, '--out');
+      if (!out) fail(`\`${cmd} --out <file>\` requires a value`);
+      const there = rest.filter((a, i) => i !== outAt && !(rest[outAt] === '--out' && i === outAt + 1));
+      void forwardToMachine(cmd, there, out).catch((e) => fail(String(e?.message || e)));
+      return;
+    }
     void forwardToMachine(cmd, rest).catch((e) => fail(String(e?.message || e)));
     return;
   }
+  // Any other verb answers from this machine alone, so given `--machine` (JetBrains adds it to every call that names a
+  // session while a saved machine is selected) it is refused, not answered from here as if from there. The verbs that
+  // read the flag themselves keep it (OWN_MACHINE_VERBS), as do internal verbs.
+  if (machineRefused(cmd, rest)) {
+    process.stderr.write(c.red('oak: ') + `\`oak ${cmd}\` does not run on a saved machine: it answers from this machine only — run it on that machine, or leave out --machine\n`);
+    process.exit(2);
+  }
   // …and arriving there, it runs where its session ran.
   if (process.env.OAK_FORWARDED === '1' && MACHINE_VERBS.has(cmd)) enterSessionWorkspace(rest);
+  // A decision checks inside its guard, since it registers before it first looks at the store; every other verb here.
+  checkSession = () => {
+    refuseReplicaWrite(cmd, rest);
+    if (ONE_SHOT_READS.has(cmd)) requireSessionHere(rest);
+  };
+  if (!DECIDING_VERBS.has(cmd)) checkSession();
   maybeCheckForUpdate(cmd, rest); // register a once-a-day "update available" nudge (never blocks)
   sayKeptPrefsAtExit(cmd);
   // A throw from a SYNC command should surface as `oak: <msg>`, not a raw Node stack.
@@ -10082,7 +10283,7 @@ function main(): void {
       cmdSummary(rest);
       break;
     case 'export':
-      cmdExport(rest);
+      void cmdExport(rest).catch((e: Error) => fail(String(e?.message || e)));
       break;
     case 'blob':
       cmdBlob(rest);

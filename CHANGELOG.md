@@ -10,6 +10,13 @@ the release notes.
 
 ### Added
 
+- `oak open <file>` reads a session trace someone exported, without OAK's store or the files it names. It shows the
+  session, its files with their line counts and any likely secrets; `--edit N` prints an edit's diff, `--prompts` and
+  `--actions` list those, and `--json` gives the whole view. Terminal control sequences in the file are removed.
+- `oak export --preview [--json]` shows what an export would hold before it is written: each section's count, the
+  file size, anything left out to fit, and likely secrets (cloud and API keys, tokens, private keys, credential
+  assignments and files), each masked to its first characters. An export keeps everything and warns about those on
+  stderr. The document now carries `format: "oak-trace"` and `formatVersion: 1`.
 - Session Docs discovers Markdown written through shell commands and scripts in Claude and Codex sessions.
   It checks write targets and scans working folders within each command’s time window, skipping unchanged
   tracked files in the scan. Focus auto-open reuses the latest discovery for unchanged transcripts.
@@ -125,6 +132,32 @@ the release notes.
 
 ### Fixed
 
+- `oak export` run outside a session's workspace has its prompts, actions, tasks and subagents. It looked for the
+  transcript from the current folder, so an editor exporting a session of another workspace got the edits alone,
+  with no error. It now reads the session's own workspace, and names a transcript it cannot find in `errors`. The
+  64 MiB limit, which counted only diff text (an export could be larger), now bounds the whole file, and `errors`
+  names each diff or section left out to fit it.
+- `--machine` is no longer ignored. `export`, `summary`, `actions` (`trace`), `blob`, `insights`, `observe`,
+  `observations`, `metrics`, `timeline`, `egress`, `risk`, `stats` and the other verbs that read one session answered
+  from this machine's store, empty, with exit 0, so JetBrains' Export of a saved machine's session wrote a
+  `…-on-<machine>.json` file holding an empty trace. They now run on the saved machine, as `diff` and `review` do, and
+  `blob` returns its bytes unchanged. `export --out <file> --machine <label>` writes the file here, only once that
+  machine's export has succeeded, and that machine writes no file; an export there has 600 seconds rather than 120. Any
+  other verb given `--machine` exits 2 and says it does not run on a saved machine.
+- The 8-character session id the terminal app and the editors show is a session id. `oak export --session <8
+  characters>` wrote an empty trace with exit 0, and `oak diff 1 --session <8 characters>` said "no edit #1". A prefix
+  of 8 or more characters now names the one session here it begins (a store, a transcript, a Codex rollout or a copy
+  `oak sync fetch` brought), on a saved machine too with `--machine`. One that begins two or more sessions exits 1 and
+  lists them. `export`, `summary`, `list`, `timeline`, `actions`, `metrics`, `insights` and `oplog` given an id this
+  machine holds nothing of exit 1 instead of answering for an empty session.
+- A session brought here by `oak sync fetch` can be read here, with its machine offline. `diff`, `export`, `review`,
+  `prompts`, `conversation` and `comment list` showed nothing, since they looked only at this machine's own store
+  folder and passed over a transcript filed under the other machine's paths. They now read the copy oak sync keeps,
+  when no store folder of the id is here and one machine's copy is; copies from two machines are refused, naming them.
+  Each `--json` view of such a session adds `source: { kind: "replica", machine, host }`. Keep, undo, redo, resolve,
+  clean, the task decisions, `assign`, `analyze`, `recap`, `suggest`, the ignore sweep, `oplog --revert-last` and
+  every comment change refuse it, saying it is the other machine's copy, and nothing follows its file paths. A diff
+  whose content was evicted from the copy says so and names `oak sync fetch` instead of showing a wrong patch.
 - The local database indexes a session an agent is writing to. A large session written every few seconds, more often
   than its transcript can be read, failed on every catch-up ("Session transcript changed while reading its listing"):
   it never reached the database, `oak doctor` kept saying the database was not built yet, every listing read the files

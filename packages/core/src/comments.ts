@@ -18,7 +18,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { isSafeSessionId, logPath, rootDir, storeDir, findRecord, blobText, outsideStoreMoves, withSessionLock, type EditRecord } from './store';
+import { isSafeSessionId, logPath, rootDir, storeDir, findRecord, blobText, outsideStoreMoves, withSessionLock, sessionReplica, type EditRecord } from './store';
 import { reviewEdits } from './groups';
 import { pairKeyOf } from './derived';
 import { relPath } from './format';
@@ -86,6 +86,9 @@ function commentFile(at: string): ReviewComment[] | null {
 export function readComments(session: string): ReviewComment[] {
   const file = commentsPath(session);
   if (!file) return [];
+  // Another machine's session read from the copy oak sync keeps here: its comments as that machine wrote them.
+  const copy = sessionReplica(session);
+  if (copy) return commentFile(path.join(copy.dir, 'comments.json')) ?? [];
   const own = commentFile(file);
   const older = commentFile(legacyCommentsPath(session));
   if (!own) return older ?? [];

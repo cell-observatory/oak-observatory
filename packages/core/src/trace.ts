@@ -14,7 +14,7 @@
  * big session exports in one shot at proportional cost — this runs on an explicit user action, never
  * on a refresh tick.
  */
-import { EditRecord, readLog, readSkips, SkipOp } from './store';
+import { EditRecord, readLog, readSkips, sessionReplica, SkipOp } from './store';
 import { lineDelta, coloredDiff } from './format';
 import { cachedChangeMap, ChangeMapSummary } from './changemap';
 import { sessionPrompts, SessionPrompt } from './prompts';
@@ -23,7 +23,10 @@ import { allSessionTaskRows, parseSubagents, SubagentInfo } from './subagents';
 import { SessionTaskRow } from './tasks';
 import { buildEgressReport, EgressChannel } from './egress';
 import { outsideWrites, OutsideWrite } from './risk';
-import { buildObservations, Observations } from './observe';
+import { buildObservations, findTranscript, Observations } from './observe';
+import { sessionWorkspace } from './session';
+import { scanTraceSecrets, TraceSecret } from './secrets';
+export type { TraceSecret } from './secrets';
 import { sessionUsage, SessionTokens } from './metrics';
 
 export interface TraceEdit extends EditRecord {
@@ -33,7 +36,11 @@ export interface TraceEdit extends EditRecord {
   diff: string;
 }
 
+export const TRACE_MAX_BYTES = 64 * 1024 * 1024;
+
 export interface SessionTrace {
+  format: 'oak-trace';
+  formatVersion: 1;
   exportedAt: string; // ISO timestamp of the export itself
   tool: string; // "oak" + the exporting front-end's version when it supplies one
   session: string;
@@ -50,7 +57,10 @@ export interface SessionTrace {
   outsideWrites: OutsideWrite[] | null;
   observations: Observations | null;
   usage: (SessionTokens & { durationMs: number }) | null;
-  errors: string[]; // names of sections that failed to build — never silently absent
+  errors: string[]; // unavailable sections and size omissions
+  secrets: TraceSecret[];
+  /** Set when the session was read from a copy oak sync fetched from another machine. */
+  source?: { kind: 'replica'; machine: string; host: string };
 }
 
 export function buildSessionTrace(
@@ -58,7 +68,6 @@ export function buildSessionTrace(
   sessionId: string,
   opts: { root?: string; toolVersion?: string } = {}
 ): SessionTrace {
-  const root = opts.root ?? cwd;
   const errors: string[] = [];
   function sec<T>(name: string, build: () => T): T | null {
     try {
@@ -69,36 +78,22 @@ export function buildSessionTrace(
     }
   }
 
+  const workspace = sec('session workspace', () => sessionWorkspace(sessionId));
+  if (workspace && sec('transcript lookup', () => findTranscript(workspace, sessionId))) cwd = workspace;
+  else if (!sec('transcript lookup', () => findTranscript(cwd, sessionId))) errors.push('transcript unavailable');
+  const root = opts.root ?? workspace ?? cwd;
+
   const log = sec('edits', () => readLog(sessionId)) ?? [];
-  // Diff-byte budget: a pathological store (hundreds of MB of blobs) otherwise builds ~850 MB of diff
-  // text and JSON.stringify dies on V8's string cap after a multi-GB allocation spike — measured on a
-  // real 7,900-edit session. Past the budget, edits keep every OTHER field and the omission is NAMED
-  // in `errors` (one entry, first omitted id) — loud, never silent.
-  const TRACE_DIFF_BUDGET_BYTES = 64 * 1024 * 1024;
-  let diffBytesLeft = TRACE_DIFF_BUDGET_BYTES;
-  let diffsOmittedFrom: number | null = null;
   const edits: TraceEdit[] = log.map((r) => {
     const d = sec(`delta #${r.id}`, () => lineDelta(sessionId, r)) ?? { added: 0, removed: 0 };
-    let diff = '';
-    if (diffsOmittedFrom === null) {
-      diff = sec(`diff #${r.id}`, () => coloredDiff(sessionId, r, false)) ?? '';
-      diffBytesLeft -= Buffer.byteLength(diff);
-      if (diffBytesLeft < 0) {
-        diffsOmittedFrom = r.id;
-        diff = '';
-      }
-    }
-    return { ...r, added: d.added, removed: d.removed, diff };
+    return { ...r, added: d.added, removed: d.removed, diff: '' };
   });
-  if (diffsOmittedFrom !== null)
-    errors.push(
-      `diffs omitted from edit #${diffsOmittedFrom} onward — the session exceeds the ` +
-        `${TRACE_DIFF_BUDGET_BYTES / (1024 * 1024)} MB diff budget (deltas and blob shas are still present)`
-    );
   const actions = sec('actions', () => parseActions(cwd, sessionId));
   const summary = sec('summary', () => cachedChangeMap(cwd, sessionId, { root, prompts: true }).summary);
 
-  return {
+  const trace: SessionTrace = {
+    format: 'oak-trace',
+    formatVersion: 1,
     exportedAt: new Date().toISOString(),
     tool: 'oak' + (opts.toolVersion ? ` ${opts.toolVersion}` : ''),
     session: sessionId,
@@ -116,5 +111,121 @@ export function buildSessionTrace(
     observations: sec('observations', () => buildObservations(cwd, sessionId, { root })),
     usage: sec('usage', () => sessionUsage(cwd, sessionId)),
     errors,
+    secrets: [],
   };
+  const copy = sessionReplica(sessionId);
+  if (copy) trace.source = { kind: 'replica', machine: copy.machine, host: copy.host };
+  fitTrace(trace, (edit) => coloredDiff(sessionId, edit, false));
+  return trace;
+}
+
+/** Play back the same two-space JSON as JSON.stringify(trace, null, 2), without a document-sized
+ * string allocation. Split top-level arrays at row boundaries for large traces. */
+export function* traceJsonChunks(trace: SessionTrace): Iterable<string> {
+  yield '{';
+  let separator = '\n';
+  for (const [key, value] of Object.entries(trace)) {
+    yield separator + '  ' + JSON.stringify(key) + ': ';
+    separator = ',\n';
+    if (Array.isArray(value) && value.length) {
+      yield '[';
+      let rowSeparator = '\n';
+      for (const row of value) {
+        yield rowSeparator + pretty(row, 4);
+        rowSeparator = ',\n';
+      }
+      yield '\n  ]';
+    } else {
+      yield JSON.stringify(value, null, 2).replace(/\n/g, '\n  ');
+    }
+  }
+  yield '\n}\n';
+}
+
+function pretty(row: unknown, indent: number): string {
+  const pad = ' '.repeat(indent);
+  return pad + JSON.stringify(row, null, 2).replace(/\n/g, '\n' + pad);
+}
+
+export function traceSizeBytes(trace: SessionTrace): number {
+  let bytes = 0;
+  for (const chunk of traceJsonChunks(trace)) bytes += Buffer.byteLength(chunk);
+  return bytes;
+}
+
+/** The dropping order for whole sections, after all diffs have been omitted. */
+const droppable = [
+  'observations', 'egress', 'outsideWrites', 'subagents', 'tasks', 'actions', 'prompts',
+  'skips', 'usage', 'summary', 'title', 'edits', 'root', 'tool', 'session',
+] as const;
+
+function fitTrace(trace: SessionTrace, buildDiff: (edit: TraceEdit) => string): void {
+  function scan() {
+    trace.secrets = [];
+    for (const [section, value] of Object.entries(trace)) {
+      if (section !== 'secrets') {
+        for (const flag of scanTraceSecrets(section, value)) trace.secrets.push(flag);
+      }
+    }
+  }
+
+  const count = trace.edits.length;
+  const omission = (from: number) => {
+    const n = count - from;
+    return `size limit: omitted ${n} diff${n === 1 ? '' : 's'} from edit #${trace.edits[from].id} onward`;
+  };
+  // Appending the first row expands [] with line breaks and closing indentation.
+  const errorRowBytes = (message: string, hasErrors: boolean) =>
+    Buffer.byteLength(pretty(message, 4)) + (hasErrors ? 2 : 4);
+  scan();
+  let bytes = traceSizeBytes(trace);
+  const firstOmissionBytes = count ? errorRowBytes(omission(0), trace.errors.length > 0) : 0;
+  if (bytes + firstOmissionBytes > TRACE_MAX_BYTES) {
+    if (count) trace.errors.push(omission(0));
+    for (const section of droppable) {
+      const value = trace[section];
+      if (value === null || value === '' || (Array.isArray(value) && value.length === 0)) continue;
+      trace.errors.push(`size limit: dropped ${section}${Array.isArray(value) ? ` (${value.length} entries)` : ''}`);
+      Object.assign(trace, { [section]: Array.isArray(value) && (section === 'edits' || section === 'skips') ? [] :
+        typeof value === 'string' ? '' : null });
+      scan();
+      if (traceSizeBytes(trace) <= TRACE_MAX_BYTES) return;
+    }
+    // Diagnostics may themselves exceed the bound in a badly damaged session.
+    const diagnostics = trace.errors.filter((e) => !e.startsWith('size limit:'));
+    trace.errors = trace.errors.filter((e) => e.startsWith('size limit:'));
+    trace.errors.unshift(`size limit: dropped ${diagnostics.length} build diagnostics`);
+    scan();
+    return;
+  }
+
+  for (const [i, edit] of trace.edits.entries()) {
+    let diff = '';
+    let error: string | undefined;
+    try {
+      diff = buildDiff(edit);
+    } catch {
+      error = `diff #${edit.id}`;
+    }
+    const hasErrors = trace.errors.length > 0;
+    const errorBytes = error ? errorRowBytes(error, hasErrors) : 0;
+    const nextOmissionBytes = i + 1 < count ? errorRowBytes(omission(i + 1), hasErrors || !!error) : 0;
+    const diffBytes = Buffer.byteLength(JSON.stringify(diff)) - 2;
+    const withDiff = bytes + diffBytes + errorBytes;
+    if (withDiff + nextOmissionBytes > TRACE_MAX_BYTES) {
+      trace.errors.push(omission(i));
+      break;
+    }
+    const flags = scanTraceSecrets('edits', diff, i, 'diff');
+    const flagBytes = flags.reduce((sum, flag) => sum + Buffer.byteLength(pretty(flag, 4)) + 2, 0) +
+      (flags.length && !trace.secrets.length ? 4 : 0);
+    if (withDiff + flagBytes + nextOmissionBytes > TRACE_MAX_BYTES) {
+      trace.errors.push(omission(i));
+      break;
+    }
+    edit.diff = diff;
+    if (error) trace.errors.push(error);
+    trace.secrets.push(...flags);
+    bytes = withDiff + flagBytes;
+  }
 }
