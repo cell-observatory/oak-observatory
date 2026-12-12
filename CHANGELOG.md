@@ -125,6 +125,46 @@ the release notes.
 
 ### Fixed
 
+- The local database indexes a session an agent is writing to. A large session written every few seconds, more often
+  than its transcript can be read, failed on every catch-up ("Session transcript changed while reading its listing"):
+  it never reached the database, `oak doctor` kept saying the database was not built yet, every listing read the files
+  instead, and a background build started every minute failed it again. Such a session is now recorded as it was when
+  its read began, and the next catch-up reads what was added. A session whose transcript goes while it is read is
+  still reported.
+- A slow first build of the local database is no longer interrupted by readers. A build parsing a large transcript on
+  a slow machine went past its 30-second lease, and the next listing, search or status line took the lease over, which
+  ended the build's pass and discarded its work on that session. A reader now never takes the lease from a process
+  that is still running; the build renews it between parses, and a background build takes it over only from one that
+  has renewed nothing for 10 minutes. `oak doctor` reports such a build as running until then.
+- Listings and `oak query` no longer stall for seconds after an agent writes to a large session. A reader of the
+  local database re-parsed the whole transcript to bring the session's tool calls up to date, about 4 seconds on a
+  420 MB transcript against its 2-second budget. It now leaves that parse to the background build, which it starts,
+  and reads the rest: a listing is current, and other readers say the database is still catching up until that build
+  has run. `oak stats --json` loses the same wait; its own read of the changed transcript remains.
+- `oak agent start` no longer marks an agent gone when its CLI shows no composer within two minutes, as when Codex starts
+  slow MCP servers or a first `claude` run is slow. The row was final, `oak agent wait --until done` exited 1, the
+  brief was never sent once the composer appeared, and a retry opened a second tab. While the CLI still runs, the start
+  now returns with the row `starting`, its reason saying the CLI is still starting, and the job that waits out a
+  folder-trust prompt sends the brief, once, when the composer shows. If the folder-trust prompt shows first, the row
+  waits on the user, as when the start sees it. A CLI that has ended is still gone.
+- `oak agent start --machine` no longer loses the agent, or starts it twice, when the start there takes more than two
+  minutes. ssh was stopped at the 120-second deadline of other `--machine` commands while the start there went on:
+  this machine kept no row, a retry started a second agent there, and a queued (`--after`) start was marked gone while
+  its agent ran. The start now has 10 minutes, more than its own waits there (`OAK_MACHINE_TIMEOUT_MS` still sets it),
+  and its row is written before that machine is asked, under an id free on both machines that the start there is told
+  to use. A start that does not answer in time exits 124 and leaves the row `starting`, its reason saying it is not
+  confirmed; `oak agent list` reads it from that machine, or marks it gone if that machine never recorded it, and
+  `oak agent close` then closes it here. Starting the same brief on that machine again is refused while that agent
+  lives, unless the new start has another `--name`.
+- VS Code and JetBrains no longer kill a slow local read at their refresh deadline. A read killed before it wrote its
+  caches left the next refresh the same cold work, which was killed again. The read now runs on, for up to 10 minutes,
+  and writes them; the panel falls back meanwhile, and a later refresh joins the running read instead of starting
+  another.
+- JetBrains' index reads (5 seconds) and the terminal's views worker (60 seconds) keep their warm worker when a read
+  misses its deadline, instead of killing it and starting a cold one. The read falls back, and the same worker answers
+  the next one.
+- `oak machine add` warns when capture hook setup fails or times out and leaves the working OAK bundle in place.
+  SSH and bundle copy timeouts name the step or file and the time limit.
 - OAK's herdr plugin starts OAK with the Node it was installed with. On a machine whose system Node is older than OAK
   needs (a `/usr/bin/node` ahead of a newer one under `~/.local`), every plugin action failed with "needs Node.js 24 or
   newer", so **Open in OAK**, `prefix+f` and the docs pane did nothing; herdr runs plugins with its server's PATH,

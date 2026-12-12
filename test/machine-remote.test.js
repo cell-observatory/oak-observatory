@@ -44,6 +44,7 @@ for a in "$@"; do
 done
 printf 'scp %s\\n' "$*" >> "$LOG"
 cp $r "$src" "$dest" || exit 1
+if [ -n "$SLOW_COPY" ]; then case "$src" in *"$SLOW_COPY") exec sleep 4 ;; esac; fi
 if [ -n "$FAIL_COPY" ]; then case "$src" in *"$FAIL_COPY") echo 'copy interrupted' >&2; exit 1 ;; esac; fi
 `);
   write(path.join(there, 'tools', 'uname'), `#!/bin/sh\nif [ "$1" = -s ]; then printf '${system}\\r\\n'; else printf 'x86_64\\r\\n'; fi\n`);
@@ -57,6 +58,91 @@ if [ -n "$FAIL_COPY" ]; then case "$src" in *"$FAIL_COPY") echo 'copy interrupte
   const leftovers = () => ['.local/bin', '.local/lib'].flatMap(p => { try { return fs.readdirSync(path.join(there, p)).filter(n => n.includes('.oak-')); } catch { return []; } });
   return { dir, there, write, herdr, oak, add, log, leftovers };
 }
+
+function shortenTimeout(f, file, match) {
+  const preload = path.join(f.dir, 'scale.cjs');
+  f.write(preload, `const cp = require('node:child_process');
+const spawn = cp.spawnSync;
+cp.spawnSync = (file, args, opts) => spawn(file, args,
+  file === ${JSON.stringify(file)} && [120000, 600000].includes(opts?.timeout) &&
+    (opts.input || args.join(' ')).includes(${JSON.stringify(match)}) ? { ...opts, timeout: 500 } : opts);
+`);
+  return { NODE_OPTIONS: `--require=${preload}` };
+}
+
+for (const [kind, action, reason] of [
+  ['fails', 'echo "first line" >&2; echo "settings denied" >&2; exit 7', 'exit 7: settings denied'],
+  ['times out', 'exec sleep 4', 'timed out after 120 s'],
+]) {
+  test(`machine remote: POSIX Codex hook setup ${kind} after the bundle lands`, { skip: posix }, t => {
+    const f = remote(t);
+    f.herdr('.local/bin/herdr');
+    const node = path.join(f.there, '.local/bin/node');
+    f.write(node, `#!/bin/sh
+if [ "$1" = --version ]; then echo v24.18.0; exit; fi
+shift
+case "$*" in
+  '--version') echo 'oak 9.9.9' ;;
+  'init --no-codex') touch "$HOME/claude-hooks" ;;
+  'init --codex') ${action} ;;
+esac
+`);
+    const r = f.add(shortenTimeout(f, 'ssh', 'oak init --codex'));
+    assert.equal(r.status, 0, r.stderr + r.stdout);
+    assert.equal(r.stderr, `oak: OAK runs on fixture@box (oak 9.9.9), but capture hook setup did not complete (oak init --codex): ${reason}\n`);
+    assert.doesNotMatch(r.stdout, /\(oak 9\.9\.9\) \+ capture hooks/);
+    assert.deepEqual(fs.readFileSync(path.join(f.there, '.local/lib/oak/cli.js')), fs.readFileSync(path.join(path.dirname(cli), 'cli.js')));
+    const version = cp.spawnSync(path.join(f.there, '.local/bin/oak'), ['--version'], {
+      env: { HOME: f.there, PATH: path.dirname(node) + path.delimiter + process.env.PATH }, encoding: 'utf8',
+    });
+    assert.equal(version.status, 0, version.stderr);
+    assert.equal(version.stdout, 'oak 9.9.9\n');
+    assert.ok(fs.existsSync(path.join(f.there, 'claude-hooks')));
+    assert.deepEqual(f.leftovers(), []);
+  });
+}
+
+test('machine remote: Windows Claude hook setup times out with OAK still working', { skip: posix }, t => {
+  const f = remote(t);
+  const oak = path.join(f.there, 'oak.cmd');
+  f.write(oak, '#!/bin/sh\necho "oak 9.9.9"\n');
+  f.write(path.join(f.dir, 'local/bin/ssh'), `#!/bin/sh
+[ "$1" = -G ] && exit 0
+for a in "$@"; do last="$a"; done
+case "$last" in
+  'sh -s') cat >/dev/null; echo "'sh' is not recognized" >&2; exit 1 ;;
+  *powershell*|*PowerShell*)
+    printf '\\noak-remote-output-ready:1\\noak-windows:AMD64\\noak-node:v24.18.0\\noak-herdr:herdr ${pin}\\noak-herdr-on-path:1\\n' ;;
+  *'node -e'*)
+    IFS= read -r request
+    case "$request" in
+      *--no-codex*) exec sleep 4 ;;
+      *--version*) exec "$REMOTE/oak.cmd" ;;
+    esac ;;
+esac
+`);
+  const r = f.add(shortenTimeout(f, 'ssh', '--no-codex'));
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  assert.equal(r.stderr, 'oak: OAK runs on fixture@box (oak 9.9.9), but capture hook setup did not complete (oak init --no-codex): timed out after 120 s\n');
+  assert.doesNotMatch(r.stdout, /\(oak 9\.9\.9\) \+ capture hooks/);
+  const version = cp.spawnSync(oak, ['--version'], { encoding: 'utf8' });
+  assert.equal(version.status, 0, version.stderr);
+  assert.equal(version.stdout, 'oak 9.9.9\n');
+});
+
+test('machine remote: a timed-out bundle copy names the file and keeps the installed bundle', { skip: posix }, t => {
+  const f = remote(t);
+  f.herdr('.local/bin/herdr');
+  const first = f.add();
+  assert.equal(first.status, 0, first.stderr + first.stdout);
+  const installed = ['.local/lib/oak/cli.js', '.local/bin/oak'].map(p => path.join(f.there, p));
+  const before = installed.map(p => fs.readFileSync(p));
+  const r = f.add({ ...shortenTimeout(f, 'scp', '/capture.js'), SLOW_COPY: 'capture.js' });
+  assert.equal(r.status, 1, r.stderr + r.stdout);
+  assert.equal(r.stderr, 'oak: timed out after 600 s copying oak/capture.js to fixture@box\n');
+  assert.deepEqual(installed.map(p => fs.readFileSync(p)), before);
+  assert.deepEqual(f.leftovers(), []);
+});
 
 // herdr 0.9.5 refuses a Windows host whose SSH login shell is Git Bash, MSYS2 or Cygwin, so OAK refuses it first, with
 // the reason, before it saves the machine or copies anything there.

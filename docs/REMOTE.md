@@ -18,6 +18,9 @@ guidance, as on this machine. An `oak` already on the target's PATH that it did 
 installed by npm or linked to a checkout, is left as it is, and `oak init` runs with it. Use SSH keys or an
 existing SSH configuration; the operation is non-interactive. The herdr tab is its real client,
 including its machine switcher. `HERDR_REMOTE_BINARY` can select a remote binary where needed.
+If OAK runs but capture hook setup fails or times out, the command warns about the failed step and
+keeps the working installation. The machine is saved, so the command exits successfully and you can
+rerun it to retry hook setup.
 A newer local herdr is left alone; an existing remote herdr at the pin or newer is accepted on every platform.
 A machine saved earlier whose herdr is older than the pin reads as incompatible, and OAK reads no panes from it,
 until `oak doctor --fix` on that machine installs the pin.

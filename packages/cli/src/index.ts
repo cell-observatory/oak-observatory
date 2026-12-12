@@ -1415,6 +1415,11 @@ const MACHINE_VERBS = new Set(['processes', 'fleet', 'views', 'review', 'list', 
 /** End to end, for one command on a saved machine. A cold review read there takes seconds;
  *  connection setup allows 8 s; OAK_MACHINE_TIMEOUT_MS can extend this command deadline. */
 const MACHINE_TIMEOUT_MS = 120_000;
+/** `agent start` on a saved machine, end to end: longer than the start's own waits there (core startDelegatedAgent:
+ *  its shell 30 s; herdr's start 95 s, then 10 s to find the CLI; the shared Codex server 2 × 10 s and herdr's report
+ *  of its pane 15 s; the composer 120 s; herdr naming the agent 30 s and 1 s; a turn at work 60 s — 381 s), with room for
+ *  ssh, the CLI's own start and herdr's answers. */
+const AGENT_START_TIMEOUT_MS = 600_000;
 
 /**
  * `oak <verb> … --machine <label>` — one session verb, run where the session's store and files are.
@@ -1483,9 +1488,7 @@ async function forwardToMachine(verb: string, args: string[]): Promise<void> {
       : reviewLevel ? { need: { argv: ['__review-protocol', '--level'], min: reviewLevel, msg: refused('review') } } : {}),
   });
   const env = core.machineSshEnv();
-  const configured = Number(process.env.OAK_MACHINE_TIMEOUT_MS);
-  const timeout = Number.isInteger(configured) && configured > 0 && configured <= 2147483647
-    ? configured : MACHINE_TIMEOUT_MS;
+  const timeout = machineTimeout(verb === 'agent' && args[0] === 'start' ? AGENT_START_TIMEOUT_MS : MACHINE_TIMEOUT_MS);
   // stdin is forwarded only to a verb told to read it (`ignore --stdin`, `locate`): unforwarded, the remote read no
   // paths, and ssh must not swallow the caller's otherwise. It is read whole before ssh starts, as every such verb reads
   // it there before it writes: a run repeated through the bootstrap (a Windows host found by its first failure) sends
@@ -1871,10 +1874,35 @@ async function installOakStack(target: string, distDir: string, win: import('@oa
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
   const path = require('path');
   const env = core.machineSshEnv();
-  const ssh = (script: string) => core.spawnToolSync('ssh', ['-T', ...SSH_OPTS, ...sshMux(target), target, 'sh -s'], { input: script + '\n', encoding: 'utf8', timeout: 120000, direct: true, env, windowsHide: false });
-  const scp = (args: string[]) => core.spawnToolSync('scp', [...SSH_OPTS, ...sshMux(target), ...args], { encoding: 'utf8', timeout: 600000, stdio: ['ignore', 'pipe', 'pipe'], direct: true, env, windowsHide: false });
+  const sshTimeout = 120000, scpTimeout = 600000;
+  const ssh = (script: string) => core.spawnToolSync('ssh', ['-T', ...SSH_OPTS, ...sshMux(target), target, 'sh -s'], { input: script + '\n', encoding: 'utf8', timeout: sshTimeout, direct: true, env, windowsHide: false });
+  const scp = (args: string[]) => core.spawnToolSync('scp', [...SSH_OPTS, ...sshMux(target), ...args], { encoding: 'utf8', timeout: scpTimeout, stdio: ['ignore', 'pipe', 'pipe'], direct: true, env, windowsHide: false });
   const why = (r: { stderr?: string | Buffer; status: number | null }): string =>
     sshReason(String(r.stderr ?? '')) || `exit ${r.status ?? '?'}`;
+  const deadline = (r: ReturnType<typeof ssh>, timeout: number): string | null =>
+    (r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' ? `timed out after ${timeout / 1000} s` : null;
+  const sshFailure = (r: ReturnType<typeof ssh>, step: string, message: string): string => {
+    const timeout = deadline(r, sshTimeout);
+    return timeout ? `${timeout} ${step} on ${target}` : `${message}: ${why(r)}`;
+  };
+  const copyFailure = (r: ReturnType<typeof scp>, file: string): string => {
+    const timeout = deadline(r, scpTimeout);
+    return timeout ? `${timeout} copying ${file} to ${target}` : `could not copy ${file} to ${target}: ${why(r)}`;
+  };
+  const hooksComplete = (version: string, claude: ReturnType<typeof ssh>, codex: ReturnType<typeof ssh>, marker?: string): boolean => {
+    let complete = true;
+    for (const [flag, result] of [['--no-codex', claude], ['--codex', codex]] as const) {
+      const timeout = deadline(result, sshTimeout);
+      if (result.status === 0 && !timeout) continue;
+      complete = false;
+      const stderr = String(result.stderr ?? '').trimEnd();
+      const receipt = marker ? stderr.lastIndexOf(`\n${marker}`) : -1;
+      const last = (receipt === -1 ? stderr : stderr.slice(0, receipt)).trimEnd().split('\n').at(-1)?.trim();
+      const reason = timeout ?? `exit ${result.status ?? '?'}${last ? `: ${last}` : ''}`;
+      process.stderr.write(`oak: OAK runs on ${target} (${version}), but capture hook setup did not complete (oak init ${flag}): ${reason}\n`);
+    }
+    return complete;
+  };
 
   if (win) {
     // A Windows host: the OAK installed there (install.ps1 or npm), found and run by the Node bootstrap. Nothing is
@@ -1885,22 +1913,25 @@ async function installOakStack(target: string, distDir: string, win: import('@oa
     }
     const marker = 'OAK_EXIT_' + require('crypto').randomBytes(12).toString('hex') + ':';
     const oak = (argv: string[]) => core.spawnToolSync('ssh', ['-T', ...SSH_OPTS, ...sshMux(target), target, core.windowsOakCommand()],
-      { input: core.windowsOakRequest({ steps: [{ argv }], marker, env: { CLAUDE_OBSERVATORY_NO_UPDATE_CHECK: '1' } }), encoding: 'utf8', timeout: 120000, direct: true, env, windowsHide: false });
+      { input: core.windowsOakRequest({ steps: [{ argv }], marker, env: { CLAUDE_OBSERVATORY_NO_UPDATE_CHECK: '1' } }), encoding: 'utf8', timeout: sshTimeout, direct: true, env, windowsHide: false });
     process.stdout.write(c.dim(`installing oak + capture hooks on ${target} …\n`));
-    if (String(oak(['init', '--no-codex']).stderr ?? '').endsWith(`\n${marker}missing\n`)) {
+    const claude = oak(['init', '--no-codex']);
+    if (String(claude.stderr ?? '').endsWith(`\n${marker}missing\n`)) {
       process.stdout.write(c.yellow('! ') + `oak not installed on ${target}: install OAK there with install.ps1 (in PowerShell: irm https://raw.githubusercontent.com/cell-observatory/oak-observatory/main/install.ps1 | iex), then re-run \`oak machine add <label> ${target}\`. herdr is set up.\n`);
       return;
     }
-    oak(['init', '--codex']);
+    const codex = oak(['init', '--codex']);
     const v = oak(['--version']);
     const version = /^oak \S+/.exec(String(v.stdout ?? '').trim())?.[0];
+    const versionTimeout = deadline(v, sshTimeout);
+    if (versionTimeout) fail(`${versionTimeout} checking the oak version on ${target}`);
     if (v.status !== 0 || !version) fail(`oak on ${target} did not run: ${core.failureLine(String(v.stderr ?? '').replace(new RegExp(`\\n${marker}\\d+\\n$`), '')) || why(v)}`);
-    process.stdout.write(c.green('\u2713 ') + `oak on ${target} (${version}) + capture hooks\n`);
+    if (hooksComplete(version, claude, codex, marker)) process.stdout.write(c.green('\u2713 ') + `oak on ${target} (${version}) + capture hooks\n`);
     return;
   }
 
   const nodeV = ssh(`PATH="${core.MACHINE_PATH}"; command -v node >/dev/null 2>&1 && node --version || true`);
-  if (nodeV.status !== 0) fail(`could not probe Node on ${target}: ${why(nodeV)}`);
+  if (nodeV.status !== 0) fail(sshFailure(nodeV, 'probing Node', `could not probe Node on ${target}`));
   if (!core.nodeRunsIndex(/v\d+\.\d+\.\d+/.exec(String(nodeV.stdout || ''))?.[0] ?? '')) {
     process.stdout.write(c.yellow('! ') + `oak not installed on ${target}: needs ${core.INDEX_NODES} (found ${String(nodeV.stdout).trim() || 'none'}). herdr is set up; install that Node there and re-run \`oak machine add <label> ${target}\` to enable review + capture.\n`);
     return;
@@ -1908,14 +1939,14 @@ async function installOakStack(target: string, distDir: string, win: import('@oa
   // npm's executable or link to a checkout is left alone.
   const found = ssh(`PATH="${core.MACHINE_PATH}"; o=$(command -v oak 2>/dev/null) || exit 0; ` +
     `[ "$o" = "$HOME/.local/bin/oak" ] && [ ! -L "$o" ] && grep -q '/.local/lib/oak/index.js' "$o" 2>/dev/null && exit 0; printf '%s\\n' "$o"`);
-  if (found.status !== 0) fail(`could not find oak on ${target}: ${why(found)}`);
+  if (found.status !== 0) fail(sshFailure(found, 'looking for oak', `could not find oak on ${target}`));
   const other = String(found.stdout ?? '').trim();
   process.stdout.write(c.dim(`installing oak + capture hooks on ${target} …\n`));
-  const initScript = `PATH="${core.MACHINE_PATH}"; export PATH; oak init --no-codex </dev/null >/dev/null 2>&1 || true; oak init --codex </dev/null >/dev/null 2>&1 || true; v=$(oak --version </dev/null) || exit $?; case "$v" in oak\\ ?*) printf '%s\\n' "$v" ;; *) echo 'oak returned no version' >&2; exit 1 ;; esac`;
-  let init: ReturnType<typeof ssh>;
+  const versionScript = `PATH="${core.MACHINE_PATH}"; export PATH; v=$(oak --version </dev/null) || exit $?; case "$v" in oak\\ ?*) printf '%s\\n' "$v" ;; *) echo 'oak returned no version' >&2; exit 1 ;; esac`;
+  let installed: ReturnType<typeof ssh>;
   if (other) {
     process.stdout.write(c.dim(`${target} already runs oak from ${other}, which \`oak machine add\` did not put there: left as it is\n`));
-    init = ssh(initScript);
+    installed = ssh(versionScript);
   } else {
     // Copy into a directory owned by this run. A failed copy must neither leave a partial install nor
     // remove an older working one. The final script keeps backups until the new launcher runs.
@@ -1923,22 +1954,22 @@ async function installOakStack(target: string, distDir: string, win: import('@oa
     const stage = `.local/lib/oak.oak-${id}`;
     const clean = () => {
       const r = ssh(`d="$HOME/${stage}"; rm -rf "\${d:?}"`);
-      if (r.status !== 0) process.stderr.write(`oak: could not remove ~/${stage} on ${target}: ${why(r)}\n`);
+      if (r.status !== 0) process.stderr.write(`oak: ${sshFailure(r, `removing ~/${stage}`, `could not remove ~/${stage} on ${target}`)}\n`);
     };
     const mk = ssh(`mkdir -p "$HOME/${stage}/herdr-plugin" "$HOME/.local/bin"`);
-    if (mk.status !== 0) { clean(); fail(`could not create ~/.local on ${target}: ${why(mk)}`); }
+    if (mk.status !== 0) { clean(); fail(sshFailure(mk, 'creating ~/.local', `could not create ~/.local on ${target}`)); }
     // webp_dec.wasm: the docs pane's WebP decoder, read from beside the bundle.
     for (const f of ['cli.js', 'capture.js', 'docs-open.js', 'webp_dec.wasm', 'THIRD_PARTY_NOTICES.md', 'index.js']) {
       const cp = scp([path.join(distDir, f), `${target}:${stage}/${f}`]);
-      if (cp.status !== 0) { clean(); fail(`could not copy oak/${f} to ${target}: ${why(cp)}`); }
+      if (cp.status !== 0) { clean(); fail(copyFailure(cp, `oak/${f}`)); }
     }
     // A machine provisioned this way keeps its manifest beside index.js, instead of one directory up.
     const manifest = [path.join(distDir, '..', 'package.json'), path.join(distDir, 'package.json')].find((p) => require('fs').existsSync(p));
     const cpManifest = scp([manifest ?? path.join(distDir, 'package.json'), `${target}:${stage}/package.json`]);
-    if (cpManifest.status !== 0) { clean(); fail(`could not copy package.json to ${target}: ${why(cpManifest)}`); }
+    if (cpManifest.status !== 0) { clean(); fail(copyFailure(cpManifest, 'package.json')); }
     const cpPlugin = scp(['-r', path.join(distDir, 'herdr-plugin') + '/.', `${target}:${stage}/herdr-plugin/`]);
-    if (cpPlugin.status !== 0) { clean(); fail(`could not copy the herdr plugin to ${target}: ${why(cpPlugin)}`); }
-    init = ssh(`set -e
+    if (cpPlugin.status !== 0) { clean(); fail(copyFailure(cpPlugin, 'the herdr plugin')); }
+    installed = ssh(`set -e
 stage="$HOME/${stage}"
 d="$HOME/.local/lib/oak"
 f="$HOME/.local/bin/oak"
@@ -1967,16 +1998,22 @@ if [ -e "$d" ] || [ -L "$d" ]; then mv "$d" "$backup"; fi
 mv "$stage" "$d"; landed=1
 if [ -e "$f" ] || [ -L "$f" ]; then mv "$f" "$old"; fi
 mv "$new" "$f"; launched=1
-${initScript}
+${versionScript}
 `);
-    if (init.status !== 0) { clean(); fail(`could not install the oak launcher on ${target}: ${why(init)}`); }
+    if (installed.status !== 0) { clean(); fail(sshFailure(installed, 'installing the oak launcher', `could not install the oak launcher on ${target}`)); }
   }
-  if (init.status !== 0 || !/oak\s+\S+/.test(String(init.stdout || ''))) fail(`installed oak on ${target}, but it did not run: ${why(init)}`);
+  if (installed.status !== 0 || !/oak\s+\S+/.test(String(installed.stdout || ''))) fail(sshFailure(installed, 'checking the oak version', `installed oak on ${target}, but it did not run`));
+  const version = String(installed.stdout).trim();
+  const hook = (flag: string) => ssh(`PATH="${core.MACHINE_PATH}"; export PATH; oak init ${flag} </dev/null >/dev/null`);
+  const claude = hook('--no-codex'), codex = hook('--codex');
   // Literal HOME/PATH are evaluated when a login or interactive shell starts, not during this install.
-  ssh('for rc in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zprofile"; do touch "$rc"; grep -q "oak: user-local bin on PATH" "$rc" || printf \'\\n# oak: user-local bin on PATH\\nexport PATH="$HOME/.local/bin:$PATH"\\n\' >> "$rc"; done');
+  const rc = ssh('for rc in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zprofile"; do touch "$rc"; grep -q "oak: user-local bin on PATH" "$rc" || printf \'\\n# oak: user-local bin on PATH\\nexport PATH="$HOME/.local/bin:$PATH"\\n\' >> "$rc"; done');
+  const rcTimeout = deadline(rc, sshTimeout);
+  if (rcTimeout) process.stderr.write(`oak: ${rcTimeout} updating shell startup files on ${target}\n`);
+  if (!hooksComplete(version, claude, codex)) return;
   process.stdout.write(c.green('\u2713 ') + (other
-    ? `oak on ${target} (${String(init.stdout).trim()}) + capture hooks\n`
-    : `oak installed on ${target} (${String(init.stdout).trim()}) + capture hooks; ~/.local/bin on PATH\n`));
+    ? `oak on ${target} (${version}) + capture hooks\n`
+    : `oak installed on ${target} (${version}) + capture hooks${rcTimeout ? '' : '; ~/.local/bin on PATH'}\n`));
 }
 
 
@@ -2709,11 +2746,25 @@ async function cmdAgentAfter(id: string): Promise<void> {
       if (decision.ready) {
         if (rec.machine) {
           const o = rec.launch;
-          const argv = ['start', '--kind', rec.kind, '--brief', rec.brief, '--cwd', rec.cwd, '--name', rec.id, '--out', rec.out, '--report', rec.report, '--json'];
+          // Its id there: this row's, unless that machine has an agent by it (it refuses a taken id), then the first free one.
+          const taken = await agentIdsOn(rec.machine);
+          let idThere = rec.id;
+          for (let n = 2; taken.has(idThere); n++) idThere = `${rec.id}-${n}`;
+          const argv = ['start', '--kind', rec.kind, '--brief', rec.brief, '--cwd', rec.cwd, '--name', idThere, '--out', rec.out, '--report', rec.report, '--json'];
           for (const [flag, value] of [['--title', o.title], ['--agent', o.agentType], ['--permission-mode', o.permissionMode], ['--model', o.model], ['--effort', o.effort], ['--sandbox', o.sandbox], ['--workspace', o.workspace], ['--parent', o.parent]]) {
             if (value) argv.push(flag!, value);
           }
+          const askedAt = Date.now();
           const r = await agentOnMachine(rec.machine, argv);
+          // ssh stopped at the deadline: the start there goes on, and may start the agent. Its row stays, starting,
+          // unconfirmed, under the id it was told to use there, until the list reads it from there.
+          if (r.code === 124) {
+            const latest = core.readDelegated(id);
+            if (!latest || latest.closedMs != null) return;
+            delete latest.launch;
+            core.writeDelegated(Object.assign(latest, { state: 'starting', since: askedAt, startedMs: askedAt, remoteId: idThere, unansweredMs: Date.now(), error: unconfirmedStart(rec.machine) }));
+            return;
+          }
           if (r.code !== 0) throw new Error(r.stderr.trim() || `start on ${rec.machine} failed`);
           const there = JSON.parse(r.stdout);
           if (!core.isDelegatedId(there?.id)) throw new Error(`start on ${rec.machine} returned no agent`);
@@ -2755,6 +2806,10 @@ async function cmdAgentStartBrief(kind: 'claude' | 'codex', args: string[]): Pro
   if (!fs.existsSync(brief)) return fail(`agent start: no brief at ${brief}`);
   const cwd = flagValue(args, '--cwd') ?? process.cwd();
   if (!fs.existsSync(cwd)) return fail(`agent start: no folder ${cwd} to work in`);
+  // Started from another machine, whose row already names the agent by this id (`agent start --machine`): an id taken
+  // here is refused, not renamed, so that row never reads another agent.
+  const name = flagValue(args, '--name');
+  if (name && process.env.OAK_FORWARDED === '1' && core.delegatedIdFor(name) !== name) return fail(`agent start: the id ${name} is taken on this machine`);
   const d = core.delegatedDefaults(kind, cwd);
   const worktree = args.some(a => a === '--worktree' || a.startsWith('--worktree=')) ? flagValue(args, '--worktree') ?? true : undefined;
   const writableRoots = [...(d.writableRoots ?? [])];
@@ -2783,8 +2838,8 @@ async function cmdAgentStartBrief(kind: 'claude' | 'codex', args: string[]): Pro
   if (args.includes('--json')) emitJson(rec);
   else {
     process.stdout.write(`Started ${rec.id} (${kind}) in herdr tab "${rec.id}: ${rec.title}", pane ${rec.pane}. Its report: ${rec.report}\n`);
-    // Still at its folder-trust prompt, which OAK never answers: the reason says the brief follows the user's answer.
-    if (rec.state === 'blocked') process.stdout.write(c.yellow(`${rec.error}\n`));
+    // Still at its folder-trust prompt, which OAK never answers, or still starting: the reason says when the brief follows.
+    if (rec.error) process.stdout.write(c.yellow(`${rec.error}\n`));
   }
 }
 
@@ -2810,19 +2865,48 @@ function agentOnMachine(label: string, argv: string[], input?: string): Promise<
 async function cmdAgentStartRemote(label: string, args: string[]): Promise<void> {
   const core = require('@oak-observatory/core') as Core;
   const parent = flagValue(args, '--parent') ?? process.env.OAK_DELEGATED ?? process.env.CODEX_THREAD_ID ?? process.env.CLAUDE_OBSERVATORY_SESSION ?? null;
-  const isMachine = (a: string, i: number) => a === '--machine' || a.startsWith('--machine=') || (i > 0 && args[i - 1] === '--machine');
-  const argv = args.filter((a, i) => !isMachine(a, i) && a !== '--json' && a !== '--parent' && !(i > 0 && args[i - 1] === '--parent'));
-  const r = await agentOnMachine(label, [...argv, ...(parent ? ['--parent', parent] : []), '--json']);
-  let there: import('@oak-observatory/core').DelegatedAgent;
-  try { there = JSON.parse(r.stdout); } catch { return fail(r.stderr.trim() || `agent start on ${label} answered nothing (exit ${r.code})`); }
-  if (r.code !== 0 || !core.isDelegatedId(there?.id)) return fail(r.stderr.trim() || `agent start on ${label} failed (exit ${r.code})`);
-  const rec: import('@oak-observatory/core').DelegatedAgent = { ...there, id: core.delegatedIdFor(there.id), remoteId: there.id, machine: label, pid: null, herdrName: null, parent: parent ?? there.parent };
-  core.writeDelegated(rec);
-  if (args.includes('--json')) emitJson(rec);
+  const kind = flagValue(args, '--kind') as 'claude' | 'codex', brief = flagValue(args, '--brief')!, cwd = flagValue(args, '--cwd') ?? '.', name = flagValue(args, '--name');
+  // A retry of a start whose answer never came (or has not come yet): that start may have gone on there, and this one
+  // would start the agent twice. That machine is asked first; one it never recorded, its start over, ends gone, and this
+  // one goes ahead. Another --name is another agent.
+  const earlier = core.listDelegatedRecords().filter((r) => r.machine === label && (awaitingRemote(r) || (r.unansweredMs != null && !core.isTerminalDelegated(r.state)))
+    && r.kind === kind && r.brief === brief && r.cwd === cwd && (name === undefined || r.id === name));
+  if (earlier.length) {
+    await refreshRemoteDelegated(earlier);
+    const left = earlier.find((r) => !core.isTerminalDelegated(r.state));
+    if (left) return fail(`${left.id} was started on ${label} from this brief already${awaitingRemote(left) ? ', and that machine has not confirmed it yet' : ''}: \`oak agent list\` follows it (another --name starts another agent)`);
+  }
+  // Recorded first, under the id it is told to use there: one free here and there (that machine refuses an id it has).
+  const pick = (flag: string): string | null => flagValue(args, flag) ?? null;
+  const rec = core.reserveDelegatedAgent({ kind, brief, cwd, name, title: flagValue(args, '--title'), out: flagValue(args, '--out'), report: flagValue(args, '--report'),
+    agentType: pick('--agent'), permissionMode: pick('--permission-mode'), model: pick('--model'), effort: pick('--effort'), sandbox: pick('--sandbox'), workspace: pick('--workspace'), parent }, label,
+    await agentIdsOn(label));
+  const valued = new Set(['--machine', '--parent', '--name']);
+  const argv = args.filter((a, i) => a !== '--json' && !valued.has(a.split('=')[0]) && !(i > 0 && valued.has(args[i - 1]) && !a.startsWith('--')));
+  const r = await agentOnMachine(label, [...argv, '--name', rec.id, ...(parent ? ['--parent', parent] : []), '--json']);
+  let there: import('@oak-observatory/core').DelegatedAgent | undefined;
+  try { there = JSON.parse(r.stdout); } catch { /* no answer */ }
+  if (r.code !== 0 || !there || !core.isDelegatedId(there.id)) {
+    // ssh stopped at the deadline: the start there goes on, and may start the agent. Its row stays, starting, unconfirmed.
+    if (r.code === 124) {
+      Object.assign(rec, { unansweredMs: Date.now(), error: unconfirmedStart(label) });
+      core.writeDelegated(rec);
+      if (args.includes('--json')) emitJson(rec);
+      process.stderr.write(c.red('oak: ') + `${rec.id}: ${rec.error}\n`);
+      process.exitCode = 124;
+      return;
+    }
+    // That machine answered, and started nothing: nothing stays here either.
+    try { (require('fs') as typeof import('fs')).unlinkSync(require('path').join(core.delegatedDir(), `${rec.id}.json`)); } catch { /* gone already */ }
+    return fail(r.stderr.trim() || (there ? `agent start on ${label} failed (exit ${r.code})` : `agent start on ${label} answered nothing (exit ${r.code})`));
+  }
+  const row: import('@oak-observatory/core').DelegatedAgent = { ...there, id: rec.id, remoteId: there.id, machine: label, pid: null, herdrName: null, parent: parent ?? there.parent };
+  core.writeDelegated(row);
+  if (args.includes('--json')) emitJson(row);
   else {
-    process.stdout.write(`Started ${rec.id} (${rec.kind}) on ${label} in herdr tab "${there.id}: ${rec.title}", pane ${rec.pane}. Its report there: ${rec.report}\n`);
-    // Still at its folder-trust prompt there: the brief goes over there once the user answers it.
-    if (there.state === 'blocked') process.stdout.write(c.yellow(`On ${label}: ${there.error}\n`));
+    process.stdout.write(`Started ${row.id} (${row.kind}) on ${label} in herdr tab "${there.id}: ${row.title}", pane ${row.pane}. Its report there: ${row.report}\n`);
+    // Still at its folder-trust prompt there, or still starting: the reason says when the brief goes over there.
+    if (there.error) process.stdout.write(c.yellow(`On ${label}: ${there.error}\n`));
   }
 }
 
@@ -2830,6 +2914,23 @@ async function cmdAgentStartRemote(label: string, args: string[]): Promise<void>
  *  REMOTE_READ_MS. */
 const remoteReads = new Map<string, number>();
 const REMOTE_READ_MS = 3000;
+
+/** The ids of every agent `label` has, closed ones included (its `oak agent list --all`): none when it does not answer. */
+async function agentIdsOn(label: string): Promise<Set<string>> {
+  const r = await agentOnMachine(label, ['list', '--all', '--json']);
+  try { return new Set(r.code === 0 ? (JSON.parse(r.stdout).agents as { id: string }[]).map((a) => a.id) : []); } catch { return new Set(); }
+}
+
+/** An agent started from here on a saved machine whose start there has not answered yet, and whose row there has not
+ *  been read (no pane, no remote read). */
+function awaitingRemote(r: import('@oak-observatory/core').DelegatedAgent): boolean {
+  return !!r.machine && !r.launch && !r.pane && !r.remote && !(require('@oak-observatory/core') as Core).isTerminalDelegated(r.state);
+}
+
+/** The reason of a row whose start on `label` was stopped at its deadline (exit 124), while it went on there. */
+function unconfirmedStart(label: string): string {
+  return `Its start on ${label} did not answer within ${Math.round(machineTimeout(AGENT_START_TIMEOUT_MS) / 1000)} s (OAK_MACHINE_TIMEOUT_MS), so it is not confirmed: it may still be starting there. \`oak agent list\` reads it from ${label}; do not start it again.`;
+}
 
 /** Read the agents started from here on saved machines where they run: from this machine's index when oak sync keeps
  *  that machine current (core indexedMachineDelegated), else from its `oak agent list --json` over ssh. A machine that
@@ -2845,7 +2946,10 @@ async function refreshRemoteDelegated(records: import('@oak-observatory/core').D
   }
   const indexed = core.refreshRemoteFromIndex(records, now);
   for (const [label, recs] of byMachine) {
-    if (indexed.has(label) || now - (remoteReads.get(label) ?? 0) < REMOTE_READ_MS) continue;
+    // A start there that never answered, past its deadline, has ended there: asked over ssh, where its row would be by now
+    // (the synced records may not have it yet).
+    const overdue = recs.filter((r) => awaitingRemote(r) && now - r.startedMs >= machineTimeout(AGENT_START_TIMEOUT_MS));
+    if ((indexed.has(label) && !overdue.length) || now - (remoteReads.get(label) ?? 0) < REMOTE_READ_MS) continue;
     remoteReads.set(label, now);
     let agents: import('@oak-observatory/core').DelegatedRow[] | null = null;
     const r = await agentOnMachine(label, ['list', '--all', '--json']);
@@ -2859,6 +2963,11 @@ async function refreshRemoteDelegated(records: import('@oak-observatory/core').D
     for (const rec of recs) {
       const there = byId.get(rec.remoteId ?? rec.id);
       if (there) core.applyRemoteDelegated(rec, there, 'ssh', now);
+      // It never recorded one: its start failed there before it made the tab, or never ran.
+      else if (overdue.includes(rec)) {
+        Object.assign(rec, { state: 'gone', since: now, endedMs: now, error: `${label} has no agent ${rec.remoteId ?? rec.id}: its start there did not record one` });
+        core.writeDelegated(rec);
+      }
     }
   }
 }
@@ -2958,6 +3067,13 @@ async function cmdAgentClose(args: string[]): Promise<void> {
   const closed: import('@oak-observatory/core').DelegatedAgent[] = [];
   for (const id of ids) {
     const rec = core.readDelegated(id);
+    // A start there that never recorded an agent (agent list found none) has no tab to close: closed here.
+    if (rec?.machine && !rec.launch && !rec.pane && !rec.remote && core.isTerminalDelegated(rec.state)) {
+      rec.closedMs = Date.now();
+      core.writeDelegated(rec);
+      closed.push(rec);
+      continue;
+    }
     if (rec?.machine && !rec.launch) {
       // Closed where it runs, by that machine's OAK; the row here follows what it says.
       const r = await agentOnMachine(rec.machine, ['close', rec.remoteId ?? rec.id, '--json', ...(args.includes('--remove-worktree') ? ['--remove-worktree'] : [])]);

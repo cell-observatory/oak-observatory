@@ -55,7 +55,7 @@ import { fileProjectIdentity, readMountTable, type SyncShare } from '../sync-ide
 import { publishPendingPaths } from './pending-paths';
 import { readManifest, readTombstones, readSeen, manifestKey, syncDir, keptPrefs, syncLockHeld, SYNC_RUN_STALE_MS, type SyncManifestEntry } from '../sync-state';
 import { readCleanupPeriodDays, CLAUDE_DEFAULT_RETENTION_DAYS } from '../sync';
-import { write, tryLease, renewLease, releaseLease, leaseHolder, dataVersion, getMeta, setMeta, forgetInLog, forgetElsewhere, ofSessions, leaseWanted, wantLease, unwantLease, checkLease, LeaseLostError, LEASE_MS } from './db';
+import { write, tryLease, renewLease, releaseLease, leaseHolder, dataVersion, getMeta, setMeta, forgetInLog, forgetElsewhere, ofSessions, leaseWanted, wantLease, unwantLease, checkLease, LeaseLostError, LEASE_MS, LEASE_HUNG_MS, LEASE_HOLDER } from './db';
 import { SESSION_TABLES, INGEST_VERSION, WORKERS_NONE } from './schema';
 import { upsertSql, fitRow } from './rows';
 import { RecordWriter, recordRow, segments, recordHosts, readRecordLog, logPlan, dropCovered, unreadBytes, logBytes, writeBase, recordColumns, wholeBase, baseHeader, completeSegments, RECORD_TABLES, RECORD_FORMAT, USAGE_RECORD_TABLES, DEMO_SESSION, DEMO_GLOB, type LogState } from './records';
@@ -718,28 +718,46 @@ function factsTitleOf(f: SessionListingFacts): string | null {
   return p ? normalizeSessionTitle(preferredSessionTitle({ customTitle: p.rename, bridgeSessionId: p.bridge, title: p.aiTitle, firstUserPrompt: p.prompt }) ?? '') : null;
 }
 
+/** A session's transcripts and rollouts as stat finds them now, just before its facts are read (writeSession). One gone
+ *  since discovery leaves the session to the next catch-up, which looks for its files again. */
+function snapshot(s: SessionSources): SessionSources {
+  const now = (file: string): fs.Stats => {
+    const st = stat(file);
+    if (!st) throw new Error('Session transcript changed while reading its listing');
+    return st;
+  };
+  return {
+    ...s,
+    transcripts: s.transcripts.map((x) => {
+      const st = now(x.t.file);
+      return { t: { ...x.t, mtimeMs: st.mtimeMs }, st };
+    }),
+    rollouts: s.rollouts.map((x) => ({ file: x.file, st: now(x.file) })),
+  };
+}
+
 function writeSession(r: Run, s: SessionSources, codexIndex: string, filedUnder: string | null): { machine: string; facts: SessionListingFacts | null; copy?: true } {
+  // The facts are recorded as of the stat taken just before they are read, never one taken after: they hold every line
+  // the files held then. A writer that appends while they are read (an agent at work in a large session, every few
+  // seconds) adds lines they may or may not hold; the files then no longer match the stamp, so the session stays due and
+  // the next catch-up reads it again. Not a failure: the session is in the index as of this snapshot.
+  const at = snapshot(s);
   const unsettled = codexUnsettledReads;
   const sources = codexSessionSources({
-    rollouts: () => s.rollouts.map((x) => ({ file: x.file, mtimeMs: x.st.mtimeMs })),
+    rollouts: () => at.rollouts.map((x) => ({ file: x.file, mtimeMs: x.st.mtimeMs })),
     head: codexRolloutHead,
     mirrored: (file) => isMirroredTranscript(file).mirrored,
   });
-  const disc = discoverListing(s.transcripts.map((x) => x.t), sources);
+  const disc = discoverListing(at.transcripts.map((x) => x.t), sources);
   const f = listingFacts(s.id, disc, os.homedir());
   if (codexUnsettledReads !== unsettled) throw new Error('Codex transcript conversion is still in progress');
-  // A writer may have appended after discovery, or while these facts were read. Keep the session due, for Claude
-  // transcripts too, rather than certify a mixture of reads as the snapshot discovery stamped.
-  if (s.transcripts.some((x) => stampOf(stat(x.t.file)) !== stampOf(x.st)) || s.rollouts.some((x) => stampOf(stat(x.file)) !== stampOf(x.st))) {
-    throw new Error('Session transcript changed while reading its listing');
-  }
   // A copy oak sync pulled here from a machine that names its directory differently, which the listing leaves out: that
   // machine's session, which its records describe. Nothing of it is filed here (keepCopy), so nothing of it is published
   // as this machine's own. Never one this machine's capture recorded (a copy resumed here): oak sync records a file as it
   // last left it, a tail the other machine wrote included, so its manifest cannot tell such a session from a copy.
   const from = !f && (filedUnder === null || r.pub.owns(filedUnder)) && !capturedHere(r, s.id, filedUnder ?? r.me) ? copyOrigin(r, s) : null;
   if (from) return { machine: from, facts: null, copy: true };
-  const stamp = factsStamp(s, codexIndex, f?.titleInputs);
+  const stamp = factsStamp(at, codexIndex, f?.titleInputs);
   // Filed once, under the machine its conversation came from (oak sync's manifest says which), and kept there: every
   // row of a session shares its key, so a session is never filed twice.
   const origin = filedUnder === null ? originOf(r, f) : filedUnder === r.me ? null : filedUnder;
@@ -1083,19 +1101,23 @@ function ingestWork(r: Run, machine: string, id: string, f: SessionListingFacts)
   } catch (e) {
     r.problems.push(`actions of ${id}: ${String((e as Error)?.message || e)}`);
   }
-  // All three read before the first write: the write lock is not held while the files are parsed.
+  // All three read before the first write: the write lock is not held while the files are parsed. The lease is renewed
+  // after each: a parse of a large transcript can outlast it on a slow machine.
+  keepLease(r);
   let subs: ReturnType<typeof parseSubagents> = [];
   try {
     subs = parseSubagents(home, id);
   } catch (e) {
     r.problems.push(`workers of ${id}: ${String((e as Error)?.message || e)}`);
   }
+  keepLease(r);
   let runs: ReturnType<typeof parseWorkflows> = [];
   try {
     runs = parseWorkflows(home, id);
   } catch (e) {
     r.problems.push(`workflow runs of ${id}: ${String((e as Error)?.message || e)}`);
   }
+  keepLease(r);
   const fileOf = (a: (typeof actions)[number]): string | null =>
     (a.category === 'edit' || a.category === 'read') && path.isAbsolute(a.target) ? a.target : null;
   syncRows(r, 'actions', ['machine_id', 'session_id', 'seq'], ACTION_COLS, machine, id, actions.map((a, seq): Row => {
@@ -2617,7 +2639,8 @@ export interface CatchUpOptions {
 }
 
 export interface CatchUpResult {
-  /** Everything on disk is in the index. */
+  /** Everything on disk is in the index: each session as of the snapshot this catch-up read it at (writeSession). A
+   *  session written to since, as one an agent is at work in, is due again, and the next catch-up reads what was added. */
   caughtUp: boolean;
   /** This call held the lease and worked (false: another process is catching up). */
   ran: boolean;
@@ -2628,6 +2651,10 @@ export interface CatchUpResult {
   purged: number;
   /** Transcript bytes the work would have read, when it was left to a background build. */
   deferredBytes?: number;
+  /** Sessions whose tool calls and workers a reader left to a background build (Work.later), which useIndex starts. A
+   *  listing (`workRefreshMs`), which shows none of them, is caught up without them; any other reader counts them in
+   *  `left`. */
+  workLeft?: number;
   /** When a permission prompt this pass left unpublished in its wait becomes due (ingestAttention): a later pass then
    *  publishes it. */
   handsDueAt?: number;
@@ -2647,6 +2674,9 @@ interface Work {
   /** The transcript bytes it will read: what a first build is estimated by. */
   bytes: number;
   stored: { machine: string; inputs: string } | null;
+  /** Its tool calls and workers are due, and left to the background build: they are read from the whole transcript,
+   *  which would take a reader's catch-up past what it reads inline. */
+  later: boolean;
 }
 
 /** The stamp of a session's worker transcripts as activeWorkers lists them (`subagents/agent-*.jsonl`), or `none` when
@@ -2792,13 +2822,18 @@ export function catchUp(db: DatabaseSync, opts: CatchUpOptions = {}): CatchUpRes
   keepOwnFoldersFromOldClean();
   // oak sync's settings, written back to prefs.json where an older OAK dropped them (sync-state.ts keptPrefs).
   if (!opts.only) keptPrefs(true);
+  // How long another live process keeps the lease past its expiry (it is parsing a large transcript, which renews
+  // nothing): from a reader, for as long as it runs, so that a reader never ends a build's pass; from a background build,
+  // until it has renewed nothing for LEASE_HUNG_MS (hung); from OAK's cleanup, which records what it is about to remove,
+  // not at all, as before.
+  const lapsed = opts.inlineBytes !== undefined ? Infinity : opts.only ? 0 : LEASE_HUNG_MS;
   // Not while another process catches up: it may be part way through rows it writes in more than one transaction (a
   // base's reset), which a reader must not take for whole.
-  if (!opts.only && !leaseHolder(db)) {
+  if (!opts.only && !leaseHolder(db, Date.now(), lapsed)) {
     try {
       seen = dataVersion(db);
       found = discover(db);
-      if (nothingToDo(db, found, now, opts.workRefreshMs) && dataVersion(db) === seen && !leaseHolder(db)) {
+      if (nothingToDo(db, found, now, opts.workRefreshMs) && dataVersion(db) === seen && !leaseHolder(db, Date.now(), lapsed)) {
         result.caughtUp = true;
         result.ran = true;
         result.ms = Date.now() - t0;
@@ -2811,11 +2846,14 @@ export function catchUp(db: DatabaseSync, opts: CatchUpOptions = {}): CatchUpRes
   // Another live process catches up (a background build): it writes what is left, and this one reads what is there. Asked
   // before tryLease, whose write lock waits out that process's open transaction only to be refused the lease after it:
   // a build's records compaction is one transaction of seconds (3.7 s on 521 synthetic sessions).
-  if (!opts.only && (leaseHolder(db)?.pid ?? process.pid) !== process.pid) {
+  const holder = opts.only ? null : leaseHolder(db, Date.now(), lapsed);
+  if (holder && holder.pid !== process.pid) {
+    // One hung past LEASE_HUNG_MS is a background build's to take over: a reader asks for one (useIndex kicks it).
+    if (holder.untilMs + LEASE_HUNG_MS < Date.now()) result.left = 1;
     result.ms = Date.now() - t0;
     return result;
   }
-  if (!tryLease(db, now)) {
+  if (!tryLease(db, now, LEASE_HOLDER, lapsed)) {
     result.ms = Date.now() - t0;
     return result;
   }
@@ -2919,6 +2957,9 @@ export function catchUp(db: DatabaseSync, opts: CatchUpOptions = {}): CatchUpRes
       statesAt.set(row.source, row.updated_ms);
     }
     const cursorOf = db.prepare('SELECT cursor FROM ingest_state WHERE source = ?');
+    // A session's tool calls and workers, read within `workRefreshMs` when the caller set one, are not read again yet.
+    const readRecently = (machine: string, id: string, revive: boolean): boolean =>
+      opts.workRefreshMs !== undefined && !revive && now - (statesAt.get(`unit:work:${machine}:${id}`) ?? -Infinity) < opts.workRefreshMs;
     const work: Work[] = [];
     let bytes = 0;
     for (const s of d.sessions.values()) {
@@ -2944,17 +2985,24 @@ export function catchUp(db: DatabaseSync, opts: CatchUpOptions = {}): CatchUpRes
         continue;
       }
       let need = 0;
+      let whole = 0;
       if (transcript) {
         const st = s.transcripts.find((x) => x.t.file === transcript)?.st;
         const done = (cursorOf.get(`prompts:${machine}:${s.id}`) as { cursor: number } | undefined)?.cursor ?? 0;
         need = Math.max(0, (st?.size ?? 0) - done);
+        if ((revive || states.get(`unit:work:${machine}:${s.id}`) !== stamps.work) && !readRecently(machine, s.id, revive)) whole = st?.size ?? 0;
       }
       // The usage of every transcript is read from its own cursor.
       if (states.get(`unit:usage:${machine}:${s.id}`) !== stamps.usage) {
         for (const t of s.transcripts) need += Math.max(0, t.st.size - ((cursorOf.get(`usage:${t.t.file}`) as { cursor: number } | undefined)?.cursor ?? 0));
       }
+      // Its tool calls and workers, when due, are read from the whole transcript (ingestWork), not from a cursor. A reader
+      // leaves that read to the background build where it would take the catch-up past what a reader reads inline: one
+      // that counted only the bytes past the cursors parsed a 420 MB transcript inline, for about 4 s.
+      const later = opts.inlineBytes !== undefined && whole > 0 && bytes + need + whole > opts.inlineBytes;
+      if (!later) need += whole;
       bytes += need;
-      work.push({ s, stamp, facts, revive, bytes: need, stored: prev ? { machine: prev.machine, inputs: prev.inputs } : null });
+      work.push({ s, stamp, facts, revive, bytes: need, stored: prev ? { machine: prev.machine, inputs: prev.inputs } : null, later });
     }
     if (opts.inlineBytes !== undefined && bytes > opts.inlineBytes) {
       result.left = work.length || 1;
@@ -3011,9 +3059,12 @@ export function catchUp(db: DatabaseSync, opts: CatchUpOptions = {}): CatchUpRes
             commit(r);
           }
           // Its tool calls and workers: at most every `workRefreshMs` when the caller set one, else whenever they changed.
-          // Left due, a later catch-up reads them.
-          const readRecently = opts.workRefreshMs !== undefined && !w.revive && now - (statesAt.get(`unit:work:${machine}:${w.s.id}`) ?? -Infinity) < opts.workRefreshMs;
-          if (due('work') && !readRecently) {
+          // Left due, a later catch-up reads them. One left to the background build leaves a reader not caught up, but a
+          // listing, which shows none of them.
+          if (due('work') && w.later) {
+            result.workLeft = (result.workLeft ?? 0) + 1;
+            if (opts.workRefreshMs === undefined) result.left++;
+          } else if (due('work') && !readRecently(machine, w.s.id, w.revive)) {
             ingestWork(r, machine, w.s.id, f);
             commit(r);
             unitOk('work');
@@ -3440,9 +3491,10 @@ export function catchUpUsage(db: DatabaseSync, opts: { session?: string | null; 
   if (opts.session && deliberateDeletes(hiddenSessions()).has(opts.session)) opts = { ...opts, session: null, transcript: null, rollout: null };
   // Nothing new since the last call, as between two replies, when a status line renders many times: no lease, no write.
   if (usageCurrent(db, opts, stamp, now)) return { ran: true, problems };
-  // Another live process catches up: its open transaction is not waited out only to be refused the lease (catchUp).
-  if ((leaseHolder(db)?.pid ?? process.pid) !== process.pid) return { ran: false, problems };
-  if (!tryLease(db, now)) return { ran: false, problems };
+  // Another live process catches up: its open transaction is not waited out only to be refused the lease (catchUp). A
+  // reader, it never takes the lease from a live process, even one past its lease (catchUp).
+  if ((leaseHolder(db, Date.now(), Infinity)?.pid ?? process.pid) !== process.pid) return { ran: false, problems };
+  if (!tryLease(db, now, LEASE_HOLDER, Infinity)) return { ran: false, problems };
   const r = newRun(db, { now, deadline: Infinity, problems });
   try {
     r.account = claudeAccountTag();

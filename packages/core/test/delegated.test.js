@@ -578,19 +578,72 @@ test('delegated: start — a composer that shows before herdr names the agent st
   assert.equal(rec.state, 'starting');
 });
 
-test('delegated: start — a composer that never appears leaves the row gone with the pid herdr showed once the CLI ran', async (t) => {
+test('delegated: start — a composer that never appears from a CLI that has ended leaves the row gone with the pid herdr showed once the CLI ran', async (t) => {
   const f = indexFixture(t, core);
   const brief = path.join(f.dir, 'pid1-brief.md');
   fs.writeFileSync(brief, '# Wait for the composer\n');
+  // A pid that has ended: the CLI herdr showed is gone by the end of the wait.
+  const ended = Number(cp.spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout);
   // herdr answers agent.start before the CLI is in the pane's foreground (launch_pending): the shell still shows once.
-  const fake = await trustHerdr(t, 'claude', () => ruledComposer('❯ 1. Dark mode'), (n, pane) => n < 2 ? processInfo.idle(pane) : cliIn('claude', 4242)(n, pane));
+  const fake = await trustHerdr(t, 'claude', () => ruledComposer('❯ 1. Dark mode'), (n, pane) => n < 2 ? processInfo.idle(pane) : cliIn('claude', ended)(n, pane));
   if (!fake) return;
   fake.snapshot = {};
   await assert.rejects(core.startDelegatedAgent({ kind: 'claude', brief, cwd: f.work, name: 'pid1', out: path.join(f.dir, 'pid1-out'), herdr: { socketPath: fake.socketPath },
-    sleep: async () => {}, patience: 0.1 }), /^Error: claude's composer never appeared\. The tab stays open in herdr \(pane p7\)\.$/);
+    sleep: async () => {}, patience: 0.1, handOff: () => assert.fail('an ended CLI is not handed on') }), /^Error: claude's composer never appeared\. The tab stays open in herdr \(pane p7\)\.$/);
   assert.deepEqual(typed(fake), [], 'a menu is not the composer: nothing typed');
   const stored = core.readDelegated('pid1');
-  assert.deepEqual([stored.state, stored.pid], ['gone', 4242], 'the pid the pane showed');
+  assert.deepEqual([stored.state, stored.pid], ['gone', ended], 'the pid the pane showed');
+});
+
+test('delegated: start — a CLI still running with no composer when the wait ends stays starting, saying so; the job it leaves sends the brief once, when the composer shows, and waits on a folder-trust prompt shown first (init-stuck finding 3)', { timeout: 30_000 }, async (t) => {
+  // Codex booting slow MCP servers, or a slow first `claude` run, showed nothing for two minutes: the row was gone,
+  // final, and the brief was never sent once the composer came up.
+  const f = indexFixture(t, core);
+  const brief = path.join(f.dir, 'slow1-brief.md');
+  fs.writeFileSync(brief, '# Boot slowly\n');
+  const agent = liveAgent(t, 'codex');
+  let screen = 'Booting MCP server: example (12s)';
+  const fake = await trustHerdr(t, 'codex', () => screen, cliIn('codex', agent.pid));
+  if (!fake) return;
+  fake.snapshot = {};
+  const logs = [], handed = [];
+  const rec = await core.startDelegatedAgent({ kind: 'codex', brief, cwd: f.work, name: 'slow1', out: path.join(f.dir, 'slow1-out'), herdr: { socketPath: fake.socketPath },
+    sleep: async () => {}, patience: 0.02, log: (l) => logs.push(l), handOff: (id) => { handed.push(id); } });
+  const reason = 'Codex is still starting: its composer has not appeared yet. OAK sends the brief once it does.';
+  assert.deepEqual([rec.state, rec.error, rec.pid, rec.pane], ['starting', reason, agent.pid, 'p7'], 'not gone: starting, saying why');
+  assert.deepEqual([core.readDelegated('slow1').state, core.readDelegated('slow1').error], ['starting', reason], 'and so recorded');
+  assert.deepEqual(handed, ['slow1'], 'its brief handed to the job');
+  assert.deepEqual(logs.filter((l) => /still starting/.test(l)), [`slow1: ${reason}`]);
+  assert.deepEqual(typed(fake), [], 'nothing typed yet');
+  assert.equal(stateOf('slow1', { native: noNative }).state, 'starting', 'a refresh keeps it starting');
+  // The job: its folder-trust prompt shows first (the row then waits on the user), then the composer; the brief goes once.
+  const seen = [];
+  const steps = [() => { screen = CODEX_TRUST['0.166']; }, () => { seen.push([core.readDelegated('slow1').state, core.readDelegated('slow1').error]); screen = codexComposer; }];
+  const sent = await core.deliverDelegatedBrief('slow1', { herdr: { socketPath: fake.socketPath }, sleep: async () => { steps.shift()?.(); } });
+  assert.deepEqual(seen, [['blocked', 'Waiting for you: answer Codex\'s folder-trust prompt in herdr tab "slow1: Boot slowly". OAK never answers it, and sends the brief once you have.']]);
+  assert.deepEqual(fake.calls('agent.prompt').map((p) => p.target), ['oak-slow1'], 'the brief, once');
+  assert.match(fake.calls('agent.prompt')[0].text, /^# slow1: Boot slowly\n\nYour brief is .*slow1-brief\.md\./);
+  assert.deepEqual(fake.calls('agent.send_keys'), [{ target: 'oak-slow1', keys: ['Enter'] }]);
+  assert.deepEqual([sent.state, sent.error], ['starting', undefined], 'the wait is over');
+  assert.deepEqual([core.readDelegated('slow1').state, core.readDelegated('slow1').error], ['starting', undefined]);
+});
+
+test('delegated: a still-starting row whose CLI ends before its composer shows is gone, saying so; one that moves on drops its reason', { skip: process.platform === 'win32' && 'POSIX agent processes' }, async (t) => {
+  const f = indexFixture(t, core);
+  const reason = 'Codex is still starting: its composer has not appeared yet. OAK sends the brief once it does.';
+  const agent = liveAgent(t, 'codex');
+  record(f, { id: 'ss1', kind: 'codex', pane: 'p1', herdrName: 'oak-ss1', pid: agent.pid, state: 'starting', error: reason });
+  const fake = await fakeHerdr(t, { 'pane.process_info': ({ pane_id }) => ({ type: 'pane_process_info', process_info: processInfo.idle(pane_id) }) });
+  if (!fake) return;
+  const ended = await core.deliverDelegatedBrief('ss1', { herdr: { socketPath: fake.socketPath }, sleep: async () => {} });
+  assert.deepEqual([ended.state, ended.error], ['gone', 'codex ended before its composer appeared; OAK sent it no brief']);
+  assert.deepEqual(typed(fake), []);
+  // A refresh that moves a still-starting row on (its process ended) drops the reason, which no longer holds.
+  record(f, { id: 'ss2', kind: 'codex', pane: 'p1', herdrName: 'oak-ss2', pid: agent.pid, state: 'starting', error: reason });
+  agent.kill('SIGKILL');
+  await new Promise((r) => agent.once('exit', r));
+  const moved = stateOf('ss2', { native: noNative });
+  assert.deepEqual([moved.state, moved.error], ['gone', undefined]);
 });
 
 test('delegated: start — an agent that never started leaves its row gone with why, and the tab for a look', async (t) => {

@@ -83,6 +83,9 @@ export interface DelegatedAgent {
   /** For an agent started from here on a saved machine (`machine`): its id there, and what was last read of it there
    *  (from this machine's index when oak sync keeps that machine current, else over ssh), and when. */
   remoteId?: string;
+  /** When its start there was stopped at its deadline with no answer (it may have gone on there): a retry of that start is
+   *  refused while the agent lives. */
+  unansweredMs?: number;
   remote?: { via: 'index' | 'ssh'; readMs: number; tokens: number | null; cost: number | null; workers: DelegatedWorker[] };
   /** A Codex agent whose thread is on the shared Codex server: its control socket, and the thread. */
   codexServer?: { socket: string; thread: string };
@@ -171,10 +174,11 @@ export function writeDelegated(rec: DelegatedAgent): void {
 }
 
 /** A free id from a name: the name itself, else the name with the first free `-<n>`. */
-export function delegatedIdFor(name: string): string {
+export function delegatedIdFor(name: string, taken: ReadonlySet<string> = new Set()): string {
   const base = graphemeHead(name.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[^A-Za-z0-9]+/, ''), 56) || `agent-${randomBytes(3).toString('hex')}`;
-  if (!fs.existsSync(recordPath(base))) return base;
-  for (let n = 2; ; n++) if (!fs.existsSync(recordPath(`${base}-${n}`))) return `${base}-${n}`;
+  const free = (id: string) => !taken.has(id) && !fs.existsSync(recordPath(id));
+  if (free(base)) return base;
+  for (let n = 2; ; n++) if (free(`${base}-${n}`)) return `${base}-${n}`;
 }
 
 /** A brief's title: its first `# ` heading, else its file name. */
@@ -453,7 +457,7 @@ export function refreshDelegated(opts: DelegatedRefreshOptions = {}): DelegatedA
     const next = deriveDelegatedState(rec, e, now);
     if (next.state !== rec.state || next.since !== rec.since || (next.state === 'errored' && next.error !== rec.error)) {
       if (next.state === 'errored') rec.error = next.error;
-      else if (rec.state === 'errored' || rec.state === 'blocked') delete rec.error;
+      else if (rec.state === 'errored' || rec.state === 'blocked' || rec.state === 'starting') delete rec.error;
       rec.state = next.state;
       rec.since = next.since;
       if (TERMINAL.has(next.state)) rec.endedMs = next.since;
@@ -505,6 +509,10 @@ const TRUST = /Is this a project you created or one you trust|trust the (?:files
 // auto mode on, drew no such footer). A numbered choice between rules is a menu.
 const READY: Record<DelegatedKind, RegExp> = { claude: /for shortcuts|^─{8,}.*\n[❯>](?:[ \u00a0](?!\s*\d+\.).*)?\n─{8,}/m, codex: /Ask Codex|\? for shortcuts/ };
 const WORKING = /esc to interrupt/;
+const CLI_NAME: Record<DelegatedKind, string> = { claude: 'Claude Code', codex: 'Codex' };
+/** The reason of a row that waits on the user at `where` (a folder-trust prompt, say). */
+const waitingFor = (where: string): string => `Waiting for you: answer ${where}. OAK never answers it, and sends the brief once you have.`;
+const trustPromptOf = (rec: Pick<DelegatedAgent, 'kind' | 'id' | 'title'>): string => `${CLI_NAME[rec.kind]}'s folder-trust prompt in herdr tab "${rec.id}: ${rec.title}"`;
 
 export interface DelegatedStartOptions {
   kind: DelegatedKind;
@@ -534,10 +542,10 @@ export interface DelegatedStartOptions {
   handOff?: (id: string, o: DelegatedStartOptions) => Promise<void> | void;
 }
 
-function prepareDelegatedAgent(o: DelegatedStartOptions, machine: string | null = null): DelegatedAgent {
+function prepareDelegatedAgent(o: DelegatedStartOptions, machine: string | null = null, taken?: ReadonlySet<string>): DelegatedAgent {
   const brief = machine ? o.brief : path.resolve(o.brief);
   const cwd = machine ? o.cwd : path.resolve(o.cwd);
-  const id = delegatedIdFor(o.name || path.basename(brief).replace(/(?:-brief)?\.md$/i, ''));
+  const id = delegatedIdFor(o.name || path.basename(brief).replace(/(?:-brief)?\.md$/i, ''), taken);
   // With --worktree the repository is checked now (a dirty or missing one is refused before anything is recorded), and
   // the output folder sits beside its root, as the agent's worktree will.
   const root = !machine && o.worktree ? (require('./agent-worktree') as typeof import('./agent-worktree')).checkAgentRepository(cwd) : cwd;
@@ -570,6 +578,16 @@ export function queueDelegatedAgent(o: NonNullable<DelegatedAgent['launch']>, af
   for (const id of after) visit(id);
   rec.state = 'queued'; rec.queuedMs = rec.since; rec.after = [...new Set(after)]; rec.afterAny = afterAny;
   rec.launch = { ...o, brief: rec.brief, cwd: rec.cwd, out: rec.out, report: rec.report, name: rec.id };
+  writeDelegated(rec);
+  return rec;
+}
+
+/** The row of a start forwarded to a saved machine, written before that machine is asked, under the id it is told to use
+ *  there (`--name`): a start whose answer never comes keeps a row that `oak agent list` finds there. The id is free here
+ *  and among `taken`, the ids that machine has. */
+export function reserveDelegatedAgent(o: NonNullable<DelegatedAgent['launch']>, machine: string, taken?: ReadonlySet<string>): DelegatedAgent {
+  const rec = prepareDelegatedAgent(o, machine, taken);
+  rec.remoteId = rec.id;
   writeDelegated(rec);
   return rec;
 }
@@ -701,7 +719,9 @@ async function codexServerThread(rec: DelegatedAgent, o: DelegatedStartOptions, 
  *    started, so a failure is checked against the pane's own processes before it is believed.
  * 3. The CLI's composer. OAK never answers a folder-trust prompt (Claude Code's, Codex's): when one shows, no key is
  *    sent, the row is blocked, waiting for the user, with a reason naming the prompt, and the start returns. The brief
- *    then waits for the user in a job of its own (deliverDelegatedBrief), which sends it once they have answered.
+ *    then waits for the user in a job of its own (deliverDelegatedBrief), which sends it once they have answered. A CLI
+ *    still running with no composer after two minutes is still starting: the row says so, and the start returns, its
+ *    brief left to the same job.
  * 4. The brief is handed over, and an Enter follows (the prompt sat in the composer until one was sent). A brief herdr
  *    refuses because it sees the agent at a prompt waits for the user the same way.
  */
@@ -773,10 +793,10 @@ export async function startDelegatedAgent(o: DelegatedStartOptions, queued?: Del
   }
   // 3. The composer. A prompt the user answers is theirs: OAK sends it nothing, and the brief waits for them apart from
   //    this command, which returns (the parent that ran it may have a deadline of its own, and asks the user meanwhile).
-  const cli = o.kind === 'claude' ? 'Claude Code' : 'Codex';
-  const trustPrompt = `${cli}'s folder-trust prompt in herdr tab "${id}: ${title}"`;
+  const cli = CLI_NAME[o.kind];
+  const trustPrompt = trustPromptOf(rec);
   const awaitUser = async (where: string): Promise<DelegatedAgent> => {
-    Object.assign(rec, { state: 'blocked', since: Date.now(), error: `Waiting for you: answer ${where}. OAK never answers it, and sends the brief once you have.` });
+    Object.assign(rec, { state: 'blocked', since: Date.now(), error: waitingFor(where) });
     writeDelegated(rec);
     log(`${id}: waiting for you — answer ${where}; OAK never answers it, and sends the brief once you have`);
     await (o.handOff ?? handOffBrief)(id, o);
@@ -791,7 +811,19 @@ export async function startDelegatedAgent(o: DelegatedStartOptions, queued?: Del
     ready = READY[o.kind].test(s);
     if (!ready) await sleep(500);
   }
-  if (!ready) giveUp(`${o.kind}'s composer never appeared`);
+  if (!ready) {
+    // A CLI still starting (Codex booting slow MCP servers, a slow first run) is not gone: the row stays starting, saying
+    // so, and its brief waits for its composer apart from this command, as at a folder-trust prompt. One that has ended is.
+    const pid = agentPid(await info(), o.kind) ?? rec.pid;
+    if (pid === null || !agentAlive(pid, o.kind)) giveUp(`${o.kind}'s composer never appeared`);
+    rec.pid = pid;
+    rec.error = `${cli} is still starting: its composer has not appeared yet. OAK sends the brief once it does.`;
+    writeDelegated(rec);
+    // Handed off before the line is written: a start run over ssh may have lost its stderr by now.
+    await (o.handOff ?? handOffBrief)(id, o);
+    log(`${id}: ${rec.error}`);
+    return readDelegated(id) ?? rec;
+  }
   if (cancelled()) throw new Error(`${id}: queued start cancelled`);
   // 4. The brief. herdr refuses it while it sees the agent at a prompt (2026-12-02: Codex 0.166 at its folder-trust
   //    prompt, after OAK had read a screen it took for the composer); nothing was typed, and it waits for the user.
@@ -837,9 +869,9 @@ function briefLockHeld(lock: string): boolean {
 }
 
 /**
- * The brief of a start that waits on the user (startDelegatedAgent, step 3). OAK sends the prompt nothing; once the user
- * has answered it and the composer shows, the brief goes over, and an Enter follows. One job a row (`<id>.brief-lock`),
- * and it sends the brief once. It ends without sending when the CLI exits at the prompt (the row gone, saying why),
+ * The brief of a start that waits on the user, or on a CLI still starting (startDelegatedAgent, step 3). OAK sends the
+ * prompt nothing; once the user has answered it and the composer shows, the brief goes over, and an Enter follows. One job
+ * a row (`<id>.brief-lock`), and it sends the brief once. It ends without sending when the CLI exits (the row gone, saying why),
  * when the row is closed or has ended, and when herdr no longer answers for the pane. A failed send it cannot retry
  * blindly leaves the brief in `<out>/brief-prompt.md`, and the row's reason says how to send it.
  */
@@ -872,11 +904,19 @@ export async function deliverDelegatedBrief(id: string, o: { herdr?: HerdrOption
       unanswered = 0;
       // Declined, or ended: the pane is a shell again, and the prompt's text may still be on its screen.
       if (agentPid(info, rec.kind) === null) {
-        Object.assign(rec, { state: 'gone', since: Date.now(), endedMs: Date.now(), error: `${rec.kind} exited at the prompt it waited at (declined, or the CLI ended); OAK sent it no keys and no brief` });
+        Object.assign(rec, { state: 'gone', since: Date.now(), endedMs: Date.now(), error: rec.state === 'starting'
+          ? `${rec.kind} ended before its composer appeared; OAK sent it no brief`
+          : `${rec.kind} exited at the prompt it waited at (declined, or the CLI ended); OAK sent it no keys and no brief` });
         writeDelegated(rec);
         return rec;
       }
       const screen = await herdr.herdrRequest('pane.read', { pane_id: rec.pane!, source: 'visible', format: 'text', strip_ansi: true }, opts).then((r) => r.read.text, () => '');
+      // Still starting when the start returned, it now shows its folder-trust prompt: the row waits on the user, as the
+      // start's would have.
+      if (TRUST.test(screen) && rec.state === 'starting') {
+        Object.assign(rec, { state: 'blocked', since: Date.now(), error: waitingFor(trustPromptOf(rec)) });
+        writeDelegated(rec);
+      }
       if (!TRUST.test(screen) && READY[rec.kind].test(screen)) {
         try {
           await sendDelegatedPrompt(rec.herdrName!, delegatedPrompt(rec), opts, sleep);
@@ -894,7 +934,9 @@ export async function deliverDelegatedBrief(id: string, o: { herdr?: HerdrOption
           continue;
         }
         const latest = readDelegated(id) ?? rec;
-        if (latest.state === 'blocked') { Object.assign(latest, { state: 'starting', since: Date.now() }); delete latest.error; }
+        // The wait is over: for the user's answer, or for a CLI still starting.
+        if (latest.state === 'blocked') Object.assign(latest, { state: 'starting', since: Date.now() });
+        if (latest.state === 'starting') delete latest.error;
         writeDelegated(latest);
         return latest;
       }
