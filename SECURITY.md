@@ -86,8 +86,11 @@ connection and permissions. OAK’s network paths are:
 - **SSH commands you run** — `oak <verb> --machine <label>` runs one of `fleet`, `views`,
   `review`, `list`, `sessions`, `prompts`, `conversation`, `feed`, `processes`, `multitask`, `subagents`,
   `diff`, `keep`, `undo`, `redo`, `resolve`, `clean`, `task-keep`, `task-undo`, `task-clear`, `chat-context`, `comment`, `quote`, `ignore`, `search`,
+  `export`, `summary`, `actions`, `trace`, `blob`, `insights`, `observe`, `observations`, `metrics`, `timeline`, `egress`, `risk`,
+  `footprint`, `capabilities`, `tree`, `changemap`, `siblings`, `agents`, `stats`, `usage`, `oplog`, `assign`,
   `editor-review`, `locate` and `install-extensions`
-  with the saved machine's own `oak` over SSH; the terminal app's session picker runs
+  with the saved machine's own `oak` over SSH (`export --out <file>` writes the file on this machine, and the saved
+  machine writes none); the terminal app's session picker runs
   `search` on each saved machine when your typing in its search box pauses. The editors search saved machines in parallel when you choose Search Conversations, with each result naming its machine.
   Opening a remote review reads its edit snapshots and, when no matching mount is available, writes a
   private editor request on that machine, consumed once and expiring after ten minutes. Mounted-file

@@ -54,7 +54,7 @@ export interface Backend {
    *  process is how a prompt becomes a shell. `timeoutMs` ends a run that takes longer, and its answer
    *  then names the deadline it missed; `signal` ends it when aborted. Either stops the child, which
    *  stops the ssh a `--machine` run started. */
-  run(args: readonly string[], machine?: string, opts?: { timeoutMs?: number; signal?: AbortSignal }): Promise<string>;
+  run(args: readonly string[], machine?: string, opts?: { timeoutMs?: number; signal?: AbortSignal; checked?: boolean }): Promise<string>;
   watcherMode(): string;
   close(): void;
 }
@@ -399,6 +399,7 @@ export function createBackend(opts: {
     },
     async run(args, machine, opts) {
       const { out, err, code } = await spawnSelf([...args, ...on(machine)], opts?.timeoutMs, opts?.signal);
+      if (code !== 0 && opts?.checked) throw new Error(err || out || `exited ${code}`);
       return code === 0 ? out : (err || out || `exited ${code}`);
     },
     watcherMode() {

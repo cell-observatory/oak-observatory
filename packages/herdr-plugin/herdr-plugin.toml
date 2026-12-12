@@ -97,3 +97,18 @@ id = "file-link"
 title = "Open in session docs"
 pattern = "^file://"
 action = "docs-click"
+
+[[panes]]
+id = "trace"
+title = "OAK trace file"
+placement = "split"
+platforms = ["linux", "macos"]
+command = ["sh", "trace-file.sh", "view"]
+
+[[actions]]
+id = "open-trace-file"
+title = "Open trace file"
+description = "Open the trace path selected in herdr copy mode in OAK’s read-only viewer"
+contexts = ["pane"]
+platforms = ["linux", "macos"]
+command = ["sh", "trace-file.sh", "select"]

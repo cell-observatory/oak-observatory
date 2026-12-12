@@ -540,13 +540,7 @@ class EditsTreePanel(private val project: Project, private val mode: Mode) :
 
     /** Export a shareable markdown review summary (kept/reverted per file) and open it in an editor tab.
      *  Runs the CLI off the EDT (parity with VS Code's core-in-process export — same markdown). */
-    private fun exportSummary() = withSession { s ->
-        ReviewOps.openMarkdown(
-            project,
-            "claude-review-summary",
-            "Could not generate a review summary (is the oak CLI installed?)",
-        ) { com.cellobservatory.observatory.core.ObservatoryCli.summaryMarkdown(s, project.basePath) }
-    }
+    private fun exportSummary() = withSession { ReviewOps.exportSummary(project) }
 
     /** Filter the Edits/Diffs trees by file path (empty clears). Shared via the service so both trees filter together. */
     private fun searchEdits() {

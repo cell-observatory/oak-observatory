@@ -17,7 +17,7 @@ import {
   type Layout, type PaneBox, type PaneId,
 } from './layout';
 import { observatoryMasterRows, observatoryDetailRows, observatoryReplyRow } from './observatory-rows';
-import type { ObservatoryState, ObservatorySelection, SyncView } from './observatory';
+import { replicaMachine, type ObservatoryState, type ObservatorySelection, type SyncView } from './observatory';
 import { relTime, compactTokens, compactDuration, agentKindLabel, mdInline, mdClassify, mdIsFence, mdIsTableRow, mdIsTableSep, realSessionTitle, graphemeHead, type UsageLine } from '@oak-observatory/core';
 
 /**
@@ -264,6 +264,7 @@ export interface DashState {
    *  where they are reading from, and name the failure (`error`) when that machine does not answer,
    *  rather than a "building…" that never ends. Absent for this machine's sessions. */
   reviewMachine?: { label: string; error?: string };
+  localReplica?: (session: string) => string | undefined;
   /** The reviewed session's facts from its own machine; never the Observatory's local catalog. */
   reviewSession?: Record<string, unknown>;
   /** Set while the reviewed session is on neither this machine nor any saved machine known to hold it, or
@@ -1777,7 +1778,8 @@ function sessionBar(state: DashState, cols: number, g: Glyphs, depth: ColorDepth
  */
 function sessionChipText(state: DashState): { title: string; id: string; machine: string } {
   const short = state.session.slice(0, 8);
-  const title = state.sessionTitle || short;
+  const copy = replicaMachine(state.views) || (!state.reviewMachine && state.localReplica?.(state.session));
+  const title = [copy && `Copy from ${copy}`, state.sessionTitle || short].filter(Boolean).join(' · ');
   // The machine a session is reviewed ON when that is not this one: every keep and undo below runs
   // there, against its files, so which machine is as much a part of "which session" as the id is.
   return { title: sanitizeCell(title), id: state.sessionTitle && short !== state.sessionTitle ? short : '', machine: sanitizeCell(state.reviewMachine?.label ?? '') };

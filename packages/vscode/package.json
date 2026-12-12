@@ -524,6 +524,12 @@
         "icon": "$(export)"
       },
       {
+        "command": "claudeObservatory.openTraceFile",
+        "title": "Open Trace File…",
+        "category": "OAK",
+        "icon": "$(go-to-file)"
+      },
+      {
         "command": "claudeObservatory.doctor",
         "title": "Setup check (doctor)",
         "category": "OAK",
@@ -995,7 +1001,7 @@
         {
           "command": "claudeObservatory.addReviewComment",
           "group": "inline",
-          "when": "commentController == claudeObservatoryReview"
+          "when": "commentController == claudeObservatoryReview && !claudeObservatory.copy"
         }
       ],
       "comments/commentThread/title": [
@@ -1031,22 +1037,22 @@
         },
         {
           "command": "claudeObservatory.peekKeep",
-          "when": "commentController == claudeObservatory && commentThread == claudeEdit",
+          "when": "commentController == claudeObservatory && commentThread == claudeEdit && !claudeObservatory.copy",
           "group": "inline@5"
         },
         {
           "command": "claudeObservatory.peekUndo",
-          "when": "commentController == claudeObservatory && commentThread == claudeEdit",
+          "when": "commentController == claudeObservatory && commentThread == claudeEdit && !claudeObservatory.copy",
           "group": "inline@6"
         },
         {
           "command": "claudeObservatory.peekAcceptFile",
-          "when": "commentController == claudeObservatory && commentThread == claudeEdit",
+          "when": "commentController == claudeObservatory && commentThread == claudeEdit && !claudeObservatory.copy",
           "group": "inline@7"
         },
         {
           "command": "claudeObservatory.peekRejectFile",
-          "when": "commentController == claudeObservatory && commentThread == claudeEdit",
+          "when": "commentController == claudeObservatory && commentThread == claudeEdit && !claudeObservatory.copy",
           "group": "inline@8"
         },
         {
@@ -1056,7 +1062,7 @@
         },
         {
           "command": "claudeObservatory.clearResolved",
-          "when": "commentController == claudeObservatory && commentThread == claudeEdit",
+          "when": "commentController == claudeObservatory && commentThread == claudeEdit && !claudeObservatory.copy",
           "group": "inline@10"
         },
         {
@@ -1071,12 +1077,12 @@
         },
         {
           "command": "claudeObservatory.peekKeep",
-          "when": "commentController == claudeObservatory && commentThread == claudeNavBar",
+          "when": "commentController == claudeObservatory && commentThread == claudeNavBar && !claudeObservatory.copy",
           "group": "inline@0"
         },
         {
           "command": "claudeObservatory.peekUndo",
-          "when": "commentController == claudeObservatory && commentThread == claudeNavBar",
+          "when": "commentController == claudeObservatory && commentThread == claudeNavBar && !claudeObservatory.copy",
           "group": "inline@1"
         },
         {
@@ -1121,12 +1127,12 @@
         },
         {
           "command": "claudeObservatory.diffKeep",
-          "when": "commentController == claudeObservatoryDiffBar && commentThread =~ /claudeDiffEdit/",
+          "when": "commentController == claudeObservatoryDiffBar && commentThread =~ /claudeDiffEdit/ && !claudeObservatory.copy",
           "group": "inline@1"
         },
         {
           "command": "claudeObservatory.diffUndo",
-          "when": "commentController == claudeObservatoryDiffBar && commentThread =~ /claudeDiffEdit/",
+          "when": "commentController == claudeObservatoryDiffBar && commentThread =~ /claudeDiffEdit/ && !claudeObservatory.copy",
           "group": "inline@2"
         },
         {
@@ -1143,7 +1149,7 @@
       "view/title": [
         {
           "command": "claudeObservatory.clearCompletedTasks",
-          "when": "view == claudeObservatory.changemap",
+          "when": "view == claudeObservatory.changemap && !claudeObservatory.copy",
           "group": "navigation@0"
         },
         {
@@ -1168,12 +1174,12 @@
         },
         {
           "command": "claudeObservatory.keepOpenFile",
-          "when": "view == claudeObservatory.fileHistory && claudeObservatory.activeFileHasPending",
+          "when": "view == claudeObservatory.fileHistory && claudeObservatory.activeFileHasPending && !claudeObservatory.copy",
           "group": "navigation@3"
         },
         {
           "command": "claudeObservatory.undoOpenFile",
-          "when": "view == claudeObservatory.fileHistory && claudeObservatory.activeFileHasPending",
+          "when": "view == claudeObservatory.fileHistory && claudeObservatory.activeFileHasPending && !claudeObservatory.copy",
           "group": "navigation@4"
         },
         {
@@ -1198,22 +1204,22 @@
         },
         {
           "command": "claudeObservatory.keepAll",
-          "when": "view == claudeObservatory.reviewList && !claudeObservatory.reviewScoped",
+          "when": "view == claudeObservatory.reviewList && !claudeObservatory.reviewScoped && !claudeObservatory.copy",
           "group": "navigation@4"
         },
         {
           "command": "claudeObservatory.undoAll",
-          "when": "view == claudeObservatory.reviewList && !claudeObservatory.reviewScoped",
+          "when": "view == claudeObservatory.reviewList && !claudeObservatory.reviewScoped && !claudeObservatory.copy",
           "group": "navigation@5"
         },
         {
           "command": "claudeObservatory.redoAll",
-          "when": "view == claudeObservatory.reviewList && !claudeObservatory.reviewScoped",
+          "when": "view == claudeObservatory.reviewList && !claudeObservatory.reviewScoped && !claudeObservatory.copy",
           "group": "navigation@6"
         },
         {
           "command": "claudeObservatory.clearResolved",
-          "when": "view == claudeObservatory.reviewList",
+          "when": "view == claudeObservatory.reviewList && !claudeObservatory.copy",
           "group": "navigation@8"
         },
         {
@@ -1233,7 +1239,7 @@
         },
         {
           "command": "claudeObservatory.cleanStore",
-          "when": "view == claudeObservatory.reviewList",
+          "when": "view == claudeObservatory.reviewList && !claudeObservatory.copy",
           "group": "1_export"
         },
         {
@@ -1243,6 +1249,11 @@
         },
         {
           "command": "claudeObservatory.exportTrace",
+          "when": "view == claudeObservatory.reviewList",
+          "group": "1_export"
+        },
+        {
+          "command": "claudeObservatory.openTraceFile",
           "when": "view == claudeObservatory.reviewList",
           "group": "1_export"
         },
@@ -1285,17 +1296,17 @@
         },
         {
           "command": "claudeObservatory.navKeep",
-          "when": "claudeObservatory.activeFileHasPending",
+          "when": "claudeObservatory.activeFileHasPending && !claudeObservatory.copy",
           "group": "navigation@3"
         },
         {
           "command": "claudeObservatory.navUndo",
-          "when": "claudeObservatory.activeFileHasPending",
+          "when": "claudeObservatory.activeFileHasPending && !claudeObservatory.copy",
           "group": "navigation@4"
         },
         {
           "command": "claudeObservatory.clearResolved",
-          "when": "claudeObservatory.activeFileHasPending",
+          "when": "claudeObservatory.activeFileHasPending && !claudeObservatory.copy",
           "group": "navigation@5"
         },
         {
@@ -1325,22 +1336,22 @@
         },
         {
           "command": "claudeObservatory.keepOpenFile",
-          "when": "claudeObservatory.activeFileHasPending",
+          "when": "claudeObservatory.activeFileHasPending && !claudeObservatory.copy",
           "group": "navigation@11"
         },
         {
           "command": "claudeObservatory.undoOpenFile",
-          "when": "claudeObservatory.activeFileHasPending",
+          "when": "claudeObservatory.activeFileHasPending && !claudeObservatory.copy",
           "group": "navigation@12"
         },
         {
           "command": "claudeObservatory.diffKeep",
-          "when": "isInDiffEditor && resourceScheme == claude-edit",
+          "when": "isInDiffEditor && resourceScheme == claude-edit && !claudeObservatory.copy",
           "group": "navigation@1"
         },
         {
           "command": "claudeObservatory.diffUndo",
-          "when": "isInDiffEditor && resourceScheme == claude-edit",
+          "when": "isInDiffEditor && resourceScheme == claude-edit && !claudeObservatory.copy",
           "group": "navigation@2"
         },
         {
@@ -1362,12 +1373,12 @@
       "view/item/context": [
         {
           "command": "claudeObservatory.keep",
-          "when": "view == claudeObservatory.fileHistory && viewItem == edit",
+          "when": "view == claudeObservatory.fileHistory && viewItem == edit && !claudeObservatory.copy",
           "group": "inline@1"
         },
         {
           "command": "claudeObservatory.undo",
-          "when": "view == claudeObservatory.fileHistory && viewItem == edit",
+          "when": "view == claudeObservatory.fileHistory && viewItem == edit && !claudeObservatory.copy",
           "group": "inline@2"
         },
         {
@@ -1377,7 +1388,7 @@
         },
         {
           "command": "claudeObservatory.redo",
-          "when": "view == claudeObservatory.fileHistory && viewItem == editUndone",
+          "when": "view == claudeObservatory.fileHistory && viewItem == editUndone && !claudeObservatory.copy",
           "group": "inline@1"
         },
         {

@@ -11,6 +11,7 @@
  * screen active, the cursor hidden, or stdin in raw mode leaves the user with a shell that echoes
  * nothing and looks broken, with no hint that this program did it.
  */
+import { openTraceArgs, previewRows, runTraceFile, TraceViewer, traceText, type ExportPreview } from './shared-trace';
 import { chromeBottom } from './layout';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -19,7 +20,7 @@ import { isatty, ReadStream } from 'tty';
 import { StringDecoder } from 'string_decoder';
 import { createNativeInput, translateNativeMouse, type NativeInputPart, type NativeKeyEvent } from './native-input';
 import { routeNativeHostReply } from './native';
-import { selectAndPin, observatoryReply, observatorySelection, observatorySessions, hasActiveWorker, sessionMachine, listedMachine, newestAnywhere, pickerSessionRows, syncConflictResolution, syncInUse, type ObservatorySelection, type SyncView } from './observatory';
+import { selectAndPin, observatoryReply, observatorySelection, observatorySessions, hasActiveWorker, replicaMachine, sessionMachine, listedMachine, newestAnywhere, pickerSessionRows, syncConflictResolution, syncInUse, type ObservatorySelection, type SyncView } from './observatory';
 import { createObservatory } from './observatory-runtime';
 import { commentAnchor, firstChangedLine } from './richdiff';
 import { launchEditorHere as launchEditor } from './editor';
@@ -254,6 +255,13 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     return i >= 0 && args[i + 1] ? args[i + 1] : null;
   };
   const once = args.includes('--once');
+  if (args.some(arg => arg === '--open' || arg.startsWith('--open='))) {
+    const file = flag('--open');
+    if (file && (args.includes('--open=' + file) || !file.startsWith('--'))) return runTraceFile(core, file, once);
+    process.stderr.write('oak tui --open requires a trace file\n');
+    process.exitCode = 1;
+    return;
+  }
   // The reader's saved settings. A FLAG still wins over a preference, and the environment still wins
   // over both where it is an instruction rather than a default (NO_COLOR): the precedence is
   // flag > preference > environment, and it is applied here once rather than at each use.
@@ -835,6 +843,9 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   type PaletteItem = { kind: 'session' | 'tab' | 'workspace' | 'action' | 'command' | 'search'; label: string; detail: string; run: () => void };
   /** The palette's commands: the fixed ones, and the review-comment ones that take text. */
   const TEXT_COMMANDS: Readonly<Record<string, string>> = {
+    export: 'preview and save the selected session’s trace',
+    summary: 'save a Markdown summary of the selected session',
+    open: 'open a trace file — open <file>',
     comment: 'comment on the edit whose diff is shown — comment [<line>:] <note>',
     'send-comments': 'draft every unsent review comment into the reply box',
     quote: "quote the agent's last reply into the reply box",
@@ -844,6 +855,10 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   /** A text box's backspace: its last character as a reader counts them goes whole. `slice(0, -1)` took one UTF-16
    *  unit, so a pasted emoji lost half of its surrogate pair, or a family its last member and left the joiner. */
   const backspaced = (s: string): string => core.graphemeHead(s, s.length - 1);
+  let traceSave: { kind: 'export' | 'summary'; session: string; machine?: string; file: string; lines: string[] } | null = null;
+  let traceViewer: TraceViewer | null = null;
+  let traceDiff = false;
+  let traceListOverlay: DashState['overlay'];
   let paletteOpen = false;
   let paletteFilter = '';
   let paletteCursor = 0;
@@ -919,8 +934,8 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     for (const [name, c] of Object.entries(COMMANDS)) if (name !== '?') items.push({ kind: 'command', label: name, detail: c.what, run: () => runCommand(name) });
     for (const [name, what] of Object.entries(TEXT_COMMANDS)) {
       // `comment` needs its note: choosing the row types the command and waits for the rest.
-      items.push({ kind: 'command', label: name, detail: what, run: name === 'comment'
-        ? () => { paletteOpen = true; paletteFilter = 'comment '; renderPalette(); } : () => runCommand(name) });
+      items.push({ kind: 'command', label: name, detail: what, run: name === 'comment' || name === 'open'
+        ? () => { paletteOpen = true; paletteFilter = name + ' '; renderPalette(); } : () => runCommand(name) });
     }
     return items;
   }
@@ -993,13 +1008,17 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   }
 
   // ---- Conversation search results: the palette's last row, answered by `oak search` ----
-  type SearchHitLite = { session: string; title: string | null; agent: string; ts: number; prompt: string; snippet: string; where: string };
+  type SearchHitLite = { session: string; title: string | null; agent: string; ts: number; prompt: string; snippet: string; where: string; machine?: string };
   let searchOpen = false;
   let searchHits: SearchHitLite[] = [];
   let searchCursor = 0;
   let searchQuery = '';
+  let searchErrors: string[] = [];
+  let paletteSearchCancel: AbortController | undefined;
+  process.on('exit', () => paletteSearchCancel?.abort());
   function runConversationSearch(q: string): void {
     paletteOpen = false;
+    paletteSearchCancel?.abort();
     const placeholder = `searching every conversation for “${q}”…`;
     state.overlay = { title: placeholder, lines: ['  one moment — the first search prepares the search cache'], scroll: 0 };
     schedulePaint();
@@ -1010,35 +1029,35 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     // Through the CLI as a child, like every other read: the query is one argv VALUE (`--query <text>`,
     // never a leading dash, never a shell string), and a scan of a 600 MB history cannot freeze the keyboard.
     if (!backend) return;
-    void backend
-      .run(['search', '--json', '--query', q, '--limit', '40'])
-      .then((out) => {
-        let parsed: { hits?: SearchHitLite[] } | null = null;
-        try {
-          parsed = JSON.parse(out) as { hits?: SearchHitLite[] };
-        } catch {
-          parsed = null;
-        }
-        const hits = Array.isArray(parsed?.hits) ? parsed!.hits! : [];
-        if (!ours()) {
-          state.status = `search for “${q}” finished: ${hits.length} matching ask${hits.length === 1 ? '' : 's'} (: to search again)`;
-          return schedulePaint();
-        }
-        closeOverlay();
-        searchHits = hits;
-        searchQuery = q;
-        searchCursor = 0;
-        searchOpen = true;
-        renderSearchResults();
-      })
-      .catch((e: unknown) => {
-        if (ours()) closeOverlay();
-        state.status = `search failed: ${String((e as Error)?.message ?? e)}`;
-        schedulePaint();
-      });
+    const cancel = new AbortController();
+    paletteSearchCancel = cancel;
+    void Promise.all(conversationMachines().map(async machine => {
+      try {
+        const result = await searchConversations(q, machine, cancel.signal);
+        return { hits: (result.hits ?? []).map(hit => ({ ...hit, machine })), error: '' };
+      } catch (error) {
+        return { hits: [], error: `${machine || 'this machine'} · ${error instanceof Error ? error.message : error}` };
+      }
+    })).then(results => {
+      if (cancel.signal.aborted) return;
+      const hits = results.flatMap(result => result.hits);
+      // Another overlay took the screen meanwhile: leave it up, and say the search finished.
+      if (!ours()) {
+        state.status = `search for “${q}” finished: ${hits.length} matching ask${hits.length === 1 ? '' : 's'} (: to search again)`;
+        return schedulePaint();
+      }
+      closeOverlay();
+      searchHits = hits;
+      searchErrors = results.flatMap(result => result.error ? [result.error] : []);
+      searchQuery = q;
+      searchCursor = 0;
+      searchOpen = true;
+      renderSearchResults();
+    });
   }
+
   function renderSearchResults(): void {
-    if (!searchHits.length) {
+    if (!searchHits.length && !searchErrors.length) {
       searchOpen = false;
       closeOverlay();
       state.status = `nothing matches “${searchQuery}” in any conversation`;
@@ -1048,16 +1067,16 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     const lines: string[] = [];
     searchHits.forEach((h, i) => {
       const who = h.agent && h.agent !== 'claude' ? `[${h.agent}] ` : '';
-      lines.push(`${i === searchCursor ? '> ' : '  '}${who}${h.title || `session ${h.session.slice(0, 8)}`}  \x1b[2m${core.relTime(h.ts)} · ${h.where === 'prompt' ? 'ask' : 'answer'}\x1b[0m`);
+      lines.push(`${i === searchCursor ? '> ' : '  '}${who}${h.title || `session ${h.session.slice(0, 8)}`}  \x1b[2m${h.machine ? h.machine + ' · ' : ''}${core.relTime(h.ts)} · ${h.where === 'prompt' ? 'ask' : 'answer'}\x1b[0m`);
       lines.push(`      ${h.snippet}`);
     });
-    state.overlay = { title: `“${searchQuery}” — ${searchHits.length} matching ask${searchHits.length === 1 ? '' : 's'} · ↑↓ · ↵ opens the session · esc`, lines, scroll: Math.max(0, searchCursor * 2 - 10), cursor: searchCursor * 2 };
+    state.overlay = { head: searchErrors.length ? traceText(searchErrors.join(' · ')).replace(/\n/g, ' ') : undefined, title: `“${searchQuery}” — ${searchHits.length} matching session${searchHits.length === 1 ? '' : 's'} · ↑↓ · ↵ opens the session · esc`, lines, scroll: Math.max(0, searchCursor * 2 - 10), cursor: searchCursor * 2 };
     schedulePaint();
   }
   function searchKey(ev: { key: string; ctrl?: boolean; alt?: boolean }): void {
     ev = listKey(ev);
     if (ev.key === 'down') {
-      searchCursor = Math.min(searchHits.length - 1, searchCursor + 1);
+      searchCursor = Math.max(0, Math.min(searchHits.length - 1, searchCursor + 1));
       return renderSearchResults();
     }
     if (ev.key === 'up') {
@@ -1069,7 +1088,8 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       searchOpen = false;
       state.overlay = null;
       if (h) {
-        if (state.session !== h.session) choosePicked(h.session);
+        const owner = h.machine ?? '';
+        choosePicked(h.session, owner);
         state.status = `${core.relTime(h.ts)} — ${h.prompt}`;
       }
       return schedulePaint();
@@ -1259,6 +1279,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   let errorHeldUntil = 0;
   const state: DashState = {
     views: null,
+    localReplica: id => core.sessionReplica(id)?.machine,
     screen: 'edits',
     cursor: 0,
     scroll: 0,
@@ -1361,7 +1382,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     if (hit && (hit.held || Date.now() - hit.at < 15_000)) return hit.held;
     let held: boolean;
     try {
-      held = Boolean(core.describeSession(id).transcript) || fs.existsSync(core.storeDir(id));
+      held = Boolean(core.describeSession(id).transcript) || fs.existsSync(core.storeDir(id)) || !!core.sessionReplica(id);
     } catch {
       held = true; // cannot tell: it stays this machine's, as it was before any catalog was consulted
     }
@@ -2506,7 +2527,8 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
 
   /** Only decide on rows read from the current owner, including between periodic polls. */
   const reviewReady = (): boolean => {
-    if (reviewMachine(state.session) === state.reviewMachine?.label && state.views !== null) return true;
+    const machine = reviewMachine(state.session);
+    if (machine === state.reviewMachine?.label && state.views !== null) return !refuseReplica(state.session, machine);
     ask(true);
     state.status = 'waiting for the current review before deciding';
     schedulePaint();
@@ -2823,6 +2845,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
    * CLI's own session scope, and it always asks first with the real count.
    */
   const mutateAll = (verb: 'keep' | 'undo'): void => {
+    if (refuseReplica(state.session, reviewMachine(state.session))) return;
     const tree = mapTree();
     if (!tree) {
       state.status = 'the change map has not been read yet';
@@ -2840,6 +2863,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
 
   /** The finishing verb: accept what is left, then stop carrying the session's resolved history. */
   const confirmResolve = (): void => {
+    if (refuseReplica(state.session, reviewMachine(state.session))) return;
     const tree = mapTree();
     const pend = tree?.pending ?? 0;
     state.confirm = {
@@ -2897,6 +2921,8 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       if (q.verb === 'delete' && pickerOpen) return renderSessionPicker();
       return schedulePaint();
     }
+    if (['delete', 'resolve', 'kill'].includes(q.verb) &&
+        refuseReplica(q.session ?? state.session, q.verb === 'delete' ? undefined : reviewMachine(q.session ?? state.session))) return;
     if (q.verb === 'delete') return applyDeleteSession(q.session ?? '', q.pending ?? 0, q.seenThrough);
     if (q.verb === 'keep yours') return applySyncResolve(q.conflict ?? '');
     if (q.verb === 'take over') return applySyncRestore();
@@ -2918,6 +2944,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
 
   /** The refresh's ignore sweep, once confirmed: where the session's store is, then a forced re-read. */
   const applySweep = (session: string, machine?: string, after?: string): void => {
+    if (refuseReplica(session, machine)) return;
     const droppedNote = (dropped: number) => dropped > 0 ? `refreshing… · dropped ${dropped} now-ignored edit${dropped === 1 ? '' : 's'}` : 'refreshing…';
     if (machine) {
       state.status = 'refreshing…';
@@ -2945,6 +2972,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
    * before dropping anything. Both the refresh key and `:ignore` come here.
    */
   const refreshAsking = (): void => {
+    if (refuseReplica(state.session, reviewMachine(state.session))) return ask(true);
     // A user-CLICKED Refresh is the safe place to apply a newly-added `.observatoryignore`.
     // Adding the file fires no capture hook, so the sweep that drops now-ignored records (capture.ts,
     // the WRITE path) never runs, and a plain refresh — a read — left them. The sweep cannot be
@@ -3094,6 +3122,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   }
 
   const mutateScope = (verb: 'keep' | 'undo' | 'redo', scope: 'one' | 'all'): void => {
+    if (refuseReplica(state.session, reviewMachine(state.session))) return;
     // `state.screen` cannot represent the Diff face, so focusPane leaves it on whatever the previous
     // window showed. Without this guard, pressing `a`/`u` with Detail focused silently kept or UNDID
     // an edit in the Traces list — a row the reader was not looking at, in a tool that reverts code.
@@ -3304,6 +3333,12 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   function revealStore(session: string): void {
     if (!session) return;
     const dir = core.storeDir(session);
+    let exists = false;
+    try { exists = !!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory(); } catch (error) { return traceFailure(error); }
+    if (!exists) {
+      state.status = `store folder does not exist: ${dir}`;
+      return schedulePaint();
+    }
     const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
     try {
       // windowsHide: false — the launcher hides a child's window on Windows, and this one is a window to show.
@@ -3353,6 +3388,8 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
    */
   function blobAction(action: string, session: string, label: string, selection?: ObservatorySelection): void {
     if (!session) return;
+    const owner = state.observatory?.machines.find(m => m.id === selection?.machineId);
+    const machine = owner?.local || selection?.machineId === 'unresolved' ? undefined : owner?.label ?? reviewMachine(session);
     if (action === 'feed') return pinSession(session, selection?.machineId ?? reviewMachineId(session));
     if (action === 'herdr') return jumpHerdr(selection || observatorySelection(state, session));
     if (action.startsWith('conversation-diff:')) {
@@ -3365,10 +3402,15 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       return;
     }
     if (action === 'review') return reviewSession(session, selection);
-    if (action === 'store') return revealStore(session);
+    if (action === 'export') return void prepareTraceSave('export', { session, machine });
+    if (action === 'store') {
+      if (machine || core.sessionReplica(session)) return;
+      return revealStore(session);
+    }
+    if ((action === 'resolve' || action === 'kill') && refuseReplica(session, machine)) return;
     // An irreversible verb names where it acts: a session reviewed on another machine says so,
     // and its agent runs there, beyond this machine's reach.
-    const on = action === 'resolve' || action === 'kill' ? reviewMachine(session) : undefined;
+    const on = action === 'resolve' || action === 'kill' ? machine : undefined;
     if (action === 'resolve') {
       state.confirm = { verb: 'resolve', ids: [], session, label: `accept every pending edit in ${label}${on ? ` on ${on}` : ''} and clear its store` };
       return schedulePaint();
@@ -4706,7 +4748,10 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     const replyPane = focusedReplyPane();
     // One line of text, as each of the boxes below takes.
     const line = (): string => raw.replace(/[\r\n\t]+/g, ' ').replace(/[\x00-\x1f\x7f-\x9f]/g, '');
-    if (replyPane) {
+    if (traceSave) {
+      traceSave.file += line();
+      renderTraceSave(0);
+    } else if (replyPane) {
       const reply = state.observatory!.details[replyPane].reply!;
       const text = line();
       observatory?.editReply(replyPane, reply.text.slice(0, reply.caret) + text + reply.text.slice(reply.caret), reply.caret + text.length);
@@ -4732,7 +4777,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     }
   };
   /** Whether anything on screen takes text a paste would go into (routePaste's list). */
-  const takesPaste = (): boolean => !!focusedReplyPane() || filterOpen || !!(state.overlay && pickerFilter !== null && !state.confirm)
+  const takesPaste = (): boolean => !!traceSave || !!focusedReplyPane() || filterOpen || !!(state.overlay && pickerFilter !== null && !state.confirm)
     || paletteOpen || !!(state.overlay && helpFilter !== null) || diffFindOpen;
 
   /** How much of a clipboard ^V will take. A runaway buffer pasted into the prompt would wrap
@@ -5243,7 +5288,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       const items: [string, string][] = [];
       // Everything the menu offers is a key, so an action a rebind left without one has no row.
       const offer = (action: string, what: string): void => { const k = keyOf(action); if (k) items.push([k, what]); };
-      if (row?.ids.length) {
+      if (row?.ids.length && !replicaMachine(state.views) && (state.reviewMachine || !state.localReplica?.(state.session))) {
         offer('keep', `Keep ${row.ids.length === 1 ? `edit #${row.ids[0]}` : `these ${row.ids.length} edits`}`);
         offer('undo', `Undo ${row.ids.length === 1 ? `edit #${row.ids[0]}` : `these ${row.ids.length} edits`}`);
         offer('mark', 'Mark for a bulk keep or undo');
@@ -6060,11 +6105,17 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
     }
     renderSessionPicker();
   }
+  function conversationMachines(): string[] {
+    return ['', ...(state.observatory?.machines ?? []).filter(m => !m.local && !m.sessionsError).map(m => m.label)];
+  }
+  async function searchConversations(q: string, machine: string, signal: AbortSignal): Promise<{ hits?: SearchHitLite[]; matched?: number }> {
+    const out = await backend!.run(['search', '--json', `--query=${q}`, '--per-session', '--limit', String(PICKER_SEARCH_LIMIT)],
+      machine || undefined, { timeoutMs: PICKER_SEARCH_TIMEOUT_MS, signal, checked: true });
+    return JSON.parse(out);
+  }
   function searchPickerText(q: string): void {
     if (!backend) return;
-    // The saved machines whose sessions the picker can list; one that cannot list them already has its note.
-    const remotes = (state.observatory?.machines ?? []).filter((m) => !m.local && !m.sessionsError).map((m) => m.label);
-    for (const machine of ['', ...remotes]) {
+    for (const machine of conversationMachines()) {
       let m = pickerText.get(machine);
       if (!m) pickerText.set(machine, (m = { inflight: null, queued: null, query: null, hits: new Map() }));
       if (m.inflight !== null) m.queued = q;
@@ -6077,33 +6128,33 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
     const abort = (m.abort = new AbortController());
     // `--query=`: one argv value, so a query that starts with a dash is still the query. `--per-session`:
     // one session's many matching asks take one of the limit's places, not all of them.
-    void backend!.run(['search', '--json', `--query=${q}`, '--per-session', '--limit', String(PICKER_SEARCH_LIMIT)], machine || undefined,
-      { timeoutMs: PICKER_SEARCH_TIMEOUT_MS, signal: abort.signal }).then((out) => {
-      if (pickerText.get(machine) !== m) return; // cancelled with the picker that asked
+    const finish = (): void => {
       m.inflight = null;
       m.abort = undefined;
       m.query = q;
-      m.hits = new Map();
-      m.cut = false;
-      m.error = undefined;
-      try {
-        const res = JSON.parse(out) as { hits?: { session?: unknown; snippet?: unknown }[]; matched?: unknown };
-        const hits = res.hits;
-        if (!Array.isArray(hits)) throw new Error('no hits in the answer');
-        // Cut at the limit: a build that counts its matches says so; an older one does not count, and
-        // ignores `--per-session` too, so a full answer may have left some out.
-        m.cut = typeof res.matched === 'number' ? res.matched > hits.length : hits.length >= PICKER_SEARCH_LIMIT;
-        // Ranked best first, so a session's first hit is its best excerpt.
-        for (const h of hits) if (typeof h.session === 'string' && !m.hits.has(h.session)) m.hits.set(h.session, String(h.snippet ?? ''));
-      } catch {
-        m.error = out.trim().split('\n')[0]?.replace(/^oak: /, '') || 'no answer';
-      }
       const next = m.queued;
       m.queued = null;
       if (next !== null && next !== q && (pickerFilter ?? '').trim() === next) runPickerSearch(machine, m, next);
       if (pickerOpen && !state.confirm) renderSessionPicker(true);
+    };
+    void searchConversations(q, machine, abort.signal).then(res => {
+      if (pickerText.get(machine) !== m) return;
+      const hits = res.hits;
+      if (!Array.isArray(hits)) throw new Error('no hits in the answer');
+      m.cut = typeof res.matched === 'number' ? res.matched > hits.length : hits.length >= PICKER_SEARCH_LIMIT;
+      m.hits = new Map();
+      for (const h of hits) if (typeof h.session === 'string' && !m.hits.has(h.session)) m.hits.set(h.session, String(h.snippet ?? ''));
+      m.error = undefined;
+      finish();
+    }).catch((error: Error) => {
+      if (pickerText.get(machine) !== m) return;
+      m.hits = new Map();
+      m.cut = false;
+      m.error = error.message.trim().split('\n')[0]?.replace(/^oak: /, '') || 'no answer';
+      finish();
     });
   }
+
   /** One line of a hit's excerpt in `room` columns: from a word shortly before the first matching word,
    *  cut at a word boundary — never an ellipsis, and none of the control characters a transcript holds. */
   function saidLine(snippet: string, q: string, room: number): string {
@@ -6562,6 +6613,7 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
       state.status = `that session is on ${String(row.owner)} — delete it there: oak sessions --delete ${id} --machine ${String(row.owner)}`;
       return schedulePaint();
     }
+    if (refuseReplica(id, undefined)) return;
     if (!core.isSafeSessionId(id) || row?.error) {
       state.status = 'that row is not a local session this dashboard can delete';
       return schedulePaint();
@@ -6670,6 +6722,11 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
   }
 
   function closeOverlay(): boolean {
+    traceSave = null;
+    traceViewer = null;
+    traceDiff = false;
+    traceListOverlay = null;
+    searchOpen = false;
     rowMenu = null; // the overlay is shared; a stale menu would answer the NEXT overlay's Enter
     jumpRows = null;
     if (!state.overlay) return false;
@@ -6875,12 +6932,148 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
     state.findNeedle = undefined;
   }
 
+
+
+  function refuseReplica(session: string, machine?: string): boolean {
+    const replica = replicaMachine(session === state.session && machine === state.reviewMachine?.label ? state.views : null)
+      || (!machine && core.sessionReplica(session)?.machine);
+    if (!replica) return false;
+    state.status = `Read-only copy from ${replica}`;
+    schedulePaint();
+    return true;
+  }
+
+  function traceTarget(): { session: string; machine?: string } {
+    const tab = tabs[active];
+    if (tab?.id === 'observatory') {
+      const selected = state.observatory?.details[tab.treeFocus ?? '']?.selection ?? state.scopeWorker;
+      if (selected?.session) {
+        const owner = state.observatory?.machines.find(m => m.id === selected.machineId);
+        return { session: selected.session, machine: owner ? (owner.local ? undefined : owner.label) : reviewMachine(selected.session) };
+      }
+    }
+    const session = tabs.find(t => t.id === 'review')?.session || state.session;
+    return { session, machine: reviewMachine(session) };
+  }
+
+  function traceFailure(error: unknown): void {
+    state.status = traceText(error instanceof Error ? error.message : String(error)).trim().replace(/\n/g, ' ');
+    schedulePaint();
+  }
+
+  function renderTraceSave(scroll = state.overlay?.scroll ?? 0): void {
+    const save = traceSave!;
+    const dest = save.file.trim() && path.resolve(process.cwd(), save.file.trim());
+    const overwrite = dest && fs.existsSync(dest) ? ' · overwrites existing file' : '';
+    state.overlay = { title: `${save.kind === 'export' ? 'Export preview' : 'Markdown summary'} · ${save.session.slice(0, 8)}${save.machine ? ' · ' + save.machine : ''} · Enter saves · Esc cancels`,
+      head: `Save to ${traceText(save.file)}▏${overwrite}`, lines: ['Backspace edits · Ctrl+U clears · ↑↓ scroll', ...save.lines], scroll };
+    schedulePaint();
+  }
+
+  async function prepareTraceSave(kind: 'export' | 'summary', target = traceTarget()): Promise<void> {
+    if (!target.session) return traceFailure('select a session first');
+    const save = { kind, ...target, file: `oak-${kind === 'export' ? 'trace' : 'summary'}-${target.session.slice(0, 8)}.${kind === 'export' ? 'json' : 'md'}`, lines: [] as string[] };
+    if (kind === 'export') {
+      const loading = { title: 'Building export preview…', lines: ['Esc cancels'], scroll: 0 };
+      state.overlay = loading;
+      schedulePaint();
+      try {
+        const raw = await backend!.run(['export', '--session', target.session, '--preview', '--json'], target.machine, { checked: true });
+        if (state.overlay?.lines !== loading.lines) return;
+        save.lines = previewRows(JSON.parse(raw) as ExportPreview);
+      } catch (error) {
+        if (state.overlay?.lines !== loading.lines) return;
+        closeOverlay();
+        return traceFailure(error);
+      }
+    }
+    traceSave = save;
+    renderTraceSave(0);
+  }
+
+  async function saveTrace(): Promise<void> {
+    const { kind, session, machine, file } = traceSave!;
+    if (!file.trim()) return traceFailure('enter a destination file');
+    const dest = path.resolve(process.cwd(), file.trim());
+    closeOverlay();
+    state.status = `writing ${dest}…`;
+    schedulePaint();
+    try {
+      const args = [kind, '--session', session];
+      if (kind === 'export') {
+        await backend!.run([...args, '--out', dest], machine, { checked: true });
+      } else {
+        const markdown = await backend!.run([...args, '--markdown'], machine, { checked: true });
+        await fs.promises.writeFile(dest, markdown);
+      }
+      state.status = `wrote ${dest}`;
+      schedulePaint();
+    } catch (error) { traceFailure(error); }
+  }
+
+  async function openTrace(file: string): Promise<void> {
+    const loading = { title: 'Opening trace file…', lines: ['Esc cancels'], scroll: 0 };
+    state.overlay = loading;
+    schedulePaint();
+    try {
+      const raw = await backend!.run(openTraceArgs(file), undefined, { checked: true });
+      if (state.overlay?.lines !== loading.lines) return;
+      traceViewer = new TraceViewer(raw);
+      state.overlay = { title: `${traceViewer.heading} · Enter opens an edit’s Diff · Esc closes`, lines: traceViewer.lines.map(line => '  ' + line), cursor: 0, scroll: 0 };
+      schedulePaint();
+    } catch (error) {
+      if (state.overlay?.lines !== loading.lines) return;
+      closeOverlay();
+      traceFailure(error);
+    }
+  }
+
+  function traceKey(ev: { key: string; ctrl?: boolean; alt?: boolean }): boolean {
+    if (traceSave) {
+      if (ev.key === 'escape') closeOverlay();
+      else if (ev.key === 'enter') void saveTrace();
+      else if (ev.ctrl && ev.key === 'v') pasteFromClipboard();
+      else if (ev.ctrl && ev.key === 'u') { traceSave.file = ''; renderTraceSave(0); }
+      else if (ev.key === 'backspace') { traceSave.file = backspaced(traceSave.file); renderTraceSave(0); }
+      else if (ev.key.length === 1 && !ev.ctrl && !ev.alt) { traceSave.file += ev.key; renderTraceSave(0); }
+      else if (ev.key === 'up' || ev.key === 'down') move(ev.key === 'up' ? -1 : 1);
+      else if (ev.key === 'pgup' || ev.key === 'pgdn') move(ev.key === 'pgup' ? -10 : 10);
+      return true;
+    }
+    if (!traceViewer || !state.overlay) return false;
+    if (traceDiff && (ev.key === 'escape' || ev.key === 'enter') && traceListOverlay) {
+      state.overlay = traceListOverlay;
+      traceDiff = false;
+      schedulePaint();
+      return true;
+    }
+    if (!traceDiff && ev.key === 'enter') {
+      const edit = traceViewer.edits.get(state.overlay.cursor ?? 0);
+      if (edit) {
+        traceListOverlay = state.overlay;
+        traceDiff = true;
+        state.overlay = { title: `Diff · edit #${edit.n} · Read-only · Esc back`, scroll: 0,
+          lines: edit.diff ? renderRichDiff(edit.diff, { cols: Math.max(20, frameCols - 6), color: colorDepth, glyphs, header: false }) : ['No diff recorded.'] };
+        schedulePaint();
+      }
+      return true;
+    }
+    return false;
+  }
   function runCommand(line: string): void {
     if (!line) {
       state.status = 'ready';
       return schedulePaint();
     }
     const [name, ...rest] = line.split(/\s+/).filter(Boolean);
+    if (name === 'export' || name === 'summary') return void prepareTraceSave(name);
+    if (name === 'open') {
+      const file = line.slice(name.length).trim();
+      if (file) return void openTrace(file);
+      paletteOpen = true;
+      paletteFilter = 'open ';
+      return renderPalette();
+    }
     // Not the bare `oak ignore` verb: that sweeps the launch directory's session without asking. This is
     // the refresh's sweep, on the reviewed session where its store is, counted and confirmed first.
     if (name === 'ignore') return refreshAsking();
@@ -6941,6 +7134,7 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
     }
     if (['quote', 'send-comments', 'comments'].includes(name)) {
       const session = state.session;
+      if (refuseReplica(session, reviewMachine(session))) return;
       /** Into the session's reply composer, never sent from here; `ids` are the comments it carries. */
       const draftReply = (text: string, ids: string[] | null): void => {
         openConversation(session);
@@ -7424,7 +7618,7 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
     if (tab?.id !== 'observatory' || !tab.root) return false;
     const focused = leafPanes(tab.root).find(p => p.id === tab.treeFocus);
     const detail = focused?.view === 'session-detail' ? state.observatory?.details[focused.id] : undefined;
-    const selection = detail?.selection || state.scopeWorker;
+    const selection = focused?.view === 'session-detail' ? detail?.selection || state.scopeWorker : state.scopeWorker;
     // With nothing selected these act on the reviewed session: the Review tab's, which the launch rule may
     // have moved to a saved machine while `state.session` stayed the launch session.
     const reviewed = (): string => tabs.find((t) => t.id === 'review')?.session || state.session;
@@ -7432,6 +7626,10 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
     const label = selection?.label || session.slice(0, 8);
     if (selection?.agentId && (key === 'R' || key === 'X' || key === 't')) {
       state.status = 'Worker log · select the parent session for its herdr pane or session actions'; schedulePaint(); return true;
+    }
+    if (keys().get(key) === 'copy' && selection?.session) {
+      copyText(selection.session, `copied ${selection.session}`);
+      return true;
     }
     switch (key) {
       case 'W': void openWorkspaceWindow(detail?.selection || workspaceGroupSelection || selection || undefined); return true;
@@ -7531,6 +7729,7 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
     const switchChord = (ev.ctrl && !ev.alt && (ev.key === 'n' || ev.key === 'p')) || (ev.alt && !ev.ctrl && /^[1-9]$/.test(ev.key));
     if (replyPane && ch !== '\x03' && !switchChord) return replyKey(replyPane, ev);
     if (ev.event === 'repeat' && !repeatActs(ev)) return;
+    if (ch !== '\x03' && traceKey(ev)) return;
     // esc during a pane drag cancels it — the pane stays where it was.
     if (paneDrag && ev.key === 'escape') {
       paneDrag = null;
@@ -8600,7 +8799,7 @@ export function helpLines(prefs: import('@oak-observatory/core').Prefs, herdr: i
         ['inbox', 'needs you — every session waiting on you, the other machines\' too as oak sync brought them, most urgent first, then oak sync\'s open conflicts; enter jumps to a session (another machine\'s is read there), or opens a conflict'],
         ['nextHand', 'jump to the next session waiting on you on this machine (permission, then question, then input)'],
         ['refresh', 'refresh; asks first when .observatoryignore now covers recorded edits, which it drops'],
-        ['copy', 'copy the selected path — or the diff, when the Diff face is focused'],
+        ['copy', 'copy the selected path — or the diff, when the Diff face is focused, or in the Observatory the selected session’s id'],
       ]),
       // E opens the terminal editor too, unless a rebind gave E a verb of its own.
       `    ${(km.get('E') ? k('editor') : `${k('editor')} / E`).padEnd(14)} open the selection in the terminal editor (GUI editors detach; terminal ones take over until exit; a saved machine's file opens there, over ssh or Remote-SSH)`,

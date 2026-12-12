@@ -102,9 +102,47 @@ object ClaudePaths {
 
     fun storeDir(sessionId: String): Path = rootDir().resolve(sessionId)
 
-    fun logPath(sessionId: String): Path = storeDir(sessionId).resolve("log.jsonl")
+    /** A file of a session's store as reads find it: its own, else the copy of another machine's ([sessionReplica]). */
+    fun logPath(sessionId: String): Path = readable(sessionId, storeDir(sessionId).resolve("log.jsonl")) { it.resolve("log.jsonl") }
 
-    fun blobPath(sessionId: String, sha: String): Path = storeDir(sessionId).resolve("blobs").resolve(sha)
+    fun blobPath(sessionId: String, sha: String): Path = readable(sessionId, storeDir(sessionId).resolve("blobs").resolve(sha)) { it.resolve("blobs").resolve(sha) }
+
+    private fun readable(sessionId: String, own: Path, inCopy: (Path) -> Path): Path =
+        if (java.nio.file.Files.exists(own)) own else sessionReplica(sessionId)?.let { inCopy(it.dir) } ?: own
+
+    /** The copy oak sync keeps here of another machine's session, as core's sessionReplica: read from, never written to —
+     *  its file paths are [machine]'s, and the CLI refuses every verb that writes to it. */
+    data class Replica(val dir: Path, val host: String, val machine: String)
+
+    private val replicaHost = Regex("^[0-9a-f]{12}$")
+    private val safeSessionId = Regex("^[A-Za-z0-9._-]{1,128}$")
+
+    /** `<root>/sync/replicas/<host>/<id>`, only while this machine holds no store folder of [sessionId] and exactly one
+     *  machine's copy is here; null otherwise. */
+    fun sessionReplica(sessionId: String): Replica? = try {
+        if (!safeSessionId.matches(sessionId) || sessionId == "." || sessionId == ".." || java.nio.file.Files.exists(storeDir(sessionId))) null
+        else {
+            val base = rootDir().resolve("sync").resolve("replicas")
+            val hosts = if (!java.nio.file.Files.isDirectory(base)) emptyList()
+                else java.nio.file.Files.list(base).use { s -> s.map { it.fileName.toString() }.filter { replicaHost.matches(it) && java.nio.file.Files.isDirectory(base.resolve(it).resolve(sessionId)) }.toList() }
+            hosts.singleOrNull()?.let { Replica(base.resolve(it).resolve(sessionId), it, replicaLabel(it)) }
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    private val labels = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, String>>()
+
+    /** The machine's label as oak sync last read its inventory (`sync/index/<host>.json`), else its id, as core names it. */
+    private fun replicaLabel(host: String): String = try {
+        val f = rootDir().resolve("sync").resolve("index").resolve("$host.json")
+        val at = java.nio.file.Files.getLastModifiedTime(f).toMillis()
+        labels[host]?.takeIf { it.first == at }?.second
+            ?: (com.google.gson.JsonParser.parseString(java.nio.file.Files.readString(f)).asJsonObject.get("label")
+                ?.takeIf { it.isJsonPrimitive }?.asString?.takeIf { it.isNotEmpty() } ?: host).also { labels[host] = at to it }
+    } catch (_: Exception) {
+        host
+    }
 
     /**
      * Claude Code's project-dir mangling, as core's mangleCwd: every non-alphanumeric char becomes '-',

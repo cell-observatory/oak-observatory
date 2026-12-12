@@ -81,10 +81,16 @@ that most recently took a turn on any machine, this one or a saved one (on a mac
 version, a resume alone does not count; an older OAK reports only when a session's file last changed),
 as the machines first answer and until you choose a session or act in the Review tab.
 Scripts use the same primitive: `--machine <label>` on `views`,
-`review`, `list`, `sessions`, `conversation`, `feed`, `multitask`, `subagents`, `diff`, `keep`, `undo`, `redo`, `resolve`, `comment`, `quote`, `ignore` and `search` runs
+`review`, `list`, `sessions`, `conversation`, `feed`, `multitask`, `subagents`, `diff`, `keep`, `undo`, `redo`, `resolve`, `comment`, `quote`, `ignore` and `search`,
+and on every other read of one session (`export`, `summary`, `actions`, `blob`, `insights`, `observe`, `observations`,
+`metrics`, `timeline`, `egress`, `risk`, `footprint`, `tree`, `changemap`, `siblings`, `stats`, `usage`, `oplog`) and `assign`, runs
 the command on the saved machine and returns its output and exit status unchanged (`sessions --json` and `search` are
 answered from that machine's records here instead while `oak sync` keeps them current, saying so; below), for example
-`oak diff 12 --patch --session <id> --machine build-box`. Printed to a terminal, the output is filtered as
+`oak diff 12 --patch --session <id> --machine build-box`. `oak export --session <id> --out <file> --machine build-box`
+writes the file on this machine, only once the export there has succeeded, and the saved machine writes no file; an
+export has 600 seconds rather than 120. Any other command given `--machine` exits with status 2 and says it does not
+run on a saved machine, rather than answering from this machine; `prompt`, `agent`, `attach`, `sync`, `query`,
+`finding list`, `notify`, `machine` and `update` read the flag themselves. Printed to a terminal, the output is filtered as
 this machine filters its own: colour stays, and other escape sequences are removed. The remote command runs non-interactively,
 in the session's own workspace there (the directory its transcript records, not the SSH login
 directory), with `~/.local/bin`, `~/bin`, `/opt/homebrew/bin` and `/usr/local/bin` added to its PATH, so OAK must be

@@ -384,7 +384,7 @@ function appPart(name, bindings, out = {}) {
   const text = name === 'once' ? 'function once() ' + found.getText(tree) : name === 'onData' ? 'const onData = ' + found.getText(tree)
     : ts.isCaseClause(found) ? `function ${name = 'caseAction'}() {${found.statements.map(st => st.getText(tree)).join('\n')}}`
     : ts.isVariableDeclaration(found) ? 'const ' + found.getText(tree) : found.getText(tree);
-  const context = { ...bindings, Buffer, process, console, setTimeout, clearTimeout, module: { exports: {} } };
+  const context = { refuseReplica: () => false, ...bindings, Buffer, process, console, setTimeout, clearTimeout, module: { exports: {} } };
   vm.runInNewContext(ts.transpileModule(text + '; module.exports = ' + name, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);
   out.context = context;
   return context.module.exports;
@@ -676,7 +676,7 @@ test('app: the editor, a remote GUI editor and the file manager ask for their wi
       remoteEditorLaunch: () => ({ command: 'code', args: ['--remote', 'ssh-remote+a@one', '/w/a'], kind: 'gui' }),
       herdrMachines: async () => [{ id: 'm1', label: 'build-box', target: 'a@one', enabled: true }] } });
   await launch('build-box', 'code', '/w/a', false);
-  appPart('revealStore', { state, schedulePaint() {}, core: { storeDir: () => '/store/s', spawnTool } })('s');
+  appPart('revealStore', { fs: { statSync: () => ({ isDirectory: () => true }) }, state, schedulePaint() {}, core: { storeDir: () => '/store/s', spawnTool } })('s');
   const fileManager = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
   assert.deepEqual(asked, [['gui-editor', false], ['tty-editor', false], ['code', false], [fileManager, false]]);
 });
@@ -1229,12 +1229,94 @@ test('app: the Observatory cursor retargets Review, as a pin does', () => {
   assert.deepEqual(retargeted, []);
 });
 
+test('palette export previews flags and writes only on confirmation, to the edited path', async t => {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'trace-palette-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'edited trace.json');
+  const state = {};
+  const calls = [];
+  const preview = { counts: { edits: 1 }, sizeBytes: 650,
+    dropped: ['size limit: one section'], errors: [],
+    secrets: [{ kind: 'api-key', section: 'prompts', index: 0, field: 'text', preview: 'sk-…' }] };
+  const backend = { async run(args, machine) {
+    calls.push({ args, machine });
+    if (args.includes('--preview')) return JSON.stringify(preview);
+    fs.writeFileSync(args[args.indexOf('--out') + 1], '{"format":"oak-trace"}');
+    return '';
+  } };
+  const context = { state, backend, fs, path, schedulePaint() {}, closeOverlay() { state.overlay = null; },
+    traceTarget: () => ({ session: 'synthetic-id', machine: 'build-box' }),
+    ...require('../dist/shared-trace'), traceSave: null };
+  const prepare = {};
+  const render = {};
+  context.renderTraceSave = appPart('renderTraceSave', context, render);
+  // Run the functions in the same model state, as the palette does.
+  await appPart('prepareTraceSave', { ...context, renderTraceSave(scroll) {
+    render.context.traceSave = prepare.context.traceSave;
+    context.renderTraceSave(scroll);
+  } }, prepare)('export');
+  assert.match(state.overlay.head, /oak-trace-syntheti\.json/);
+  assert.match(state.overlay.lines.join('\n'), /650 bytes[\s\S]*api-key[\s\S]*edits · 1[\s\S]*size limit/);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{ args: ['export', '--session', 'synthetic-id', '--preview', '--json'], machine: 'build-box' }]);
+  assert.equal(fs.existsSync(file), false);
+  await appPart('saveTrace', { ...context, traceSave: { ...prepare.context.traceSave, file } })();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[1])), { args: ['export', '--session', 'synthetic-id', '--out', file], machine: 'build-box' });
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { format: 'oak-trace' });
+  assert.equal(state.status, `wrote ${file}`);
+});
+
+test('Observatory copy uses the selected session’s entire id', () => {
+  const id = 'full-synthetic-session-id';
+  const copied = [];
+  const key = appPart('observatoryKey', { tabs: [{ id: 'observatory', root: {} }], active: 0,
+    state: { scopeWorker: { session: id } }, leafPanes: () => [], keys: () => new Map([['y', 'copy']]),
+    copyText: text => copied.push(text) });
+  assert.equal(key('y'), true);
+  assert.deepEqual(copied, [id]);
+});
+
+test('reveal store reports a missing folder and leaves the file manager closed', () => {
+  const state = {};
+  const reveal = appPart('revealStore', { state, fs: { statSync: () => undefined }, schedulePaint() {},
+    core: { storeDir: () => '/fixture/store', spawnTool: () => assert.fail('file manager started') } });
+  reveal('fixture-session');
+  assert.equal(state.status, 'store folder does not exist: /fixture/store');
+});
+
+test('Review blocks decisions on a received replica envelope', () => {
+  const state = { session: 'synthetic-id', views: { changemap: { source: { kind: 'replica', machine: 'archive-box' } } } };
+  const bindings = { state, reviewMachine: () => undefined, schedulePaint() {}, core: { sessionReplica: () => null },
+    replicaMachine: tui.replicaMachine };
+  const ready = appPart('reviewReady', { ...bindings, refuseReplica: appPart('refuseReplica', bindings) });
+  assert.equal(ready(), false);
+  assert.equal(state.status, 'Read-only copy from archive-box');
+});
+
+test('palette conversation search queries saved machines and keeps their ownership', async () => {
+  const state = { observatory: { machines: [{ label: 'build-box', local: false }] } };
+  const bindings = { state, backend: {}, AbortController, paletteSearchCancel: undefined, closeOverlay() {}, schedulePaint() {}, renderSearchResults() {},
+    searchConversations: async (q, machine) => {
+      assert.equal(q, 'quokka');
+      machines.push(machine);
+      return { hits: machine ? [{ session: 'remote-fixture', snippet: 'quokka' }] : [] };
+    } };
+  const machines = [];
+  bindings.conversationMachines = appPart('conversationMachines', bindings);
+  const out = {};
+  appPart('runConversationSearch', bindings, out)('quokka');
+  await tick();
+  assert.deepEqual(machines, ['', 'build-box']);
+  assert.equal(out.context.searchHits[0].machine, 'build-box');
+});
+
 test('picker search: one search per machine at a time, a newer query waiting; an answer for older text never shows; the limit cut is noted', async () => {
   const runs = [];
   const backend = { run: (args, machine, opts) => new Promise((resolve) => runs.push({ args, machine, opts, resolve })) };
   const pickerText = new Map();
   const state = { confirm: null, observatory: { machines: [{ label: 'workstation', local: true }, { label: 'build-box', local: false }] } };
   const shared = { backend, pickerText, state, pickerOpen: false, renderSessionPicker() {}, AbortController, PICKER_SEARCH_TIMEOUT_MS: 30000, PICKER_SEARCH_LIMIT: 200 };
+  shared.searchConversations = appPart('searchConversations', shared);
+  shared.conversationMachines = appPart('conversationMachines', shared);
   const runOut = {};
   const runPickerSearch = appPart('runPickerSearch', { ...shared, pickerFilter: 'ab' }, runOut);
   const search = appPart('searchPickerText', { ...shared, runPickerSearch });
@@ -1276,6 +1358,8 @@ test('picker search: closing the picker clears the typing timer, stops every run
   const pickerText = new Map();
   const shared = { backend, pickerText, state: { confirm: null, observatory: { machines: [{ label: 'build-box', local: false }] } }, pickerOpen: false,
     renderSessionPicker() {}, AbortController, PICKER_SEARCH_TIMEOUT_MS: 30000, PICKER_SEARCH_LIMIT: 200, pickerFilter: 'abc' };
+  shared.searchConversations = appPart('searchConversations', shared);
+  shared.conversationMachines = appPart('conversationMachines', shared);
   const search = appPart('searchPickerText', { ...shared, runPickerSearch: appPart('runPickerSearch', shared) });
   search('ab');
   search('abc'); // waits behind `ab`
@@ -1295,7 +1379,7 @@ test('picker search: closing the picker clears the typing timer, stops every run
   assert.equal(runs.length, 2, '…and the text waiting behind it never runs, beside a reopened picker\'s own search');
   // Every dismissal goes through closeOverlay, and it stops them.
   let cancelled = 0;
-  const close = appPart('closeOverlay', { rowMenu: null, jumpRows: null, state: { overlay: { title: 'sessions' }, confirm: null }, pickerFilter: '', helpFilter: null,
+  const close = appPart('closeOverlay', { rowMenu: null, jumpRows: null, paletteSearchCancel: undefined, state: { overlay: { title: 'sessions' }, confirm: null }, pickerFilter: '', helpFilter: null,
     pickerOpen: true, schedulePaint() {}, cancelPickerSearch() { cancelled++; } });
   assert.equal(close(), true);
   assert.equal(cancelled, 1);

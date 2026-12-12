@@ -115,7 +115,17 @@ class ObservatoryService(private val project: Project) : Disposable {
     data class RemotePin(val session: String, val machine: String)
     @Volatile var remotePin: RemotePin? = null
     fun currentMachine(): String? = if (demoSessionOverride == null) remotePin?.machine else null
-    fun machineSuffix(): String = currentMachine()?.let { " · on $it" } ?: ""
+    fun machineSuffix(): String = currentMachine()?.let { " · on $it" } ?: fetchedCopy()?.let { " · copy from ${it.machine} · read-only" } ?: ""
+
+    /** The copy oak sync fetched of another machine's session, when that is the session shown here: read-only, its paths
+     *  that machine's ([ClaudePaths.sessionReplica]). Kept per session until the next [refresh], since every label asks. */
+    @Volatile private var copyMemo: Pair<String, ClaudePaths.Replica?>? = null
+    fun fetchedCopy(): ClaudePaths.Replica? {
+        if (currentMachine() != null) return null
+        val session = currentSession() ?: return null
+        copyMemo?.let { (id, copy) -> if (id == session) return copy }
+        return ClaudePaths.sessionReplica(session).also { copyMemo = session to it }
+    }
     private val savedListener = Runnable { if (!project.isDisposed) notifyListeners() }
 
     fun currentSession(): String? {
@@ -878,6 +888,7 @@ class ObservatoryService(private val project: Project) : Disposable {
         if (force && currentMachine() != null) com.cellobservatory.observatory.ui.RemoteEditorReview.refreshMounted(project)
         cachedKey = "" // force re-read
         checkedPin = null // …and re-validate a pin (a re-pinned or re-created session must not stay condemned)
+        copyMemo = null // …and whether it is a fetched copy (a session resumed here makes its own store)
         if (force) {
             // A forced refresh follows a MUTATION. The batched views are cached for ~2.5 s, so without
             // this the Overview would repaint with pre-mutation counts while the Edits tree — which reads

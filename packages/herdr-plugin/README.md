@@ -145,6 +145,29 @@ first. The filter matches their titles.
   previous subagent or side chat.
 - Side chats are read-only: the pane does not start or continue them.
 
+**Store and traces.** Last in the chooser, under **Store**, is **Session trace**, listed when
+this machine holds the session's store or transcript, and labelled `copy from <machine>` for a copy
+`oak sync fetch` brought. Enter or a click opens the session's trace, rendered read-only as
+`oak open` renders an exported trace.
+
+- The CLI builds it, `oak open --session <id> --json`, in a child process, never on the pane's
+  input path. A large session takes seconds: the tab says it is building, keys keep working, and
+  the header says when it was built. It is built again when opened from the chooser and on `r`.
+- `j`/`k`, Space/`b` and `g`/`G` move a cursor over its lines; Enter on an edit shows its diff
+  read-only, and Esc goes back. `v` switches to the trace document's JSON (`oak open --raw`) and
+  back. `x` exports it with the terminal palette's preview, then asks for the file: Enter saves,
+  Esc cancels. `o` shows the store folder's path and opens it in a file manager where there is one.
+- A `.json` file whose first key is `"format": "oak-trace"` opens in the same view, labelled as
+  read from a file, through `oak open <file> --json` and its 64 MiB limit. The pane reads only the
+  file's first 4 KiB to tell. `oak docs open <path>`, a selection and the picker open one by path.
+  `n`/`p` step through the chooser's files from it, as from a file.
+- Any other `.json` file is pretty-printed, or shown as written when it does not parse or would
+  come out larger than 4 MiB.
+- A trace's text is drawn as plain text, without terminal control sequences, C1 controls or
+  bidirectional controls, in the raw JSON too. Nothing it names is opened, followed or edited,
+  and it offers no keep, undo, comment or send. The **Open trace file** action keeps its own
+  pane, which draws the same viewer.
+
 **Markdown.** The pane reads Markdown as CommonMark with GitHub's tables, task lists,
 strikethrough and autolinks, plus footnotes, and lays it out as Codex's sidebar does:
 

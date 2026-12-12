@@ -178,6 +178,7 @@ class AddReviewCommentAction : AnAction(), DumbAware {
         val editor = e.getData(CommonDataKeys.EDITOR) ?: return
         val session = ObservatoryService.getInstance(project).currentSession()
             ?: return ReviewOps.notify(project, "No active Claude Code session for this project", NotificationType.WARNING)
+        if (ReviewOps.refuseOnCopy(project, session)) return
         val line = editor.caretModel.logicalPosition.line + 1 // core lines are 1-based; the file IS the after-state
         Navigate.pendingAtCursor(project, editor) { rec ->
             if (rec == null) {

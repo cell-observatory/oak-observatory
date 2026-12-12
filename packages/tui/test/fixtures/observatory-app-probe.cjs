@@ -163,6 +163,27 @@ backend.createBackend = () => ({ close() {}, watcherMode: () => 'native', update
   // `oak sync now` in the sync-options check runs until it is stopped, as an hour-long run does: its signal answers it.
   run: async (args, machine, opts) => {
     cliRuns.push(args);
+    if (check === 'shared-traces' || check === 'shared-traces-open') {
+      if (args[0] === 'export' && args.includes('--preview')) return JSON.stringify({
+        counts: { edits: 1 }, sizeBytes: 421, dropped: ['size limit: synthetic section'], errors: [],
+        secrets: [{ kind: 'api-key', section: 'prompts', index: 0, field: 'text', preview: 'sk-…' }],
+      });
+      if (args[0] === 'export') {
+        fs.writeFileSync(args[args.indexOf('--out') + 1], '{"format":"oak-trace"}');
+        return '';
+      }
+      if (args[0] === 'summary') return '# Synthetic review summary\n';
+      if (args[0] === 'open') {
+        if (args[1].endsWith('refused.json')) throw new Error('oak: invalid JSON in trace file');
+        return JSON.stringify({
+          source: { kind: 'trace-file', title: 'Shared fixture', path: args[1], exportedAt: '2026-01-01', tool: 'oak-fixture' },
+          files: [{ path: 'example.txt', added: 1, removed: 1, edits: [12] }],
+          edits: [{ n: 12, op: 'modify', added: 1, removed: 1, diff: '@@ -1 +1 @@\n-old\n+new\x1b[31m' }],
+          prompts: [{ index: 0, text: 'Synthetic ask' }], actions: [{ tool: 'Read', target: 'example.txt' }],
+          secrets: [{ kind: 'api-key', section: 'prompts', index: 0, field: 'text', preview: 'sk-…' }], errors: [],
+        });
+      }
+    }
     if (check === 'sync-options' && args.join(' ') === 'sync now' && !cliRuns.some(a => a.join(' ') === 'sync now' && a !== args)) {
       return new Promise((resolve) => opts?.signal?.addEventListener('abort', () => resolve('cancelled')));
     }
@@ -170,7 +191,7 @@ backend.createBackend = () => ({ close() {}, watcherMode: () => 'native', update
   },
   ...(check === 'copy-remote-ready' ? { mutate: async () => ({ ok: false, json: null, err: keepFailed }) } : {}),
   // The conversation search the palette's last row runs (`oak search`): one hit.
-  ...(check === 'tab-keys-overlays' ? { run: async (args) => args[0] === 'search' ? JSON.stringify({ hits: [{ session: 'working', title: 'Run checks',
+  ...(check === 'tab-keys-overlays' ? { run: async (args, machine) => args[0] === 'search' ? JSON.stringify({ hits: machine ? [] : [{ session: 'working', title: 'Run checks',
     agent: 'claude', ts: Date.now(), prompt: 'Run checks', snippet: 'the checks', where: 'prompt' }] }) : '' } : {}) });
 // Every interval the app starts, by its period: the poll's comes from `--tick` or the saved preference.
 const intervals = [];
@@ -286,9 +307,47 @@ const masterCols = Math.floor(140 * 0.3); // the Observatory master's width at 1
   await wait();
   assert.equal(active(), 'observatory'); assert.equal(spawns.length, 0, 'lazy native startup');
   if (check) {
-    if (check?.endsWith('tab-labels')) {
-      const master = lastFrame.map(line => line.slice(0, masterCols)).join('\n');
-      assert.match(master, /Fix the demo/);
+    if (check === 'shared-traces' || check === 'shared-traces-open') {
+      const file = path.join(home, 'edited trace.json');
+      await key('\x1bOR');
+      if (check === 'shared-traces') {
+        // A real key sequence through the palette and to the backend, with only the CLI transport faked.
+        await key(':export\r');
+        assert.match(state.overlay?.title ?? '', /Export preview/);
+        assert.match(state.overlay?.head ?? '', /oak-trace-claude-c\.json/);
+        assert.match(lastFrame.join('\n'), /Likely secret · api-key · prompts\[0\]\.text · sk-…/);
+        assert.equal(cliRuns.filter(args => args[0] === 'export').length, 1);
+        await key('\x1b');
+        assert.equal(cliRuns.filter(args => args[0] === 'export').length, 1, 'cancelling kept the preview read-only');
+        await key(':export\r');
+        await key('\x15' + `\x1b[200~${file}\x1b[201~` + '\r');
+        assert.match(state.status, /wrote .*edited trace\.json/);
+        assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).format, 'oak-trace');
+        await key(':summary\r');
+        const summary = path.join(home, 'summary.md');
+        await key('\x15' + `\x1b[200~${summary}\x1b[201~` + '\r');
+        assert.equal(fs.readFileSync(summary, 'utf8'), '# Synthetic review summary\n');
+        assert.deepEqual(cliRuns.find(args => args[0] === 'summary'), ['summary', '--session', 'claude-conversation', '--markdown']);
+      }
+      await key(`:open ${file}\r`);
+      assert.match(lastFrame.join('\n'), /Read from a file[\s\S]*oak-fixture[\s\S]*example\.txt[\s\S]*Synthetic ask[\s\S]*Actions/);
+      const edit = state.overlay.lines.findIndex(line => line.includes('#12'));
+      await key('\x1b[B'.repeat(edit) + '\r');
+      assert.match(state.overlay?.title ?? '', /Diff · edit #12 · Read-only/);
+      assert.match(state.overlay?.lines.join('\n') ?? '', /new/);
+      await key('au');
+      assert.equal(state.confirm, null, 'decisions cannot escape the file viewer');
+      await key('\x1b');
+      assert.match(state.overlay?.title ?? '', /Read from a file/);
+      await key('\x1b');
+      await key(':open refused.json\r');
+      assert.match(state.status, /oak: invalid JSON in trace file/);
+    } else if (check?.endsWith('tab-labels')) {
+      // A loaded runner may still show "connecting…" here: wait for the sessions to paint before reading them.
+      const read = () => lastFrame.map(line => line.slice(0, masterCols)).join('\n');
+      for (const deadline = Date.now() + 8000; Date.now() < deadline && !(/Fix the demo/.test(read()) && /My checks/.test(read()));) await wait();
+      const master = read();
+      assert.match(master, /Fix the demo/, `the sessions did not paint:\n${master}`);
       assert.match(master, /My checks/);
       assert.match(master, /Waiting for prompt/);
       assert.match(master, /Remote review/);
@@ -736,7 +795,7 @@ const masterCols = Math.floor(140 * 0.3); // the Observatory master's width at 1
       await key('?'); assert.match(state.overlay?.title ?? '', /esc or \? to close/, 'the key after it is Review\'s'); await key('\x1b');
       state.views.sessions.sessions[1].attention = null;
       await key(':'); await key('zqxj'); await key('\r'); await wait();
-      assert.match(state.overlay?.title ?? '', /1 matching ask/, 'control: the search results are open');
+      assert.match(state.overlay?.title ?? '', /1 matching session/, 'control: the search results are open');
       await key(F.observatory); assert.equal(active(), 'observatory'); assert.equal(state.overlay, null, 'the results closed');
       await key('?'); assert.match(state.overlay?.title ?? '', /esc or \? to close/, 'the key after them is the Observatory\'s'); await key('\x1b');
       // The reply box keeps its draft, and its focus, across the tabs.

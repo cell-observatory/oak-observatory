@@ -236,7 +236,7 @@ test('Feed renders live/audit metadata, full recap, note, and working load more'
   let receive;
   const requests = [];
   const sandbox = { timelineShell: () => '', workspaceRoot: () => '/workspace', currentSession: () => 'fixture-session', currentMachine: () => undefined,
-    spawnCliJson: (args) => requests.push(args) };
+    spawnCliJson: (args) => requests.push(args), copyLabelledViews: new Set() };
   vm.runInNewContext(ts.transpile(`globalThis.Provider = class {
     ${methods.get('resolveWebviewView')}
     ${methods.get('closeProcessFollow')}
@@ -966,7 +966,7 @@ test('one session list, QuickPick: newest across machines and failures above row
   const f = mergedFixture(); let qp;
   const sandbox = { workspaceRoot: () => '/synthetic', currentSession: () => '', readSessionListing: async () => ({ sessions: f.local }), readMachineListings: async () => f.machines,
     savedMachineSnapshot: () => ({ machines: f.saved }), savedListeners: new Set(), refreshSavedMachines() {}, remotePin: null,
-    sessionBadgePrefix: () => '', workspaceWindowBtn: {}, revealStoreBtn: {}, deleteSessionBtn: {},
+    sessionBadgePrefix: () => '', workspaceWindowBtn: {}, revealStoreBtn: {}, deleteSessionBtn: {}, sessionRowButtons: () => [],
     core: { relTime: String }, vscode: { QuickPickItemKind: { Separator: -1 }, workspace: { getConfiguration: () => ({ get: () => '' }) }, window: { createQuickPick: () => qp = {
       activeItems: [], selectedItems: [], onDidAccept() {}, onDidHide() {}, onDidTriggerItemButton() {}, show() {}, dispose() {},
     } } } };

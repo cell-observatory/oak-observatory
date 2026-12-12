@@ -156,6 +156,7 @@ test('extension: three views, click commands, inline annotations, chat, status s
   let quickPick = null; // what showQuickPick should return (the tour's track chooser)
   const openDialogAsks = []; // every native open-dialog ask (the Feed tab's + button)
   let openDialogAnswer; // what the dialog returns — set per test leg
+  let saveDialogAnswer; // what the save dialog returns (the trace export) — undefined cancels it
   // createQuickPick (the session switch pickers): a test sets this to `(items) => item | undefined` to
   // choose what the picker accepts on show(); null hides it. Reset to null after each use.
   let createQuickPickChoose = null;
@@ -314,6 +315,8 @@ test('extension: three views, click commands, inline annotations, chat, status s
       // one workspace file so the round-trip back to an @mention is testable.
       // A function answer runs while the dialog is open (a setting another surface makes meanwhile), then answers.
       showOpenDialog: (opts) => { openDialogAsks.push(opts || {}); return Promise.resolve(typeof openDialogAnswer === 'function' ? openDialogAnswer() : openDialogAnswer); },
+      // The trace export's save dialog: a test sets the Uri it answers.
+      showSaveDialog: () => Promise.resolve(saveDialogAnswer),
       // `quickPick` is the index chosen, or a function of the items and options that answers (a multi-select's array).
       showQuickPick: (items, opts) => Promise.resolve(quickPick === null ? undefined : typeof quickPick === 'function' ? quickPick(items, opts) : items[quickPick]),
       // The session switch pickers use createQuickPick (for per-row buttons — the store-folder reveal).
@@ -1327,8 +1330,10 @@ test('extension: three views, click commands, inline annotations, chat, status s
         assert.match(src, /m\.type === 'deleteSession' && typeof m\.id === 'string' && m\.id\)[\s\S]{0,420}confirmAndDeleteSession\(id\)/,
           'the Timeline host handler deletes through the shared body');
         // Surface C — BOTH command-palette QuickPicks (switchSession + switchActiveSession).
-        assert.equal((src.match(/buttons: r\.storeBytes \? \[workspaceWindowBtn, revealStoreBtn, deleteSessionBtn\] : \[workspaceWindowBtn, deleteSessionBtn\]/g) || []).length, 2,
-          'both session QuickPicks give every row the delete button');
+        assert.equal((src.match(/buttons: sessionRowButtons\(r\.storeBytes\)/g) || []).length, 2,
+          'both session QuickPicks build their rows\u2019 buttons in one place');
+        assert.match(src, /return \[workspaceWindowBtn, copyIdBtn, \.\.\.\(storeBytes \? \[copyStoreBtn, revealStoreBtn\] : \[\]\), deleteSessionBtn\];/,
+          '…which gives every row of this machine’s the delete button');
         assert.equal((src.match(/e\.button !== deleteSessionBtn\) \{ revealStoreFolder\(it\.id\); return; \}[\s\S]{0,200}confirmAndDeleteSession\(it\.id\)[\s\S]{0,140}qp\.items = qp\.items\.filter/g) || []).length, 2,
           'both QuickPicks confirm+delete on the trash button and drop the row from the live list');
       }
@@ -2146,8 +2151,8 @@ test('extension: three views, click commands, inline annotations, chat, status s
       commands[cmd] = real;
       assert.equal(seen, 1, `the Overview nav-bar "${msg}" control routes to ${cmd}`);
     }
-    // Export: the QuickPick menu routes to both documents, and exportTrace opens the FULL session
-    // trace as a JSON document (core.buildSessionTrace — same shape the CLI `export` verb emits).
+    // Export: the QuickPick menu routes to both exports, and exportTrace previews the FULL session trace (counts, size,
+    // likely secrets) and saves it where the reader picks: the document the CLI `export` verb writes, never an untitled tab.
     assert.ok(typeof commands['claudeObservatory.exportTrace'] === 'function', 'exportTrace registered');
     quickPick = 1; // the menu's second row: "Full session trace"
     let traced = 0;
@@ -2157,12 +2162,24 @@ test('extension: three views, click commands, inline annotations, chat, status s
     commands['claudeObservatory.exportTrace'] = realTrace;
     assert.equal(traced, 1, 'the Export menu routes "Full session trace" to exportTrace');
     quickPick = null;
-    await commands['claudeObservatory.exportTrace']();
-    assert.ok(opened && opened.uri && typeof opened.uri.content === 'string', 'exportTrace opened a document');
-    assert.ok(
-      opened.uri.language === 'json' && opened.uri.content.includes('"edits"') && opened.uri.content.includes('"exportedAt"'),
-      'the document is the session-trace JSON'
-    );
+    {
+      const tracePath = path.join(home, 'exported-trace.json');
+      const before = opened;
+      let previewRows = [];
+      createQuickPickChoose = (items) => { previewRows = items; return items.find((i) => i.act === 'save'); };
+      saveDialogAnswer = Uri.file(tracePath);
+      try {
+        await commands['claudeObservatory.exportTrace']();
+      } finally {
+        createQuickPickChoose = null;
+        saveDialogAnswer = undefined;
+      }
+      assert.ok(previewRows.some((i) => i.label === 'edits' && i.description === String(core.readLog(S).length)), 'the preview counts the session’s edits');
+      const saved = JSON.parse(fs.readFileSync(tracePath, 'utf8'));
+      assert.ok(saved.format === 'oak-trace' && Array.isArray(saved.edits) && saved.exportedAt, 'the saved file is the session-trace JSON');
+      assert.equal(opened, before, 'no untitled document is opened');
+      fs.rmSync(tracePath);
+    }
 
     // The version chip (0.9.0): pinned at the controls row's right edge; its menu routes channel
     // switches to the switchChannel command (with the channel argument intact).
@@ -5980,6 +5997,72 @@ else if (all.includes('--machine lab-a')) {
       }
       assert.ok(pressedRow && pressedRow.buttons.some(b => /Reveal.*store/.test(b.tooltip)), 'control: the seeded session’s row carries the store button');
       assert.deepEqual(openExternalCalls.map((u) => u.path), [core.storeDir(S)], 'the picker’s folder button opens that row’s store folder');
+    }
+    // The two copy buttons, EXECUTED on the same row in both pickers: the full id (the row shows 8 characters of it), and
+    // the store folder's path. A row with no store here (a saved machine's, another machine's, a fetched copy) has neither
+    // store button, and still copies its id.
+    for (const picker of ['switchSession', 'switchActiveSession']) {
+      for (const [tip, want] of [[/full id/, () => S], [/path of this session’s store/, () => core.storeDir(S)]]) {
+        let pressedRow = null;
+        createQuickPickButton = (items) => {
+          pressedRow = items.find((i) => i.id === S) || null;
+          return pressedRow && { item: pressedRow, button: pressedRow.buttons.find((b) => tip.test(b.tooltip)) };
+        };
+        createQuickPickChoose = () => undefined;
+        clipboardText = '';
+        // The Timeline picker lists only sessions written in the last minute (or the one under review), and this test
+        // can run for longer than that on a loaded runner: the seeded session is written to just now, then put back.
+        const tx = path.join(proj, S + '.jsonl'), was = fs.statSync(tx);
+        if (picker === 'switchActiveSession') { const now = new Date(); fs.utimesSync(tx, now, now); }
+        try {
+          await commands[`claudeObservatory.${picker}`]();
+        } finally {
+          createQuickPickButton = null;
+          createQuickPickChoose = null;
+          fs.utimesSync(tx, was.atime, was.mtime);
+        }
+        assert.ok(pressedRow && pressedRow.buttons.some((b) => tip.test(b.tooltip)), `control: ${picker}’s row carries the ${tip} button`);
+        assert.equal(clipboardText, want(), `${picker}: the ${tip} button copies it whole`);
+      }
+    }
+
+    // A copy oak sync fetched (sync/replicas/<machine id>/<session>): it reads as any session does, every view says whose it
+    // is, its decision buttons go, and a decision that would run in this process refuses it by name. Undo there rewrote the
+    // file at the other machine's path on THIS machine, and then failed to record it.
+    {
+      const RID = 'fetched-copy-0001', HOST = 'abcdefabcdef';
+      const RF = path.join(ws, 'copy-target.txt');
+      core.ensureStore(RID);
+      const before = core.writeBlob(RID, Buffer.from('before\n')), afterB = core.writeBlob(RID, Buffer.from('after\n'));
+      core.appendLog(RID, { id: 1, ts: 1000, tool: 'Edit', file: RF, beforeBlob: before, afterBlob: afterB, status: 'pending' });
+      const replica = path.join(core.rootDir(), 'sync', 'replicas', HOST, RID);
+      fs.mkdirSync(path.dirname(replica), { recursive: true });
+      fs.renameSync(core.storeDir(RID), replica);
+      fs.writeFileSync(RF, 'after\n');
+      try {
+        assert.ok(core.sessionReplica(RID), 'control: the session reads from its copy');
+        await commands['claudeObservatory.pinSession'](RID);
+        assert.equal(contextKeys['claudeObservatory.copy'], true, 'the when-clauses learn it is a copy');
+        assert.match(String(rvView.description), new RegExp(`copy from ${HOST} · read-only`), 'the Review view says whose copy it is');
+        const decisions = ['keepAll', 'undoAll', 'redoAll'];
+        for (const verb of decisions) {
+          warnMessages.length = 0;
+          await commands[`claudeObservatory.${verb}`]();
+          assert.ok(warnMessages.some((m) => /read-only copy/.test(m) && m.includes(HOST)), `${verb} refuses the copy by name: ${warnMessages}`);
+        }
+        assert.equal(fs.readFileSync(RF, 'utf8'), 'after\n', 'nothing on this machine was rewritten');
+        assert.ok(!fs.existsSync(core.storeDir(RID)), 'and no store of its own was made beside the copy');
+        assert.equal(core.readLog(RID).find((r) => r.id === 1)?.status, 'pending', 'its record is as fetched');
+        const pkgMenus = pkg.contributes.menus;
+        for (const [menu, cmd] of [['view/title', 'keepAll'], ['view/title', 'undoAll'], ['editor/title', 'navUndo'], ['view/item/context', 'undo'], ['comments/commentThread/title', 'peekUndo']])
+          assert.ok(pkgMenus[menu].filter((m) => m.command === `claudeObservatory.${cmd}`).every((m) => /!claudeObservatory\.copy/.test(m.when)), `${menu} hides ${cmd} on a copy`);
+      } finally {
+        await commands['claudeObservatory.pinSession'](S);
+        fs.rmSync(path.join(core.rootDir(), 'sync'), { recursive: true, force: true });
+        fs.rmSync(RF, { force: true });
+      }
+      assert.equal(contextKeys['claudeObservatory.copy'], false, 'back on this machine’s session, the buttons return');
+      assert.ok(!rvView.description, '…and the label goes');
     }
 
     // The Prompt AXIS moves BOTH surfaces. Left to the end of the run deliberately: it opens files and

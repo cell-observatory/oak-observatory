@@ -69,7 +69,7 @@ test('workspace focus fallback consumes once; nothing pending opens no empty sta
 test('workspace dashboards focus the placed Overview and deliver grouping after its webview is ready', async () => {
   const calls = [], messages = []; let receive;
   const host = { visible: true, onDidChangeVisibility() {}, webview: { postMessage: m => messages.push(m), onDidReceiveMessage: fn => { receive = fn; } } };
-  const box = { changeMapShell: () => '', versionChipInfo: async () => ({}), setTimeout, vscode: { commands: { executeCommand: async (...a) => calls.push(a) } } };
+  const box = { changeMapShell: () => '', versionChipInfo: async () => ({}), setTimeout, copyLabelledViews: new Set(), vscode: { commands: { executeCommand: async (...a) => calls.push(a) } } };
   vm.runInNewContext(ts.transpile(declarations.get('ChangeMapViewProvider') + '\nglobalThis.provider = new ChangeMapViewProvider();', { target: ts.ScriptTarget.ES2022 }), box);
   const p = box.provider; p.refresh = () => {};
   assert.equal(typeof p.showWorkspaceDashboards, 'function');
