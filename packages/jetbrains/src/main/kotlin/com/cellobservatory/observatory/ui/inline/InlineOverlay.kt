@@ -431,13 +431,16 @@ private class EditGutterRenderer(
 
     // Right-click path: the platform renders this menu natively (reasoning lives on the card).
     override fun getPopupMenuActions(): DefaultActionGroup = DefaultActionGroup(
-        simple("Keep #${rec.id}", NavTint.KEEP) { ReviewOps.keep(project, session, rec.id) },
-        simple("${if (rec.undone) "Redo" else "Undo"} #${rec.id}", NavTint.UNDO) { ReviewOps.undoOrRedo(project, session, rec, redo = rec.undone) },
+        simple("Keep #${rec.id}", NavTint.KEEP, decides = true) { ReviewOps.keep(project, session, rec.id) },
+        simple("${if (rec.undone) "Redo" else "Undo"} #${rec.id}", NavTint.UNDO, decides = true) { ReviewOps.undoOrRedo(project, session, rec, redo = rec.undone) },
         simple("Diff #${rec.id}", AllIcons.Actions.Diff) { Diffs.show(project, session, rec) },
         simple("Chat About #${rec.id}", AllIcons.General.Balloon) { ReviewOps.chatAbout(project, session, rec.id) },
     )
 
-    private fun simple(text: String, icon: Icon, run: () -> Unit) = object : AnAction(text, null, icon) {
+    /** [decides]: a verb that decides the session, disabled on a fetched copy (ReviewOps.presentDecision). */
+    private fun simple(text: String, icon: Icon, decides: Boolean = false, run: () -> Unit) = object : AnAction(text, null, icon) {
+        override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.BGT
+        override fun update(e: AnActionEvent) { if (decides) ReviewOps.presentDecision(e, true, null, project) }
         override fun actionPerformed(e: AnActionEvent) {
             val svc = ObservatoryService.getInstance(project)
             if (svc.currentMachine() == machine && svc.currentSession() == session) run()

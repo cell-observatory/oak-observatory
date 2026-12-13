@@ -61,6 +61,8 @@ class ReviewPanel(private val project: Project) : JPanel(BorderLayout()) {
         isVisible = false
         toolTipText = "Mark these kept — they were never a decision"
     }
+    /** The header's decision buttons and their own tooltips: on a fetched copy each is disabled, its tooltip saying why. */
+    private val decisionTips = listOf(keepAll, undoAll, clearBtn, cancelBtn).associateWith { it.toolTipText }
     private val tree = EditsTreePanel(project, EditsTreePanel.Mode.DIFFS)
 
     /**
@@ -79,6 +81,7 @@ class ReviewPanel(private val project: Project) : JPanel(BorderLayout()) {
         text: String,
         icon: javax.swing.Icon,
         applies: (EditRecord) -> Boolean,
+        decides: Boolean = false,
         run: (String, EditRecord) -> Unit,
     ): AnAction = object : AnAction(text, text, icon), DumbAware {
         init {
@@ -86,8 +89,10 @@ class ReviewPanel(private val project: Project) : JPanel(BorderLayout()) {
         }
         override fun getActionUpdateThread() = ActionUpdateThread.EDT // reads the tree's selection
         override fun update(e: AnActionEvent) {
-            e.presentation.isEnabled = tree.selectedEdit()?.let(applies) == true
-            e.presentation.description = text + service().machineSuffix()
+            val enabled = tree.selectedEdit()?.let(applies) == true
+            // [decides]: a verb that decides the session, disabled on a fetched copy (ReviewOps.presentDecision).
+            if (decides) ReviewOps.presentDecision(e, enabled, text + service().machineSuffix(), project)
+            else { e.presentation.isEnabled = enabled; e.presentation.description = text + service().machineSuffix() }
             e.presentation.text = if (text == "Open") service().currentMachine()?.let { "Open on $it" } ?: text else text
         }
         override fun actionPerformed(e: AnActionEvent) {
@@ -124,10 +129,10 @@ class ReviewPanel(private val project: Project) : JPanel(BorderLayout()) {
         // reader reaches it.
         val selGroup = DefaultActionGroup(
             selAction("Open", AllIcons.Actions.MenuOpen, { true }) { s, rec -> Navigate.openFileAtEdit(project, s, rec) },
-            selAction("Keep", NavTint.KEEP, { it.pending }) { s, rec -> ReviewOps.keep(project, s, rec.id) },
-            selAction("Undo", NavTint.UNDO, { !it.undone }) { s, rec -> ReviewOps.undoOrRedo(project, s, rec, redo = false) },
-            selAction("Redo", NavTint.REDO, { it.undone }) { s, rec -> ReviewOps.undoOrRedo(project, s, rec, redo = true) },
-            selAction("Resolve", NavTint.CLEAR, { service().currentMachine() != null }) { s, rec -> ReviewOps.resolveIds(project, s, listOf(rec.id)) },
+            selAction("Keep", NavTint.KEEP, { it.pending }, decides = true) { s, rec -> ReviewOps.keep(project, s, rec.id) },
+            selAction("Undo", NavTint.UNDO, { !it.undone }, decides = true) { s, rec -> ReviewOps.undoOrRedo(project, s, rec, redo = false) },
+            selAction("Redo", NavTint.REDO, { it.undone }, decides = true) { s, rec -> ReviewOps.undoOrRedo(project, s, rec, redo = true) },
+            selAction("Resolve", NavTint.CLEAR, { service().currentMachine() != null }, decides = true) { s, rec -> ReviewOps.resolveIds(project, s, listOf(rec.id)) },
             object : AnAction("Resolve session", "Accept and clear this session's review records", NavTint.CLEAR), DumbAware {
                 override fun getActionUpdateThread() = ActionUpdateThread.EDT
                 override fun update(e: AnActionEvent) {
@@ -302,6 +307,8 @@ class ReviewPanel(private val project: Project) : JPanel(BorderLayout()) {
         cancelBtn.addActionListener {
             ReviewOps.keepAll(project, session, service().reviewRecords().filter { it.id in r.cancelledIds.toSet() }, "cancelled-out chains")
         }
+        val copy = ReviewOps.copyReason(project)
+        for ((b, tip) in decisionTips) { b.isEnabled = copy == null; b.toolTipText = copy ?: tip }
     }
 
     /** The unit's pair as a record, mirroring core's reviewEdits exactly: a PENDING unit is the

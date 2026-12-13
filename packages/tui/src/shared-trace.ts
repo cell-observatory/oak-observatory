@@ -1,3 +1,4 @@
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { emitKeypressEvents } from 'node:readline';
 import { stripVTControlCharacters } from 'node:util';
@@ -18,6 +19,25 @@ type Trace = {
   secrets: Secret[];
   errors: string[];
 };
+
+/** Open a session's store folder in the file manager (open, xdg-open or explorer), detached. Each caller words what
+ *  happened and shows the path, which is the feedback that always arrives: a box over SSH has no file manager. */
+export function revealStoreFolder(core: typeof Core, session: string, files: Pick<typeof fs, 'statSync'> = fs): { dir: string; state: 'shown' | 'missing' | 'unreadable'; error?: unknown } {
+  const dir = core.storeDir(session);
+  try {
+    if (!files.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return { dir, state: 'missing' };
+  } catch (error) {
+    return { dir, state: 'unreadable', error };
+  }
+  const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
+  try {
+    // windowsHide: false — the launcher hides a child's window on Windows, and this one is a window to show.
+    const child = core.spawnTool(cmd, [dir], { stdio: 'ignore', detached: true, windowsHide: false });
+    child.on('error', () => { /* no file manager: the path still shows */ });
+    child.unref();
+  } catch { /* no file manager: the path still shows */ }
+  return { dir, state: 'shown' };
+}
 
 export const traceText = (text: string): string =>
   stripVTControlCharacters(text).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, ' ');

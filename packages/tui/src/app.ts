@@ -11,7 +11,7 @@
  * screen active, the cursor hidden, or stdin in raw mode leaves the user with a shell that echoes
  * nothing and looks broken, with no hint that this program did it.
  */
-import { openTraceArgs, previewRows, runTraceFile, TraceViewer, traceText, type ExportPreview } from './shared-trace';
+import { openTraceArgs, previewRows, revealStoreFolder, runTraceFile, TraceViewer, traceText, type ExportPreview } from './shared-trace';
 import { chromeBottom } from './layout';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -3332,21 +3332,9 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
    *  no file manager to open (a remote dev box is exactly that). */
   function revealStore(session: string): void {
     if (!session) return;
-    const dir = core.storeDir(session);
-    let exists = false;
-    try { exists = !!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory(); } catch (error) { return traceFailure(error); }
-    if (!exists) {
-      state.status = `store folder does not exist: ${dir}`;
-      return schedulePaint();
-    }
-    const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
-    try {
-      // windowsHide: false — the launcher hides a child's window on Windows, and this one is a window to show.
-      const child = core.spawnTool(cmd, [dir], { stdio: 'ignore', detached: true, windowsHide: false });
-      child.on('error', () => {}); // best-effort — the path below is the guaranteed feedback, never silent
-      child.unref();
-    } catch { /* no file manager (headless/SSH) — the path still shows */ }
-    state.status = `store: ${dir}`;
+    const { dir, state: shown, error } = revealStoreFolder(core, session, fs);
+    if (shown === 'unreadable') return traceFailure(error);
+    state.status = shown === 'missing' ? `store folder does not exist: ${dir}` : `store: ${dir}`;
     schedulePaint();
   }
 

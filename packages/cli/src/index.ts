@@ -1443,17 +1443,17 @@ function stopDetachedOnSignals(): void {
 const MACHINE_VERBS = new Set(['processes', 'fleet', 'views', 'review', 'list', 'sessions', 'prompts', 'conversation', 'feed', 'multitask', 'subagents', 'diff', 'keep', 'undo', 'redo', 'resolve', 'clean', 'task-keep', 'task-undo', 'task-clear', 'chat-context', 'comment', 'quote', 'ignore', 'search', '__tab-sync', 'editor-review', 'locate', 'install-extensions',
   'export', 'summary', 'actions', 'trace', 'blob', 'insights', 'observe', 'observations', 'metrics', 'timeline', 'egress', 'risk', 'footprint', 'capabilities', 'tree', 'changemap', 'siblings', 'agents', 'stats', 'usage', 'oplog', 'assign']);
 /** The verbs that read `--machine` themselves, with a meaning of their own: herdr's machine (`prompt`, `agent`), the
- *  machine to attach to, sync with or ask the database about (`attach`, `sync`, `query`, `finding list`), another
- *  machine's raised hand (`notify --host`), and the verbs that manage machines (`machine`, `update`). Every other verb
- *  given `--machine` is refused (main): it would answer from this machine as if from that one. Not forwarded either:
- *  `analyze`, `recap` and `suggest` run this machine's Claude Code, `tasklog` reads this workspace, and the rest
- *  manage this machine's install, store and terminal app. */
-const OWN_MACHINE_VERBS = new Set(['prompt', 'agent', 'attach', 'sync', 'query', 'machine', 'update', 'notify']);
+ *  machine to attach to, sync with or ask the database about (`attach`, `sync`, `query`, `finding list`), and another
+ *  machine's raised hand (`notify --host`). Every other verb given `--machine` is refused (main): it would answer from
+ *  this machine as if from that one. Not forwarded either: `analyze`, `recap` and `suggest` run this machine's Claude
+ *  Code, `tasklog` reads this workspace, `machine` and `update` manage the machines saved here (update reaches every
+ *  one of them), and the rest manage this machine's install, store and terminal app. */
+const OWN_MACHINE_VERBS = new Set(['prompt', 'agent', 'attach', 'sync', 'query', 'notify']);
 
 /** Whether `oak <cmd> …rest` names a saved machine it neither runs on (MACHINE_VERBS) nor reads itself. */
 function machineRefused(cmd: string, rest: string[]): boolean {
   // An unknown verb is answered as unknown, and an internal one (`__…`, none of them in KNOWN_VERBS) is left alone.
-  if (!(KNOWN_VERBS.has(cmd) || cmd === 'finding') || MACHINE_VERBS.has(cmd) || OWN_MACHINE_VERBS.has(cmd) || (cmd === 'finding' && rest[0] === 'list')) return false;
+  if (!KNOWN_VERBS.has(cmd) || MACHINE_VERBS.has(cmd) || OWN_MACHINE_VERBS.has(cmd) || (cmd === 'finding' && rest[0] === 'list')) return false;
   return rest.some((a) => a === '--machine' || a.startsWith('--machine='));
 }
 /** End to end, for one command on a saved machine. A cold review read there takes seconds;
@@ -1768,7 +1768,8 @@ async function cmdAttach(args: string[]): Promise<void> {
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
   const bin = core.findHerdrBin();
   if (!bin) fail('herdr is not installed on this machine — run `oak doctor --fix` first');
-  const label = args.find((a) => !a.startsWith('-'));
+  // The machine: `--machine <label>`, or the first word that is not a flag's value.
+  const label = flagValue(args, '--machine') ?? args.find((a, i) => !a.startsWith('-') && args[i - 1] !== '--machine');
   let target: string | undefined;
   let session: string | undefined;
   if (label) {
@@ -9461,7 +9462,8 @@ function usage(): void {
       `                       errored, done, gone) and since when, kind, model and effort, machine, tab, tokens and cost, workers\n` +
       `  agent wait <id…> [--until done|blocked|any] [--timeout <s>] [--json]  return once reached (done: every agent done or\n` +
       `                       gone, exit 1 if one is gone; blocked: one blocked or errored; any: one no longer working); 124 at the timeout\n` +
-      `  agent close <id…> [--remove-worktree] [--json]  close each agent's herdr tab, on its machine; its row stays (agent list --all)\n` +
+      `  agent close <id…> [--remove-worktree] [--json]  close each agent's herdr tab, on its machine; its row stays (agent list --all);\n` +
+      `                       a Codex agent's commands still running are stopped\n` +
       `  finding add "<text>" [--path <file>…] [--repo] [--session <id>]  post an untrusted fact\n` +
       `  finding list [--repo [<key>]] [--path <file>] [--session <id>] [--machine <id>] [--all] [--json]\n` +
       `  finding resolve <id> [--session <id>]  retire a finding through the record log\n` +
@@ -9862,7 +9864,7 @@ function sayKeptPrefsAtExit(cmd: string): void {
  *  to tell a swallowed command apart from a flag's argument at the front door. Derived from
  *  the same switch that runs them, so the two cannot drift. */
 const KNOWN_VERBS = new Set([
-  'actions', 'agent', 'agents', 'analyze', 'assign', 'attach', 'blob', 'capabilities', 'capture', 'changemap', 'chat-context', 'clean', 'comment', 'conversation', 'quote', 'demo', 'diff', 'docs', 'doctor', 'editor-review', 'egress', 'export', 'feed', 'fleet', 'footprint', 'focus', 'help', 'ignore', 'inbox', 'init', 'integrity', 'insights', 'install-extensions', 'keep', 'list', 'locate', 'machine', 'metrics', 'models', 'multitask', 'notify', 'observations', 'observe', 'open', 'oplog', 'processes', 'prompt', 'prompts', 'query', 'recap', 'review', 'store', 'redo', 'resolve', 'risk', 'search', 'server', 'sessions', 'siblings', 'stats', 'status', 'statusline', 'subagents', 'sync', 'tui', 'suggest', 'summary', 'task-clear', 'task-keep', 'task-undo', 'tasklog', 'timeline', 'titles', 'trace', 'tree', 'undo', 'uninstall', 'update', 'usage', 'version', 'views', 'warm',
+  'actions', 'agent', 'agents', 'analyze', 'assign', 'attach', 'blob', 'capabilities', 'capture', 'changemap', 'chat-context', 'clean', 'comment', 'conversation', 'quote', 'demo', 'diff', 'docs', 'doctor', 'editor-review', 'egress', 'export', 'feed', 'finding', 'fleet', 'footprint', 'focus', 'help', 'ignore', 'inbox', 'init', 'integrity', 'insights', 'install-extensions', 'keep', 'list', 'locate', 'machine', 'metrics', 'models', 'multitask', 'notify', 'observations', 'observe', 'open', 'oplog', 'processes', 'prompt', 'prompts', 'query', 'recap', 'review', 'store', 'redo', 'resolve', 'risk', 'search', 'server', 'sessions', 'siblings', 'stats', 'status', 'statusline', 'subagents', 'sync', 'tui', 'suggest', 'summary', 'task-clear', 'task-keep', 'task-undo', 'tasklog', 'timeline', 'titles', 'trace', 'tree', 'undo', 'uninstall', 'update', 'usage', 'version', 'views', 'warm',
 ]);
 // NOTE: this is the SECOND list of value-taking flags in this file (see `VALUE_FLAGS` above). They
 // serve different parsers — that one strips flag/value pairs, this one decides whether a bare token
@@ -10044,7 +10046,10 @@ function main(): void {
   // session while a saved machine is selected) it is refused, not answered from here as if from there. The verbs that
   // read the flag themselves keep it (OWN_MACHINE_VERBS), as do internal verbs.
   if (machineRefused(cmd, rest)) {
-    process.stderr.write(c.red('oak: ') + `\`oak ${cmd}\` does not run on a saved machine: it answers from this machine only — run it on that machine, or leave out --machine\n`);
+    const why = cmd === 'update' ? 'it updates this machine and then every saved machine — leave out --machine'
+      : cmd === 'machine' ? 'it manages the machines saved here — leave out --machine'
+      : 'it answers from this machine only — run it on that machine, or leave out --machine';
+    process.stderr.write(c.red('oak: ') + `\`oak ${cmd}\` does not run on a saved machine: ${why}\n`);
     process.exit(2);
   }
   // …and arriving there, it runs where its session ran.

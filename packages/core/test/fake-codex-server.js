@@ -22,7 +22,7 @@ function frame(text) {
 
 /** `handlers[method](params, fake)` answers a request; a thrown error becomes a JSON-RPC error. The defaults start a
  *  thread whose rollout `thread/name/set` writes (`fake.materialize = false`: it does not), list its last turn
- *  (`fake.turn`), and take an interrupt. */
+ *  (`fake.turn`), and take an interrupt and a clean of the thread's background terminals. */
 async function fakeCodexServer(t, handlers = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-fake-codex-'));
   const socketPath = path.join(dir, 'control.sock');
@@ -47,6 +47,7 @@ async function fakeCodexServer(t, handlers = {}) {
     },
     'thread/turns/list': () => ({ data: fake.turn ? [fake.turn] : [], nextCursor: null }),
     'turn/interrupt': () => ({}),
+    'thread/backgroundTerminals/clean': () => ({}),
     ...handlers,
   };
   const server = net.createServer((socket) => {

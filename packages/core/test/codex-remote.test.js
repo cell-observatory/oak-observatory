@@ -261,6 +261,75 @@ test('codex remote close: the turn at work on the server is interrupted, then th
   assert.equal(codex.requests.length, asked);
 });
 
+test('codex close: the commands its thread started are stopped (the server is asked first, then each process with the thread and the agent in its environment gets SIGTERM, SIGKILL if that is not enough); another thread\'s or agent\'s are left; an embedded agent\'s too, asking no server', { skip: process.platform !== 'linux' && 'reads /proc', timeout: 30_000 }, async (t) => {
+  const f = indexFixture(t, core);
+  const herdr = await fakeHerdr(t, { 'tab.close': () => ({ type: 'ok' }) });
+  const codex = herdr && await fakeCodexServer(t);
+  if (!codex) return;
+  const rec = (id, over) => {
+    const now = Date.now();
+    core.writeDelegated({ id, title: id, brief: path.join(f.dir, 'b.md'), cwd: f.work, out: f.dir, report: path.join(f.dir, `${id}.md`), kind: 'codex', agentType: null, model: null,
+      effort: null, sandbox: null, machine: null, workspace: 'w1', tab: `t-${id}`, pane: `p-${id}`, herdrName: `oak-${id}`, pid: null, session: null, parent: null,
+      startedMs: now, endedMs: null, closedMs: null, state: 'working', since: now, ...over });
+  };
+  // A command of the thread: a process with Codex's and OAK's variables in its environment, ready once it says so.
+  const procs = [];
+  t.after(() => { for (const p of procs) { try { p.kill('SIGKILL'); } catch { /* ended */ } } });
+  const run = async (env, script = '') => {
+    const p = cp.spawn(process.execPath, ['-e', `${script}; console.log('ready'); setInterval(() => {}, 1e6)`], { env: { PATH: process.env.PATH, ...env }, stdio: ['ignore', 'pipe', 'ignore'] });
+    procs.push(p);
+    await new Promise((resolve, reject) => { p.stdout.once('data', resolve); p.once('exit', () => reject(new Error('it ended'))); });
+    return p;
+  };
+  const ended = (p, ms = 5000) => new Promise((resolve) => {
+    if (p.exitCode !== null || p.signalCode !== null) return resolve(p.signalCode ?? p.exitCode);
+    const timer = setTimeout(() => resolve(null), ms);
+    p.once('exit', (code, signal) => { clearTimeout(timer); resolve(signal ?? code); });
+  });
+
+  rec('k1', { session: 'th-k1', codexServer: { socket: codex.socketPath, thread: 'th-k1' } });
+  const command = await run({ CODEX_THREAD_ID: 'th-k1', OAK_DELEGATED: 'k1' });
+  const stubborn = await run({ CODEX_THREAD_ID: 'th-k1', OAK_DELEGATED: 'k1' }, "process.on('SIGTERM', () => {})");
+  const otherAgent = await run({ CODEX_THREAD_ID: 'th-k1', OAK_DELEGATED: 'k9' });
+  const otherThread = await run({ CODEX_THREAD_ID: 'th-k9', OAK_DELEGATED: 'k1' });
+  assert.deepEqual(core.codexThreadProcesses('th-k1', 'k1').sort(), [command.pid, stubborn.pid].sort());
+  await core.closeDelegatedAgent('k1', { socketPath: herdr.socketPath });
+  assert.equal(await ended(command), 'SIGTERM');
+  assert.equal(await ended(stubborn), 'SIGKILL', 'one that ignores SIGTERM is killed');
+  assert.equal(await ended(otherAgent, 300), null, 'another agent\'s process is left');
+  assert.equal(await ended(otherThread, 300), null, 'another thread\'s process is left');
+  const clean = codex.requests.findIndex((r) => r.method === 'thread/backgroundTerminals/clean');
+  assert.deepEqual(codex.requests[clean].params, { threadId: 'th-k1' });
+  assert.deepEqual(codex.requests.slice(0, clean).filter((r) => r.method === 'initialize').pop().params.capabilities, { experimentalApi: true },
+    'the method is experimental: the connection opts in');
+  assert.ok(codex.methods().indexOf('thread/turns/list') < clean, 'after its turn was stopped');
+  assert.deepEqual(herdr.calls('tab.close'), [{ tab_id: 't-k1' }]);
+  assert.equal(typeof core.readDelegated('k1').closedMs, 'number');
+
+  // A Codex without the method: its processes are stopped all the same.
+  const older = await fakeCodexServer(t, { 'thread/backgroundTerminals/clean': () => { throw Object.assign(new Error('unknown method'), { code: -32601 }); } });
+  rec('k2', { session: 'th-k2', codexServer: { socket: older.socketPath, thread: 'th-k2' } });
+  const k2 = await run({ CODEX_THREAD_ID: 'th-k2', OAK_DELEGATED: 'k2' });
+  await core.closeDelegatedAgent('k2', { socketPath: herdr.socketPath });
+  assert.equal(older.calls('thread/backgroundTerminals/clean').length, 1);
+  assert.equal(await ended(k2), 'SIGTERM');
+
+  // An agent that closes itself: neither its own process nor the shell it runs under is counted; another one is.
+  const sibling = await run({ CODEX_THREAD_ID: 'th-k4', OAK_DELEGATED: 'k4' });
+  const script = "const c = require(process.argv[1]); console.log(JSON.stringify({ me: process.pid, shell: process.ppid, found: c.codexThreadProcesses('th-k4', 'k4') }))";
+  const self = JSON.parse(cp.execFileSync('/bin/sh', ['-c', '"$0" -e "$1" "$2"; true', process.execPath, script, require.resolve('../dist')],
+    { env: { PATH: process.env.PATH, CODEX_THREAD_ID: 'th-k4', OAK_DELEGATED: 'k4' }, encoding: 'utf8' }));
+  assert.deepEqual(self.found, [sibling.pid]);
+
+  // An embedded agent: its session is the thread, and no server is asked.
+  rec('k3', { session: 'th-k3' });
+  const k3 = await run({ CODEX_THREAD_ID: 'th-k3', OAK_DELEGATED: 'k3' });
+  const asked = codex.requests.length;
+  await core.closeDelegatedAgent('k3', { socketPath: herdr.socketPath });
+  assert.equal(await ended(k3), 'SIGTERM');
+  assert.equal(codex.requests.length, asked);
+});
+
 test('codex remote hooks: a hook in the server (no herdr pane in its env) keeps the pane link OAK recorded and still starts the tab sync from it; without such a link nothing starts', (t) => {
   const keys = ['HERDR_PANE_ID', 'HERDR_SOCKET_PATH', 'CODEX_THREAD_ID', 'OAK_TAB', 'OAK_NO_BACKGROUND', 'OAK_DELEGATED'];
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
