@@ -66,10 +66,13 @@ Inspect failures with `herdr plugin log list`.
 ## Session docs pane
 
 Linux and macOS. The **Files** tab lists files the session wrote on this machine, including
-Markdown generated through shell commands and scripts in Claude and Codex. OAK checks write targets and scans up to two directories deep under each command’s working
-folder. A file must have changed between one second before the call and two seconds after its last
-result. The scan skips unchanged tracked files, dependency and cache folders, and symlinked folders.
-The pane flags a partial listing if discovery hits its budget. It also includes successful file
+Markdown generated through shell commands and scripts in Claude and Codex. OAK checks write targets, then searches each
+command’s working folder, the latest command’s first. In a git repository, git names the changed, new and ignored files
+under it at any depth, and OAK searches the ignored folders, where generated output often goes; elsewhere it searches six
+folders deep. A file must have changed between one second before the call and two seconds after its last result. The
+search skips unchanged tracked files, dependency, build, cache and editor folders, and symlinked folders. It leaves out
+the filesystem root, the home folder and, outside a repository, any folder that holds the session’s workspace, as too
+broad to search. The pane flags a partial listing if the search reaches its budget or its depth. It also includes successful file
 reads and local file links in conversation messages.
 Read-only and cited files are marked `(read)`. Entries appear newest first. The list includes
 only existing regular files. Markdown has syntax styling, other text displays as plain text,

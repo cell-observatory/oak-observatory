@@ -121,6 +121,12 @@ the release notes.
 - The session docs pane lists **Session trace** first, under **Store**, with the files after it under **Files**. Last in
   the list, it was off screen in a session with more files than the pane has rows. The cursor still starts on the newest
   file.
+- The session docs pane finds the markdown an agent's scripts write anywhere in a repository: git names the changed, new
+  and ignored files under each folder a command ran in, at any depth, and OAK searches the ignored folders, where
+  generated output often goes. Outside a repository it searches six folders deep instead of two. It skips dependency,
+  build, cache and editor folders, searches the latest command's folders first, and leaves out the home folder, the
+  filesystem root and folders that hold the workspace, so a session that ran a command there is no longer reported as
+  incomplete for them.
 - A Codex agent from `oak agent start` now runs on the shared Codex server that `codex remote-control start` runs,
   so Codex remote control on your phone can follow and drive it; before, the agent's own Codex held its thread, and
   the phone was refused with "already has an active writer". OAK makes the agent's thread on that server with the
