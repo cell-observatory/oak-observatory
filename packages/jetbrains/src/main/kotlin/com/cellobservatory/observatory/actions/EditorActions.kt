@@ -60,7 +60,7 @@ class ReviewPrevAction : AnAction(), DumbAware {
 class KeepAtCursorAction : AnAction(), DumbAware {
     override fun getActionUpdateThread() = ActionUpdateThread.BGT
     override fun update(e: AnActionEvent) {
-        e.presentation.isEnabled = e.project != null && e.getData(CommonDataKeys.EDITOR) != null
+        ReviewOps.presentDecision(e, e.project != null && e.getData(CommonDataKeys.EDITOR) != null, templatePresentation.description)
     }
 
     override fun actionPerformed(e: AnActionEvent) {
@@ -81,7 +81,7 @@ class KeepAtCursorAction : AnAction(), DumbAware {
 class UndoAtCursorAction : AnAction(), DumbAware {
     override fun getActionUpdateThread() = ActionUpdateThread.BGT
     override fun update(e: AnActionEvent) {
-        e.presentation.isEnabled = e.project != null && e.getData(CommonDataKeys.EDITOR) != null
+        ReviewOps.presentDecision(e, e.project != null && e.getData(CommonDataKeys.EDITOR) != null, templatePresentation.description)
     }
 
     override fun actionPerformed(e: AnActionEvent) {
@@ -130,7 +130,7 @@ class DiffNextRevisionAction : AnAction(), DumbAware {
 class KeepOpenFileAction : AnAction(), DumbAware {
     override fun getActionUpdateThread() = ActionUpdateThread.BGT
     override fun update(e: AnActionEvent) {
-        e.presentation.isEnabled = e.project != null && e.getData(CommonDataKeys.VIRTUAL_FILE) != null
+        ReviewOps.presentDecision(e, e.project != null && e.getData(CommonDataKeys.VIRTUAL_FILE) != null, templatePresentation.description)
     }
 
     override fun actionPerformed(e: AnActionEvent) {
@@ -147,7 +147,7 @@ class KeepOpenFileAction : AnAction(), DumbAware {
 class UndoOpenFileAction : AnAction(), DumbAware {
     override fun getActionUpdateThread() = ActionUpdateThread.BGT
     override fun update(e: AnActionEvent) {
-        e.presentation.isEnabled = e.project != null && e.getData(CommonDataKeys.VIRTUAL_FILE) != null
+        ReviewOps.presentDecision(e, e.project != null && e.getData(CommonDataKeys.VIRTUAL_FILE) != null, templatePresentation.description)
     }
 
     override fun actionPerformed(e: AnActionEvent) {
@@ -170,7 +170,7 @@ class UndoOpenFileAction : AnAction(), DumbAware {
 class AddReviewCommentAction : AnAction(), DumbAware {
     override fun getActionUpdateThread() = ActionUpdateThread.BGT
     override fun update(e: AnActionEvent) {
-        e.presentation.isEnabled = e.project != null && e.getData(CommonDataKeys.EDITOR) != null
+        ReviewOps.presentDecision(e, e.project != null && e.getData(CommonDataKeys.EDITOR) != null, templatePresentation.description)
     }
 
     override fun actionPerformed(e: AnActionEvent) {

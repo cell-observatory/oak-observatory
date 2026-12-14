@@ -14,6 +14,7 @@ import com.cellobservatory.observatory.services.ObservatoryService
 import com.cellobservatory.observatory.ui.tour.TourController
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
+import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.FileEditorManager
@@ -52,12 +53,37 @@ object ReviewOps {
      *  every verb that writes to it is refused (by the CLI too). Says so, once per attempt, before any dialog; true when it
      *  refused. A session on a saved machine is that machine's to decide, and is not a copy. */
     internal fun refuseOnCopy(project: Project, session: String): Boolean {
-        val service = ObservatoryService.getInstance(project)
-        if (service.currentMachine() != null) return false
-        val copy = (if (service.currentSession() == session) service.fetchedCopy() else com.cellobservatory.observatory.core.ClaudePaths.sessionReplica(session)) ?: return false
+        val copy = copyOf(project, session) ?: return false
         notify(project, "Session ${session.take(8)} is ${copy.machine}’s session, which oak sync fetched here: this machine holds a read-only " +
             "copy, and its file paths are ${copy.machine}’s — decide it on ${copy.machine}.", NotificationType.WARNING)
         return true
+    }
+
+    /** Why nothing here decides [session] (default: the session in view): it is a copy oak sync fetched from another
+     *  machine, decided there. Null for this machine's own session and for a saved machine's. Cheap enough for an action's
+     *  update() on any thread: the session in view reads [ObservatoryService.fetchedCopy], kept per session until the next
+     *  refresh; another session (a diff or stacked tab opened on it) costs a stat; no CLI runs. */
+    internal fun copyReason(project: Project?, session: String? = null): String? {
+        if (project == null || project.isDisposed) return null
+        val copy = copyOf(project, session) ?: return null
+        return "A copy oak sync fetched from ${copy.machine}: read-only here — decide it on ${copy.machine}"
+    }
+
+    /** The copy oak sync fetched of [session] (null: the session in view), as [refuseOnCopy] and [copyReason] both read it. */
+    private fun copyOf(project: Project, session: String?): com.cellobservatory.observatory.core.ClaudePaths.Replica? {
+        val service = ObservatoryService.getInstance(project)
+        if (service.currentMachine() != null) return null
+        return if (session == null || session == service.currentSession()) service.fetchedCopy() else com.cellobservatory.observatory.core.ClaudePaths.sessionReplica(session)
+    }
+
+    /** The copy check every decision action's update() makes: on a fetched copy the action is disabled and its description
+     *  says why ([copyReason]), so the reader learns before clicking rather than after; otherwise it is [enabled] with its
+     *  own [description]. Both are set each time, since the platform carries a presentation into the next update.
+     *  [refuseOnCopy] stays the backstop for every path that reaches a verb without asking. */
+    internal fun presentDecision(e: AnActionEvent, enabled: Boolean, description: String?, project: Project? = e.project, session: String? = null) {
+        val reason = copyReason(project, session)
+        e.presentation.isEnabled = enabled && reason == null
+        e.presentation.description = reason ?: description
     }
 
     /** Bulk-revert refusals (e.g. the #43 phantom guard) appended to the toast — the refusal message

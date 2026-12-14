@@ -44,9 +44,9 @@ function clientFrame(text: string): Buffer {
 /**
  * Make these JSON-RPC calls in order on the server at `socket`, after its handshake (`initialize`, then `initialized`),
  * and give their results. An error answer rejects with its method and text; a socket that is not there rejects with its
- * error (ENOENT, ECONNREFUSED).
+ * error (ENOENT, ECONNREFUSED). `experimentalApi` opts the connection into the server's experimental methods.
  */
-export function codexServerCall(socket: string, calls: { method: string; params: unknown }[], timeoutMs = 10000): Promise<unknown[]> {
+export function codexServerCall(socket: string, calls: { method: string; params: unknown }[], timeoutMs = 10000, experimentalApi = false): Promise<unknown[]> {
   return new Promise((resolve, reject) => {
     const conn = net.createConnection(socket);
     const results: unknown[] = [];
@@ -95,7 +95,7 @@ export function codexServerCall(socket: string, calls: { method: string; params:
         if (!/^HTTP\/1\.1 101\b/.test(status)) return done(new Error(`the shared Codex server refused the connection: ${status}`));
         buffer = buffer.subarray(end + 4);
         upgraded = true;
-        send({ id: 0, method: 'initialize', params: { clientInfo: { name: 'oak_agent', version: '1' } } });
+        send({ id: 0, method: 'initialize', params: { clientInfo: { name: 'oak_agent', version: '1' }, ...(experimentalApi ? { capabilities: { experimentalApi: true } } : {}) } });
       }
       while (!settled && buffer.length >= 2) {
         const fin = (buffer[0] & 0x80) !== 0, op = buffer[0] & 0x0f;
@@ -198,4 +198,50 @@ export async function interruptCodexTurn(socket: string, thread: string): Promis
   }
   const turn = list?.data?.[0];
   if (turn?.id && turn.status === 'inProgress') await codexServerCall(socket, [{ method: 'turn/interrupt', params: { threadId: thread, turnId: turn.id } }]);
+}
+
+/**
+ * The processes on this machine that a Codex thread's commands run in, their children with them: Codex 0.174 puts
+ * `CODEX_THREAD_ID=<thread>` in each command's environment (a subagent's commands carry its root thread's id), and an
+ * OAK agent's commands carry `OAK_DELEGATED=<id>`. A process counts only with both, and never this process or one it
+ * runs under (an agent that closes itself). Linux only, where /proc shows a process's environment; elsewhere none.
+ */
+export function codexThreadProcesses(thread: string, agent: string): number[] {
+  const own = new Set<number>();
+  for (let pid = process.pid; pid > 1 && !own.has(pid);) {
+    own.add(pid);
+    try { const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'); pid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]); } catch { break; }
+  }
+  let entries: string[];
+  try { entries = fs.readdirSync('/proc'); } catch { return []; }
+  return entries.filter((e) => /^\d+$/.test(e) && !own.has(Number(e)) && codexThreadTied(Number(e), thread, agent)).map(Number);
+}
+
+function codexThreadTied(pid: number, thread: string, agent: string): boolean {
+  let env: string[];
+  try { env = fs.readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0'); } catch { return false; }
+  return env.includes(`CODEX_THREAD_ID=${thread}`) && env.includes(`OAK_DELEGATED=${agent}`);
+}
+
+/**
+ * Stop every command a Codex thread started that still runs. A command outlives its turn (an interrupt leaves it running
+ * in the background), the TUI that started it, and the server, and Codex's own stop does not reach one in its bwrap
+ * sandbox: it ends the sandbox's outer process, and the command runs on (Codex 0.174). So the server is asked first,
+ * where there is one (`thread/backgroundTerminals/clean`, an experimental method: an answer that is no is no worse than
+ * none), and then each process still tied to the thread (codexThreadProcesses) is sent SIGTERM, and SIGKILL after 2 s.
+ */
+export async function stopCodexThreadCommands(thread: string, agent: string, socket: string | null): Promise<void> {
+  if (socket) {
+    try { await codexServerCall(socket, [{ method: 'thread/backgroundTerminals/clean', params: { threadId: thread } }], 10000, true); }
+    catch { /* gone, busy, or a Codex without the method: the processes are stopped below */ }
+  }
+  const signal = (pid: number, name: NodeJS.Signals): void => {
+    try { process.kill(pid, name); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
+  };
+  const pids = codexThreadProcesses(thread, agent);
+  if (!pids.length) return;
+  for (const pid of pids) signal(pid, 'SIGTERM');
+  for (let i = 0; i < 20 && pids.some((pid) => codexThreadTied(pid, thread, agent)); i++) await new Promise((r) => setTimeout(r, 100));
+  // Again from the top: a child started meanwhile is stopped too, and a pid reused since is not.
+  for (const pid of codexThreadProcesses(thread, agent)) signal(pid, 'SIGKILL');
 }

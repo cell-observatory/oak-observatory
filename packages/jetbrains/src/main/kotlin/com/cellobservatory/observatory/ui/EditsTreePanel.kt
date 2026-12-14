@@ -411,13 +411,13 @@ class EditsTreePanel(private val project: Project, private val mode: Mode) :
             FilterSortActions.sortGroup(project),
             action("Review Previous Pending Edit", AllIcons.Actions.Back) { reviewPrev() },
             action("Review Next Pending Edit", AllIcons.Actions.Forward) { reviewNext() },
-            action("Accept All Edits", NavTint.ACCEPT_ALL) {
+            action("Accept All Edits", NavTint.ACCEPT_ALL, decides = true) {
                 withSession { s -> ReviewOps.keepAll(project, s) }
             },
-            action("Reject All Edits", NavTint.REVERT_ALL) {
+            action("Reject All Edits", NavTint.REVERT_ALL, decides = true) {
                 withSession { s -> ReviewOps.undoAll(project, s, service().reviewRecords(), "this session") }
             },
-            action("Redo All Edits", NavTint.REDO) {
+            action("Redo All Edits", NavTint.REDO, decides = true) {
                 withSession { s -> ReviewOps.redoAll(project, s, service().reviewRecords(), "this session") }
             },
             fileScopedAction("Accept All Edits in Current File", NavTint.ACCEPT_FILE) { s, vf ->
@@ -426,7 +426,7 @@ class EditsTreePanel(private val project: Project, private val mode: Mode) :
             fileScopedAction("Reject All Edits in Current File", NavTint.REJECT) { s, vf ->
                 ReviewOps.undoAll(project, s, service().reviewRecords().filter { it.file == ClaudePaths.storeKey(vf.path) }, vf.name, vf.path)
             },
-            action("Clear Resolved Edits", NavTint.CLEAR) {
+            action("Clear Resolved Edits", NavTint.CLEAR, decides = true) {
                 withSession { s ->
                     val resolved = service().reviewRecords().count { !it.pending }
                     if (resolved > 0) ReviewOps.clearResolved(project, s, resolved)
@@ -473,16 +473,16 @@ class EditsTreePanel(private val project: Project, private val mode: Mode) :
             selectedEdit()?.let { rec -> withSession { s -> Diffs.show(project, s, rec) } }
         },
         // Opt-in `claude -p` deep analysis (spends tokens): open the result as a markdown tab.
-        action("Analyze Edit with Claude", Icons.Star) {
+        action("Analyze Edit with Claude", Icons.Star, decides = true) {
             selectedEdit()?.let { rec -> withSession { s -> ReviewOps.analyzeEdit(project, s, rec.id) } }
         },
-        action("Keep", NavTint.KEEP) {
+        action("Keep", NavTint.KEEP, decides = true) {
             selectedEdit()?.takeIf { it.pending }?.let { rec -> withSession { s -> ReviewOps.keep(project, s, rec.id) } }
         },
-        action("Undo", NavTint.UNDO) {
+        action("Undo", NavTint.UNDO, decides = true) {
             selectedEdit()?.takeIf { !it.undone }?.let { rec -> withSession { s -> ReviewOps.undoOrRedo(project, s, rec, redo = false) } }
         },
-        action("Redo", NavTint.REDO) {
+        action("Redo", NavTint.REDO, decides = true) {
             selectedEdit()?.takeIf { it.undone }?.let { rec -> withSession { s -> ReviewOps.undoOrRedo(project, s, rec, redo = true) } }
         },
         // Zero-token handoff: assembles this edit's context onto the clipboard (parity with the
@@ -503,35 +503,35 @@ class EditsTreePanel(private val project: Project, private val mode: Mode) :
                 }
             }
         },
-        action("Keep All in File", NavTint.ACCEPT_FILE) {
+        action("Keep All in File", NavTint.ACCEPT_FILE, decides = true) {
             selectedFile()?.let { f -> withSession { s -> ReviewOps.keepAll(project, s, f.edits, File(f.file).name) } }
         },
-        action("Undo All in File", NavTint.REJECT) {
+        action("Undo All in File", NavTint.REJECT, decides = true) {
             selectedFile()?.let { f -> withSession { s -> ReviewOps.undoAll(project, s, f.edits, File(f.file).name, f.file) } }
         },
-        action("Redo All in File", NavTint.REDO) {
+        action("Redo All in File", NavTint.REDO, decides = true) {
             selectedFile()?.let { f -> withSession { s -> ReviewOps.redoAll(project, s, f.edits, File(f.file).name, f.file) } }
         },
-        action("Resolve File", NavTint.CLEAR) {
+        action("Resolve File", NavTint.CLEAR, decides = true) {
             selectedFile()?.let { f -> withSession { s -> ReviewOps.resolveIds(project, s, f.edits.map { it.id }) } }
         },
-        action("Clear Resolved in File", NavTint.CLEAR) {
+        action("Clear Resolved in File", NavTint.CLEAR, decides = true) {
             selectedFile()?.let { f ->
                 withSession { s -> ReviewOps.clearResolvedScoped(project, s, f.edits.count { !it.pending }, File(f.file).name, f.file) }
             }
         },
         // Folder-scoped: accept / revert / clear every edit at-or-beneath the selected folder (parity
         // with VS Code's folder-row inline actions; reuses the file-scoped keep/undo plumbing).
-        action("Accept All in Folder", NavTint.ACCEPT_FILE) {
+        action("Accept All in Folder", NavTint.ACCEPT_FILE, decides = true) {
             selectedFolder()?.let { f -> withSession { s -> ReviewOps.keepAll(project, s, f.edits, f.label) } }
         },
-        action("Reject All in Folder", NavTint.REJECT) {
+        action("Reject All in Folder", NavTint.REJECT, decides = true) {
             selectedFolder()?.let { f -> withSession { s -> ReviewOps.undoAll(project, s, f.edits, f.label, f.path) } }
         },
-        action("Redo All in Folder", NavTint.REDO) {
+        action("Redo All in Folder", NavTint.REDO, decides = true) {
             selectedFolder()?.let { f -> withSession { s -> ReviewOps.redoAll(project, s, f.edits, f.label, f.path) } }
         },
-        action("Clear Resolved in Folder", NavTint.CLEAR) {
+        action("Clear Resolved in Folder", NavTint.CLEAR, decides = true) {
             selectedFolder()?.let { f ->
                 withSession { s -> ReviewOps.clearResolvedScoped(project, s, f.edits.count { !it.pending }, f.label, f.path) }
             }
@@ -577,11 +577,13 @@ class EditsTreePanel(private val project: Project, private val mode: Mode) :
         block(s)
     }
 
-    private fun action(text: String, icon: javax.swing.Icon, run: () -> Unit): AnAction =
+    /** [decides]: a verb that decides the session, disabled on a fetched copy (ReviewOps.presentDecision). */
+    private fun action(text: String, icon: javax.swing.Icon, decides: Boolean = false, run: () -> Unit): AnAction =
         object : AnAction(text, text, icon), DumbAware {
             override fun getActionUpdateThread() = ActionUpdateThread.EDT
             override fun update(e: AnActionEvent) {
-                e.presentation.description = text + service().machineSuffix()
+                if (decides) ReviewOps.presentDecision(e, true, text + service().machineSuffix(), project)
+                else e.presentation.description = text + service().machineSuffix()
                 if (text == "Resolve File") e.presentation.isEnabledAndVisible = service().currentMachine() != null
             }
             override fun actionPerformed(e: AnActionEvent) = run()
@@ -645,8 +647,10 @@ class EditsTreePanel(private val project: Project, private val mode: Mode) :
                 val path = activeFilePath()
                 // `hiddenIds` too: a file whose only pending records sit in a cancelled-out chain shows
                 // no rows in this tree, so offering a verb for it promises work that is not there.
-                e.presentation.isEnabledAndVisible = service().currentMachine() == null && path != null &&
+                val applies = service().currentMachine() == null && path != null &&
                     service().log().any { it.pending && it.file == ClaudePaths.storeKey(path) && it.id !in hiddenIds }
+                e.presentation.isVisible = applies
+                ReviewOps.presentDecision(e, applies, text, project) // a decision: disabled on a fetched copy
             }
 
             override fun actionPerformed(e: AnActionEvent) {

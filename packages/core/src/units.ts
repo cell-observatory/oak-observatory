@@ -29,12 +29,11 @@
  * components inside each run, then widen each component to its covering span and merge spans that
  * interleave. Nothing is stored; the log is the state.
  */
-import { diffArrays } from 'diff';
+import { lineParts, tokenizeLines } from './line-diff';
 import { EditRecord, EditStatus, blobText as storeBlobText, logPath, readLog } from './store';
 import { canonPath } from './paths';
 import { cachedByFiles } from './fscache';
 import { contentGet, contentNote, fileMark, flushContent, pairKeyOf, persisted } from './derived';
-import { tokenizeLines } from './merge';
 import { askBoundaries, windowOf } from './asks';
 import { detectScopes, familyOf, scopeAt } from './scopes';
 
@@ -193,7 +192,7 @@ function hopShape(session: string, file: string, beforeSha: string | null, after
   const k: number[] = [];
   let ai = 0;
   let bi = 0;
-  for (const part of diffArrays(b, a)) {
+  for (const part of lineParts(b, a)) {
     if (part.added) {
       for (let i = 0; i < part.value.length; i++) afterAdded.add(ai + i);
       beforeChanged.add(bi); // a pure insertion anchors on the before-side line it sits at

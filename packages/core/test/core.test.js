@@ -1361,6 +1361,64 @@ test('capture: a root spelled with trailing separators still finds its own snaps
   assert.ok(core.readBashManifest(S, '/'), 'the filesystem root is still a root');
 });
 
+test('bounded diff: ordinary patches keep jsdiff output byte for byte', () => {
+  freshHome();
+  const file = path.join(tmpWork(), 'ordinary.txt');
+  const before = 'same\n'.repeat(8) + 'old\n';
+  const after = 'same\n'.repeat(8) + 'new';
+  const rec = core.findRecord('ordinary', seedEdit('ordinary', file, before, after));
+  assert.equal(core.coloredDiff('ordinary', rec, false), require('diff').createPatch(file, before, after));
+});
+
+test('bounded diff: scattered edits finish promptly and the patch applies exactly', () => {
+  freshHome();
+  const file = path.join(tmpWork(), 'scattered.txt');
+  const before = Array.from({ length: 8000 }, (_, i) => 'line ' + i).join('\n');
+  const after = before.replace(/^line (\d*[02468])$/gm, 'edit $1') + '\n';
+  const rec = core.findRecord('scattered', seedEdit('scattered', file, before, after));
+  const start = performance.now();
+  const patch = core.coloredDiff('scattered', rec, false);
+  const elapsed = performance.now() - start;
+  assert.ok(elapsed < 1500, 'scattered patch took ' + elapsed + ' ms');
+  assert.equal(require('diff').applyPatch(before, patch), after);
+  assert.match(patch, /simplified/);
+  assert.deepEqual(core.lineDelta('scattered', rec), { added: 8000, removed: 8000 });
+  assert.equal(core.previewPair('scattered', rec, 20).omittedLines, 15980);
+});
+
+test('bounded diff: a large replacement preserves the edges for merge and missing final newlines', () => {
+  const { threeWayMerge, lineChanges } = require('../dist/merge.js');
+  const before = 'head\n' + 'old\n'.repeat(2000) + 'tail';
+  const after = 'head\n' + 'new\n'.repeat(2000) + 'tail';
+  const scattered = 'head\n' + 'new\nold\n'.repeat(1000) + 'tail';
+  const changes = lineChanges(before, scattered);
+  assert.equal(changes.length, 1);
+  assert.equal(changes[0].start, 1);
+  assert.equal(changes[0].del, 1999);
+  assert.equal(threeWayMerge(before, before.replace('tail', 'end'), after), after.replace('tail', 'end'));
+  assert.equal(threeWayMerge(before, before.replace('old', 'other'), after), null);
+});
+
+test('bounded diff: a long line with scattered word changes keeps plain bands', () => {
+  const a = Array.from({ length: 6000 }, (_, i) => 'word' + i).join(' ');
+  const b = a.replace(/word(\d*[02468])\b/g, 'edit$1');
+  const lines = [{ kind: 'del', text: a }, { kind: 'add', text: b }];
+  const start = performance.now();
+  const marked = tui.markIntraline(lines);
+  const elapsed = performance.now() - start;
+  assert.ok(elapsed < 1500, 'word diff took ' + elapsed + ' ms');
+  assert.ok(marked.every((line) => !line.spans));
+});
+
+test('bounded diff: many expensive line pairs share one word search budget', () => {
+  const lines = ['del', 'add'].flatMap((kind) =>
+    Array.from({ length: 2000 }, () => ({ kind, text: (kind + ' ').repeat(65) })));
+  const start = performance.now();
+  tui.markIntraline(lines);
+  const elapsed = performance.now() - start;
+  assert.ok(elapsed < 1500, 'paired word diffs took ' + elapsed + ' ms');
+});
+
 test('preview: a huge diff is bounded to the budget, and says what it left out', () => {
   freshHome();
   const S = 'prev1';

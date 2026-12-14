@@ -121,8 +121,13 @@ clear the filter, Tab back to the last preview, and Ctrl+E to edit.
   change.
 - Click a tab, its × or a chooser row. The wheel switches tabs over the tab bar and scrolls
   over the content. Pointer motion highlights controls in clients that forward motion reports.
-- Use herdr’s split divider or `prefix+r` to resize. Focus the agent and use herdr’s
-  `prefix+z` to hide the docs pane behind the zoomed agent. Press it again to restore the split.
+- Use herdr’s split divider or `prefix+r` to resize. The `▸` at the right end of the tab bar folds
+  the pane to a strip at the right of its split and gives focus back to the agent; the strip lists
+  the files' names, and its `◂` or Enter opens the pane back to its width. herdr keeps a split's
+  side at a tenth of its width at least, so the strip is that wide. Opening a file or path in the
+  pane, or *Show session docs*, opens it too, and so does dragging the divider. Focus the agent and
+  use herdr’s `prefix+z` to hide the docs pane behind the zoomed agent; press it again to restore
+  the split.
 - Codex’s list keys work in the chooser where typing does not take them: Ctrl+K and Ctrl+P up,
   Ctrl+N down, Ctrl+F a page down, Home and End. In a preview, Ctrl+U scrolls half a page up and
   F3 opens find. Codex’s other keys for these actions stay OAK’s: Ctrl+F finds, Ctrl+D opens the
@@ -157,9 +162,11 @@ this machine holds the session's store or transcript, and labelled `copy from <m
   read-only, and Esc goes back. `v` switches to the trace document's JSON (`oak open --raw`) and
   back. `x` exports it with the terminal palette's preview, then asks for the file: Enter saves,
   Esc cancels. `o` shows the store folder's path and opens it in a file manager where there is one.
-- A `.json` file whose first key is `"format": "oak-trace"` opens in the same view, labelled as
-  read from a file, through `oak open <file> --json` and its 64 MiB limit. The pane reads only the
-  file's first 4 KiB to tell. `oak docs open <path>`, a selection and the picker open one by path.
+- A trace file opens in the same view, labelled as read from a file, through `oak open <file> --json`
+  and its 64 MiB limit. The pane tells one by a `.json` file's first 4 KiB, where `oak export`
+  writes `"format": "oak-trace"` first; a file of 1 MiB or less whose keys are in another order
+  counts when its top level holds that and a `formatVersion` number. `oak docs open <path>`, a
+  selection and the picker open one by path.
   `n`/`p` step through the chooser's files from it, as from a file.
 - Any other `.json` file is pretty-printed, or shown as written when it does not parse or would
   come out larger than 4 MiB.

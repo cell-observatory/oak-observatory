@@ -113,6 +113,9 @@ const BAND = {
  */
 export function markIntraline(lines: DiffLine[]): DiffLine[] {
   const out = lines.slice();
+  // Myers work grows quadratically in edit distance. Share that cost across all
+  // pairs so a rewrite cannot spend the entire budget on every line.
+  let budget = 512 ** 2;
   let i = 0;
   while (i < out.length) {
     if (out[i].kind !== 'del') { i++; continue; }
@@ -126,22 +129,31 @@ export function markIntraline(lines: DiffLine[]): DiffLine[] {
     // lines and adds one has no honest correspondence, and inventing one would highlight spans that
     // never matched — worse than no highlighting, because the reader would trust it.
     if (dels > 0 && dels === adds) {
-      for (let k = 0; k < dels; k++) mark(out, i + k, d + k);
+      for (let k = 0; k < dels; k++) {
+        const distance = mark(out, i + k, d + k, Math.floor(Math.sqrt(budget)));
+        if (distance === undefined) return out;
+        budget -= distance ** 2;
+        if (budget <= 0) return out;
+      }
     }
     i = a > i ? a : i + 1;
   }
   return out;
 }
 
-function mark(out: DiffLine[], di: number, ai: number): void {
+function mark(out: DiffLine[], di: number, ai: number, maxEditLength: number): number | undefined {
   const a = out[di].text;
   const b = out[ai].text;
-  if (a === b || (!a.trim() && !b.trim())) return;
+  if (a === b || (!a.trim() && !b.trim())) return 0;
   const delSpans: [number, number][] = [];
   const addSpans: [number, number][] = [];
   let da = 0;
   let db = 0;
-  for (const part of diffWordsWithSpace(a, b)) {
+  let distance = 0;
+  const parts = diffWordsWithSpace(a, b, { maxEditLength });
+  if (!parts) return;
+  for (const part of parts) {
+    if (part.added || part.removed) distance += part.count;
     const len = part.value.length;
     if (part.added) { addSpans.push([db, db + len]); db += len; }
     else if (part.removed) { delSpans.push([da, da + len]); da += len; }
@@ -149,9 +161,10 @@ function mark(out: DiffLine[], di: number, ai: number): void {
   }
   // If nearly everything differs, marking is noise rather than signal — leave the plain bands.
   const changed = delSpans.reduce((n, [x, y]) => n + (y - x), 0) + addSpans.reduce((n, [x, y]) => n + (y - x), 0);
-  if (changed > (a.length + b.length) * 0.6) return;
+  if (changed > (a.length + b.length) * 0.6) return distance;
   out[di] = { ...out[di], spans: delSpans };
   out[ai] = { ...out[ai], spans: addSpans };
+  return distance;
 }
 
 /** Parse a unified patch into typed lines carrying post-edit line numbers.

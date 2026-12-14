@@ -651,7 +651,13 @@ test('docs pane: a listed trace file is told apart by its first bytes; any other
   const write = (name, body) => { const file = path.join(dir, name); fs.writeFileSync(file, body); return file; };
   assert.equal(tui.isTraceFile(write('trace.json', '{\n  "format": "oak-trace",\n  "formatVersion": 1\n}\n')), true);
   assert.equal(tui.isTraceFile(write('TRACE.JSON', '﻿{"format":"oak-trace"}')), true);
-  assert.equal(tui.isTraceFile(write('other.json', '{"name": "format", "format": "oak-trace"}')), false, 'the first key only');
+  assert.equal(tui.isTraceFile(write('other.json', '{"name": "format", "format": "oak-trace"}')), false, 'a later format key needs a formatVersion');
+  // Keys in another order (a tool that sorts them): the top level decides, past the first 4 KiB too.
+  const sorted = { edits: [{ diff: 'x'.repeat(8000) }], format: 'oak-trace', formatVersion: 1, prompts: [] };
+  assert.equal(tui.isTraceFile(write('sorted.json', JSON.stringify(sorted, null, 2))), true, 'a sorted trace');
+  assert.equal(tui.isTraceFile(write('nested.json', JSON.stringify({ data: { format: 'oak-trace', formatVersion: 1 } }))), false, 'a nested format');
+  assert.equal(tui.isTraceFile(write('broken.json', '{"x": "' + 'y'.repeat(5000) + '", "format": "oak-trace", "formatVersion": 1')), false, 'JSON that does not parse');
+  assert.equal(tui.isTraceFile(write('list.json', JSON.stringify([{ format: 'oak-trace', formatVersion: 1 }]))), false, 'a list');
   assert.equal(tui.isTraceFile(write('trace.txt', '{"format": "oak-trace"}')), false, '.json files only');
   assert.equal(tui.isTraceFile(path.join(dir, 'missing.json')), false);
   fs.mkdirSync(path.join(dir, 'folder.json'));
@@ -816,7 +822,10 @@ setInterval(() => {
   // The cursor moves by line (a long one wraps to rows): the heading, built, store, the secret, a blank, the section,
   // the file, then its edit.
   await type('j'.repeat(7));
-  assert.match(fs.readFileSync(output, 'utf8').split('\x1b[1;1H').at(-1), /\x1b\[7m {2}#7 modify/);
+  // The keys are read when their file goes, and drawn a moment later: wait for the frame (a loaded runner lags).
+  const lastFrame = () => fs.readFileSync(output, 'utf8').split('\x1b[1;1H').at(-1);
+  for (let i = 0; i < 250 && !/\x1b\[7m {2}#7 modify/.test(lastFrame()); i++) await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.match(lastFrame(), /\x1b\[7m {2}#7 modify/);
   await type('\r');
   await seen('Diff · edit #7 · read-only', '-old', '+new');
   assert.doesNotMatch(screen(), /x export/, 'a diff offers no keep, undo or export');
@@ -869,4 +878,129 @@ setInterval(() => {
   await seen('trace from a colleague.json (opened)');
   await type('\x11');
   assert.deepEqual(await exited, [0, null]);
+});
+
+test('docs pane: the ▸ at the tab row\'s end folds the pane; the folded strip lists the names and its ◂ or Enter opens it back', () => {
+  let v = view(['/w/docs/plan.md', '/w/notes/todo.md']);
+  const layout = tui.docsLayout(v, 40, 12, null, 'none');
+  // The button is one cell in from the tab row's end (a character in the last column is erased by the row's
+  // erase-to-end), the last cell clicks it too, and the tabs stop before it.
+  assert.equal(stripSgr(layout.lines[0]).at(-1), '▸', layout.lines[0]);
+  assert.equal(displayWidth(stripSgr(layout.lines[0])), 39);
+  const button = layout.hits.find((h) => h.kind === 'fold');
+  assert.deepEqual([button.row, button.from, button.to], [0, 38, 40]);
+  const click = (l, row, col) => tui.docsMouse(v, { t: 'mouse', kind: 'down', button: 0, row, col, ctrl: false, alt: false, shift: false }, l, null);
+  assert.deepEqual(click(layout, 0, 39).effect, { t: 'fold' });
+  // A pane too narrow for both keeps its tabs and has no button.
+  assert.equal(tui.docsLayout(v, 11, 12, null, 'none').hits.some((h) => h.kind === 'fold'), false);
+
+  v = { ...v, folded: true };
+  const strip = tui.docsLayout(v, 12, 6, null, 'none');
+  assert.deepEqual(strip.lines.map((l) => stripSgr(l)), ['◂ docs', 'plan.md', 'todo.md', '', '', '']);
+  assert.ok(strip.lines.every((l) => displayWidth(stripSgr(l)) <= 12));
+  assert.deepEqual(click(strip, 0, 5).effect, { t: 'fold' });
+  // Folded, the names are not buttons and the keys act on nothing they cannot show.
+  assert.deepEqual(click(strip, 1, 2).effect, null);
+  assert.equal(tui.docsMouse(v, { t: 'mouse', kind: 'wheel-down', button: 0, row: 1, col: 1, ctrl: false, alt: false, shift: false }, strip, null).v, v);
+  assert.deepEqual(tui.docsKey(v, key('enter'), 10, null).effect, { t: 'fold' });
+  assert.deepEqual(tui.docsKey(v, key('down'), 10, null).effect, null);
+  assert.equal(tui.docsKey(v, key('x'), 10, null).v.filter, '');
+  assert.deepEqual(tui.docsKey(v, key('q', { ctrl: true }), 10, null).effect, { t: 'quit' });
+  assert.deepEqual(stripSgr(tui.docsLayout(v, 3, 2, null, 'none').lines[0]), '◂');
+});
+
+test('docs pane: the split a fold sets is the innermost one with the pane on its right, addressed from the tab\'s root', () => {
+  // layout.export's shape (herdr 0.9.5): an agent split down beside the docs pane.
+  const pane = (id) => ({ type: 'pane', pane_id: id, cwd: '/w' });
+  const split = (direction, ratio, first, second) => ({ type: 'split', direction, ratio, first, second });
+  assert.deepEqual(tui.rightSplitOf(split('right', 0.5, split('down', 0.5, pane('w1:p1'), pane('w1:p3')), pane('w1:p2')), 'w1:p2'), { path: [], ratio: 0.5 });
+  // Beside an agent in the right half of the tab: the inner split, not the outer one.
+  const nested = split('right', 0.3, pane('w1:p9'), split('right', 0.6, pane('w1:p1'), pane('w1:p2')));
+  assert.deepEqual(tui.rightSplitOf(nested, 'w1:p2'), { path: [true], ratio: 0.6 });
+  // The docs pane split below something on the right side: that side's split still folds it.
+  assert.deepEqual(tui.rightSplitOf(split('right', 0.55, pane('w1:p1'), split('down', 0.5, pane('w1:p4'), pane('w1:p2'))), 'w1:p2'), { path: [], ratio: 0.55 });
+  // On the left of every split, under a down split only, alone, or not in the tab: nothing to fold.
+  assert.equal(tui.rightSplitOf(split('right', 0.5, pane('w1:p2'), pane('w1:p1')), 'w1:p2'), null);
+  assert.equal(tui.rightSplitOf(split('down', 0.5, pane('w1:p1'), pane('w1:p2')), 'w1:p2'), null);
+  assert.equal(tui.rightSplitOf(pane('w1:p2'), 'w1:p2'), null);
+  assert.equal(tui.rightSplitOf(nested, 'w1:p7'), null);
+  assert.equal(tui.FOLDED_RATIO, 0.9);
+});
+
+test('docs pane: a click on ▸ sets the split to herdr\'s widest ratio and focuses the agent; an open request or Enter sets it back', {
+  skip: process.platform === 'win32' && 'the session docs pane is Linux and macOS only', timeout: 30000,
+}, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-docs-fold-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const log = path.join(dir, 'herdr-log');
+  const fake = path.join(dir, 'fake-herdr.cjs');
+  // A herdr whose tab is the agent (w1:p1) with the docs pane (w1:p2) split to its right at 0.6; it logs every change.
+  fs.writeFileSync(fake, `
+const fs = require('node:fs');
+const { EventEmitter } = require('node:events');
+const net = require('node:net');
+let ratio = 0.6;
+net.createConnection = () => {
+  const socket = new EventEmitter();
+  socket.setEncoding = () => {}; socket.destroy = () => {}; socket.end = () => {};
+  socket.write = (bytes) => {
+    const q = JSON.parse(bytes);
+    let result;
+    if (q.method === 'pane.get') result = { type: 'pane_info', pane: { pane_id: q.params.pane_id, tab_id: 'w1:t1', terminal_id: 't-' + q.params.pane_id, cwd: ${JSON.stringify(dir)} } };
+    if (q.method === 'events.subscribe') result = { type: 'subscription_started' };
+    if (q.method === 'layout.export') result = { type: 'layout_export', layout: { workspace_id: 'w1', tab_id: 'w1:t1', zoomed: false, focused_pane_id: 'w1:p2',
+      root: { type: 'split', direction: 'right', ratio, first: { type: 'pane', pane_id: 'w1:p1' }, second: { type: 'pane', pane_id: 'w1:p2' } } } };
+    if (q.method === 'layout.set_split_ratio') { ratio = q.params.ratio; result = { type: 'layout_split_ratio_set', layout: {} }; }
+    if (q.method === 'pane.focus') result = { type: 'pane_info', pane: { pane_id: q.params.pane_id } };
+    if (q.method === 'pane.layout') result = { type: 'pane_layout', layout: { zoomed: false, panes: [], splits: [] } };
+    if (!result) throw new Error('unexpected fake herdr request: ' + q.method);
+    if (!['pane.get', 'events.subscribe', 'pane.layout', 'layout.export'].includes(q.method)) fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify([q.method, q.params]) + '\\n');
+    queueMicrotask(() => socket.emit('data', JSON.stringify({ id: q.id, result }) + '\\n'));
+  };
+  queueMicrotask(() => socket.emit('connect'));
+  return socket;
+};
+setInterval(() => {
+  const file = process.env.FIXTURE_INPUT;
+  if (!fs.existsSync(file)) return;
+  const input = fs.readFileSync(file);
+  fs.unlinkSync(file);
+  process.stdin.emit('data', input);
+}, 40);
+`);
+  const output = path.join(dir, 'frames');
+  const input = path.join(dir, 'input');
+  const state = path.join(dir, 'plugin-state');
+  const fd = fs.openSync(output, 'w');
+  const env = { ...process.env, HERDR_PANE_ID: 'w1:p2', OAK_DOCS_AGENT: 'w1:p1', HERDR_PLUGIN_STATE_DIR: state, HERDR_SOCKET_PATH: path.join(dir, 'no-socket'),
+    HERDR_BIN: path.join(dir, 'absent-herdr'), XDG_CONFIG_HOME: path.join(dir, 'xdg'), HOME: dir, OAK_NO_BACKGROUND: '1', FIXTURE_INPUT: input };
+  for (const name of Object.keys(env)) if (name.startsWith('HERDR_') && !['HERDR_PANE_ID', 'HERDR_PLUGIN_STATE_DIR', 'HERDR_SOCKET_PATH', 'HERDR_BIN'].includes(name)) delete env[name];
+  delete env.OAK_INDEX;
+  const pane = require('node:child_process').spawn(process.execPath, ['--require', fake, '-e', `require(${JSON.stringify(path.join(__dirname, '../dist'))}).runDocsPane()`],
+    { env, stdio: ['ignore', fd, fd] });
+  fs.closeSync(fd);
+  t.after(() => { if (pane.exitCode === null) pane.kill(); });
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const screen = () => (fs.readFileSync(output, 'utf8').split('\x1b[1;1H').at(-1) ?? '').split(/\x1b\[\d+;1H/).map((row) => stripSgr(row.replace(/\x1b\[K/g, '')));
+  const changes = () => fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
+  const until = async (what, ok) => { for (let i = 0; i < 250 && !ok(); i++) await wait(40); assert.ok(ok(), `${what}. Screen:\n${screen().join('\n')}\nherdr: ${JSON.stringify(changes())}`); };
+  const type = async (bytes) => { fs.writeFileSync(input, bytes); await until('the pane read the input', () => !fs.existsSync(input)); };
+
+  // The frame is 80 columns (output is a file): ▸ is in column 79, one in from the end.
+  await until('the tab bar shows ▸', () => screen()[0]?.endsWith('▸'));
+  await type('\x1b[<0;79;1M\x1b[<0;79;1m');
+  await until('the pane folded', () => screen()[0]?.startsWith('◂ docs'));
+  assert.deepEqual(changes(), [['layout.set_split_ratio', { pane_id: 'w1:p2', path: [], ratio: tui.FOLDED_RATIO }], ['pane.focus', { pane_id: 'w1:p1' }]]);
+  // "Show session docs" on a folded pane: its request opens it back to the ratio it had.
+  const docsDir = path.join(state, 'docs');
+  const lock = fs.readdirSync(docsDir).find((f) => f.endsWith('.lock'));
+  fs.writeFileSync(path.join(docsDir, lock.replace(/\.lock$/, '.request')), JSON.stringify({ kind: 'open' }));
+  await until('the request opened the pane', () => screen()[0]?.endsWith('▸'));
+  assert.deepEqual(changes().at(-1), ['layout.set_split_ratio', { pane_id: 'w1:p2', path: [], ratio: 0.6 }]);
+  // Folded again, Enter opens it back.
+  await type('\x1b[<0;79;1M\x1b[<0;79;1m');
+  await until('the pane folded again', () => screen()[0]?.startsWith('◂ docs'));
+  await type('\r');
+  await until('Enter opened the pane', () => screen()[0]?.endsWith('▸'));
+  assert.deepEqual(changes().filter(([m]) => m === 'layout.set_split_ratio').map(([, p]) => p.ratio), [tui.FOLDED_RATIO, 0.6, tui.FOLDED_RATIO, 0.6]);
 });

@@ -22,7 +22,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { diffLines } from 'diff';
+import { lineCounts } from './line-diff';
 import { parseTranscriptActions } from './actions';
 import { findSubagentsDir } from './subagents';
 import { cachedByFiles, readLines, readText } from './fscache';
@@ -131,14 +131,7 @@ function toMs(v: unknown): number {
 function diffCount(oldStr: unknown, newStr: unknown): { added: number; removed: number } {
   const before = typeof oldStr === 'string' ? oldStr : '';
   const after = typeof newStr === 'string' ? newStr : '';
-  let added = 0;
-  let removed = 0;
-  for (const part of diffLines(before, after)) {
-    const n = part.count ?? part.value.split('\n').length - 1;
-    if (part.added) added += n;
-    else if (part.removed) removed += n;
-  }
-  return { added, removed };
+  return lineCounts(before, after);
 }
 
 interface AgentMetrics {

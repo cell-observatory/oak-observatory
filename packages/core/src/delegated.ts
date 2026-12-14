@@ -949,7 +949,8 @@ export async function deliverDelegatedBrief(id: string, o: { herdr?: HerdrOption
 }
 
 /** Close an agent's herdr tab and keep its row, marked closed (its state then follows: done with its report, else gone).
- *  A Codex agent on the shared Codex server has its turn at work there interrupted first. */
+ *  A Codex agent on the shared Codex server has its turn at work there interrupted first; a Codex agent's commands that
+ *  still run are stopped once its tab is closed. */
 export async function closeDelegatedAgent(id: string, opts: HerdrOptions & { removeWorktree?: boolean } = {}): Promise<DelegatedAgent> {
   let rec = readDelegated(id);
   if (!rec && opts.removeWorktree) {
@@ -980,6 +981,12 @@ export async function closeDelegatedAgent(id: string, opts: HerdrOptions & { rem
       // A tab herdr no longer has is closed already.
       if (!/not.?found|no such|unknown tab/i.test(String((error as Error).message || error))) throw error;
     }
+  }
+  // The commands its thread started run on without the turn, the tab or the server (codex-server.ts says why).
+  const thread = rec.codexServer?.thread ?? (rec.kind === 'codex' ? rec.session : null);
+  if (thread) {
+    try { await (require('./codex-server') as typeof import('./codex-server')).stopCodexThreadCommands(thread, id, rec.codexServer?.socket ?? null); }
+    catch (error) { throw new Error(`${id}: could not stop the commands its Codex thread started: ${String((error as Error).message || error)}`); }
   }
   if (opts.removeWorktree) {
     if (!rec.worktree) throw new Error(`${id} has no recorded worktree`);
