@@ -4394,6 +4394,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     // needs the kitty keyboard protocol): the hint says to click instead.
     state.herdrBack = herdrKeys ? (herdrKeys.prefix ? herdrKeys.oak[0] ?? null : null) : undefined;
     state.herdrTabs = herdrKeys ? core.OAK_TAB_KEYS.filter((k) => !herdrKeys.tabTaken[k]) : undefined;
+    state.herdrDocs = herdrKeys?.docs?.keys ?? null;
     // The program in a native tab owns the pointer — ours steps back to the arrow while it is up.
     if (pointerShape !== 'default') setPointer('default');
     const fail = (note: string): void => {
@@ -7502,7 +7503,7 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
     prefixHeld = Buffer.from(part.bytes);
     // The way back from here: m, M or V, which OAK takes after any prefix it caught, a tab key, or a click when herdr's
     // config binds them all. The widest wording that fits the row, so a narrow terminal drops a part rather than cutting one.
-    const hints = herdrPrefixHints(core.herdrKeyLabel(p), cfg.oak, core.OAK_TAB_KEYS.filter((k) => !cfg.taken[k]));
+    const hints = herdrPrefixHints(core.herdrKeyLabel(p), cfg.oak, core.OAK_TAB_KEYS.filter((k) => !cfg.taken[k]), cfg.docs?.afterPrefix ?? null);
     state.status = hints.find((s) => displayWidth(s) <= frameCols - 1) ?? hints[hints.length - 1];
     schedulePaint();
     return true;

@@ -27035,6 +27035,19 @@ test('keymap: every verb has a DOOR, and no two differ only by case', () => {
   }
 });
 
+test('herdr prefix: the key herdr’s config binds to OAK’s session docs action, for the key hints', () => {
+  const docs = (text) => core.herdrPrefixFrom(text).docs;
+  const command = (key, extra = '') => `[[keys.command]]\nkey = ${JSON.stringify(key)}\ntype = "plugin_action"\ncommand = "${core.HERDR_DOCS_ACTION}"\n${extra}`;
+  assert.equal(docs(''), null, 'not bound by default');
+  assert.deepEqual(docs(command('prefix+f')), { keys: 'ctrl+b f', afterPrefix: 'f' });
+  assert.deepEqual(docs('[keys]\nprefix = "ctrl+g"\n' + command('prefix+d')), { keys: 'ctrl+g d', afterPrefix: 'd' }, 'after the prefix the config sets');
+  assert.deepEqual(docs(command('alt+d')), { keys: 'alt+d', afterPrefix: null }, 'a key of its own');
+  assert.equal(docs(command('prefix+f').replace('plugin_action', 'shell')), null, 'another command type');
+  assert.equal(docs('[[keys.command]]\nkey = "prefix+f"\ntype = "plugin_action"\ncommand = "someone.else"\n'), null, 'another plugin’s action');
+  assert.equal(docs(command('f')), null, 'a printable key without the prefix, which herdr disables');
+  assert.deepEqual(docs(command(['f', 'prefix+f'])), { keys: 'ctrl+b f', afterPrefix: 'f' }, 'the first key herdr takes');
+});
+
 test('herdr prefix: read from herdr’s config; OAK takes m, M and V after it only while herdr leaves them unbound', () => {
   const none = core.herdrPrefixFrom('');
   assert.deepEqual([none.label, none.prefix, none.oak], ['ctrl+b', { key: 'b', ctrl: true }, ['m', 'M', 'V']], 'herdr’s default prefix');

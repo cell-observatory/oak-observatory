@@ -803,6 +803,13 @@ fs.writeFileSync(${JSON.stringify(fx.edLog)}, JSON.stringify([requests.length ? 
       assert.match(r.bottom, /^ctrl\+b — m\/M\/V · F1–F3 OAK tabs *$/m);
       assert.match(r.keysRow, /^ctrl\+b m or F1–F3 OAK tabs · \^Q ×2 quit *$/);
     } },
+  // OAK's session docs key, which `oak init` binds in herdr's config, is named on the key row and after the prefix.
+  { id: 'herdr tab names the session docs key herdr’s config binds, on the key row and after the prefix', tab: 'herdr', cols: 200,
+    herdrConfig: '[[keys.command]]\nkey = "prefix+f"\ntype = "plugin_action"\ncommand = "oak.observatory.docs-link"\n', keys: [K.ctrl('b')],
+    mentions: "read from herdr's config", check: (r) => {
+      assert.match(r.bottom, /ctrl\+b — m OAK tabs · M Observatory · V Review · f OAK docs · F1–F3/);
+      assert.match(r.keysRow, /ctrl\+b f OAK docs · ctrl\+q ×2 quit/);
+    } },
   // With m, M and V all herdr's, the tab keys are the way back by key, and the status and key rows say so.
   { id: 'herdr prefix with m, M and V bound in herdr offers the tab keys', tab: 'herdr', herdrConfig: '[keys]\nnew_tab = ["prefix+m", "prefix+shift+m", "prefix+shift+v"]\n',
     keys: [K.ctrl('b')], mentions: "read from herdr's config",

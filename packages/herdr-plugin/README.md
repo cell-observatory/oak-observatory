@@ -244,6 +244,9 @@ writes it while you edit, your editor's own changed-on-disk warning is the guard
   bottom up, followed by the session's files. Type to filter, Enter to open, Esc to
   cancel.
 
+The terminal app's herdr tab names the key on its key row (`ctrl+b f OAK docs`) and in the status after herdr's
+prefix (`f OAK docs`), as herdr's config binds it, and leaves it out when the config does not bind it.
+
 A mouse selection cannot be used: herdr 0.9.5 copies it to the clipboard and does not pass it to
 plugins. `oak doctor --fix` and the installers bind `prefix+f` in herdr's `config.toml` when
 herdr and your own bindings leave it free, then reload herdr's config. They add it once: a

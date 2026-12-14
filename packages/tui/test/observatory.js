@@ -1901,6 +1901,17 @@ test('Observatory reply stays at the detail bottom with independent scroll and a
   }
 });
 
+test('herdr tab key rows: the session docs key, when herdr’s config binds it, in the rows wide enough for it', () => {
+  const rows = tui.herdrHints('ctrl+b', false, 'm', ['f1', 'f2', 'f3'], 'ctrl+b f');
+  assert.ok(rows[0].includes('ctrl+b f OAK docs'), rows[0]);
+  assert.ok(rows.some((r) => r.includes('ctrl+b f docs') && !r.includes("is herdr's prefix")), 'a shorter row keeps it, shorter');
+  assert.ok(rows.at(-1) === '^Q ×2 quit' && !rows.at(-2).includes('docs'), 'the narrowest rows drop it');
+  assert.ok(!tui.herdrHints('ctrl+b').some((r) => r.includes('docs')), 'unbound: never named');
+  const prefix = tui.herdrPrefixHints('ctrl+b', ['m', 'M', 'V'], ['f1', 'f2', 'f3'], 'f');
+  assert.ok(prefix[0].includes('V Review · f OAK docs · F1–F3'), prefix[0]);
+  assert.ok(!tui.herdrPrefixHints('ctrl+b', ['m'], [], null).some((r) => r.includes('docs')));
+});
+
 test('Native footers select complete measured tiers for herdr and shell', t => {
   const old = process.env.TMUX;
   delete process.env.TMUX;

@@ -12,7 +12,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { herdrConfigDir } from './herdr-install';
+import { HERDR_DOCS_ACTION, herdrConfigDir } from './herdr-install';
 import { compareVersions } from './semver';
 // smol-toml publishes a CJS runtime alongside ESM declarations (codex.ts reads it the same way).
 const { parse: parseToml } = require('smol-toml') as { parse(text: string): Record<string, unknown> };
@@ -196,6 +196,9 @@ export interface HerdrPrefix {
   tabTaken: Partial<Record<OakTabKey, string>>;
   /** Every key herdr binds after the prefix, and to what (an action, or 'a custom command'). */
   bound: Record<string, string>;
+  /** How OAK's session docs action is pressed, for the hints: `keys` as the help names it (`ctrl+b f`), and the key
+   *  after the prefix (`f`) when it is bound there; null when herdr's config does not bind the action. */
+  docs: { keys: string; afterPrefix: string | null } | null;
 }
 
 /** Read herdr's prefix and its prefix bindings from config.toml text (defaults where the text is silent), as the herdr
@@ -294,7 +297,20 @@ export function herdrPrefixFrom(toml: string, version?: string): HerdrPrefix {
     const after = /^prefix\+(.+)$/.exec(detachSpec.trim())?.[1], first = everywhere[0] ?? prefixes[0];
     detach = after !== undefined ? `${first ? herdrKeyLabel(first) : label} ${specLabel(after)}` : specLabel(detachSpec);
   }
-  return { prefix: everywhere[0] ?? null, prefixes, label, detach, oak: OAK_PREFIX_KEYS.filter((k) => !taken[k]), taken, tabTaken, bound: Object.fromEntries(bound) };
+  // OAK's docs action, bound as a custom command (`oak init` adds `prefix+f`): the first of its keys herdr takes.
+  let docs: HerdrPrefix['docs'] = null;
+  for (const command of commands) {
+    const c = command as { key?: unknown; type?: unknown; command?: unknown } | null;
+    if (c?.type !== 'plugin_action' || c.command !== HERDR_DOCS_ACTION) continue;
+    const spec = specs(c.key).find(takes);
+    if (spec === undefined) continue;
+    const after = /^prefix\+(.+)$/.exec(spec.trim())?.[1], first = everywhere[0] ?? prefixes[0];
+    docs = after !== undefined
+      ? { keys: `${first ? herdrKeyLabel(first) : label} ${specLabel(after)}`, afterPrefix: specLabel(after) }
+      : { keys: specLabel(spec), afterPrefix: null };
+    break;
+  }
+  return { prefix: everywhere[0] ?? null, prefixes, label, detach, oak: OAK_PREFIX_KEYS.filter((k) => !taken[k]), taken, tabTaken, bound: Object.fromEntries(bound), docs };
 }
 
 let cached: { file: string; mtimeMs: number; version?: string; value: HerdrPrefix } | null = null;

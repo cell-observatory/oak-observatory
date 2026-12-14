@@ -14,6 +14,8 @@ the release notes.
   gives focus back to the agent. The strip's `◂` or Enter opens the pane back to the width it had, as opening a file
   in it, *Show session docs* or dragging the divider does.
 
+- The terminal app's herdr tab names OAK docs' key on its key row (`ctrl+b f OAK docs`) and in the status after herdr's
+  prefix (`f OAK docs`), as herdr's config binds it; before, only OAK's tab keys were named there.
 - `oak open <file>` reads a session trace someone exported, without OAK's store or the files it names. It shows the
   session, its files with their line counts and any likely secrets; `--edit N` prints an edit's diff, `--prompts` and
   `--actions` list those, and `--json` gives the whole view. Terminal control sequences in the file are removed.
