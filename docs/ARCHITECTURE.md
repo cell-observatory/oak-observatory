@@ -44,14 +44,14 @@ contract the machine-readable surface guarantees. Every claim below is grounded 
   independent transcript-selection fallback. It reads the raw store **off disk** via Kotlin ports
   (`StoreReader`, `ClaudePaths`). The undo engine's correctness lives in the TS core.
 
-## The store
+## The tracelets folder
 
 Everything lives under `CLAUDE_CONFIG_DIR` (default `~/.claude`), resolved by
 `claudeConfigDir()` in `packages/core/src/paths.ts`. Per session
 (`packages/core/src/store.ts`):
 
 ```
-~/.claude/claude-observatory/<session_id>/
+~/.claude/oak/<session_id>/
   log.jsonl            append-only: EditRecord lines + status-op lines
   blobs/<sha256>       whole-file snapshots, content-addressed (deduped)
   staging/<pathHash>   transient "before" snapshot between PreToolUse and PostToolUse
@@ -84,7 +84,7 @@ folder nor a conversation on this machine (no Claude Code transcript in any proj
 subagent transcripts, no Codex rollout, plain or compressed), as Claude Code's retention or Codex leaves one
 (`reapSessionCaches`). A `comments.json` that a version before 0.11.0 kept there stays: a person wrote it. The caches kept
 by a transcript's path go once nothing is at that path: the usage cursors and Codex's derived transcripts at `oak clean`
-(the provenance sidecars record no path). `oak uninstall --all --purge-store` removes every session's, and every one kept
+(the provenance sidecars record no path). `oak uninstall --all --purge-tracelets` removes every session's, and every one kept
 by a path.
 
 The record log (`<root>/records/<machine id>/`, see [The local database](#the-local-database)) is kept beside them under the
@@ -139,26 +139,26 @@ foreign checkpoint costs a replay of the preceding turn; a guard that disagrees,
 of the file, means the transcript was REPLACED, and the read answers a fresh bounded window with
 `reset: true` instead of continuing a conversation that no longer exists.
 
-- `rootDir()` = `<config>/claude-observatory`, or `prefs.storeDir` once the store has been moved (`oak store
+- `rootDir()` = `<config>/oak`, or `prefs.traceletsDir` once the tracelets folder has been moved (`oak tracelet
   --move`, the terminal app's Options, either editor's Store location); `storeDir(session)` = `<root>/<session_id>`;
   `logPath(session)` = `<storeDir>/log.jsonl`. The root is memoized on `prefs.json`'s inode, size and modification
   time, checked with one `stat` per turn of the event loop, so a process that outlives a move (the terminal app's
-  views worker, the VS Code extension host) reads and writes where the store went. A `prefs.json` written in the
+  views worker, the VS Code extension host) reads and writes where the tracelets folder went. A `prefs.json` written in the
   last two seconds is read once a turn whatever its stamp, since a file system with coarse times (FAT, HFS+) can
   date two writes alike, and one that does not parse leaves a process on the root it knows. While a store move holds
-  its lock, a process whose answer is a folder that is gone (the store renamed, its new location not yet recorded)
+  its lock, a process whose answer is a folder that is gone (the tracelets folder renamed, its new location not yet recorded)
   waits for the move and looks again, once a turn; a move from the default location brings that folder back in one
-  rename, `prefs.json` in it already naming where the store went (or, when a process that had not followed the
+  rename, `prefs.json` in it already naming where the tracelets folder went (or, when a process that had not followed the
   store made that folder again meanwhile, moves `prefs.json` into it).
-- **A move pauses capture and every decision.** `moveStore` is the one move every surface runs. It takes the store
-  move lock in `<config>/claude-observatory-move/lock`, beside the default root rather than in any store, because a
+- **A move pauses capture and every decision.** `moveStore` is the one move every surface runs. It takes the tracelets folder
+  move lock in `<config>/oak-move/lock`, beside the default root rather than in any store, because a
   move from the default location renames that folder away. It then waits for the captures and decisions already being
   written to finish (8 s at most, less than a writer waits, so a move that cannot begin costs no capture), renames
-  the store (or, across file systems, copies it entry by entry without its lock files or the focus server's socket,
+  the tracelets folder (or, across file systems, copies it entry by entry without its lock files or the focus server's socket,
   keeping the lock fresh through each entry), records the new location in `prefs.json`, removes the original (the
   default folder keeps `prefs.json`), and lets go. A writer registers there (`writer-<id>`) BEFORE it looks for the
   lock, and the move takes the lock BEFORE it looks for registrations, so one always sees the other: either the move
-  waits for the writer, or the writer waits for the move, unregistered, and then writes where the store went. The
+  waits for the writer, or the writer waits for the move, unregistered, and then writes where the tracelets folder went. The
   capture hooks do it once for their whole run (`captureOutsideMoves`, around `runCapture` and `runCodexCapture`);
   everything else that records a decision, or anything that cannot be rebuilt, does it through `outsideStoreMoves`:
   the session log lock (`withLock`, behind every status, skip, sweep and clean, and each change to the session's
@@ -176,12 +176,12 @@ of the file, means the transcript was REPLACED, and the read answers a fresh bou
   also once it has gone a minute without a refresh (`MOVE_LOCK_ABANDONED_MS`), whatever its pid says, so a crashed move
   whose pid another process took holds nothing up for more than a minute. A move whose lock was taken that way (it was
   stopped, or one file took a minute to copy) finds its token gone, before it moves anything, once it has copied or
-  renamed the store, or once it has recorded a copy's location, and refuses, undoing what it did: the copy is removed,
+  renamed the tracelets folder, or once it has recorded a copy's location, and refuses, undoing what it did: the copy is removed,
   the rename reversed, the location put back. A renamed store whose old folder a writer let in meanwhile made again
   stays where it went, and the move says what that folder holds (`left`). A writer that finds the lock stale writes
   once it has broken it or the lock is gone; one whose break the move outran, dating its lock again, waits for the
   move. A location `prefs.json` cannot record undoes the move. Caches and other state OAK rebuilds as it reads
-  (`rebuiltAtRoot`) are not guarded: one written where the store was is removed with the original, or, written after
+  (`rebuiltAtRoot`) are not guarded: one written where the tracelets folder was is removed with the original, or, written after
   that, by the next move into that folder, which does not count it as data.
 - **Blobs are content-addressed:** `writeBlob` hashes the bytes with sha256 and writes
   `blobs/<sha>` only if absent — identical file states dedupe automatically. `readBlob(session, sha)`
@@ -265,7 +265,7 @@ the earlier one is replaced by it:
   a run saw it, goes on from the generation of the folder cleaned up (`sessionGeneration`).
 - `sync/evicted.jsonl`: a line for a session of this machine's own removed (`noteStoreEviction` in `store.ts`) gains
   `gen`, the generation of the folder it removed.
-- `SyncFile.gen` (the inventory `oak __sync-inventory` prints): the generation of the folder each file of OAK's store
+- `SyncFile.gen` (the inventory `oak __sync-inventory` prints): the generation of the folder each file of OAK's tracelets folder
   is in, on its log, hook events, comments and agent record (not on its snapshots).
 - The backup folder's record (`sync-folder.ts`): each file entry carries `g`, the generation it was written from, and
   each part carries `writer`, the writer id of the machine that wrote it (`sync/writer`, 32 hex digits), sealed with
@@ -341,7 +341,7 @@ interface SessionMetaRow {
   lastTurnMs?: number | null; // when it last took a turn: its newest user/assistant record (Codex: response item); a resume's bookkeeping never moves it. Null: it never took one; absent: unknown (no readable file, or no turn in its last 8 MB)
   turnOpen?: boolean;     // Codex: the rollout's last task_started has no task_complete or turn_aborted after it (the rollout's derivation keeps it, `codexDerivedTurnOpen`; else `codexTurnOpen` reads back from the end); asked for a session active in the last two hours, absent for Claude. paneAgentState reads it with lastActiveMs
   current: boolean;       // the session `resolveSessionId(cwd)` currently answers with
-  edits: number;          // captured edits, from the store log
+  edits: number;          // captured edits, from the tracelet's log
   pending: number;        // …of which still awaiting review
   files: number;          // distinct files they touched
 }
@@ -350,7 +350,7 @@ interface SessionMeta { active: string | null; sessions: SessionMetaRow[] }
 
 `sessionMeta(cwd, reviewing?)` lists this machine's sessions grouped by workspace, the editor root first
 and the newest conversation first within each group, plus the
-session being reviewed (a conversation that only asked and read has no store, and would otherwise be
+session being reviewed (a conversation that only asked and read has no tracelet, and would otherwise be
 missing from its own workspace's list). Each row costs one `stat` of the transcript plus cached facts,
 never a fresh parse of either file, and a listing of its `subagents/` directory with one `stat` per agent
 transcript (`activeWorkers`; only one written in the last two hours is read). Titles come from
@@ -371,7 +371,7 @@ never a torn file. A cold CLI process answers a listing from those stats plus on
 session, and pays the bounded scan only where a transcript changed since its last scan.
 
 That sidecar is now the general mechanism, not a title cache: `sidecarMemo(sessionId, field, stamp, fn)`
-holds one derived fact per field with **its own** stamp, so a fact keyed to the store log survives a
+holds one derived fact per field with **its own** stamp, so a fact keyed to the tracelet's log survives a
 transcript that grew, and the other way round. Four facts live there — the title (transcript stamp), the
 row counts (log stamp), a sibling's risk tally (transcript stamp), and the subagent digests (the
 subagent directory's stamps). Every editor surface runs in fresh CLI processes seconds apart, where an
@@ -483,7 +483,7 @@ run's informative name/summary, declared phases, and a `workflowProgress` stream
 labeled agent entries — and **falls back** to the run dir's `journal.jsonl` + naming script
 (`scripts/<name>-wf_<id>.js`, brace-matched and regex-read, never executed) for older runs. Per-agent
 **edits and ±lines are always mined from each agent's own `agent-<id>.jsonl` transcript** (reusing
-`parseTranscriptActions` + a single diff pass — the store can't attribute workflow agents, and the state
+`parseTranscriptActions` + a single diff pass — the tracelets can't attribute workflow agents, and the state
 file doesn't carry them); run-level tokens/`durationMs` prefer the state file's totals. Honest by
 construction: an unrecoverable field is `0`/`null`, never fabricated.
 
@@ -546,7 +546,7 @@ was answered and the agent went on (Claude Code's capture matcher leaves the res
 its prompt's hand stays up until that agent starts a captured call, a prompt arrives or the turn stops), or a turn the
 hooks saw stop went on (another hook refused the stop). The session listing names the session whose hand it reads, as a
 Codex session's transcript is OAK's derivation of its rollout, named for neither. Only a session no hook records (it has
-no store), and a Codex subagent's own thread (its hooks write to its parent's store), is disambiguated by staleness:
+no tracelet), and a Codex subagent's own thread (its hooks write to its parent's tracelet), is disambiguated by staleness:
 **working** if fresh, else **awaiting-permission**, a labeled `heuristic`. With no pending tool_use, a trailing *error*
 result ⇒ **errored**; a trailing *non-error* `tool_result` ⇒ **working**, because a conversation can never end on a
 tool_result — the turn is mid-flight (this is what keeps the live self session reading "working" *between* tool calls
@@ -581,7 +581,7 @@ in the Overview's **Workflows** tab and in `multitask` / `changemap --json` (`ed
 **Real-time (`multitask` + JetBrains `TranscriptWatcher`).** The `multitask` payload assembles the
 per-agent rows (phase, sparkline, ±diff, tokens·time, nested subagents), the workflow runs, and the
 `FileCollision`s in the CLI, so both editors render it thin. To make "live" honest, JetBrains gained a
-`TranscriptWatcher` that watches the Claude Code **transcripts** — not just the edit store — bounded to the
+`TranscriptWatcher` that watches the Claude Code **transcripts** — not just the tracelets — bounded to the
 fleet's worktree-sibling project dirs, so every panel (Overview and the Timeline's four tabs) rebuilds on **any**
 tool call — reads, bash, subagent spawns, to-dos — not only when Claude writes a file. (VS Code already
 rebuilt on transcript
@@ -605,17 +605,17 @@ pipeline — transcript lines appended to the real project dir, edits captured v
 `handleHookPayload` logic the hooks run, a subagent transcript, and a workflow run — inside an isolated
 `demo-<hex>` session and a marker-gated `observatory-demo/` folder. It doubles as the live showcase
 (`oak demo`) and the e2e fixture (`--fast`); `autoClearDemo` drops a fully reviewed demo
-session's store so reviewing the demo leaves no residue, and `cleanDemo` removes every trace.
+session's tracelet so reviewing the demo leaves no residue, and `cleanDemo` removes every trace.
 
 ## The local database
 
 Each machine keeps a SQLite database of what its files hold (`packages/core/src/index/`, the only SQL in OAK). It is a cache
-of those files, never their replacement: the transcripts, rollouts and OAK's store stay the truth, a deleted database file
+of those files, never their replacement: the transcripts, rollouts and OAK's tracelets stay the truth, a deleted database file
 loses nothing they still hold, and the next read rebuilds it. The one exception is the archive (below).
 
-**Where.** `~/.claude/claude-observatory-index/index-v<format>-<key>.sqlite` (beside the store's config, under
-`CLAUDE_CONFIG_DIR` when that is set), where `<key>` is the first 16 hex digits of a sha256 of the store's folder. Never
-inside the store's own folder: `oak clean` deletes store-root folders it does not know, a store moved onto a network
+**Where.** `~/.claude/oak-index/index-v<format>-<key>.sqlite` (beside the tracelets folder's config, under
+`CLAUDE_CONFIG_DIR` when that is set), where `<key>` is the first 16 hex digits of a sha256 of the tracelets folder's path. Never
+inside the tracelets folder itself: `oak clean` deletes folders in the tracelets folder it does not know, a tracelets folder moved onto a network
 share would put SQLite's write-ahead log where it is unsafe, and a store move would copy a live database. The folder is
 `0700`, the file and SQLite's `-wal` and `-shm` files beside it `0600`, and `PRAGMA secure_delete` is on.
 
@@ -656,9 +656,9 @@ columns for display only.
 Rows another machine's record log filled (below) carry `synced_ms`, when they arrived, and their session's `origin` is
 `synced`; `local` rows are this machine's own, `pulled` ones a session oak sync copied here into the folder named after
 the directory it ran in (once that copy goes before this machine's retention would sweep it, evicted or removed, a
-session this machine kept no store of is its machine's again, `synced`, and never archived here), and `replica` ones
+session this machine kept no tracelet of is its machine's again, `synced`, and never archived here), and `replica` ones
 what the database read of another machine's store logs; a session pulled here and resumed here keeps this machine's own
-capture under its key, which neither that machine's records nor the copy of its store log replace. (An answer's
+capture under its key, which neither that machine's records nor the copy of its tracelet log replace. (An answer's
 `freshness.sources[].origin` is another thing: `replica` there marks every machine but this one.) A copy from a machine
 that names that directory differently, which the listing leaves out as the files do, is filed nowhere here: its machine's
 records describe it, and nothing of it is published as this machine's. A Claude session filed here that this machine did
@@ -737,7 +737,7 @@ own cleanup removed it, `retention` when it was older than Claude Code keeps tra
 days), else `missing`. Every cleanup OAK makes first catches the database up on the sessions it removes and publishes them
 to the record log, from whichever surface makes it, since core's store does it before it removes a session or clears
 records: `oak clean`, the editors' Clean Store and Drop, and the terminal app's cleanups. The demo's own cleanup and `oak
-uninstall --purge-store` leave nothing behind instead. Where the Node a surface runs has no `node:sqlite` (an older VS
+uninstall --purge-tracelets` leave nothing behind instead. Where the Node a surface runs has no `node:sqlite` (an older VS
 Code), there is no database to catch up: what the database and the log already hold stands, and what the session did since
 they last caught up goes with its files. Its rows stay: edit metadata (never blob content), actions, asks and answers, workers and
 comments. A record `oak clean --resolved` drops from a live session's log stays too, marked cleared. So do the records
@@ -751,8 +751,8 @@ entries with them (its usage rows stay, without the session), in every database 
 until `oak clean` removes it), and oak sync's tombstone for a delete made on another machine does the same at the next
 catch-up. So does a delete made in the terminal app or VS Code, which delete in-process through core (JetBrains runs
 `oak sessions --delete`); one where that Node has no `node:sqlite` is purged at the next catch-up. The demo's cleanup and
-`oak uninstall --purge-store` forget the sessions they remove the same way here, the demo's usage rows with them (the
-simulator's turns were never billed); a session whose transcript `--purge-store` leaves is added to the database again from it. Each of
+`oak uninstall --purge-tracelets` forget the sessions they remove the same way here, the demo's usage rows with them (the
+simulator's turns were never billed); a session whose transcript `--purge-tracelets` leaves is added to the database again from it. Each of
 these then checkpoints SQLite's write-ahead log into the file, whose freed pages `secure_delete` zeroes, and truncates
 it: otherwise the pages the session was written in stay in the log while any process keeps the database open. A read in
 progress in another process holds the log until it ends, and until the next checkpoint the file keeps the session's old
@@ -761,13 +761,13 @@ pages.
 The purge another machine's record log carries, including the purge retained in a compacted base, is applied as a delete
 here is: the session's rows of that machine go from every
 database file in the folder (each keeps their usage, without the session), and the write-ahead log is
-checkpointed. That is how the other machines forget what the stores `--purge-store` removes held. They let their copies
-of those stores go, as after any cleanup, once a run there reads this machine's inventory, which lists them as cleaned
+checkpointed. That is how the other machines forget what the tracelets `--purge-tracelets` removes held. They let their copies
+of those tracelets go, as after any cleanup, once a run there reads this machine's inventory, which lists them as cleaned
 up (`sync/evicted.jsonl`, which the purge keeps while oak sync has other state here). A machine that does not read it
 again keeps its copies.
 
 The archive's source of truth is this machine's record log (below), which oak sync replicates and backs up: a new database
-file (a new format, or the store moved) reads it back. A new file also copies what only the database holds from the
+file (a new format, or the tracelets folder moved) reads it back. A new file also copies what only the database holds from the
 previous file before anything else is written: the archived sessions' rows, and of the sessions that are not archived
 the records `oak clean --resolved` dropped, the review comments, and what was read of a conversation whose file has
 gone. It copies by the columns both files have, verifies the copy by counting, and records it. The previous file is
@@ -1046,7 +1046,7 @@ VS Code renderers key on them by name. Add fields; don't rename them. (`emitJson
 | `tasklog` (always JSON) | `TaskLogEntry[]` — `{ taskId, content, agentIds[], subagentIds[], firstTs, lastTs, edits, added, removed, status }`, one row per stable `taskId` unioned across worktrees + subagents (`unassigned` excluded) | Cross-agent task log — **CLI only**; neither editor invokes it (they read `multitask.tasks`, which is session-scoped). Folds every worktree sibling's *cached* change map — calling the raw builder here cost 12.4 s for a 12 KB answer |
 | `task-keep <taskId> --json` / `task-undo <taskId> --json` / `task-clear <taskId> --json` | `{ kept, total, ids }` / `{ undone, conflicts, total, ids }` / `{ cleared, ids }` — each acts on the task's STRICT edit set (`taskEditIds`), so an edit made outside every `in_progress` interval is never in the scope; `task-clear --completed` clears every settled task and returns `{ cleared, ids, tasks[] }` | task-scoped Accept/Reject/Clear — both editors |
 | `demo [--fast] [--speed <n>] [--dir <d>] [--clean] [--json]` | `{ session, workspace, transcript, edits, steps }` (`--clean` → `{ sessions[], workspaces[], scratch[] }`) — replays a scripted session through the REAL pipeline in an isolated `demo-<hex>` session + marked folder | Live showcase + the e2e fixture (`demo.ts`); a fully reviewed demo auto-clears its store (`autoClearDemo`) |
-| `clean [--session <id>] [--json]` · `--resolved [--under <p> \| --ids <a,b,c>]` · `--completed` · `--drop <id>` · `--older-than <Nd>` · `--all` | `{ removed, bytes }` for the blob GC; `{ cleared, ids }` for `--resolved`; `{ dropped[], sessions[] }` for `--completed`; `{ dropped[] }` for the rest | Store maintenance — both editors' **Clean Store** chooser. `--completed` drops sessions whose review is finished; the eligibility rules live in `core.reapableSessions` so neither editor owns a second definition of "completed". It refuses the current session, anything from another workspace, anything quiet for less than `REAP_QUIET_MS`, anything with a capture staged — and anything with pending edits until dead past the stale window (14d default, `--stale` ≥24h), after which those edits are discarded with counts shown first. `--older-than` likewise excludes the live session: it filters on the *store log's* mtime, which a long conversation that edited early makes look ancient |
+| `clean [--session <id>] [--json]` · `--resolved [--under <p> \| --ids <a,b,c>]` · `--completed` · `--drop <id>` · `--older-than <Nd>` · `--all` | `{ removed, bytes }` for the blob GC; `{ cleared, ids }` for `--resolved`; `{ dropped[], sessions[] }` for `--completed`; `{ dropped[] }` for the rest | Store maintenance — both editors' **Clean Store** chooser. `--completed` drops sessions whose review is finished; the eligibility rules live in `core.reapableSessions` so neither editor owns a second definition of "completed". It refuses the current session, anything from another workspace, anything quiet for less than `REAP_QUIET_MS`, anything with a capture staged — and anything with pending edits until dead past the stale window (14d default, `--stale` ≥24h), after which those edits are discarded with counts shown first. `--older-than` likewise excludes the live session: it filters on the *tracelet log's* mtime, which a long conversation that edited early makes look ancient |
 | `chat-context [--tool-use-id <id> \| --edit <n> \| --agent <id> \| --task <id>]` | `{ prompt }` — a ready-to-paste chat prompt built by `assembleChatContext`; **never** spawns a process or calls a model | Chat handoff — both editors |
 | `locate --file <f>` (buffer on stdin) | `{ file, placements: [{ id, lines: [int], removed: [{ anchor, lines: [string] }], delta?: { added, removed } }] }` — `removed` carries the deleted hunks a renderer paints as ghost text (`anchor` is the surviving line they now follow); `delta` is present only for placements that render, since it costs one whole-file diff per record | inline overlays — JetBrains `ObservatoryCli.locate`; VS Code computes in-process via `core.locateEditsInCurrent` (both compose the file's edit chain in one pass) |
 | `usage` | `{ ...UsageLine, staleMs, usageTotals }` (`staleMs` = `USAGE_STALE_MS`, 300000). `usageTotals` is the account's windows from the local database, or `null` where there is none, with `"machineUsage": false`, and for the status line's own read (`OAK_STATUSLINE`) between two of its scans: `{ account, unmatched, five, week, month, machines: [{ machine, label, self, syncedAt, briefOnly? }], caughtUp, indexedAt }` (`caughtUp`: a catch-up of everything finished in the last 15 minutes with no session failing; `indexedAt`: when), each window `{ start, end, reset, messages, tokens, input, output, cacheCreate, cacheRead, cost, spend, topTier: { tokens, cacheRead }, others: { tokens, cacheRead, cost, spend, topTier, machines[] } }` (tokens = input + output + cache creation; `others` = the rows of machines other than this one; `account` = the account tag counted, `unmatched` when it stands for the one account other machines name). `UsageLine.sessionTokens` describes the session’s own turns and `sessionTreeTokens` includes its agents. `claudeMonthUsd` and `gptMonthUsd` supply the status bars’ monthly dollars; `claudeAccount.monthSpend` is reported spend. `UsageLine.fiveNoneAt` is when the account answered that it has no five-hour limit (epoch ms), while that is its newest answer on any of its machines (`null` otherwise); while it is set, the 5-hour share, reset, estimate and spend fields are `null`, and `usageTotals.five` counts the last five hours. A saved machine that answers only with its readings adds what it measured of its own turns to each window and its `others` (`tokens`, `cacheRead`, `topTier`, and `spend` or, for the month, `cost`; never `messages`, `input`, `output` or `cacheCreate`), and is listed in `machines` with `briefOnly: true`. `usage --window <5h\|week\|bill\|month\|day\|all> [--by machine\|model\|session\|day\|agent\|account] [--json]` prints the `oak query usage` answer | Stats and the bundled status line retain the 5h window; terminal/editor status bars show week and month, with the month’s dollars after its reset. The bundled status line reads `usageTotals` |
@@ -1130,7 +1130,7 @@ field, so the two surfaces cannot be on screen at once by construction.
 - **Control:** herdr owns native terminals, pane creation, prompt submission and focus. OAK
   submits through the single adapter; remote operations use herdr's machine forwarding. For agents started
   from briefs, OAK derives its own lifecycle states and implements `agent list`, `wait` and `close` above.
-- **Review:** Claude hooks and Codex hooks/transcript parsing produce the existing edit store.
+- **Review:** Claude hooks and Codex hooks/transcript parsing produce the existing tracelets.
   `conversation.ts` reads native transcripts and joins tools with captured edits. Hook-only
   lifecycle evidence lives in `capture-events.jsonl` for prompt attribution, permissions, and
   workers; it is not an agent protocol replay. Legacy edit provenance remains readable so
@@ -1169,7 +1169,7 @@ replaces an outdated endpoint at startup; `oak doctor --fix` performs the same r
 it. herdr agent terminals remain owned by herdr. Doctor also spawns a bounded echo child through
 node-pty, repairs a non-executable spawn helper with `--fix`, and retries the check.
 
-Observatory retains active panes and unresolved store sessions. Resolved, inactive sessions are
+Observatory retains active panes and unresolved tracelets. Resolved, inactive sessions are
 archived rather than deleted; `B` includes them. Each machine groups its live sessions by herdr
 workspace, and a paneless session by project. Cursor movement previews a header; a click or Enter
 pins the transcript, and re-pinning a leaf parks its unsent draft with the session it was written for.

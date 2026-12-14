@@ -30,13 +30,18 @@
   <li><a href="editors-timeline.html">The Timeline panel</a> — Feed, Prompts, Observations and Actions in one panel.</li>
 </ul>
 
+<h2 id="show-tracelet">Show Tracelet in VS Code</h2>
+<p>Choose <strong>OAK: Show Tracelet</strong> in the Command Palette or <strong>Show Tracelet</strong> in the Overview toolbar to inspect the session under review. To inspect another session without switching reviews, use its button in the Sessions list or either session picker.</p>
+<p>The read-only view refreshes while visible. Activity, Edits, Logs and File versions show the newest entries in time order and count any older entries left out. Sync shows when the session last synced and identifies a copy fetched from another machine.</p>
+<p><strong>Open Trace</strong> builds the session’s trace and opens it read-only. <strong>Export Trace</strong> previews it before you save the JSON. <strong>Open Tracelet Folder</strong> opens this session’s files. To move all tracelets together, use <strong>OAK: Tracelets folder</strong> in the Command Palette.</p>
+
 <h2>Two editors, one setting</h2>
 <p>Which review surface appears is a setting, spelled the same way where the editors overlap. JetBrains IDEs expose a floating-toolbar layer, so the review controls sit as a <strong>floating toolbar</strong> over the editor. VS Code exposes no floating-widget API, so it uses a <strong>compact bar</strong> built on a comment thread, plus a <strong>review bubble</strong> one click away. A file with pending edits carries a count badge in the editor's own project tree — and on the editor tab in VS Code.</p>
 
 <div class="callout info">
   <span class="ico">ℹ</span>
   <div class="ct"><span class="ctitle">Start in one, finish in the other</span>
-  <p>Because both render the same <a href="capture.html#store">store</a> through the CLI, a review can start in VS Code and finish in JetBrains, or in the <a href="tui.html">terminal</a> — every surface agrees on the same numbers and the same decisions.</p></div>
+  <p>Because both render the same <a href="capture.html#tracelets">tracelets</a> through the CLI, a review can start in VS Code and finish in JetBrains, or in the <a href="tui.html">terminal</a> — every surface agrees on the same numbers and the same decisions.</p></div>
 </div>
 
 <h2 id="review-a-session-on-another-machine">Review a session on another machine</h2>
@@ -52,3 +57,8 @@
 <p>In Observatory’s Sessions list or a session picker, choose <strong>Open workspace window</strong> (the window button in VS Code/Cursor; right-click the row in JetBrains). The session’s folder opens in its own editor window. Saved machines use Remote-SSH in VS Code/Cursor or Gateway in JetBrains, with SSH instructions if Gateway cannot open. A missing folder or a session with no workspace is refused. One action opens one workspace.</p>
 <p>The window pins the session and opens its pending changes in the stacked editor, ten per page. With nothing pending, OAK says so and opens no empty tab. It reveals Review, File History and the Observatory Timeline, and focuses the Overview with Sessions, Workers, Processes, Tasks and Workflows side by side and the change map beside them. Your saved view placements stay in place. A terminal named <strong>OAK</strong> runs <code>oak</code>; an existing OAK terminal is reused. JetBrains needs its Terminal plugin for that terminal. An already-open workspace receives the same request without restarting the editor; a request is used once and expires after ten minutes.</p>
 <p>Use one window per machine and workspace instead of combining mounted folders in a multi-root workspace. OAK, git and file watching then run on the machine that owns the files, and a stalled extension host affects only that window.</p>
+
+<h2 id="show-tracelet-in-jetbrains">Show Tracelet in JetBrains</h2>
+<p><strong>OAK: Show Tracelet</strong> opens the <a href="capture.html#tracelets">tracelet</a> of the session under review. It is in Tools &gt; OAK, the Traces window's options menu and Find Action, and beside <strong>Open Tracelet Folder</strong> on the Review toolbar. For another session, right-click it in the Overview's Sessions tab or in the session chooser and choose <strong>Show tracelet</strong>; the Timeline's session selector offers <strong>Show this session's tracelet</strong> for the session under review.</p>
+<p>The view is a read-only window beside the code, with a tab for each section: Activity, Edits, Logs, File versions and Sync. Each tab holds the newest entries in time order and says how many older ones it left out. The view reads the tracelet again every 3 seconds while it is open. For a copy that <code>oak sync fetch</code> brought from another machine, it names that machine.</p>
+<p><strong>Open Trace</strong> builds the session's trace and shows it in the read-only trace view that <strong>Open Trace File…</strong> uses. <strong>Export Trace…</strong> previews the trace, then saves it to a file you choose. <strong>Open Folder</strong> opens the tracelet's folder.</p>

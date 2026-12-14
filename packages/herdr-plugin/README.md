@@ -66,10 +66,13 @@ Inspect failures with `herdr plugin log list`.
 ## Session docs pane
 
 Linux and macOS. The **Files** tab lists files the session wrote on this machine, including
-Markdown generated through shell commands and scripts in Claude and Codex. OAK checks write targets and scans up to two directories deep under each command’s working
-folder. A file must have changed between one second before the call and two seconds after its last
-result. The scan skips unchanged tracked files, dependency and cache folders, and symlinked folders.
-The pane flags a partial listing if discovery hits its budget. It also includes successful file
+Markdown generated through shell commands and scripts in Claude and Codex. OAK checks write targets, then searches each
+command’s working folder, the latest command’s first. In a git repository, git names the changed, new and ignored files
+under it at any depth, and OAK searches the ignored folders, where generated output often goes; elsewhere it searches six
+folders deep. A file must have changed between one second before the call and two seconds after its last result. The
+search skips unchanged tracked files, dependency, build, cache and editor folders, and symlinked folders. It leaves out
+the filesystem root, the home folder and, outside a repository, any folder that holds the session’s workspace, as too
+broad to search. The pane flags a partial listing if the search reaches its budget or its depth. It also includes successful file
 reads and local file links in conversation messages.
 Read-only and cited files are marked `(read)`. Entries appear newest first. The list includes
 only existing regular files. Markdown has syntax styling, other text displays as plain text,
@@ -156,19 +159,31 @@ first. The filter matches their titles.
   previous subagent or side chat.
 - Side chats are read-only: the pane does not start or continue them.
 
-**Store and traces.** First in the chooser, under **Store**, is **Session trace**, listed when
-this machine holds the session's store or transcript, and labelled `copy from <machine>` for a copy
-`oak sync fetch` brought. The files follow under **Files**, and the cursor starts on the newest.
-Enter or a click opens the session's trace, rendered read-only as `oak open` renders an exported
-trace.
+**Tracelet and traces.** First in the chooser is **Tracelet**, listed when this machine holds the
+session's tracelet or transcript, and labelled `copy from <machine>` for a copy `oak sync fetch`
+brought. The files follow under **Files**, and the cursor starts on the newest. Enter or a click
+opens the session's tracelet in a tab, read-only, as `oak tracelet` shows it.
+
+- Its five sections follow one another under their headings: Activity, Edits, Logs, File versions
+  and Sync, each entry on one line, its time first, oldest first. A section that holds more than the
+  newest 200 says how many older ones it left out. Sync says whether the tracelet is this machine's
+  own or a copy `oak sync` fetched, and from which machine. Headings, not a second row of tabs: the
+  pane's one tab bar holds its documents, and Ctrl+F finds a word in every section at once.
+- The CLI reads it, `oak tracelet --session <id> --json`, in a child process, never on the pane's
+  input path, and again every 2 seconds while the tab is shown; folded, behind another tab or the
+  picker, it is not read. The header says when it was read.
+- `j`/`k`, Space/`b`, `g`/`G`, Ctrl+F and `q` work as in a file. `t` opens the session's trace,
+  `x` exports the trace and `o` shows the tracelet's folder, as from the trace.
+
+The trace is rendered read-only as `oak open` renders an exported trace.
 
 - The CLI builds it, `oak open --session <id> --json`, in a child process, never on the pane's
   input path. A large session takes seconds: the tab says it is building, keys keep working, and
-  the header says when it was built. It is built again when opened from the chooser and on `r`.
+  the header says when it was built. It is built again when opened from the tracelet and on `r`.
 - `j`/`k`, Space/`b` and `g`/`G` move a cursor over its lines; Enter on an edit shows its diff
   read-only, and Esc goes back. `v` switches to the trace document's JSON (`oak open --raw`) and
   back. `x` exports it with the terminal palette's preview, then asks for the file: Enter saves,
-  Esc cancels. `o` shows the store folder's path and opens it in a file manager where there is one.
+  Esc cancels. `o` shows the path of the tracelet's folder and opens it in a file manager where there is one.
 - A trace file opens in the same view, labelled as read from a file, through `oak open <file> --json`
   and its 64 MiB limit. The pane tells one by a `.json` file's first 4 KiB, where `oak export`
   writes `"format": "oak-trace"` first; a file of 1 MiB or less whose keys are in another order
@@ -183,16 +198,18 @@ trace.
   pane, which draws the same viewer.
 
 **Markdown.** The pane reads Markdown as CommonMark with GitHub's tables, task lists,
-strikethrough and autolinks, plus footnotes, and lays it out as Codex's sidebar does:
+strikethrough and autolinks, plus footnotes.
 
-- Headings keep their `#` marks. Lists are numbered or bulleted with `•`, nest, and hang wrapped
+- Headings use bold, underline or italics without the leading marks. Lists are numbered or bulleted with `•`, nest, and hang wrapped
   lines under their text; an item that wraps is followed by a blank row. Task items show ☐ and ☑.
-  Quotes nest, rules are drawn, code blocks keep their syntax colours without the fences, HTML is
-  shown as text, and footnotes are numbered where they are cited and drawn where they are defined.
+  Quotes use dim text and one vertical bar per level, including on wrapped lines. Code blocks keep
+  their syntax colours without the fences. Footnotes are numbered where cited and drawn where defined.
+- Inline HTML supports bold, italics, underline, strikethrough, code, keyboard input, subscripts,
+  superscripts, line breaks and links. Other tags and HTML blocks stay visible as text.
 - Tables fit the pane: numbers align right under a heavy header rule, cells wrap at word
   boundaries, a path column wraps before a prose column is squeezed, and a table that would not
   read as a grid is shown as one record per row.
-- A web link shows its address after its label; a local file link shows its label. A click on a
+- Web and file links show their labels. Ctrl+click a web link to open it in herdr. A click on a
   local file link, or on a cited range such as `src/parse.ts:10-20` or `notes.md#L3-L5` in prose,
   opens it in the pane at those lines. Links are also OSC 8 hyperlinks.
 - With colour off, emphasis, code spans and fences keep their markers, so the page still reads.
@@ -241,6 +258,9 @@ writes it while you edit, your editor's own changed-on-disk warning is the guard
   bottom up, followed by the session's files. Type to filter, Enter to open, Esc to
   cancel.
 
+The terminal app's herdr tab names the key on its key row (`ctrl+b f OAK docs`) and in the status after herdr's
+prefix (`f OAK docs`), as herdr's config binds it, and leaves it out when the config does not bind it.
+
 A mouse selection cannot be used: herdr 0.9.5 copies it to the clipboard and does not pass it to
 plugins. `oak doctor --fix` and the installers bind `prefix+f` in herdr's `config.toml` when
 herdr and your own bindings leave it free, then reload herdr's config. They add it once: a
@@ -262,7 +282,9 @@ been established; where they do not, use `prefix+f`.
 
 **Cost.** herdr runs `docs-focus.sh` on every focus change. It starts no process but `sh` when
 the focused pane is not an agent, when the tab already has a live docs pane, or when auto-open
-is off. For an agent pane it starts `oak docs __open`, which has its own small bundle and reads
+is off. It reads that setting from `oak/prefs.json` in the Claude config folder (`$CLAUDE_CONFIG_DIR`, or
+`~/.claude`), or from `claude-observatory/prefs.json`, the folder's name before OAK 0.13.0, while only that
+folder is there. For an agent pane it starts `oak docs __open`, which has its own small bundle and reads
 OAK's index read-only. It reuses shell discoveries from the pane or `oak docs` while the
 transcript and edit log are unchanged. For a session with only shell-written Markdown, run
 `oak docs --session <id>` or use **Show session docs** to discover files before focus auto-open

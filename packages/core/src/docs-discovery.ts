@@ -5,9 +5,14 @@ import type { DatabaseSync } from 'node:sqlite';
 import { spawnToolSync } from './spawn';
 import { isDocFile } from './doc-file';
 
+// Dependency, build, cache and editor folders: what an agent's script writes for people is not in these.
 const SKIP_FOLDERS = new Set(['.git', '.hg', '.svn', 'node_modules', 'vendor', '.venv', 'venv', '.cache',
-  '__pycache__', '.pytest_cache', '.mypy_cache', '.tox', '.next', '.turbo']);
-const SCAN_DEPTH = 2;
+  '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox', '.next', '.turbo', '.nuxt', '.svelte-kit',
+  '.angular', '.parcel-cache', 'build', 'dist', 'target', 'coverage', 'htmlcov', '.nyc_output', '.gradle',
+  '.kotlin', '.intellijPlatform', '.idea', '.vscode', '.history', '.terraform', '.eggs', 'site-packages',
+  '.ipynb_checkpoints']);
+/** How many folders down a walk goes, below a folder a command ran in or an ignored folder of a repository. */
+const SCAN_DEPTH = 6;
 const SCAN_ENTRIES = 4096;
 const SCAN_MS = 100;
 
@@ -223,9 +228,16 @@ export function otherDocsWrites(db: DatabaseSync, session: string, start: number
   return (file) => !!other.get(file, start, end, session, file, start, end, session);
 }
 
-/** Explicit targets get first use of the filesystem budget. Scan roots breadth-first. */
+/**
+ * The markdown files the session's shell commands wrote, by modification time within each command's window. Explicit
+ * targets (a redirect, a copy's destination) get first use of the budget. Then each folder a command ran in, latest first: inside a
+ * git repository, the files git reports changed, new or ignored under it, at any depth, and a walk of its ignored folders;
+ * outside one, a walk. A walk goes SCAN_DEPTH folders down, skips SKIP_FOLDERS, and hands a repository it meets to git.
+ * The filesystem root, the home folder and, outside a repository, a folder that holds the session's workspace are too
+ * broad to search: they are left out, and the listing is not incomplete for them. True when a limit cut the search short.
+ */
 export function discoverDocs(o: {
-  calls: DocsShellCall[];
+  calls: DocsShellCall[]; workspace?: string | null;
   written: (file: string) => boolean; excluded: (file: string) => boolean; add: (file: string, ts: number) => void;
 }): boolean {
   const deadline = performance.now() + SCAN_MS;
@@ -254,15 +266,17 @@ export function discoverDocs(o: {
     }
   }
   let truncated = false;
+  const under = (file: string, dir: string): boolean => file === dir || file.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
+  const skipped = (dir: string): boolean => dir.split(path.sep).some((part) => SKIP_FOLDERS.has(part));
+  // The repository a folder is in; undefined when the budget ran out on the way up.
   const repos = new Map<string, string | null>();
-  const status = new Map<string, Set<string> | null>();
-  function repoOf(dir: string): string | null {
+  function repoOf(dir: string): string | null | undefined {
     const visited: string[] = [];
     let root: string | null;
     while (true) {
       const cached = repos.get(dir);
       if (cached !== undefined) { root = cached; break; }
-      if (!spend()) return null;
+      if (!spend()) return undefined;
       visited.push(dir);
       if (fs.existsSync(path.join(dir, '.git'))) { root = dir; break; }
       const parent = path.dirname(dir);
@@ -272,53 +286,100 @@ export function discoverDocs(o: {
     for (const visitedDir of visited) repos.set(visitedDir, root);
     return root;
   }
-  function gitAllows(file: string): boolean {
-    const root = repoOf(path.dirname(file));
-    if (performance.now() >= deadline || entries > SCAN_ENTRIES) { truncated = true; return false; }
-    if (!root) return true;
-    if (!status.has(root)) {
-      const git = spawnToolSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
-        'status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored', '--no-renames'],
-      { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: Math.max(1, Math.floor(deadline - performance.now())), maxBuffer: 512 * 1024 });
-      status.set(root, git.status === 0 && typeof git.stdout === 'string'
-        ? new Set(git.stdout.split('\0').map((row) => row.slice(3))) : null);
+  // One `git status` per repository: its changed, new and ignored files, and its ignored folders whole (`matching`, so
+  // node_modules is one line, not a hundred thousand); an untracked folder is a repository of its own (-uall lists the rest).
+  const statuses = new Map<string, { files: string[]; ignored: string[]; nested: string[] } | 'timeout' | null>();
+  function gitStatus(repo: string): { files: string[]; ignored: string[]; nested: string[] } | 'timeout' | null {
+    if (!statuses.has(repo)) {
+      const ms = Math.floor(deadline - performance.now());
+      const git = ms < 1 ? null : spawnToolSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
+        'status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=matching', '--no-renames'],
+      { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: ms, maxBuffer: 4 * 1024 * 1024 });
+      let status: { files: string[]; ignored: string[]; nested: string[] } | 'timeout' | null = !git || (git.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' || git.signal ? 'timeout' : null;
+      if (git && git.status === 0 && typeof git.stdout === 'string') {
+        status = { files: [], ignored: [], nested: [] };
+        for (const row of git.stdout.split('\0')) {
+          if (row.length < 4) continue;
+          const rel = row.slice(3);
+          const abs = path.join(repo, rel);
+          if (!rel.endsWith('/')) status.files.push(abs);
+          else (row.startsWith('!!') ? status.ignored : status.nested).push(abs.replace(/[\\/]+$/, ''));
+        }
+      }
+      statuses.set(repo, status);
     }
-    const changed = status.get(root);
-    if (!changed) { truncated = true; return false; }
-    return changed.has(path.relative(root, file));
+    return statuses.get(repo)!;
   }
-  const candidate = (file: string, windows: Window[], explicit: boolean): void => {
+  const candidate = (file: string, windows: Window[]): void => {
     if (o.written(file)) return;
     let st: fs.Stats;
     try { st = fs.statSync(file); } catch { return; }
-    if (st.isFile() && windows.some((w) => inWindow(st.mtimeMs, w)) && !o.excluded(file) &&
-        (explicit || gitAllows(file))) o.add(file, st.mtimeMs);
+    if (st.isFile() && windows.some((w) => inWindow(st.mtimeMs, w)) && !o.excluded(file)) o.add(file, st.mtimeMs);
   };
   for (const [file, windows] of targets) {
     if (!spend()) return true;
-    candidate(file, windows, true);
+    candidate(file, windows);
   }
-  const roots = [...folders.keys()].map((dir) => ({ dir, depth: 0 }));
-  const visited = new Set<string>();
-  for (let i = 0; i < roots.length; i++) {
-    const { dir, depth } = roots[i];
-    if (visited.has(dir) || dir.split(path.sep).some((part) => SKIP_FOLDERS.has(part))) continue;
+  // A folder's windows: its own commands' and those of the folders above it, up to SCAN_DEPTH.
+  const windowsOf = (dir: string): Window[] => {
+    const windows: Window[] = [];
+    for (let up = 0, at = dir; up <= SCAN_DEPTH; up++) {
+      const own = folders.get(at);
+      if (own) for (const window of own) windows.push(window);
+      const parent = path.dirname(at);
+      if (parent === at) break;
+      at = parent;
+    }
+    return windows;
+  };
+  const walks: { dir: string; depth: number; windows: Window[] }[] = [];
+  const listed = new Set<string>();
+  // The files git reports under `root`; its ignored folders under it (or the one it is in) and nested repositories next.
+  const fromGit = (repo: string, root: string, windows: Window[]): boolean => {
+    const key = `${repo}\0${root}`;
+    if (listed.has(key)) return true;
+    listed.add(key);
+    const status = gitStatus(repo);
+    if (status === 'timeout') { truncated = true; return true; }
+    // git could not read it (not installed, an empty or broken .git): walk the folder instead.
+    if (!status) { walks.push({ dir: root, depth: 0, windows }); return true; }
+    for (const file of status.files) {
+      if (!under(file, root) || !isDocFile(file)) continue;
+      if (!spend()) return false;
+      candidate(file, windows);
+    }
+    for (const dir of status.ignored) {
+      if (under(dir, root)) walks.push({ dir, depth: 0, windows });
+      else if (under(root, dir)) walks.push({ dir: root, depth: 0, windows });
+    }
+    for (const dir of status.nested) if (under(dir, root) && !fromGit(dir, dir, windows)) return false;
+    return true;
+  };
+  const home = os.homedir();
+  const workspace = o.workspace ? path.resolve(o.workspace) : null;
+  // The folders of the latest commands first, so the budget goes to the work the session did last.
+  const latest = (windows: Window[]): number => Math.max(...windows.map((w) => w.end));
+  for (const folder of [...folders.keys()].sort((a, b) => latest(folders.get(b)!) - latest(folders.get(a)!))) {
+    const dir = path.resolve(folder);
+    if (skipped(dir) || dir === path.parse(dir).root || dir === home) continue;
+    const windows = windowsOf(dir);
+    const repo = repoOf(dir);
+    if (repo === undefined) return true;
+    if (repo) { if (!fromGit(repo, dir, windows)) return true; continue; }
+    if (workspace && dir !== workspace && under(workspace, dir)) continue;
+    walks.push({ dir, depth: 0, windows });
+  }
+  const walked = new Set<string>();
+  for (let i = 0; i < walks.length; i++) {
+    const { dir, depth, windows } = walks[i];
+    if (walked.has(dir) || skipped(dir)) continue;
     if (!spend()) return true;
-    visited.add(dir);
+    walked.add(dir);
     let handle: fs.Dir;
     try {
       if (depth === 0 && fs.realpathSync(dir) !== dir) continue;
       handle = fs.opendirSync(dir, { bufferSize: 16 });
     } catch { continue; }
-    const windows: Window[] = [];
-    let ancestor = dir;
-    for (let up = 0; up <= SCAN_DEPTH; up++) {
-      const own = folders.get(ancestor);
-      if (own) for (const window of own) windows.push(window);
-      const parent = path.dirname(ancestor);
-      if (parent === ancestor) break;
-      ancestor = parent;
-    }
     try {
       while (true) {
         if (!spend()) return true;
@@ -327,9 +388,12 @@ export function discoverDocs(o: {
         if (entry.isSymbolicLink() || SKIP_FOLDERS.has(entry.name)) continue;
         const file = path.join(dir, entry.name);
         if (entry.isDirectory()) {
-          if (depth < SCAN_DEPTH) roots.push({ dir: file, depth: depth + 1 });
-          else if (!folders.has(file)) truncated = true;
-        } else if (entry.isFile() && isDocFile(file)) candidate(file, windows, false);
+          const own = folders.get(file);
+          const inner = own ? [...windows, ...own] : windows;
+          if (fs.existsSync(path.join(file, '.git'))) { if (!fromGit(file, file, inner)) return true; }
+          else if (depth < SCAN_DEPTH) walks.push({ dir: file, depth: depth + 1, windows: inner });
+          else truncated = true;
+        } else if (entry.isFile() && isDocFile(file)) candidate(file, windows);
       }
     } catch { truncated = true; }
     finally { handle.closeSync(); }

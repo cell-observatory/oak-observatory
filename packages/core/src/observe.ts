@@ -1567,7 +1567,7 @@ const DELETE_WAIT_MS = 500;
  */
 export function deleteSession(sessionId: string, opts: { confirmedPending?: number; seenThrough?: number } = {}): void {
   // A folder the store keeps for itself (oak sync's) is no session: hiding it would send its delete to every machine.
-  if (isReservedStoreDir(sessionId)) throw new Error(`${sessionId} is no session but a folder OAK's store keeps for itself, so it was not deleted`);
+  if (isReservedStoreDir(sessionId)) throw new Error(`${sessionId} is no session but a folder OAK keeps for itself in the tracelets folder, so it was not deleted`);
   const confirmed = typeof opts.confirmedPending === 'number' && opts.confirmedPending >= 0 ? opts.confirmedPending : 0;
   const seenThrough = typeof opts.seenThrough === 'number' && Number.isFinite(opts.seenThrough) ? opts.seenThrough : Infinity;
   try {

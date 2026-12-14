@@ -33,6 +33,16 @@ const prompts = [], forwarded = [], viewRequests = [], starts = [], deleted = []
 // Each CLI verb the app ran through its backend, and its answer: none, unless a sync check sets sync's state, which
 // `oak sync status --json` answers; the sync verbs answer as the CLI does.
 const cliRuns = [];
+// The tracelet check's reads (when each began) and its answer, which turns into a copy's partway through.
+const traceletReads = [];
+let traceletCopyOf = null;
+const traceletAnswer = () => ({ session: 'claude-conversation', dir: '/fixture/tracelet', limit: 200,
+  ...(traceletCopyOf ? { source: { kind: 'replica', machine: traceletCopyOf, host: 'abc123abc123' } } : {}), sections: {
+    activity: { entries: [{ ts: 1, kind: 'prompt', label: '#0', promptText: 'Synthetic ask' }], total: 1, truncated: 0 },
+    edits: { entries: [{ id: 3, ts: 2, tool: 'Edit', file: '/workspace/example.txt', status: 'pending' }], total: 1, truncated: 0 },
+    logs: { entries: [], total: 0, truncated: 0 },
+    versions: { entries: [{ ts: 2, file: '/workspace/example.txt', hash: 'ef'.repeat(32), size: 5, edit: 3 }], total: 1, truncated: 0 },
+    sync: { copy: traceletCopyOf ? { machine: traceletCopyOf, host: 'abc123abc123' } : null, generation: null, generationMarked: false, lastSyncMs: null } } });
 // The conflict's copy, on disk for the inbox check, whose first way out opens it.
 const conflictCopy = process.env.OAK_APP_FIX_CHECK === 'sync-inbox' ? path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'oak-probe-sync-')), 'm.md') : null;
 if (conflictCopy) fs.writeFileSync(conflictCopy, 'one\nright\n');
@@ -163,6 +173,13 @@ backend.createBackend = () => ({ close() {}, watcherMode: () => 'native', update
   // `oak sync now` in the sync-options check runs until it is stopped, as an hour-long run does: its signal answers it.
   run: async (args, machine, opts) => {
     cliRuns.push(args);
+    if (check === 'tracelet') {
+      // `oak tracelet --session <id> --json`, as a session's own reads, or as a copy's once the check says it is one.
+      if (args[0] === 'tracelet') { traceletReads.push(Date.now()); return JSON.stringify(traceletAnswer()); }
+      if (args[0] === 'open') return JSON.stringify({ source: { kind: 'session-store', title: 'Fixture session', store: '/fixture/tracelet', replica: null, exportedAt: '2026-01-01', tool: 'oak-fixture' },
+        files: [], edits: [], prompts: [{ index: 0, text: 'Synthetic ask' }], actions: [], secrets: [], errors: [] });
+      if (args[0] === 'export' && args.includes('--preview')) return JSON.stringify({ counts: { edits: 1 }, sizeBytes: 64, dropped: [], errors: [], secrets: [] });
+    }
     if (check === 'shared-traces' || check === 'shared-traces-open') {
       if (args[0] === 'export' && args.includes('--preview')) return JSON.stringify({
         counts: { edits: 1 }, sizeBytes: 421, dropped: ['size limit: synthetic section'], errors: [],
@@ -773,15 +790,15 @@ const masterCols = Math.floor(140 * 0.3); // the Observatory master's width at 1
       await key('n'); assert.equal(state.confirm, null); await key('\x1b');
       // An options entry and the help's filter close with their text too, empty or not.
       await key(F.review); await key('o'); await key('\x1b[B'); await key('\r');
-      assert.match(state.overlay?.title ?? '', /^Store: _ +— +enter saves · esc cancels$/, 'control: the store entry is open, empty');
+      assert.match(state.overlay?.title ?? '', /^Tracelets folder: _ +— +enter saves · esc cancels$/, 'control: the tracelets folder entry is open, empty');
       await key(F.observatory); assert.equal(active(), 'observatory'); assert.equal(state.overlay, null, 'the empty entry closed');
       await key(F.review); await key('o'); await key('\x1b[B'); await key('\r');
-      await key('x'); assert.match(state.overlay?.title ?? '', /^Store: x_ /, 'control: the entry holds x');
+      await key('x'); assert.match(state.overlay?.title ?? '', /^Tracelets folder: x_ /, 'control: the entry holds x');
       await key(F.observatory);
       assert.equal(active(), 'observatory'); assert.equal(state.overlay, null, 'the entry closed, its text typed');
       assert.doesNotMatch(lastFrame.join('\n'), /options {2}— {2}↑↓ move/, 'and the options with it');
       await key(F.review); await key('o'); await key('\x1b[B'); await key('\r');
-      assert.match(state.overlay?.title ?? '', /^Store: _ /, 'opened again, the entry is empty: the x went with it, unsaved');
+      assert.match(state.overlay?.title ?? '', /^Tracelets folder: _ /, 'opened again, the entry is empty: the x went with it, unsaved');
       await key('\x1b'); await key('\x1b'); assert.doesNotMatch(lastFrame.join('\n'), /options {2}— {2}↑↓ move/, 'control: esc, esc closed them');
       await key('?'); await key('/'); await key('e'); assert.match(state.overlay?.title ?? '', /\/e_ filters/, "control: the help's filter holds e");
       await key(F.observatory);
@@ -893,13 +910,73 @@ const masterCols = Math.floor(140 * 0.3); // the Observatory master's width at 1
       await key(`\x1b[<0;${col};1M`);
       assert.equal(state.overlay, null, 'blank strip cells do not start agents');
       assert.equal(starts.length, 0);
+    } else if (check === 'tracelet') {
+      const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+      const runs = verb => cliRuns.filter(a => a[0] === verb);
+      // T: the selected session's tracelet over the Observatory, in its five sections, read by the CLI.
+      await key('T');
+      assert.match(state.overlay?.title ?? '', /^Tracelet · .+ · read \d\d:\d\d:\d\d · t trace · x export · o folder · esc closes$/, state.overlay?.title);
+      const text = () => state.overlay.lines.join('\n');
+      const heads = ['Activity · 1', 'Edits · 1', 'Logs · 0', 'File versions · 1', 'Sync'].map(h => text().indexOf(h));
+      assert.ok(heads.every((at, i) => at >= 0 && (i === 0 || at > heads[i - 1])), `the five sections, in order:\n${text()}`);
+      assert.match(text(), /#3 {2}Edit {2}pending {2}\/workspace\/example\.txt/);
+      assert.match(lastFrame.join('\n'), /Tracelet · [\s\S]*Activity · 1[\s\S]*Synthetic ask/, 'drawn over the Observatory');
+      assert.deepEqual(runs('tracelet'), [['tracelet', '--session', 'claude-conversation', '--json']]);
+      // Shown, it is read again, never sooner than 2 s after the last read began; a change is drawn, a copy says whose.
+      traceletCopyOf = 'build-box';
+      await sleep(4600);
+      const gaps = traceletReads.slice(1).map((at, i) => at - traceletReads[i]);
+      assert.ok(gaps.length >= 2 && gaps.every(gap => gap >= 1990 && gap < 3000), `read every 2 s or a little more: ${gaps.join(', ')} ms apart`);
+      assert.match(state.overlay?.title ?? '', /^Tracelet · .+ · copy from build-box · read /);
+      assert.match(text(), /A copy oak sync fetched from build-box/);
+      // A decision key does nothing behind it.
+      await key('a'); assert.equal(state.confirm, null, 'no keep from under the tracelet');
+      assert.match(state.overlay?.title ?? '', /^Tracelet · /);
+      // o: its folder's path, said (this machine holds no folder for the fixture's session).
+      await key('o');
+      assert.equal(state.status, `tracelet folder does not exist: ${realCore.storeDir('claude-conversation')}`);
+      assert.match(state.overlay?.title ?? '', /^Tracelet · /, 'o leaves the tracelet open');
+      // An overlay that lands on its own (an answer the app was waiting for) takes its place: the tracelet is not read
+      // again, and a read under way is not drawn over it.
+      state.overlay = { title: 'Another overlay', lines: ['synthetic'], scroll: 0 };
+      const landed = traceletReads.length;
+      await sleep(2600);
+      assert.equal(traceletReads.length, landed, 'no read once an overlay landed in its place');
+      assert.equal(state.overlay?.title, 'Another overlay');
+      await key('\x1b');
+      await key('T');
+      // x: the export's preview takes its place; from then on it is not read.
+      await key('x');
+      assert.match(state.overlay?.title ?? '', /Export preview/);
+      assert.deepEqual(runs('export').at(-1), ['export', '--session', 'claude-conversation', '--preview', '--json']);
+      const reads = traceletReads.length;
+      await sleep(2600);
+      assert.equal(traceletReads.length, reads, 'no read once another overlay took its place');
+      await key('\x1b');
+      // t: the session's trace, built as `oak open --session` builds it.
+      await key('T');
+      await key('t');
+      assert.deepEqual(runs('open').at(-1), ['open', '--session', 'claude-conversation', '--json']);
+      assert.match(state.overlay?.title ?? '', /Built from the session's tracelet · Fixture session/);
+      // Esc closes, and closed it is not read.
+      await key('\x1b'); assert.equal(state.overlay, null);
+      await key('T'); await key('\x1b'); assert.equal(state.overlay, null);
+      const closed = traceletReads.length;
+      await sleep(2600);
+      assert.equal(traceletReads.length, closed, 'no read once closed');
+      // Another machine's session has its tracelet there: said, and nothing read.
+      state.scopeWorker = { session: 'remote-done', machineId: 'build', label: 'Remote review' };
+      await key('T');
+      assert.equal(state.overlay, null);
+      assert.match(state.status, /Remote review is on build-box: its tracelet is read there \(oak tracelet --session remote-done\)/);
+      assert.equal(runs('tracelet').some(a => a.includes('remote-done')), false);
     } else if (check === 'help') {
       await key('?');
       const help = state.overlay.lines.join('\n');
       assert.match(help, /herdr's tab bar starts agents/);
       assert.match(help, /ctrl\+q twice.*every tab/);
       assert.doesNotMatch(help, /1-9|\+ starts/);
-      assert.match(help, /options \(editor, display, store, sync, keys\)/);
+      assert.match(help, /options \(editor, display, tracelets, sync, keys\)/);
       assert.doesNotMatch(help, /store, machines/);
     } else if (check === 'delete') {
       // ^D in the session picker names the edits still pending review that the purge takes for good, and

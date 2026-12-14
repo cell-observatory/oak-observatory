@@ -83,7 +83,7 @@ test('agent setup suggestion: one-frame reads do not consume the first interacti
   for (const k of ['HERDR_PANE_ID', 'HERDR_TAB_ID', 'HERDR_WORKSPACE_ID', 'HERDR_BIN_PATH', 'CLAUDE_OBSERVATORY_SESSION', 'CLAUDE_CHANGES_SESSION']) delete env[k];
   const once = runCli(home, ['tui', '--once', '--no-mouse', '--tab', 'observatory'], { cwd: home, env });
   assert.equal(once.status, 0, once.stderr);
-  const marker = path.join(home, '.claude/claude-observatory/agent-setup-suggested');
+  const marker = path.join(home, '.claude/oak/agent-setup-suggested');
   assert.equal(fs.existsSync(marker), false, 'a noninteractive frame never consumes the notice');
   async function launch(expectNotice) {
     let raw = '';

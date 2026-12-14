@@ -677,7 +677,7 @@ test('app: the editor, a remote GUI editor and the file manager ask for their wi
       herdrMachines: async () => [{ id: 'm1', label: 'build-box', target: 'a@one', enabled: true }] } });
   await launch('build-box', 'code', '/w/a', false);
   appPart('revealStore', { fs: { statSync: () => ({ isDirectory: () => true }) }, state, schedulePaint() {}, revealStoreFolder: require('../dist/shared-trace').revealStoreFolder,
-    core: { storeDir: () => '/store/s', spawnTool } })('s');
+    core: { storeDir: () => '/store/s', spawnTool, sessionReplica: () => null } })('s');
   const fileManager = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
   assert.deepEqual(asked, [['gui-editor', false], ['tty-editor', false], ['code', false], [fileManager, false]]);
 });
@@ -1276,12 +1276,16 @@ test('Observatory copy uses the selected session’s entire id', () => {
   assert.deepEqual(copied, [id]);
 });
 
-test('reveal store reports a missing folder and leaves the file manager closed', () => {
+test('the tracelet folder\'s reveal reports a missing folder, and a fetched copy\'s, whose it is; neither starts the file manager', () => {
   const state = {};
+  let copy = null;
   const reveal = appPart('revealStore', { state, fs: { statSync: () => undefined }, schedulePaint() {}, revealStoreFolder: require('../dist/shared-trace').revealStoreFolder,
-    core: { storeDir: () => '/fixture/store', spawnTool: () => assert.fail('file manager started') } });
+    core: { storeDir: () => '/fixture/store', spawnTool: () => assert.fail('file manager started'), sessionReplica: () => copy } });
   reveal('fixture-session');
-  assert.equal(state.status, 'store folder does not exist: /fixture/store');
+  assert.equal(state.status, 'tracelet folder does not exist: /fixture/store');
+  copy = { machine: 'build-box' };
+  reveal('fixture-session');
+  assert.equal(state.status, 'this is build-box\'s session: its tracelet is on build-box, and this machine holds the copy oak sync fetched');
 });
 
 test('the dashboard and the docs pane reveal a store folder through one function, not copies of it', () => {
@@ -1388,7 +1392,7 @@ test('picker search: closing the picker clears the typing timer, stops every run
   assert.equal(runs.length, 2, '…and the text waiting behind it never runs, beside a reopened picker\'s own search');
   // Every dismissal goes through closeOverlay, and it stops them.
   let cancelled = 0;
-  const close = appPart('closeOverlay', { rowMenu: null, jumpRows: null, paletteSearchCancel: undefined, state: { overlay: { title: 'sessions' }, confirm: null }, pickerFilter: '', helpFilter: null,
+  const close = appPart('closeOverlay', { rowMenu: null, jumpRows: null, paletteSearchCancel: undefined, tracelet: null, state: { overlay: { title: 'sessions' }, confirm: null }, pickerFilter: '', helpFilter: null,
     pickerOpen: true, schedulePaint() {}, cancelPickerSearch() { cancelled++; } });
   assert.equal(close(), true);
   assert.equal(cancelled, 1);
@@ -1504,8 +1508,8 @@ test('app: choosing what Review shows closes the launch rule; so does a key, pas
     fs.mkdirSync(projects, { recursive: true });
     fs.writeFileSync(path.join(projects, `${SESSION}.jsonl`), JSON.stringify({ type: 'user', sessionId: SESSION, cwd: work,
       timestamp: new Date().toISOString(), message: { role: 'user', content: 'fix it' } }) + '\n');
-    fs.mkdirSync(path.join(home, '.claude/claude-observatory'), { recursive: true });
-    fs.writeFileSync(path.join(home, '.claude/claude-observatory/prefs.json'), JSON.stringify({ editor }));
+    fs.mkdirSync(path.join(home, '.claude/oak'), { recursive: true });
+    fs.writeFileSync(path.join(home, '.claude/oak/prefs.json'), JSON.stringify({ editor }));
     const env = { PATH: bin + path.delimiter + process.env.PATH, TERM: 'xterm-256color', HOME: home, USERPROFILE: home,
       CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex'), XDG_CONFIG_HOME: path.join(home, '.config'),
       TMPDIR: process.env.TMPDIR ?? os.tmpdir(), HERDR_SOCKET_PATH: path.join(dir, 'no.sock'), OAK_NO_SERVER: '1', OAK_NO_BACKGROUND: '1',
@@ -1674,7 +1678,7 @@ exec "${process.execPath}" "${CLI}" "$@"
         for (const until = Date.now() + 10000; Date.now() < until && !/^back from nvim/.test(status());) await new Promise((resolve) => setTimeout(resolve, 50));
         await press(...DIFF, 'W');
       }, (fx) => {
-        fs.writeFileSync(path.join(fx.home, '.claude/claude-observatory/prefs.json'), JSON.stringify({ editor: 'nvim', guiEditor: 'cursor' }));
+        fs.writeFileSync(path.join(fx.home, '.claude/oak/prefs.json'), JSON.stringify({ editor: 'nvim', guiEditor: 'cursor' }));
         fx.env.DISPLAY = ':synthetic';
       });
       assert.deepEqual(r.editor, [['remote nvim', r.fx.file], ['cursor', '--remote', 'ssh-remote+' + TARGET, '--goto', `${r.fx.file}:2`]]);
@@ -1705,7 +1709,7 @@ exec "${process.execPath}" "${CLI}" "$@"
   describe('a failed decision on a saved machine, in a real PTY', { skip }, () => {
     it('names the failure over the answer that started it, and a re-read does not wipe it', async () => {
       // The remote store refuses writes: keep cannot record the decision.
-      const store = (fx) => path.join(fx.remote, '.claude/claude-observatory', SESSION);
+      const store = (fx) => path.join(fx.remote, '.claude/oak', SESSION);
       const lock = (fx, mode) => { for (const f of fs.readdirSync(store(fx))) if (!fs.statSync(path.join(store(fx), f)).isDirectory()) fs.chmodSync(path.join(store(fx), f), mode & 0o666); fs.chmodSync(store(fx), mode); };
       await drive('nvim', [], async ({ press, status }) => {
         await press(K.down, 'a');
@@ -1786,7 +1790,7 @@ exec "${process.execPath}" "${CLI}" "$@"
       await drive('nvim', [], async ({ lines }) => {
         assert.doesNotMatch(lines().join('\n'), /ZOOM/, lines().join('\n'));
         assert.match(lines().join('\n'), /F5 Traces/);
-      }, (fx) => fs.writeFileSync(path.join(fx.home, '.claude/claude-observatory/prefs.json'), JSON.stringify({ editor: 'nvim', layout: {
+      }, (fx) => fs.writeFileSync(path.join(fx.home, '.claude/oak/prefs.json'), JSON.stringify({ editor: 'nvim', layout: {
         version: require(path.join(REPO, 'packages/core/dist')).LAYOUT_VERSION, active: 'review',
         tabs: { review: { minimized: ['claude', 'dashboards'], zoom: 'detail', focus: 'detail', sizes: {} } } } })));
     });

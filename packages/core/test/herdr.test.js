@@ -658,8 +658,8 @@ echo '{"ok":true}'
   const colon = path.join(box.dir, 'co:lon');
   const unheld = await withStore(colon);
   assert.deepEqual(ranShared(), Array(2).fill(`ran ${herdrs} me@shared /bin/sh -s`), 'herdr\'s ssh ran without it, in the command and in the doctor\'s');
-  assert.deepEqual([unheld.level, fs.existsSync(path.join(colon, 'claude-observatory', 'herdr-ssh'))], ['warn', false]);
-  assert.match(unheld.detail, /the store's path has a ":" in it, which PATH cannot hold/);
+  assert.deepEqual([unheld.level, fs.existsSync(path.join(colon, 'oak', 'herdr-ssh'))], ['warn', false]);
+  assert.match(unheld.detail, /the tracelets folder's path has a ":" in it, which PATH cannot hold/);
   const noexec = ['/run/lock', '/dev/shm'].map((parent) => {
     let probe;
     try { probe = fs.mkdtempSync(path.join(parent, 'oak-noexec-')); } catch { return undefined; }
@@ -671,10 +671,10 @@ echo '{"ok":true}'
     const unrun = await withStore(path.join(noexec, 'claude'));
     assert.deepEqual(ranShared(), Array(2).fill(`ran ${herdrs} me@shared /bin/sh -s`));
     assert.equal(unrun.level, 'warn');
-    assert.match(unrun.detail, /herdr-ssh\/ssh cannot be run there; the store may be on a noexec mount\. OAK stops a herdr command/);
+    assert.match(unrun.detail, /herdr-ssh\/ssh cannot be run there; the tracelets folder may be on a noexec mount\. OAK stops a herdr command/);
   });
   // Processes that write it at once, each into its store (box's), each run with it, and leave it whole.
-  const theirs = path.join(box.env.CLAUDE_CONFIG_DIR, 'claude-observatory', 'herdr-ssh');
+  const theirs = path.join(box.env.CLAUDE_CONFIG_DIR, 'oak', 'herdr-ssh');
   assert.equal(fs.existsSync(theirs), false);
   const script = `require(${JSON.stringify(path.join(__dirname, '../dist/herdr.js'))}).herdrOnMachine('shared', ['pane', 'list'], ${JSON.stringify({ binary: opts.binary })}).then((v) => process.stdout.write(JSON.stringify(v)))`;
   fs.rmSync(log, { force: true });

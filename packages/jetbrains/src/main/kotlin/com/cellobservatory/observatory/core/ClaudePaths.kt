@@ -37,8 +37,8 @@ object ClaudePaths {
     }
 
     /**
-     * The edit store root — `prefs.storeDir` when the reader has moved it, else
-     * `<config>/claude-observatory`.
+     * The edit store root — `prefs.storeDir` when the reader has moved it, else [oakDir]
+     * (`<config>/oak`, `<config>/claude-observatory` before 0.13.0).
      *
      * This used to be the second half unconditionally, which was correct only while the store could
      * not move. It can now, from this plugin's own "Store location…" popup as well as from the
@@ -56,10 +56,19 @@ object ClaudePaths {
      */
     @Volatile private var rootCache: Pair<Long, Path>? = null
 
+    /** OAK's own folder in the config dir, which holds prefs.json and is the default store root: `oak` (core data-dir.ts),
+     *  or `claude-observatory`, its name before 0.13.0, while only that one is there. The CLI renames it on its first run
+     *  and leaves a link at the old name; this side only reads, so it follows whichever is there. */
+    fun oakDir(): Path {
+        val next = configDir().resolve("oak")
+        val old = configDir().resolve("claude-observatory")
+        return if (!java.nio.file.Files.isDirectory(next) && java.nio.file.Files.isDirectory(old)) old else next
+    }
+
     fun rootDir(): Path {
         val now = System.currentTimeMillis()
         rootCache?.let { (at, dir) -> if (now - at < 1_000) return dir }
-        val fallback = configDir().resolve("claude-observatory")
+        val fallback = oakDir()
         val dir = runCatching {
             val text = java.nio.file.Files.readString(fallback.resolve("prefs.json"))
             val o = com.google.gson.JsonParser.parseString(text).asJsonObject
@@ -82,7 +91,7 @@ object ClaudePaths {
      *  OAK drops with `sync`) and that holds no `sync` is read as oak sync's copy of it holds it (`sync/settings.json`),
      *  which the CLI writes back at its next listing or sync run (core keptPrefs). */
     fun folderBackup(): Boolean = runCatching {
-        val prefs = com.google.gson.JsonParser.parseString(java.nio.file.Files.readString(configDir().resolve("claude-observatory").resolve("prefs.json"))).asJsonObject
+        val prefs = com.google.gson.JsonParser.parseString(java.nio.file.Files.readString(oakDir().resolve("prefs.json"))).asJsonObject
         val o = if (prefs.has("prefsFormat") || prefs.has("sync")) prefs
             else runCatching { com.google.gson.JsonParser.parseString(java.nio.file.Files.readString(rootDir().resolve("sync").resolve("settings.json"))).asJsonObject }.getOrDefault(prefs)
         o.getAsJsonObject("sync")?.getAsJsonObject("backup")?.get("kind")?.asString == "folder"

@@ -38,7 +38,8 @@ class CopyDecisionsTest : ObservatoryPlatformTestCase() {
         oldBin = ObservatorySettings.instance.state.observatoryBin
         oldPin = ObservatorySettings.instance.state.session
         // A stub oak that only records its calls: an update() that ran the CLI would show in them.
-        ObservatorySettings.instance.state.observatoryBin = File(dir, "oak").apply {
+        // Not `oak`: in the config dir, that is OAK's own folder since 0.13.0.
+        ObservatorySettings.instance.state.observatoryBin = File(dir, "oak-stub").apply {
             writeText("#!/bin/sh\nprintf '%s\\n' \"${'$'}*\" >> '${dir.path}/calls'\nprintf '{}'\n")
             setExecutable(true)
         }.path

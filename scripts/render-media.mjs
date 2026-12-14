@@ -354,7 +354,7 @@ const terminalBody = () => `
     <div class="out">oak server:      not running — starts with oak tui</div>
     <div class="out">codex hooks:     not installed (\`oak init --codex\` to capture codex sessions)</div>
     <div class="out">active session:  <span class="id2">demo-e60c9894</span></div>
-    <div class="out">store:           /tmp/obs-demo/home/.claude/claude-observatory/demo-e60c9894</div>
+    <div class="out">tracelet:        /tmp/obs-demo/home/.claude/oak/demo-e60c9894</div>
     <div class="out">last capture:    13:21:40</div>
     <div class="out">edits:           9  (<span class="warn">9 pending</span> · 0 kept · 0 undone)</div>
     <div class="cmd"><span class="pr">$</span>oak <span class="fl">list --file features</span></div>
@@ -710,16 +710,16 @@ const multitaskingBody = `
 
 // One Sessions-tab row, as the Overview draws it: ● live / ○ past · the session's title · the agent (when
 // it is not Claude) and model chips · ± lines · what is left to review, edits, tokens and duration, then
-// the store size, which opens the store folder · the effort chip · when it was last active · and the row's
+// the tracelet's size, which opens the tracelet folder · the effort chip · when it was last active · and the row's
 // conversation, resolve (only with pending edits) and 🗑 delete buttons.
 const sChip = (text, color, ink = color) => `<span class="mono" style="flex:none;font-size:9.5px;border:1px solid ${color};color:${ink};border-radius:3px;padding:0 4px;white-space:nowrap">${text}</span>`;
 const sBtn = (text) => `<span style="flex:none;font-size:9.5px;border:1px solid var(--border2);border-radius:3px;padding:0 5px;color:var(--dim);white-space:nowrap">${text}</span>`;
-const sessionRow = (live, title, agent, model, stats, store, effort, when, reviewing, pending) => `
+const sessionRow = (live, title, agent, model, stats, tracelet, effort, when, reviewing, pending) => `
   <div class="mt-trow${reviewing ? ' sel' : ''}" style="display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;padding:5px 16px;font-size:12px${reviewing ? ';background:var(--side);box-shadow:inset 2px 0 0 var(--accent)' : ''}">
     <span style="color:var(--${live ? 'blue' : 'faint'});flex:none">${live ? '●' : '○'}</span>
     <span style="color:var(--${reviewing ? 'ink' : 'dim'});min-width:0;overflow-wrap:anywhere">${title}</span>
     ${agent ? sChip(agent, 'var(--pending)') : ''}${sChip(model, 'var(--pending)')}
-    <span class="mono" style="color:var(--faint);font-size:10px">${stats} · <span style="text-decoration:underline dotted;text-underline-offset:2px">${store}</span></span>
+    <span class="mono" style="color:var(--faint);font-size:10px">${stats} · <span style="text-decoration:underline dotted;text-underline-offset:2px">${tracelet}</span></span>
     ${effort ? sChip(effort + ' effort', 'var(--border2)', 'var(--dim)') : ''}
     <span class="mono" style="margin-left:auto;color:var(--faint);font-size:10.5px;flex:none">${when}${reviewing ? ' · reviewing' : ''}</span>
     ${sBtn('conversation')}${pending ? sBtn('resolve') : ''}${sBtn('🗑')}

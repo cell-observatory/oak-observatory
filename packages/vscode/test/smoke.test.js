@@ -519,6 +519,19 @@ test('extension: three views, click commands, inline annotations, chat, status s
     assert.deepEqual(ctxMenu.map((m) => m.command), ['claudeObservatory.addReviewComment'], 'the reply button is addReviewComment, scoped to the review controller');
     for (const { command } of pkg.contributes.commands)
       assert.equal(typeof commands[command], 'function', `${command} is contributed and must be registered`);
+    for (const [name, title, old] of [
+      ['cleanTracelets', 'Clean tracelets…', 'cleanStore'],
+      ['traceletsLocation', 'Tracelets folder: show or move where OAK keeps its data', 'storeLocation'],
+      ['showTracelet', 'Show Tracelet'], ['exportTrace', 'Export Trace'],
+    ]) {
+      const id = 'claudeObservatory.' + name;
+      assert.equal(pkg.contributes.commands.find(c => c.command === id)?.title, title);
+      if (old) {
+        const alias = 'claudeObservatory.' + old;
+        assert.equal(commands[alias], commands[id], alias + ' keeps the same handler');
+        assert.ok(!JSON.stringify(pkg.contributes).includes(alias), alias + ' is hidden');
+      }
+    }
     // #6/#7: quoting the agent's last reply drafts a `> ` block into the composer (never auto-sent).
     assert.match(extSrc, /core\.quoteAgentOutput\(session\)[\s\S]{0,700}?deliverChatPrompt/, 'quoteLastReply drafts the quoted reply into the Feed tab');
     assert.ok((pkg.contributes.menus.commandPalette || []).some((m) => m.command === 'claudeObservatory.addReviewComment' && m.when === 'false'),
@@ -719,7 +732,7 @@ test('extension: three views, click commands, inline annotations, chat, status s
       // inline toolbar (the compact search field + anchored dropdowns), so the title bar carries only
       // the step / bulk / utility commands.
       for (const c of ['reviewPrev', 'reviewNext', 'keepAll', 'undoAll', 'redoAll',
-        'clearResolved', 'switchSession', 'refresh', 'toggleInline', 'cleanStore', 'exportSummary',
+        'clearResolved', 'switchSession', 'refresh', 'toggleInline', 'cleanTracelets', 'exportSummary',
         'exportTrace', 'doctor']) {
         assert.ok(titleFor(c), `${c} is on the Review view's title bar`);
       }
@@ -1332,7 +1345,7 @@ test('extension: three views, click commands, inline annotations, chat, status s
         // Surface C — BOTH command-palette QuickPicks (switchSession + switchActiveSession).
         assert.equal((src.match(/buttons: sessionRowButtons\(r\.storeBytes\)/g) || []).length, 2,
           'both session QuickPicks build their rows\u2019 buttons in one place');
-        assert.match(src, /return \[workspaceWindowBtn, copyIdBtn, \.\.\.\(storeBytes \? \[copyStoreBtn, revealStoreBtn\] : \[\]\), deleteSessionBtn\];/,
+        assert.match(src, /return \[workspaceWindowBtn, copyIdBtn, traceletBtn, \.\.\.\(storeBytes \? \[copyStoreBtn, revealStoreBtn\] : \[\]\), deleteSessionBtn\];/,
           '…which gives every row of this machine’s the delete button');
         assert.equal((src.match(/e\.button !== deleteSessionBtn\) \{ revealStoreFolder\(it\.id\); return; \}[\s\S]{0,200}confirmAndDeleteSession\(it\.id\)[\s\S]{0,140}qp\.items = qp\.items\.filter/g) || []).length, 2,
           'both QuickPicks confirm+delete on the trash button and drop the row from the live list');
@@ -2154,13 +2167,13 @@ test('extension: three views, click commands, inline annotations, chat, status s
     // Export: the QuickPick menu routes to both exports, and exportTrace previews the FULL session trace (counts, size,
     // likely secrets) and saves it where the reader picks: the document the CLI `export` verb writes, never an untitled tab.
     assert.ok(typeof commands['claudeObservatory.exportTrace'] === 'function', 'exportTrace registered');
-    quickPick = 1; // the menu's second row: "Full session trace"
+    quickPick = 1; // the menu's second row: "Export Trace"
     let traced = 0;
     const realTrace = commands['claudeObservatory.exportTrace'];
     commands['claudeObservatory.exportTrace'] = () => { traced++; };
     await commands['claudeObservatory.exportMenu']();
     commands['claudeObservatory.exportTrace'] = realTrace;
-    assert.equal(traced, 1, 'the Export menu routes "Full session trace" to exportTrace');
+    assert.equal(traced, 1, 'the Export menu routes "Export Trace" to exportTrace');
     quickPick = null;
     {
       const tracePath = path.join(home, 'exported-trace.json');
@@ -2719,6 +2732,17 @@ esac\nexit 0\n`, { mode: 0o755 });
         solo.post({ type: 'sessions', sessions: { active: S, sessions: [
           { id: S, workspace: '~/projects/app', title: 'the seeded session', lastActiveMs: Date.now(), current: true, edits: 2, storeBytes: core.storeBytes(S), storePath: storeDir },
         ] } });
+        solo.posts.length = 0;
+        solo.fire(sessHost.querySelector('[data-tracelet]'), 'click');
+        solo.fire(elFor('ov-tracelet'), 'click');
+        assert.deepEqual(solo.posts, [{ type: 'showTracelet', id: S }, { type: 'showTracelet' }]);
+        for (const msg of solo.posts) {
+          cmMsgHandler(msg);
+          const panel = webviewPanels.pop();
+          assert.equal(panel.id, 'claudeObservatory.tracelet');
+          assert.ok(panel.title.includes(S.slice(0, 8)));
+          panel.dispose();
+        }
         const sizes = sessHost.querySelectorAll('[data-store]');
         assert.equal(sizes.length, 1, 'the row renders its store size as a click target');
         solo.posts.length = 0;
@@ -2759,14 +2783,14 @@ esac\nexit 0\n`, { mode: 0o755 });
         openExternalCalls.length = 0;
         cmMsgHandler({ type: 'openStore', id: 'nostore01' });
         assert.equal(openExternalCalls.length, 0, 'a session with no store folder opens nothing');
-        assert.match(warnMessages.slice(warnedBefore).join('\n'), /nostore0 has no store folder yet/, '…and says so');
+        assert.match(warnMessages.slice(warnedBefore).join('\n'), /nostore0 has no tracelet folder yet/, '…and says so');
         assert.doesNotThrow(() => cmMsgHandler({ type: 'openStore', id: '../escape' }), 'an id that is not a session cannot throw out of the handler');
         assert.equal(openExternalCalls.length, 0, '…nor open anything');
         openExternalAnswer = false;
         try {
           cmMsgHandler({ type: 'openStore', id: S });
           await new Promise((r) => setImmediate(r));
-          assert.match(warnMessages.slice(warnedBefore).join('\n'), /could not open the store folder/, 'an open the platform refused is reported');
+          assert.match(warnMessages.slice(warnedBefore).join('\n'), /could not open the tracelet folder/, 'an open the platform refused is reported');
         } finally {
           openExternalAnswer = true;
         }
@@ -3227,7 +3251,7 @@ esac\nexit 0\n`, { mode: 0o755 });
 
     // The status bar's 60-second usage poll claims the Remote Control titles refresh, in-host like the
     // account pull (the claim marker is the evidence; with no login in this HOME the refresh reads nothing).
-    assert.ok(fs.existsSync(path.join(home, '.claude', 'claude-observatory', 'remote-cache', 'session-titles.json.kick')),
+    assert.ok(fs.existsSync(path.join(home, '.claude', 'oak', 'remote-cache', 'session-titles.json.kick')),
       'the status-bar poll claims a Remote Control titles refresh');
 
     // --- the usage readout: wk · mo, the PER-MODEL weekly cap in the tooltip only -------------------
@@ -3302,7 +3326,7 @@ esac\nexit 0\n`, { mode: 0o755 });
       {
         const d = new Date(), start = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
         const rolloutFile = path.join(home, '.codex', 'sessions', 'rollout-month-rollover.jsonl');
-        const budget = path.join(home, '.claude', 'claude-observatory', 'gpt-week-budget.json');
+        const budget = path.join(home, '.claude', 'oak', 'gpt-week-budget.json');
         const writeRollout = (weekPct) => fs.writeFileSync(rolloutFile, [
           { type: 'session_meta', payload: { id: 'month-rollover', cwd: path.join(home, 'elsewhere'), model_provider: 'openai' } },
           { type: 'turn_context', payload: { model: 'gpt-5.2' } },
@@ -3343,7 +3367,7 @@ esac\nexit 0\n`, { mode: 0o755 });
       // prices (~): 8M input tokens of gpt-5.2 at $1.75/M.
       {
         const rolloutFile = path.join(home, '.codex', 'sessions', 'rollout-month-usd.jsonl');
-        const budget = path.join(home, '.claude', 'claude-observatory', 'gpt-week-budget.json');
+        const budget = path.join(home, '.claude', 'oak', 'gpt-week-budget.json');
         const gptSlots = () => statusBarItems
           .filter((i) => i.command === 'claudeObservatory.stats.focus' && i.priority < 4.6 && i.priority > 4.3)
           .sort((a, b) => b.priority - a.priority);
@@ -3402,7 +3426,7 @@ esac\nexit 0\n`, { mode: 0o755 });
       // window's. A GPT plan with no 5-hour window has no 5h row.
       {
         const rolloutFile = path.join(home, '.codex', 'sessions', 'rollout-ended-5h.jsonl');
-        const budget = path.join(home, '.claude', 'claude-observatory', 'gpt-week-budget.json');
+        const budget = path.join(home, '.claude', 'oak', 'gpt-week-budget.json');
         const writeRollout = (primary) => fs.writeFileSync(rolloutFile, [
           { type: 'session_meta', payload: { id: 'ended-5h', cwd: path.join(home, 'elsewhere'), model_provider: 'openai' } },
           { type: 'turn_context', payload: { model: 'gpt-5.2' } },
@@ -3487,7 +3511,7 @@ esac\nexit 0\n`, { mode: 0o755 });
       // ago (the cache `oak usage --pull-machines` writes): the bar shows that reading, and nothing names the machine
       // (the shares are the account's).
       {
-        const store = path.join(home, '.claude', 'claude-observatory', 'remote-cache', 'machine-usage.json');
+        const store = path.join(home, '.claude', 'oak', 'remote-cache', 'machine-usage.json');
         const account = path.join(home, '.claude.json');
         const tag = require('crypto').scryptSync('acct-1', 'oak-claude-account', 6).toString('hex');
         const old = sec - 10 * 86400;
@@ -3578,7 +3602,7 @@ esac\nexit 0\n`, { mode: 0o755 });
           const spawnOf = childProcess.spawn;
           const spawned = [];
           childProcess.spawn = function (file, args, opts) { spawned.push({ file, args, opts }); return spawnOf.apply(this, arguments); };
-          const prefs = path.join(home, '.claude', 'claude-observatory', 'prefs.json');
+          const prefs = path.join(home, '.claude', 'oak', 'prefs.json');
           const settle = async (file) => { for (let i = 0; i < 100 && !fs.existsSync(file); i++) await new Promise((r) => setTimeout(r, 50)); };
           try {
             await commands['claudeObservatory.usageRefresh']();
@@ -5985,7 +6009,7 @@ else if (all.includes('--machine lab-a')) {
       let pressedRow = null;
       createQuickPickButton = (items) => {
         pressedRow = items.find((i) => i.id === S) || null;
-        return pressedRow && { item: pressedRow, button: pressedRow.buttons.find(b => /Reveal.*store/.test(b.tooltip)) };
+        return pressedRow && { item: pressedRow, button: pressedRow.buttons.find(b => /Reveal.*tracelet/.test(b.tooltip)) };
       };
       createQuickPickChoose = () => undefined; // then dismiss the picker
       openExternalCalls.length = 0;
@@ -5995,14 +6019,15 @@ else if (all.includes('--machine lab-a')) {
         createQuickPickButton = null;
         createQuickPickChoose = null;
       }
-      assert.ok(pressedRow && pressedRow.buttons.some(b => /Reveal.*store/.test(b.tooltip)), 'control: the seeded session’s row carries the store button');
+      assert.ok(pressedRow.buttons.some(b => b.tooltip === 'Show Tracelet'));
+      assert.ok(pressedRow && pressedRow.buttons.some(b => /Reveal.*tracelet/.test(b.tooltip)), 'control: the seeded session’s row carries the store button');
       assert.deepEqual(openExternalCalls.map((u) => u.path), [core.storeDir(S)], 'the picker’s folder button opens that row’s store folder');
     }
     // The two copy buttons, EXECUTED on the same row in both pickers: the full id (the row shows 8 characters of it), and
     // the store folder's path. A row with no store here (a saved machine's, another machine's, a fetched copy) has neither
     // store button, and still copies its id.
     for (const picker of ['switchSession', 'switchActiveSession']) {
-      for (const [tip, want] of [[/full id/, () => S], [/path of this session’s store/, () => core.storeDir(S)]]) {
+      for (const [tip, want] of [[/full id/, () => S], [/path of this session’s tracelet/, () => core.storeDir(S)]]) {
         let pressedRow = null;
         createQuickPickButton = (items) => {
           pressedRow = items.find((i) => i.id === S) || null;
@@ -6390,7 +6415,7 @@ else if (all.includes('--machine lab-a')) {
         const warned = warnMessages.length;
         await commands['claudeObservatory.storeLocation']();
         assert.equal(core.readPrefs().storeDir, undefined, 'moved back');
-        assert.deepEqual(warnMessages.slice(warned), [`OAK: store moved to ${def} — 1 edit could not wait for the move and was not captured; it is recorded as a capture gap in its session`]);
+        assert.deepEqual(warnMessages.slice(warned), [`OAK: tracelets folder moved to ${def} — 1 edit could not wait for the move and was not captured; it is recorded as a capture gap in its session`]);
         assert.ok(core.readSkips(S).some((k) => k.file === '/w/m.ts'), 'and the gap is in its session');
         // A move prefs.json cannot record, and that cannot be undone, says so: here the default folder cannot come back
         // with the new location in it, nor the store go back to it.
@@ -6410,7 +6435,7 @@ else if (all.includes('--machine lab-a')) {
             fs.renameSync = rename;
             vscode.window.showErrorMessage = err;
           }
-          assert.deepEqual(said, [`OAK: the store moved to ${dest}, but prefs.json could not record it, so OAK looks for it where it was — EBUSY: resource busy or locked`]);
+          assert.deepEqual(said, [`OAK: the tracelets folder moved to ${dest}, but prefs.json could not record it, so OAK looks for it where it was — EBUSY: resource busy or locked`]);
           // Put back as the message says: record where it is, then move it home.
           fs.mkdirSync(path.dirname(prefsFile), { recursive: true });
           fs.writeFileSync(prefsFile, JSON.stringify({ storeDir: dest, billDay: 12 }));

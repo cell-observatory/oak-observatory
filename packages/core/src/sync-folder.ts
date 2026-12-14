@@ -221,7 +221,7 @@ export function openBackupFolder(p: string, key: Buffer | null = readSyncKey()):
   const marker = readMarker(dir);
   if (!marker) return { ok: false, code: 'not-backup', error: `${dir} holds no OAK backup: \`oak sync backup --folder ${dir}\` makes one there` };
   if (!key) return { ok: false, code: 'no-key', error: `this machine has no backup key, so it cannot read ${dir}: copy it from a machine that has it (\`oak sync key --from <machine>\`), or \`oak sync key --import\`` };
-  if (keyInside(dir)) return { ok: false, code: 'key-inside', error: `this machine's backup key would be inside ${dir}, where the backup is: move OAK's store elsewhere first` };
+  if (keyInside(dir)) return { ok: false, code: 'key-inside', error: `this machine's backup key would be inside ${dir}, where the backup is: move OAK's tracelets folder elsewhere first (\`oak tracelet --move\`)` };
   const keys = folderKeys(key);
   let check: Buffer;
   try {
@@ -246,7 +246,7 @@ export function initBackupFolder(p: string, key: Buffer): { check: FolderCheck; 
     fs.mkdirSync(dir);
     created = true;
   } else if (!fs.statSync(dir).isDirectory()) return { check: { ok: false, code: 'missing', error: `${dir} is not a folder` }, created };
-  if (keyInside(dir)) return { check: { ok: false, code: 'key-inside', error: `this machine's backup key would be inside ${dir}: choose a folder outside OAK's store` }, created };
+  if (keyInside(dir)) return { check: { ok: false, code: 'key-inside', error: `this machine's backup key would be inside ${dir}: choose a folder outside OAK's tracelets folder` }, created };
   if (!readMarker(dir)) {
     // A marker an earlier setup did not finish writing is no other file: it goes.
     const leftover = (n: string): boolean => new RegExp(`^${MARKER}\\.[0-9a-f]{12}\\.tmp$`).test(n);

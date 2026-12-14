@@ -229,7 +229,7 @@ test('machine windows: the usage read heals the record, and sync plan and sync k
   // The usage read finds the host, records it, and answers with this build's brief.
   const pulled = w.run(['usage', '--pull-machines']);
   assert.equal(pulled.status, 0, pulled.stderr);
-  const cache = JSON.parse(fs.readFileSync(path.join(w.env.CLAUDE_CONFIG_DIR, 'claude-observatory', 'remote-cache', 'machine-usage.json'), 'utf8'));
+  const cache = JSON.parse(fs.readFileSync(path.join(w.env.CLAUDE_CONFIG_DIR, 'oak', 'remote-cache', 'machine-usage.json'), 'utf8'));
   assert.deepEqual(cache.outcomes.map((o) => [o.label, o.status]), [['build-box', 'ok']]);
   assert.equal(w.platform(), 'windows');
   assert.deepEqual(w.sent().slice(1), [PROBE, BOOT]);

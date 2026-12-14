@@ -201,8 +201,8 @@ function world(t) {
   };
   const clearSsh = () => fs.rmSync(path.join(io, 'machine-exec.log'), { force: true });
   /** A machine's prefs.json `sync`, set as `oak sync …` would set it. */
-  const syncPrefs = (machine, sync) => write(path.join(homes[machine], '.claude', 'claude-observatory', 'prefs.json'), JSON.stringify({ sync }));
-  const store = (machine, ...p) => path.join(homes[machine], '.claude', 'claude-observatory', 'sync', ...p);
+  const syncPrefs = (machine, sync) => write(path.join(homes[machine], '.claude', 'oak', 'prefs.json'), JSON.stringify({ sync }));
+  const store = (machine, ...p) => path.join(homes[machine], '.claude', 'oak', 'sync', ...p);
   return { base, W, io, homes, mountsA, mountsM, runAs, startAs, json, run: (args, env, opts) => runAs('linux-a', args, env, opts), access, clearAccess, sshCalls, clearSsh, syncPrefs, store, oakWrapper, envFor };
 }
 
@@ -434,9 +434,9 @@ test('sync: a shared-account machine refuses inventory and fetch having read not
     assert.deepEqual(touchedNever(w, machine).filter((p) => machine === 'linux-a' || p !== account), [], `${machine} touched what sync never reads`);
   }
   assert.ok(touchedNever(w, 'linux-b').includes(path.join(w.homes['linux-b'], '.claude.json')), 'control: the instrument sees the catch-up\'s read');
-  const pulled = filesOf(w, 'linux-a', path.join('.claude', 'claude-observatory'));
+  const pulled = filesOf(w, 'linux-a', path.join('.claude', 'oak'));
   assert.ok(Object.keys(pulled).some((f) => f.startsWith('records/')), 'control: the record logs came over');
-  for (const f of Object.keys(pulled)) assert.ok(!fs.readFileSync(path.join(w.homes['linux-a'], '.claude', 'claude-observatory', f)).includes('SENTINEL'), `${f} carries nothing sync never reads`);
+  for (const f of Object.keys(pulled)) assert.ok(!fs.readFileSync(path.join(w.homes['linux-a'], '.claude', 'oak', f)).includes('SENTINEL'), `${f} carries nothing sync never reads`);
   // Each link that leads there was seen, and refused.
   const resolved = w.access('linux-b', true).filter(([call]) => call === 'realpathSync').map(([, p]) => p);
   for (const link of ['skills/config-link', 'skills/keys', 'plans/creds.md']) assert.ok(resolved.includes(path.join(w.homes['linux-b'], '.claude', link)), `the walk saw ${link}`);
@@ -610,24 +610,24 @@ test('sync now: writes nothing but the files it pulls and its own state, and a r
   const r = w.json('linux-b', ['sync', 'now']);
   const after = snapshot(w.W);
   const B = 'homes/linux-b/';
-  const store = `${B}.claude/claude-observatory`;
+  const store = `${B}.claude/oak`;
   const roots = { transcripts: '.claude/projects', 'session-files': '.claude/projects', memory: '.claude/projects', plans: '.claude/plans', skills: '.claude/skills', agents: '.claude/agents', commands: '.claude/commands', rollouts: '.codex' };
   // OAK's own families (record logs and session stores) land in the store.
-  for (const f of ['oak-log', 'oak-blobs', 'oak-meta', 'oak-events', 'oak-records']) roots[f] = '.claude/claude-observatory';
+  for (const f of ['oak-log', 'oak-blobs', 'oak-meta', 'oak-events', 'oak-records']) roots[f] = '.claude/oak';
   const written = r.done.filter((d) => d.action !== 'conflict' && d.action !== 'skipped').map((d) => `${B}${roots[d.family]}/${d.to}`);
   assert.ok(written.length >= 8, `pulled ${written.length}`);
   // Each machine it asked caught its local index up first (`__sync-inventory --publish`): OAK's own state there (its store,
   // which holds its record log, its index and the store move's coordination folder), and never a file of an agent's.
-  const asked = (p) => /^homes\/(linux-a|mac)\/\.claude(\/(claude-observatory|claude-observatory-index|claude-observatory-move)(\/|$)|$)/.test(p);
+  const asked = (p) => /^homes\/(linux-a|mac)\/\.claude(\/(oak|oak-index|oak-move)(\/|$)|$)/.test(p);
   const allowed = (p) => p === store || p.startsWith(`${store}/`) || written.includes(p) || written.some((x) => x.startsWith(`${p}/`)) || asked(p);
   assert.deepEqual(changedPaths(before, after).filter((p) => !allowed(p)), [], 'no write outside the targets, sync\'s state and the asked machines\' own');
-  assert.ok(changedPaths(before, after).some((p) => /^homes\/mac\/\.claude\/claude-observatory\/records\//.test(p)), 'control: the Mac published first');
+  assert.ok(changedPaths(before, after).some((p) => /^homes\/mac\/\.claude\/oak\/records\//.test(p)), 'control: the Mac published first');
   for (const p of written) assert.ok(fs.existsSync(path.join(w.W, p)), p);
   // A second run has nothing to do: no file anywhere but sync's own state moves, not even a folder's time, but the asked
   // machines' index files, whose catch-up found nothing to publish (none of their records, no file of an agent's).
   const quiet = snapshot(w.W);
   assert.deepEqual(w.json('linux-b', ['sync', 'now']).done, []);
-  const askedIndex = (p) => /^homes\/(linux-a|mac)\/\.claude\/claude-observatory-index(\/|$)/.test(p);
+  const askedIndex = (p) => /^homes\/(linux-a|mac)\/\.claude\/oak-index(\/|$)/.test(p);
   assert.deepEqual(changedPaths(quiet, snapshot(w.W)).filter((p) => !p.startsWith(store) && !askedIndex(p)), []);
   // Control: a stray write of the kind this check exists for is caught by it.
   const writer = path.join(w.io, 'stray.cjs');
@@ -963,7 +963,7 @@ test('sync: deliberate deletes propagate, a retention sweep and an unavailable f
   for (const m of ['linux-b', 'mac']) assert.ok(fs.existsSync(path.join(w.homes[m], '.claude', 'plans', 'old.md')), `a retention sweep is no delete: ${m} keeps old.md`);
   // The deleted session is hidden everywhere, and its file, once gone from the backup, is not pulled back.
   for (const m of ['linux-b', 'mac']) {
-    const hidden = JSON.parse(fs.readFileSync(path.join(w.homes[m], '.claude', 'claude-observatory', 'hidden-sessions.json'), 'utf8'));
+    const hidden = JSON.parse(fs.readFileSync(path.join(w.homes[m], '.claude', 'oak', 'hidden-sessions.json'), 'utf8'));
     assert.ok(hidden.includes(ID(3)), `hidden on ${m}`);
   }
   const backupCopy = cp.execFileSync('find', [path.join(s.B, '.claude', 'projects'), '-name', `${ID(3)}.jsonl`], { encoding: 'utf8' }).trim();
@@ -1032,7 +1032,7 @@ test('sync: include, exclude, backup and family settings land in prefs.json and 
   assert.deepEqual(w.json('linux-a', ['sync', 'family', 'plans', 'off']).syncFamilies, { plans: 'off' });
   assert.match(w.run(['sync', 'family', 'plans', 'backup']).stderr, /everywhere or off/);
   assert.match(w.run(['sync', 'exclude', 'nowhere-at-all']).stderr, /no saved machine/);
-  const prefs = JSON.parse(fs.readFileSync(path.join(s.A, '.claude', 'claude-observatory', 'prefs.json'), 'utf8'));
+  const prefs = JSON.parse(fs.readFileSync(path.join(s.A, '.claude', 'oak', 'prefs.json'), 'utf8'));
   assert.deepEqual(prefs.sync, { backup: { kind: 'machine', label: 'linux-a' }, families: { plans: 'off' }, exclude: { machines: ['mac'], projects: ['home:notes'] } });
   // linux-b's notes session, in the excluded project, is not pulled; its other sessions are.
   transcript(s.B, path.join(s.B, 'notes'), ID(20));
@@ -1882,7 +1882,7 @@ test('sync: hands on a session pulled here: this machine\'s own stays; an evicte
   // Another process holds the lease while there is work left to catch up: `oak inbox` lists this machine's own from the
   // files, and the other machines' from the index as it stands.
   fs.utimesSync(fs.readdirSync(path.join(s.A, '.claude', 'projects', claudeFolder(s.appA))).filter((n) => n.endsWith('.jsonl')).map((n) => path.join(s.A, '.claude', 'projects', claudeFolder(s.appA), n))[0], new Date(), new Date());
-  const dir = path.join(s.A, '.claude', 'claude-observatory-index');
+  const dir = path.join(s.A, '.claude', 'oak-index');
   const { DatabaseSync } = require('node:sqlite');
   const db = new DatabaseSync(path.join(dir, fs.readdirSync(dir).find((n) => /^index-v1-.*\.sqlite$/.test(n))));
   db.prepare('UPDATE lease SET holder = ?, pid = ?, until_ms = ? WHERE id = 1').run('another-catch-up', process.pid, Date.now() + 10 * 60_000);
@@ -1929,8 +1929,8 @@ test('sync now: the machine asked publishes first: a first run brings sessions n
   only(w, ['linux-a', 'mac']);
   const S = ID(52);
   const onMac = conversation(s.M, s.appM, S, 'Cache the parsed date formats');
-  const macIndex = path.join(w.homes.mac, '.claude', 'claude-observatory-index');
-  const macRecords = path.join(w.homes.mac, '.claude', 'claude-observatory', 'records');
+  const macIndex = path.join(w.homes.mac, '.claude', 'oak-index');
+  const macRecords = path.join(w.homes.mac, '.claude', 'oak', 'records');
   assert.equal(fs.existsSync(macIndex) || fs.existsSync(macRecords), false, 'control: nothing on the Mac has read its index');
   // A plan asks the Mac too, and leaves it as it was.
   w.json('linux-a', ['sync', 'plan']);
@@ -2002,7 +2002,7 @@ test('capture hooks start a background catch-up of the local index, detached, at
   // may have read the session before the hand went up.
   hook('Stop');
   assert.equal(builds().length, 2, 'a hand raised starts one at once');
-  const claim = path.join(w.homes['linux-a'], '.claude', 'claude-observatory-index', 'build.kick');
+  const claim = path.join(w.homes['linux-a'], '.claude', 'oak-index', 'build.kick');
   fs.rmSync(claim);
   hook('Notification', { OAK_NO_BACKGROUND: '1' });
   assert.equal(builds().length, 2, 'none under OAK_NO_BACKGROUND');
@@ -2184,7 +2184,7 @@ test('sync: `oak demo` sessions never leave the machine: none is listed, none is
   for (const m of ['linux-a', 'linux-b']) w.syncPrefs(m, { backup: { kind: 'machine', label: 'linux-b' }, exclude: { machines: ['mac', 'lab'] } });
   const r = w.runAs('linux-a', ['demo', '--fast', '--dir', path.join(s.A, 'demo-work')], {}, { cwd: s.appA });
   assert.equal(r.status, 0, r.stderr);
-  const store = path.join(s.A, '.claude', 'claude-observatory');
+  const store = path.join(s.A, '.claude', 'oak');
   const demos = fs.readdirSync(store).filter((n) => /^demo-[0-9a-f]{8}$/.test(n));
   assert.ok(demos.length >= 1, `control: the demo ran here: ${fs.readdirSync(store)}`);
   const transcripts = cp.execFileSync('find', [path.join(s.A, '.claude', 'projects'), '-name', `${demos[0]}*`], { encoding: 'utf8' }).trim();
@@ -2194,7 +2194,7 @@ test('sync: `oak demo` sessions never leave the machine: none is listed, none is
   rounds(w, ['linux-a', 'linux-b'], 1);
   const there = cp.execFileSync('find', [s.B], { encoding: 'utf8' }).split('\n').filter((p) => demos.some((d) => p.includes(d)));
   assert.deepEqual(there, [], 'nothing of it on the backup');
-  const records = cp.execFileSync('find', [path.join(s.B, '.claude', 'claude-observatory'), '-path', '*records*', '-type', 'f'], { encoding: 'utf8' }).trim().split('\n').filter(Boolean);
+  const records = cp.execFileSync('find', [path.join(s.B, '.claude', 'oak'), '-path', '*records*', '-type', 'f'], { encoding: 'utf8' }).trim().split('\n').filter(Boolean);
   assert.ok(records.length, 'control: linux-a\'s record log came over');
   for (const f of records) assert.ok(!demos.some((d) => fs.readFileSync(f, 'utf8').includes(d)), `${f} names no demo session`);
   // Asked for one by name, as an older index might, it sends none.
@@ -2517,7 +2517,7 @@ test('sync now: a name as long as a file system allows syncs, merges, conflicts 
 // folder of the world; every machine reaches it at the same path.
 // ---------------------------------------------------------------------------------------------------------------
 
-const storeOf = (w, machine, ...p) => path.join(w.homes[machine], '.claude', 'claude-observatory', ...p);
+const storeOf = (w, machine, ...p) => path.join(w.homes[machine], '.claude', 'oak', ...p);
 const hostOf = (w, machine) => w.json(machine, ['__sync-inventory', '--user', me]).host;
 const read = (file) => fs.readFileSync(file, 'utf8');
 
@@ -3028,7 +3028,7 @@ test('sync folder: the share holds ciphertext under names that reveal nothing, a
   assert.equal(tampered.status, 'partial');
   assert.ok([tl.detail, ...tl.errors].join(' ').match(/altered|does not open/), JSON.stringify(tl));
   // The file whose piece was altered is not there; nothing it held landed anywhere.
-  const restored = filesOf(w, 'linux-a', `.claude/claude-observatory/${S}`);
+  const restored = filesOf(w, 'linux-a', `.claude/oak/${S}`);
   const altered = ['log.jsonl', 'capture-events.jsonl', `blobs/${sha('SENTINEL-BLOB '.repeat(100))}`].filter((n) => !restored[n]);
   assert.equal(altered.length, 1, `exactly the altered file is missing: ${JSON.stringify(restored)}`);
   assert.equal(restored[`blobs/${sha('a large one '.repeat(200_000))}`], sha('a large one '.repeat(200_000)), 'the rest restored');
@@ -3101,7 +3101,7 @@ test('sync folder: a machine reinstalled with its key restores everything of its
   assert.deepEqual([diffSnapshots(quiet[0], snapshot(share)), diffSnapshots(quiet[1], snapshot(storeOf(w, 'linux-a')))], [[], []], 'a plan writes nothing');
   w.json('linux-a', ['sync', 'now']);
   const key = keyOf(w, 'linux-a').text;
-  const kept = { claude: filesOf(w, 'linux-a', '.claude/projects'), plans: filesOf(w, 'linux-a', '.claude/plans'), store: filesOf(w, 'linux-a', '.claude/claude-observatory/sess-keep') };
+  const kept = { claude: filesOf(w, 'linux-a', '.claude/projects'), plans: filesOf(w, 'linux-a', '.claude/plans'), store: filesOf(w, 'linux-a', '.claude/oak/sess-keep') };
   // Its five files, and the generation sync marked its folder with.
   assert.ok(Object.keys(kept.claude).length >= 4 && Object.keys(kept.store).length === 6 && kept.store['sync-generation'], `control: ${JSON.stringify(kept)}`);
   // Wiped: the same home comes back empty, with no saved machine to restore from.
@@ -3115,7 +3115,7 @@ test('sync folder: a machine reinstalled with its key restores everything of its
   assert.equal(r.status, 'ok', JSON.stringify(r.machines));
   assert.deepEqual(filesOf(w, 'linux-a', '.claude/projects'), kept.claude, 'every transcript, session file and memory');
   assert.deepEqual(filesOf(w, 'linux-a', '.claude/plans'), kept.plans);
-  assert.deepEqual(filesOf(w, 'linux-a', '.claude/claude-observatory/sess-keep'), kept.store, 'its OAK session, whole');
+  assert.deepEqual(filesOf(w, 'linux-a', '.claude/oak/sess-keep'), kept.store, 'its OAK session, whole');
   assert.ok(!fs.existsSync(storeOf(w, 'linux-a', 'sess-drop')), 'not the session it cleaned up before it was wiped');
   // A run with nothing new touches the folder not at all.
   const before = snapshot(share);
@@ -3145,11 +3145,11 @@ test('sync folder: two machines writing at once both land whole, the same conten
   assert.equal(new Set(parts.map((f) => f.rel.split('/')[1])).size, 2, 'one record per machine');
   for (const m of ['linux-a', 'linux-b']) {
     const sid = `sess-${m}`;
-    const want = filesOf(w, m, `.claude/claude-observatory/${sid}`);
+    const want = filesOf(w, m, `.claude/oak/${sid}`);
     fs.rmSync(storeOf(w, m, sid), { recursive: true });
     const r = w.json(m, ['sync', 'now']);
     assert.equal(r.status, 'ok', `${m}: ${JSON.stringify(r.machines)}`);
-    assert.deepEqual(filesOf(w, m, `.claude/claude-observatory/${sid}`), want, `${m} restored its own`);
+    assert.deepEqual(filesOf(w, m, `.claude/oak/${sid}`), want, `${m} restored its own`);
     assert.deepEqual(fs.readdirSync(storeOf(w, m)).filter((n) => n.startsWith('sess-')), [sid], `${m} took no other machine's session for its own`);
   }
   // A run killed while it writes to the folder: once 2 MB have gone to files there, the process is killed.
@@ -3412,7 +3412,7 @@ test('sync folder: a restore cut short goes on in the next run until the session
   fs.mkdirSync(path.dirname(share));
   assert.equal(w.runAs('linux-a', ['sync', 'backup', '--folder', share]).status, 0);
   w.json('linux-a', ['sync', 'now']);
-  const want = filesOf(w, 'linux-a', '.claude/claude-observatory/sess-big');
+  const want = filesOf(w, 'linux-a', '.claude/oak/sess-big');
   const key = keyOf(w, 'linux-a').text;
   // Reinstalled, with Claude Code's 30 days (no settings yet): the 90-day-old transcript is not put back.
   fs.rmSync(path.join(s.A, '.claude'), { recursive: true, force: true });
@@ -3435,12 +3435,12 @@ const w = fs.writeSync; fs.writeSync = function (fd, buf, ...r) {
 };`);
   const killed = w.runAs('linux-a', ['sync', 'now', '--json'], {}, { node: ['--require', killer] });
   assert.equal(killed.signal, 'SIGKILL', killed.stderr);
-  const part = filesOf(w, 'linux-a', '.claude/claude-observatory/sess-big');
+  const part = filesOf(w, 'linux-a', '.claude/oak/sess-big');
   assert.ok(Object.keys(part).length > 0 && Object.keys(part).length < Object.keys(want).length, `control: a part landed: ${JSON.stringify(part)}`);
   // The next run finishes it: the session comes back whole.
   const r = w.json('linux-a', ['sync', 'now']);
   assert.equal(r.status, 'ok', JSON.stringify(r.machines));
-  assert.deepEqual(filesOf(w, 'linux-a', '.claude/claude-observatory/sess-big'), want, 'whole');
+  assert.deepEqual(filesOf(w, 'linux-a', '.claude/oak/sess-big'), want, 'whole');
   assert.ok(!fs.existsSync(old), 'the transcript past 30 days is not put back');
   // It stays in the backup: once this machine keeps transcripts longer, it comes back.
   write(path.join(s.A, '.claude', 'settings.json'), JSON.stringify({ cleanupPeriodDays: 3650 }));
@@ -3529,7 +3529,7 @@ test('sync store: `oak clean --drop` refuses a folder the store keeps for itself
   assert.ok(fs.existsSync(sync), 'control: sync has state here');
   const drop = w.runAs('linux-a', ['clean', '--drop', 'sync']);
   assert.equal(drop.status, 1);
-  assert.match(drop.stderr, /no session but a folder the store keeps/);
+  assert.match(drop.stderr, /no session but a folder OAK keeps for itself in the tracelets folder/);
   assert.ok(fs.existsSync(path.join(sync, 'status.json')), 'nothing removed');
   const del = w.runAs('linux-a', ['sessions', '--delete', 'sync']);
   assert.notEqual(del.status, 0, 'a delete refuses it too');
@@ -3537,7 +3537,7 @@ test('sync store: `oak clean --drop` refuses a folder the store keeps for itself
   for (const name of ['SYNC', 'Sync']) {
     const r = w.runAs('linux-a', ['clean', '--drop', name]);
     assert.equal(r.status, 1, `clean --drop ${name}: ${r.stdout}`);
-    assert.match(r.stderr, /no session but a folder the store keeps/);
+    assert.match(r.stderr, /no session but a folder OAK keeps for itself in the tracelets folder/);
     assert.notEqual(w.runAs('linux-a', ['sessions', '--delete', name, '--force']).status, 0, `sessions --delete ${name}`);
   }
   const hidden = storeOf(w, 'linux-a', 'hidden-sessions.json');
@@ -3575,7 +3575,7 @@ test('sync folder: the machine that made a session deletes it, and an undelete b
   assert.equal(w.runAs('linux-a', ['sync', 'backup', '--folder', share]).status, 0);
   storeSession(w, 'linux-a', 'sess-del', { records: [{ id: 1 }], blobs: ['kept'] });
   w.json('linux-a', ['sync', 'now']);
-  const want = filesOf(w, 'linux-a', '.claude/claude-observatory/sess-del');
+  const want = filesOf(w, 'linux-a', '.claude/oak/sess-del');
   const deleted = w.runAs('linux-a', ['sessions', '--delete', 'sess-del']);
   assert.equal(deleted.status, 0, deleted.stderr);
   assert.match(deleted.stdout, /the next `oak sync now` brings back what of its edits the backup folder holds/, 'the delete says what the undelete will bring back');
@@ -3592,7 +3592,7 @@ test('sync folder: the machine that made a session deletes it, and an undelete b
   assert.ok(!fs.existsSync(storeOf(w, 'linux-a', 'sess-del')), 'deleted: not put back');
   assert.equal(w.runAs('linux-a', ['sessions', '--undelete', 'sess-del']).status, 0);
   w.json('linux-a', ['sync', 'now']);
-  assert.deepEqual(filesOf(w, 'linux-a', '.claude/claude-observatory/sess-del'), want, 'back from the backup folder');
+  assert.deepEqual(filesOf(w, 'linux-a', '.claude/oak/sess-del'), want, 'back from the backup folder');
 });
 
 test('sync folder: a pipe put in the folder where a file of OAK\'s should be fails the run at once; an object lost from the folder is written again', { skip: POSIX }, (t) => {
@@ -4035,7 +4035,7 @@ test('sync: `oak uninstall --all --purge-store` takes the list of the sessions i
   storeSession(w, 'mac', 'sess-purged', { records: [{ id: 1 }] });
   const purged = w.runAs('mac', ['uninstall', '--all', '--purge-store']);
   assert.equal(purged.status, 0, purged.stderr);
-  assert.match(purged.stdout, /purged the store \(1 session\(s\)\)/);
+  assert.match(purged.stdout, /purged the tracelets \(1 session\(s\)\)/);
   assert.ok(!fs.existsSync(storeOf(w, 'mac', 'sync')), 'no list of the purged sessions left behind');
   assert.doesNotMatch(purged.stdout, /Sync state/);
   // Where sync ran, its state stays, the list with it, and the teardown names it.

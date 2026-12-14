@@ -1,7 +1,7 @@
 /**
  * Git-free, content-addressed snapshot store for Claude Observatory.
  *
- * Layout:  ~/.claude/claude-observatory/<session_id>/
+ * Layout:  ~/.claude/oak/<session_id>/   (one tracelet per session; the folder was claude-observatory/ before 0.13.0)
  *   log.jsonl            append-only: EditRecord lines + status-op lines (`{op:"status",id,status}`)
  *   blobs/<sha256>       whole-file snapshots, content-addressed (deduped)
  *   staging/<pathHash>   transient "before" snapshot between PreToolUse and PostToolUse
@@ -17,6 +17,7 @@ import { cachedByFiles, readText } from './fscache';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import { claudeConfigDir, canonPath } from './paths';
+import { oakFolder } from './data-dir';
 import { ignoreContextFor, ignoreStamp } from './ignore';
 import { readPrefs, writePrefs, expandHome, prefsPath, isAbsoluteStorePath } from './prefs';
 import { fileDatedAhead, withinLast } from './stamp';
@@ -176,7 +177,7 @@ function prefsStamp(under: string): { under: string; stamp: string; recent: bool
 
 /** A store move holds its lock (a live one: staleLock). */
 function moveUnderWay(under: string): boolean {
-  return staleLock(path.join(under, 'claude-observatory-move', 'lock'), MOVE_LOCK_ABANDONED_MS) === null;
+  return staleLock(path.join(oakFolder('move', under), 'lock'), MOVE_LOCK_ABANDONED_MS) === null;
 }
 
 /** Who is moving the store now (`process <pid>`), or null when no move is under way: what an oak sync run asks once it
@@ -201,11 +202,11 @@ function resolveRoot(under: string): string {
   }
   let chosen = '';
   try {
-    chosen = readPrefs(prefsPath(under)).storeDir ?? '';
+    chosen = readPrefs(prefsPath(under)).traceletsDir ?? '';
   } catch {
     /* an unreadable prefs file means "no preference", never a broken store */
   }
-  const dir = chosen ? expandHome(chosen) : path.join(under, 'claude-observatory');
+  const dir = chosen ? expandHome(chosen) : oakFolder('data', under);
   rootMemo = { under, stamp, dir };
   return dir;
 }
@@ -255,9 +256,9 @@ export function moveStore(to: string): MoveStoreResult {
     fs.mkdirSync(storeMoveDir(), { recursive: true, mode: 0o700 });
     // A crashed move's lock is broken by the session lock's rules, a dead holder's after a few seconds, and any once it
     // has gone a minute without the refresh a running move gives it (MOVE_LOCK_ABANDONED_MS).
-    if (!takeLockFile(lock, token, Date.now() + 250, MOVE_LOCK_ABANDONED_MS)) return { error: `another store move is in progress (${lockHolder(lock)}) — try again once it finishes` };
+    if (!takeLockFile(lock, token, Date.now() + 250, MOVE_LOCK_ABANDONED_MS)) return { error: `another move of the tracelets folder is in progress (${lockHolder(lock)}) — try again once it finishes` };
   } catch (e) {
-    return { error: `cannot take the store move lock ${lock}: ${String((e as Error)?.message || e)}` };
+    return { error: `cannot take the tracelets folder's move lock ${lock}: ${String((e as Error)?.message || e)}` };
   }
   try {
     clearRootMemo(); // a move that finished while this one waited for the lock moved the store too
@@ -267,7 +268,7 @@ export function moveStore(to: string): MoveStoreResult {
     // the move's (sync-engine.ts refuseWhileStoreMoves), so whichever comes second sees the other.
     const sync = require('./sync-state') as typeof import('./sync-state');
     if (sync.syncLockHeld(sync.SYNC_RUN_STALE_MS)) {
-      return { error: 'an oak sync run is writing to the store (`oak sync now`, `oak sync fetch`, or the background run) — try again once it finishes' };
+      return { error: 'an oak sync run is writing to the tracelets folder (`oak sync now`, `oak sync fetch`, or the background run) — try again once it finishes' };
     }
     // oak sync's settings an older OAK dropped from prefs.json are written back first (keptPrefs): the move writes
     // prefs.json where its copy of them is not read, and would leave them dropped for good.
@@ -287,10 +288,10 @@ function moveStoreLocked(to: string, lock: string, token: string): MoveStoreResu
   // Recorded as given (the default location as no setting), and a location prefs.json cannot hold (a relative one: see
   // isAbsoluteStorePath) would be ignored by every reader, which would then look for the store at the default.
   if (!atDefault(dest) && !isAbsoluteStorePath(to)) return { error: `“${to}” is relative — give an absolute path, or ~/somewhere` };
-  if (path.resolve(dest) === path.resolve(from)) return { error: 'the store is already there' };
+  if (path.resolve(dest) === path.resolve(from)) return { error: 'the tracelets folder is already there' };
   // Never move a store INTO itself — `mv a a/b` is a filesystem no-op at best and a loop at worst.
   if (path.resolve(dest).startsWith(path.resolve(from) + path.sep)) {
-    return { error: 'that is inside the current store — pick a directory outside it' };
+    return { error: 'that is inside the current tracelets folder — pick a directory outside it' };
   }
   try {
     // `prefs.json` does not count as store data — see the note below. Ignoring it here is what makes
@@ -298,7 +299,7 @@ function moveStoreLocked(to: string, lock: string, token: string): MoveStoreResu
     // Nor does what OAK rebuilds as it reads (rebuiltAtRoot): written to a location the store had left, by a process that
     // had not followed it yet, it made a later move back there refuse the folder as not empty.
     if (fs.existsSync(dest) && fs.readdirSync(dest).some((f) => !/^prefs\.json(\.tmp-\d+)?$/.test(f) && !rebuiltAtRoot(f))) {
-      return { error: `${dest} is not empty — pick an empty or new directory, so two stores are never merged` };
+      return { error: `${dest} is not empty — pick an empty or new directory, so two tracelets folders are never merged` };
     }
   } catch (e) {
     return { error: `cannot read ${dest}: ${String((e as Error)?.message || e)}` };
@@ -313,7 +314,7 @@ function moveStoreLocked(to: string, lock: string, token: string): MoveStoreResu
   }
   // The captures and decisions already being written finish where the store is; any that start from here wait.
   if (!drainCaptures(from, lock)) {
-    return { error: `edits were still being recorded after ${STORE_MOVE_DRAIN_MS / 1000} s, so the store was not moved — try again` };
+    return { error: `edits were still being recorded after ${STORE_MOVE_DRAIN_MS / 1000} s, so the tracelets folder was not moved — try again` };
   }
   // What a store left there is gone, so the store moves into an empty folder rather than among stale caches.
   try {
@@ -323,11 +324,11 @@ function moveStoreLocked(to: string, lock: string, token: string): MoveStoreResu
   }
   // Held still? Taken meanwhile for a crashed move's, it no longer keeps captures out, and one let in writes where the
   // store is while it moves.
-  if (!holdsLock(lock, token)) return { error: `the store was not moved: ${lockLost()} — try again` };
+  if (!holdsLock(lock, token)) return { error: `the tracelets folder was not moved: ${lockLost()} — try again` };
   /**
    * THE PREFERENCES ARE NOT STORE DATA, but they live in the same directory.
    *
-   * `prefsPath()` is `<claude config>/claude-observatory/prefs.json` and the DEFAULT store root is
+   * `prefsPath()` is `<claude config>/oak/prefs.json` and the DEFAULT store root is
    * that same directory — so moving the store renamed the preferences file away with it, and the
    * `writePrefs` that recorded the new location then wrote a fresh file containing only `storeDir`.
    * Every other setting — keybindings, colours, the configured machines — was silently destroyed by
@@ -339,8 +340,8 @@ function moveStoreLocked(to: string, lock: string, token: string): MoveStoreResu
    */
   const record = (file = prefsFile): void => {
     const prefs = readPrefs(file);
-    if (atDefault(dest)) delete prefs.storeDir;
-    else prefs.storeDir = to;
+    if (atDefault(dest)) delete prefs.traceletsDir;
+    else prefs.traceletsDir = to;
     writePrefs(prefs, file);
   };
   // A move from the default location carries prefs.json, so the folder can come back with it in one step (below).
@@ -357,7 +358,7 @@ function moveStoreLocked(to: string, lock: string, token: string): MoveStoreResu
     // Nothing to move: honour the setting and create the new home. Not an error — a fresh install
     // choosing its location before capturing anything is the easiest case, not a failure. Unless a move that took this
     // one's lock (it was stopped a minute) took the store: recorded, this empty folder would hide where it went.
-    if (!holdsLock(lock, token)) return { error: `the store was not moved: ${lockLost()} — try again` };
+    if (!holdsLock(lock, token)) return { error: `the tracelets folder was not moved: ${lockLost()} — try again` };
     try {
       fs.mkdirSync(dest, { recursive: true });
     } catch (e) {
@@ -366,7 +367,7 @@ function moveStoreLocked(to: string, lock: string, token: string): MoveStoreResu
     try {
       record();
     } catch (e) {
-      return { error: `prefs.json could not record the new location, so the store was left where it was: ${String((e as Error)?.message || e)}` };
+      return { error: `prefs.json could not record the new location, so the tracelets folder was left where it was: ${String((e as Error)?.message || e)}` };
     }
     clearRootMemo();
     return { moved: true, from, to: dest };
@@ -407,7 +408,7 @@ function moveStoreLocked(to: string, lock: string, token: string): MoveStoreResu
       if (!holdsLock(lock, token)) throw new Error(lockLost());
     } catch (e) {
       putBack(from, dest, copied); // a partial copy would make the next try refuse its folder as not empty
-      return { error: `could not move the store: ${String((e as Error)?.message || e)}` };
+      return { error: `could not move the tracelets folder: ${String((e as Error)?.message || e)}` };
     }
   }
   // Renamed with its lock taken meanwhile (stopped a minute since the look above), the move may have taken what a move
@@ -416,7 +417,7 @@ function moveStoreLocked(to: string, lock: string, token: string): MoveStoreResu
   if (!copied && !holdsLock(lock, token)) {
     try {
       fs.renameSync(dest, from);
-      return { error: `the store was not moved: ${lockLost()} — try again` };
+      return { error: `the tracelets folder was not moved: ${lockLost()} — try again` };
     } catch {
       /* made again meanwhile */
     }
@@ -425,7 +426,7 @@ function moveStoreLocked(to: string, lock: string, token: string): MoveStoreResu
   // move held back would write it there again. So the store goes back: the copy is removed, or the rename undone.
   const unrecorded = (e: unknown): MoveStoreResult => {
     const why = String((e as Error)?.message || e);
-    if (putBack(from, dest, copied)) return { error: `prefs.json could not record the new location, so the store was left where it was: ${why}` };
+    if (putBack(from, dest, copied)) return { error: `prefs.json could not record the new location, so the tracelets folder was left where it was: ${why}` };
     clearRootMemo();
     return { moved: true, from, to: dest, unrecorded: why };
   };
@@ -455,7 +456,7 @@ function moveStoreLocked(to: string, lock: string, token: string): MoveStoreResu
     }
     fs.rmSync(path.join(dest, 'prefs.json'), { force: true }); // the copy that travelled with the store
   } else {
-    const had = readPrefs(prefsFile).storeDir;
+    const had = readPrefs(prefsFile).traceletsDir;
     try {
       record();
     } catch (e) {
@@ -467,8 +468,8 @@ function moveStoreLocked(to: string, lock: string, token: string): MoveStoreResu
     if (copied && !holdsLock(lock, token)) {
       try {
         const prefs = readPrefs(prefsFile);
-        if (had === undefined) delete prefs.storeDir;
-        else prefs.storeDir = had;
+        if (had === undefined) delete prefs.traceletsDir;
+        else prefs.traceletsDir = had;
         writePrefs(prefs, prefsFile);
       } catch {
         clearRootMemo();
@@ -476,7 +477,7 @@ function moveStoreLocked(to: string, lock: string, token: string): MoveStoreResu
       }
       putBack(from, dest, copied);
       clearRootMemo();
-      return { error: `could not move the store: ${lockLost()}` };
+      return { error: `could not move the tracelets folder: ${lockLost()}` };
     }
   }
   clearRootMemo();
@@ -548,7 +549,7 @@ function putBack(from: string, dest: string, copied: string[] | null): boolean {
  * it is being written (`writer-<id>`), and a note for each capture that could not wait for a move (`missed-<id>.json`).
  */
 export function storeMoveDir(): string {
-  return path.join(claudeConfigDir(), 'claude-observatory-move');
+  return oakFolder('move');
 }
 const moveLockPath = (): string => path.join(storeMoveDir(), 'lock');
 /** How long a capture waits for a store move to finish before it gives up on its edit (a note the move makes a skip). */
@@ -653,7 +654,7 @@ export function captureOutsideMoves(run: () => void, missed?: { session: string;
  *  where the store was. */
 export class StoreMovingError extends Error {
   constructor(holder: string) {
-    super(`the store is being moved (${holder}) and the move outlasted the ${STORE_MOVE_WAIT_MS / 1000} s this waits for one, so nothing was recorded — try again once it finishes`);
+    super(`the tracelets folder is being moved (${holder}) and the move outlasted the ${STORE_MOVE_WAIT_MS / 1000} s this waits for one, so nothing was recorded — try again once it finishes`);
   }
 }
 
@@ -751,7 +752,7 @@ function storeLockHeld(root: string): boolean {
 function leaveMissedNote(m: { session: string; file: string }): void {
   try {
     const p = path.join(storeMoveDir(), `missed-${crypto.randomUUID()}.json`);
-    const reason = `the store was being moved, and the move outlasted the ${STORE_MOVE_WAIT_MS / 1000} s a capture waits for one — edit not captured`;
+    const reason = `the tracelets folder was being moved, and the move outlasted the ${STORE_MOVE_WAIT_MS / 1000} s a capture waits for one — edit not captured`;
     fs.writeFileSync(`${p}.tmp`, JSON.stringify({ session: m.session, file: m.file, reason, ts: Date.now() }), { mode: 0o600 });
     fs.renameSync(`${p}.tmp`, p);
   } catch {
@@ -1116,7 +1117,7 @@ const APPEND_LOCK_BUDGET_MS = 2000; // bounded wait; never mutate without owners
 const MAINT_LOCK_BUDGET_MS = 5000; // maintenance (clearResolved / gc) can afford to wait longer
 
 export class StoreBusyError extends Error {
-  constructor() { super('Observatory store is busy; operation was not performed'); }
+  constructor() { super('the tracelet is busy; operation was not performed'); }
 }
 
 // Synchronous sleep without a busy-loop: wait on an unshared word that is never notified.
@@ -3069,9 +3070,9 @@ function removeSessionUnguarded(sessionId: string, evict: boolean): void {
   // Defense in depth: never rm -rf anything that isn't a direct child of the store root, nor one of the folders the
   // store keeps for itself (`oak clean --drop sync` would take oak sync's key and every other machine's copies).
   if (resolved === root || !resolved.startsWith(root + path.sep)) {
-    throw new Error(`refusing to remove ${resolved}: outside the store`);
+    throw new Error(`refusing to remove ${resolved}: outside the tracelets folder`);
   }
-  if (isReservedStoreDir(sessionId)) throw new Error(`refusing to remove ${resolved}: it is no session but a folder the store keeps for itself`);
+  if (isReservedStoreDir(sessionId)) throw new Error(`refusing to remove ${resolved}: it is no session but a folder OAK keeps for itself in the tracelets folder`);
   if (evict && fs.existsSync(dir)) noteStoreEviction(root, sessionId);
   fs.rmSync(dir, { recursive: true, force: true });
   // The derived caches hold the session's own content — its prompt text, its title, its file list — so

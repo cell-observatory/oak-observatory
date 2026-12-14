@@ -480,6 +480,12 @@ test('docs focus hook: a live docs pane in the tab, or auto-open off, starts no 
   b.write('cfg/claude-observatory/prefs.json', '{"docsAutoOpen":true}');
   assert.equal(focusHook(b, agentFocus, { CLAUDE_CONFIG_DIR: path.join(b.home, 'cfg') }).status, 0);
   assert.equal(started(b).length, 1, 'on in the folder CLAUDE_CONFIG_DIR names');
+  // OAK's folder is oak/ since 0.13.0: its prefs.json is read, and claude-observatory/'s only while oak/ is not there.
+  fs.rmSync(path.join(b.home, 'started'));
+  b.write('.claude/claude-observatory/prefs.json', '{"docsAutoOpen":true}');
+  b.write('.claude/oak/prefs.json', '{"docsAutoOpen":false}');
+  assert.equal(focusHook(b, agentFocus).status, 0);
+  assert.deepEqual(started(b), [], 'off in oak/prefs.json, whatever the old folder says');
 });
 
 test('docs focus hook: an unusable tab id never names a lock path', NO_GLOBAL_CLI, t => {

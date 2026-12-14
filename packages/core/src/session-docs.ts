@@ -127,7 +127,7 @@ function addConversationFiles(files: SessionDoc[], db: DatabaseSync, session: st
     }
   }
   const behind = calls.size > 0 && discoverDocs({
-    calls: [...calls.values()], written: (file) => found.get(file)?.access === 'written',
+    calls: [...calls.values()], workspace: cwd, written: (file) => found.get(file)?.access === 'written',
     excluded: otherDocsWrites(db, session, start, end),
     add(file, ts) {
       add(file, ts, 'written');

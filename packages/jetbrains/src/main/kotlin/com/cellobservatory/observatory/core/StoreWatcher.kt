@@ -105,7 +105,7 @@ class StoreWatcher : Disposable {
             root.listDirectoryEntries().filter { it.isDirectory() }.forEach { register(ws, it) }
             Thread({ loop(ws, root) }, "claude-observatory-watch").apply { isDaemon = true }.start()
         } catch (e: Exception) {
-            log.warn("store watch unavailable (${e.message}) — falling back to 2s mtime polling")
+            log.warn("tracelets folder watch unavailable (${e.message}) — falling back to 2s mtime polling")
             startPollFallback(root)
         }
     }

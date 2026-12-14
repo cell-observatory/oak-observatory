@@ -21,8 +21,9 @@ data class TracePreview(
     val copyFrom: String?,
 )
 
-/** `oak open <file> --json`: another person's trace, one read-only view. Its strings come stripped of control sequences by
- *  the CLI; they are still untrusted text, and every surface shows them as plain text. */
+/** `oak open <file> --json`: another person's trace, one read-only view; or `oak open --session <id> --json`, a session's
+ *  trace built from its tracelet here ([fromTracelet], with [path] the tracelet's folder). Its strings come stripped of control
+ *  sequences by the CLI; they are still untrusted text, and every surface shows them as plain text. */
 data class TraceFileView(
     val path: String,
     val exportedAt: String,
@@ -37,6 +38,9 @@ data class TraceFileView(
     val subagents: Int?,
     val secrets: List<TraceSecret>,
     val errors: List<String>,
+    val fromTracelet: Boolean = false,
+    /** The machine a copy oak sync fetched came from, for a session's trace built from that copy. */
+    val copyFrom: String? = null,
 ) {
     data class File(val path: String, val added: Int, val removed: Int, val edits: List<Int>)
     data class Edit(val n: Int, val file: String, val op: String, val added: Int, val removed: Int, val diff: String, val ts: Long)
@@ -72,13 +76,15 @@ object TraceParser {
         null
     }
 
-    /** Null unless [json] is `oak open`'s view of a trace file (`source.kind == "trace-file"`). */
+    /** Null unless [json] is `oak open`'s view of a trace file (`source.kind == "trace-file"`), or of a session's trace built
+     *  from its tracelet here (`"session-store"`). */
     fun file(json: String?): TraceFileView? = try {
         val o = json?.let { JsonParser.parseString(it) }?.obj()
         val src = o?.get("source")?.obj()
-        if (o == null || src == null || src.str("kind") != "trace-file") null
+        val live = src?.str("kind") == "session-store"
+        if (o == null || src == null || (src.str("kind") != "trace-file" && !live)) null
         else TraceFileView(
-            path = src.str("path") ?: "",
+            path = src.str(if (live) "store" else "path") ?: "",
             exportedAt = src.str("exportedAt") ?: "",
             tool = src.str("tool") ?: "",
             session = src.str("session") ?: "",
@@ -103,6 +109,8 @@ object TraceParser {
             subagents = o.arr("subagents")?.size(),
             secrets = secrets(o),
             errors = strings(o, "errors"),
+            fromTracelet = live,
+            copyFrom = src.get("replica")?.obj()?.str("machine"),
         )
     } catch (_: Exception) {
         null
@@ -111,11 +119,12 @@ object TraceParser {
     /** What the trace file viewer's header says, as plain text: that it was read from a file and is read-only, then the
      *  file's own title, session, export time and tool, root, its counts, each likely secret, and its warnings. */
     fun headerText(v: TraceFileView): String = buildString {
-        append("Read from a file: ").append(v.path).append('\n')
+        if (v.fromTracelet) append("Built from the tracelet at ").append(v.path).append(v.copyFrom?.let { ", a copy oak sync fetched from $it" } ?: "").append('\n')
+        else append("Read from a file: ").append(v.path).append('\n')
         append("Read-only — nothing in it can be kept, undone, commented on or sent.\n\n")
         append(v.title.ifBlank { "Untitled session" }).append('\n')
         append("Session   ").append(v.session).append('\n')
-        append("Exported  ").append(v.exportedAt).append(" by ").append(v.tool).append('\n')
+        append(if (v.fromTracelet) "Built     " else "Exported  ").append(v.exportedAt).append(" by ").append(v.tool).append('\n')
         append("Root      ").append(v.root).append('\n')
         append(v.files.size).append(" file").append(if (v.files.size == 1) "" else "s").append(" · ")
             .append(v.edits.size).append(" edit").append(if (v.edits.size == 1) "" else "s").append(" · ")

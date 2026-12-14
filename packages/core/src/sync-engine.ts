@@ -1642,7 +1642,7 @@ function refuseWhileStoreMoves(): void {
   const moving = storeMoveHolder();
   if (!moving) return;
   state.releaseSyncLock();
-  throw new Error(`OAK's store is being moved (${moving}), and oak sync writes there: try again once the move finishes`);
+  throw new Error(`OAK's tracelets folder is being moved (${moving}), and oak sync writes there: try again once the move finishes`);
 }
 
 /**

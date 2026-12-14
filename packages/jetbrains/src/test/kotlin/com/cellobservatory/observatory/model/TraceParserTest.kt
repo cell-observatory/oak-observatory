@@ -73,6 +73,26 @@ class TraceParserTest {
     }
 
     @Test
+    fun `a session's trace built from its tracelet here reads into the same view, labelled as built from it`() {
+        val built = opened.replace(
+            """"source":{"kind":"trace-file","path":"/work/shared/t.json",""",
+            """"source":{"kind":"session-store","store":"/work/home/.claude/oak/kt-fixture","replica":{"machine":"lab-b","host":"abcdef012345"},""",
+        )
+        val v = TraceParser.file(built)!!
+        assertTrue(v.fromTracelet)
+        assertEquals("/work/home/.claude/oak/kt-fixture", v.path)
+        assertEquals("lab-b", v.copyFrom)
+        val header = TraceParser.headerText(v)
+        assertTrue(header, header.startsWith("Built from the tracelet at /work/home/.claude/oak/kt-fixture, a copy oak sync fetched from lab-b\nRead-only"))
+        assertTrue(header, header.contains("Built     2026-02-01T00:00:00.000Z by oak 0.0.0-test"))
+        assertEquals("the same files and edits as a file's", TraceParser.fileRows(TraceParser.file(opened)!!), TraceParser.fileRows(v))
+        val own = TraceParser.file(built.replace(""""replica":{"machine":"lab-b","host":"abcdef012345"}""", """"replica":null"""))!!
+        assertNull(own.copyFrom)
+        assertTrue(TraceParser.headerText(own).startsWith("Built from the tracelet at /work/home/.claude/oak/kt-fixture\n"))
+        assertFalse("a file stays a file", TraceParser.file(opened)!!.fromTracelet)
+    }
+
+    @Test
     fun `anything but oak open's view of a trace file is refused`() {
         for (bad in listOf(null, "", "{", "{}", """{"source":{"kind":"replica"}}""", """{"source":"trace-file"}""")) assertNull(bad, TraceParser.file(bad))
     }

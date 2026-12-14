@@ -25,14 +25,15 @@ internal fun plainTextRenderer(): DefaultListCellRenderer = object : DefaultList
 }
 
 /**
- * A trace file someone exported, as `oak open --json` reads it: a header, the files with their edits, an edit's diff on
+ * A trace file someone exported, as `oak open --json` reads it, or a session's trace built from its tracelet here
+ * (`oak open --session <id> --json`): a header, the files with their edits, an edit's diff on
  * selection, and the prompts and actions as lists. Read-only and plain text throughout — text areas, and a list whose
  * renderer has HTML switched off, since a Swing label renders any string that starts with `<html>`. Nothing in the
  * file is opened, followed or run, and the dialog offers no decision on it. Non-modal, so it stays open beside the code.
  */
 class TraceFileDialog(project: Project, private val view: TraceFileView) : DialogWrapper(project, false, DialogWrapper.IdeModalityType.MODELESS) {
     init {
-        setTitle("Trace file: " + java.io.File(view.path).name)
+        setTitle(if (view.fromTracelet) "Trace: " + view.title.ifBlank { "session " + view.session.take(8) } else "Trace file: " + java.io.File(view.path).name)
         setCancelButtonText("Close")
         init()
     }

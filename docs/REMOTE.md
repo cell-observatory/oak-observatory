@@ -28,7 +28,7 @@ On Windows, the SSH login shell must be Windows OpenSSH's default, cmd.exe, or P
 Git Bash, MSYS2 or Cygwin login shell, and `oak machine add` refuses one before it saves the machine. Install
 Node.js 24 or newer, herdr and OAK there first (OAK with `install.ps1`): OAK installs none of them over SSH on Windows.
 OAK recognizes such a host with a PowerShell command in the form herdr's own probe takes, which reports its
-architecture and its Node.js and herdr versions, and records it in `remote-cache/machine-shell.json` in OAK's store.
+architecture and its Node.js and herdr versions, and records it in `remote-cache/machine-shell.json` in OAK's tracelets folder.
 herdr is found on PATH or at `%USERPROFILE%\.local\bin\herdr\herdr.exe`. herdr itself looks for it there on PATH,
 or as a running herdr server, when it saves the machine, and its SSH connection keeps the environment it logged in with
 for ten minutes; so when that herdr is not on PATH, `oak machine add` stops before herdr connects and asks for
@@ -62,12 +62,12 @@ scripted send, use `oak prompt --session <id> --machine <label> --text "…" --j
 blocked, or unavailable pane leaves a clipboard/printed draft, with `sent: false` in JSON and exit status 75 in every
 output mode.
 
-Review runs where the files, transcripts, and OAK store are available: Undo and Redo change files on
+Review runs where the files, transcripts, and OAK tracelets are available: Undo and Redo change files on
 disk, and every decision writes the session's edit log, which only the session's own machine writes, so a
 decision can be made only on that machine. The terminal Review tab applies
 this for you. When the reviewed session runs on a saved machine, the tab reads the review from that
 machine and runs every decision there over SSH, using that machine's own `oak`, and its session
-header names the machine; reviewing copies no store, transcript or working file between machines. Its `e`
+header names the machine; reviewing copies no tracelet, transcript or working file between machines. Its `e`
 opens the selected file on that machine: a terminal editor (`nvim`, `vim`, `hx` and the others the
 options list as terminal editors) runs there over `ssh -t`, and VS Code or Cursor open it from here through
 their Remote-SSH extension; other editors say they cannot. Its session
@@ -136,9 +136,9 @@ Task Keep, Undo, Clear and Clear Completed run on the selected machine through `
 The Review keyboard loop steps remote display units and opens their patches. Use Ctrl+Alt+X (Cmd+Alt+X on macOS), then N/P for next/previous edit or Right/Left for next/previous changed file. Single-edit Keep/Undo continues only after a fresh remote read confirms resolution, when Reveal Next on Resolve is enabled. In JetBrains' remote patch dialog, Alt+Up/Down steps edits and Alt+Left/Right steps files. Review also has an inline reply box: Send to agent or Ctrl/Cmd+Enter delivers through `oak prompt --machine`. A blocked or missing agent leaves the draft in the box; switching machines or sessions keeps their drafts separate.
 
 `oak tui --tab review --session <id>`, with or without `--once`, reviews a session this machine does
-not hold (no transcript or store here) on the saved machine whose pane runs it or whose session list
+not hold (no transcript or tracelet here) on the saved machine whose pane runs it or whose session list
 includes it. When no saved machine lists it, `--once` fails and the Review panes say so, naming the
-machines asked; this machine's store is never read in its place. Remote
+machines asked; this machine's tracelets are never read in its place. Remote
 session metadata supplies the tab and status details without replacing the Observatory's local catalog.
 The Observatory reads remote conversations, session metadata, edit previews and workers on the
 owning machine too. Automatic reads wait at least ten seconds and back off for slow responses.
@@ -173,12 +173,12 @@ such a command with herdr's SSH, the SSH of a jump host included. On macOS and L
 which includes the version OAK installs, give herdr's SSH a connection of their own (`-S` and
 `ControlPersist`), whose master runs in the background, where no stop of OAK's reaches it. OAK runs herdr's
 SSH through a small `ssh` script that it puts first on the command's `PATH`, kept in the `herdr-ssh`
-directory of its store, which only you can write to, and the script runs such an SSH as herdr asks. An SSH
+directory of its tracelets folder, which only you can write to, and the script runs such an SSH as herdr asks. An SSH
 of herdr's without a connection of its own, as herdr 0.9.1 ran every one, gets the same exception as OAK's
 own: where OAK's ssh to the saved machine's target would run with `ControlMaster=no`, herdr's does too. A
 reply the terminal app sends then gets `ControlMaster=no` without OAK asking `ssh -G` first, so that it
 starts at once; it still uses a master that is already open. When OAK cannot put that script in place, or
-the store is on a `noexec` mount where it cannot run, herdr's SSH runs without `ControlMaster=no`, and
+the tracelets folder is on a `noexec` mount where it cannot run, herdr's SSH runs without `ControlMaster=no`, and
 unless herdr is 0.9.2 or later, `oak doctor` names the machine and why. A jump host's
 own connection is outside this: with `ControlMaster` on and `ControlPersist` off for the jump host, the hop that ssh starts
 for `ProxyJump` becomes the master for it and ends with the ssh that started it, OAK's or any other,
@@ -194,13 +194,13 @@ key's passphrase, or that SSH meets for the first time, fails instead, and the c
 such as `Host key verification failed.` for the first meeting. Connect to the jump host once with plain
 `ssh` to record its key, and use a key without a passphrase, or an agent, rather than a password.
 `oak machine add`, `oak attach` and `oak agent start --machine` run SSH on your terminal, as OAK does on
-Windows, where a jump host can still ask. The caller's store-root and `CLAUDE_CODE_*` identity variables
+Windows, where a jump host can still ask. The caller's tracelets-folder and `CLAUDE_CODE_*` identity variables
 are removed from the environment of OAK's own SSH, including with a broad `SendEnv` rule, and so is
 `XDG_CONFIG_HOME`. Where your SSH configuration expands `${XDG_CONFIG_HOME}`, as in
 `IdentityFile ${XDG_CONFIG_HOME}/ssh/id_ed25519`, OAK's own SSH therefore fails before it logs in, with
 `invalid environment variable expansion` (exit status 255), rather than going on without that setting:
 write the path out in full there.
-The remote uses its own configured store.
+The remote uses its own configured tracelets folder.
 
 Unit expansion (`keep|undo|redo --ids … --units`), `diff --json`, `comment mark-sent`, comments using
 `--text=…`, and `ignore --dry-run` check the remote CLI's
@@ -216,7 +216,7 @@ remote backend. Inside a devcontainer, install OAK and its hooks in the containe
 listing alone does not copy files or edit history between machines; unavailable transcripts are
 reported as unavailable.
 
-`CLAUDE_CONFIG_DIR` relocates Claude's configuration and OAK's default store together. `CODEX_HOME`
+`CLAUDE_CONFIG_DIR` relocates Claude's configuration and OAK's default tracelets folder together. `CODEX_HOME`
 selects Codex's configuration. Keep the CLI, hooks and editor backend pointed at the same roots.
 
 Usage is read on each machine for itself, from its own account cache and transcripts, with two
@@ -241,7 +241,7 @@ __usage-records --json` on each enabled saved machine over OAK's own SSH, with t
 from its local database with its own usage since the last read, in pages of at most 20,000 rows of each kind: each
 message's tokens, its readings of the account's shares, the spend Claude Code reported and the accounts it
 is signed in to, never its conversations. This machine keeps them in its local database under that machine,
-and that machine's latest readings under the store's `remote-cache/` for a process with no database. A
+and that machine's latest readings under the tracelets folder's `remote-cache/` for a process with no database. A
 machine whose record log `oak sync` keeps here current (a segment of it written in the last 15 minutes)
 is not asked: its usage arrives with its records. The terminal
 app, both editors, `oak usage` and the bundled status line start that process, so while any of them
@@ -258,7 +258,7 @@ local database counts: every message of the account once, by its message id and 
 from this machine's transcripts and from every other machine's usage the database holds (by `oak sync`'s
 record logs, or by the read above), so a transcript synced between machines is counted once, wherever it
 ran. `oak usage --by machine` credits each message to the machine that ran its session, the one that holds Claude
-Code's `session-env` or `file-history` folder for it, a line of its `history.jsonl`, or OAK's store of it, so every machine shows the same split; a
+Code's `session-env` or `file-history` folder for it, a line of its `history.jsonl`, or OAK's tracelet of it, so every machine shows the same split; a
 copy no machine claims shows as `unknown machine (copies)`. Another machine's usage counts only for the account it was billed to. The month's tokens, cache
 reads and dollars are the same sum, for machines that bill on the same day, and the budgets come from
 that calibration, so machines of the account show the same estimates, budgets and month. The editors'
@@ -292,7 +292,7 @@ that a later week's share replaces this machine's even then, and this machine's 
 (its reset passed, with no newer one reported there) counts as no window, below any running one. The
 month comes whole from the machine whose weekly share is shown, whose month already adds up each
 machine's own turns as described above, so two machines' months are never added to each other.
-`"machineUsage": false` in `~/.claude/claude-observatory/prefs.json` turns this off: no SSH runs for
+`"machineUsage": false` in `~/.claude/oak/prefs.json` turns this off: no SSH runs for
 it, and the readouts show this machine's own readings only. GPT usage is still read on each machine for
 itself. OAK no longer keeps `prefs.remotes` or exposes the old server relay. `oak server` serves local
 focus requests only. To focus an attached local TUI, use `oak focus --session <id> --tab observatory`
@@ -302,7 +302,7 @@ focus requests only. To focus an attached local TUI, use `oak focus --session <i
 
 `oak sync` shares the agents' state among this machine and its saved machines (`oak machine list`): Claude Code's
 transcripts (with their `subagents/` and `tool-results/` folders), auto memory, plans, skills, agents and commands,
-Codex's rollouts, OAK's own store of each session (its edit log, the content snapshots its edits name, its
+Codex's rollouts, OAK's own tracelet of each session (its edit log, the content snapshots its edits name, its
 comments, agent record and hook events), and each machine's record log, what its local database derives of its own
 sessions. [The database across machines](https://cell-observatory.github.io/oak-observatory/database-across-machines.html)
 explains the local databases, record logs and shared backup folder.
@@ -328,7 +328,7 @@ app) or deletes the other machine's copy (`oak sync resolve`). Until sync is in 
 backup is chosen, or a conflict is open) none of its status shows there, and nothing asks to set it up; the terminal
 app's SYNC section and the JetBrains Settings page offer that once a machine is saved, and VS Code's OAK: Sync is in
 the command palette. VS Code keeps no sync setting of its own: they are OAK's, in `prefs.json`, changed through
-OAK: Sync, as the store's place is through its Store location command. Both editors list the other machines' sessions
+OAK: Sync, as the tracelets folder's place is through its Store location command. Both editors list the other machines' sessions
 it keeps (Switch Session, and VS Code's Timeline session selector), each shown from its records with an offer to fetch
 it (a fetched copy's conversation opens here, and its captured edits are decided on the machine that made it), and the terminal app lists
 its saved machines' from them while they are current (above). OAK's session lists take a session pulled from a machine
@@ -373,7 +373,7 @@ run on a machine with a saved machine to sync with, or with a backup folder set,
 turn and after a tool call) and the pollers that read the saved machines' usage (the terminal app's, VS Code's,
 JetBrains' and `oak usage`'s) start a run in the background at most every five minutes, detached, with no daemon or
 port of its own;
-`"sync": { "auto": false }` in `~/.claude/claude-observatory/prefs.json` stops that. A first run with neither sets nothing up: a saved machine that is disabled, excluded, another account's, or this
+`"sync": { "auto": false }` in `~/.claude/oak/prefs.json` stops that. A first run with neither sets nothing up: a saved machine that is disabled, excluded, another account's, or this
 machine under another label is none, and one that cannot be reached at the time is one. After a background run that
 stopped, or ended before it could say why, the next waits longer each time, until one ends well: 5, 10, 20 and 40
 minutes, then an hour. `oak sync now` exits 1 when every machine it asked failed and nothing was pulled, and 0
@@ -392,7 +392,7 @@ are what coding agents follow, and a machine that is compromised can change them
 | `oak-log` (OAK's edit log of a session), `oak-meta` (its comments and agent record) | on every machine (`everywhere`) | mirrored whole whenever it changes there |
 | `oak-blobs` (the content snapshots its edits name) | on the machine that made them and the backup (`backup`) | copied by name, checked by hash |
 | `oak-events` (its hook events and the log of waits) | on the machine that made them and the backup (`backup`) | prefix and tail |
-| `oak-records` (each machine's record log, `records/<machine>/` in the store) | on every machine (`everywhere`) | prefix and tail; a machine lets go of each segment that a compacted base replaced |
+| `oak-records` (each machine's record log, `records/<machine>/` in the tracelets folder) | on every machine (`everywhere`) | prefix and tail; a machine lets go of each segment that a compacted base replaced |
 
 Since every machine keeps every record log, a machine takes each log from any machine it pulls from that holds a
 copy, including the log of a machine it has not saved.
@@ -433,12 +433,12 @@ that made a session and the machines that fetch it; `off`: nowhere new). Skills 
 claude.ai account (`skills/synced/`) stay its own. Codex's memories and goals databases are not sessions, and sync
 leaves them alone.
 
-### OAK's own store
+### OAK's own tracelets
 
-Each machine's store sessions reach every other machine as replicas, under `sync/replicas/<machine>/<session>/` in the
-store, keyed by the machine that made them: one Claude Code session resumed on two machines has a store session on each,
+Each machine's tracelets reach every other machine as replicas, under `sync/replicas/<machine>/<session>/` in the
+tracelets folder, keyed by the machine that made them: one Claude Code session resumed on two machines has a tracelet on each,
 and the two never mix. A machine never takes its own sessions back as replicas; a copy of one found elsewhere is put
-back where it was (a restore) only when the session is not in the store, or holds nothing but what sync put back (a
+back where it was (a restore) only when the session is not in the tracelets folder, or holds nothing but what sync put back (a
 restore a run left unfinished goes on the next run), and was not removed there on purpose. A content snapshot that the
 session's log there names and its folder lacks comes back whatever else the session holds, as a restore past one run's
 2 GB leaves it when an agent goes on in the session before the next run. A restore never lands on a file a capture made
@@ -448,7 +448,7 @@ size, time or first 4 KB change there, and never by an older copy than the one i
 the trash first, unless the new one only extends it (a log that grew holds all of its old copy). Keep, undo and the
 other decisions still run on the machine that made the session.
 
-A session's store folder can be lost with no cleanup (removed by hand, a crash, a machine reinstalled and used before
+A session's tracelet can be lost with no cleanup (removed by hand, a crash, a machine reinstalled and used before
 its first restore), and the next capture makes it again with a new log. That folder is a new generation of the
 session, and the history the copies hold of the one before it is never replaced by it. Each session folder has a
 generation id, `sync-generation` in the folder, which no capture writes: a run gives a folder it first sees the hash
@@ -470,18 +470,18 @@ line in `sync/evicted.jsonl` names: what the cleanup removed is kept nowhere. An
 folder holds of the session (below); a session undeleted and captured into again before a run put it back is, to
 sync, a folder lost and made anew, and what the backup folder held of it comes back as its earlier history.
 
-A session removed from the store (`oak clean --drop`, `--older-than`, `--completed`, `--all`, a dropped session in an
+A session removed from the tracelets folder (`oak clean --drop`, `--older-than`, `--completed`, `--all`, a dropped session in an
 editor) is recorded in `sync/evicted.jsonl` as it is removed, and no copy elsewhere brings it back; the machine's
 inventory lists it as cleaned up. Another machine lets its replica go, to its trash, with an audit line and an
 eviction record of its own (so no third copy brings it back), once an inventory it reads in that run from the machine
 that made the session no longer lists the session and lists it as cleaned up. A replica whose machine does not answer,
-or whose machine lost the session without a cleanup (a disk that failed, a store removed by hand), is kept: it may be
+or whose machine lost the session without a cleanup (a disk that failed, a tracelet removed by hand), is kept: it may be
 the last copy, and that machine pulls it back on its next run. A session made again under an id this machine cleaned
 up (one resumed) is a session again, whose loss is a loss. A session deleted with `oak sessions --delete` on any
 machine (a delete, not a cleanup) has every replica of it removed, to the trash; where the machine that made it still
-holds it, `--undelete` brings the replicas back with the next pull, and where that machine deleted it, its store
+holds it, `--undelete` brings the replicas back with the next pull, and where that machine deleted it, its tracelet
 comes back from the backup folder, when one holds it. `oak clean --drop` and `oak sessions --delete` refuse the
-store's own folders (`sync` among them), whatever the case of the name, which macOS and Windows ignore. Replicas
+tracelets folder's own folders (`sync` among them), whatever the case of the name, which macOS and Windows ignore. Replicas
 fetched on demand count toward `sync.cacheMB` and are evicted with the other copies.
 
 The simulator's sessions (`oak demo`, ids `demo-<8 hex digits>`) are in no family and no record log: a machine lists
@@ -517,12 +517,12 @@ sync state was copied onto the other (a virtual machine made from an image, a ho
 too: before each part it writes, a machine notes the part's number (`sync/folder/<folder>/wrote.json`), and a part
 past the last one it wrote that carries its writer id was written by the other machine. The record is then refused,
 every run, on the machine that did not write its last part. A machine's record keeps every file it ever
-wrote there but a session it cleaned up and a snapshot its session's log no longer names (the store collected it, or
+wrote there but a session it cleaned up and a snapshot its session's log no longer names (the tracelets folder collected it, or
 an ignore sweep dropped it): a file lost here, or not put back yet, is still there.
 
 Everything in it is encrypted on this machine before it is written, with a key that is never written there:
 
-- **The key** is 32 random bytes, made when a new folder is set up, kept in the store at `sync/key` with mode 0600.
+- **The key** is 32 random bytes, made when a new folder is set up, kept in the tracelets folder at `sync/key` with mode 0600.
   `oak sync key --from <machine>` copies it from another of your machines over OAK's SSH (its `oak __sync-key`, which
   answers your account only), `oak sync key --show` prints it, with a warning, for a password manager, and
   `oak sync key --import` takes it back, from standard input or at a prompt on a terminal that shows nothing of what
@@ -598,7 +598,7 @@ The plan is computed here, and the files this machine keeps are fetched in one S
   10 minutes, as `oak sync fetch` does: a machine that sends slower is stopped there, and what it sent of a session
   lands up to its last complete line. What is left waits for the next run, which `oak sync now` counts as pending.
 - One run at a time per machine: a second run while one holds the lock returns `busy`. A run, or `oak sync fetch`, and
-  a move of OAK's store (`oak store --move`) never overlap: each refuses while the other runs, naming it, and is tried
+  a move of OAK's tracelets folder (`oak tracelet --move`) never overlap: each refuses while the other runs, naming it, and is tried
   again once it ends.
 - A name Windows cannot hold is never synced, on any platform, so no Windows machine is sent one: a `:` or another of
   `<>"|?*`, a control character, a device name such as `CON` or `NUL` (with any extension: `nul.md` is the device too),
@@ -659,25 +659,25 @@ and the fetch before it reads anything, and the run names it.
 A small file that shrinks during a fetch is refused rather than padded with zero bytes. A record-log segment
 restored only through a complete-line prefix is fetched again from that offset until the writer's sealed length is
 present. Importing the same backup key repairs its mode to `0600` without replacing its bytes. Sync refuses a family
-symlink to a relocated store's current or replaced backup keys, and validates a transcript path before reading its
+symlink to a relocated tracelets folder's current or replaced backup keys, and validates a transcript path before reading its
 header so a symlink to credentials is never opened. Preference restoration holds the same lock as a settings save;
 a concurrent save cannot be overwritten between the comparison and rename.
 
 ### Its state
 
-Under the store's `sync/` folder (which `oak clean` leaves alone): `manifest.jsonl` (per file: size, time, hash, the
+Under the tracelets folder's `sync/` folder (which `oak clean` leaves alone): `manifest.jsonl` (per file: size, time, hash, the
 machine it came from and its name there, and the versions a text file has had), `objects/` (the merge bases),
 `audit.jsonl`, `trash/`, `conflicts/` and `conflicts.json`, `dismissed.json` (the diverged sessions whose copy was
-deleted), `tombstones.jsonl` (the deliberate deletes), `index/`, `status.json`, `replicas/` (other machines' store
-sessions), `evicted.jsonl` (the sessions removed here, and the replicas let go; `oak uninstall --purge-store` keeps it
+deleted), `tombstones.jsonl` (the deliberate deletes), `index/`, `status.json`, `replicas/` (other machines'
+tracelets), `evicted.jsonl` (the sessions removed here, and the replicas let go; `oak uninstall --purge-tracelets` keeps it
 while sync has any other state here, since without it the copies other machines keep of the purged sessions come back
 with this machine's next run), `key` (the backup folder's key, and `key.replaced-<time>` for each key `--replace`
 replaced), `writer` (this machine's writer id), `folder/` (what this machine read of the backup folder, and what it
 wrote there last), `settings.json` (a copy of prefs.json's `sync` and `machineUsage`, which every reader takes where an
 OAK older than 0.11.0 rewrote prefs.json without them, and the next listing or run writes back), `blobs/README` (which
 keeps OAK 0.10's `oak clean` off the folder), and the runs' bookkeeping (`now.lock`, `inflight.jsonl`, `seen.json`, and
-the background run's `kick` and `backoff.json`). Each session folder of the store holds its generation,
-`sync-generation` (OAK's own store, above). `oak uninstall --all` names the folder among its teardown steps, and the key
+the background run's `kick` and `backoff.json`). Each tracelet holds its generation,
+`sync-generation` (OAK's own tracelets, above). `oak uninstall --all` names the folder among its teardown steps, and the key
 in it: keep a copy (`oak sync key --show`) before removing it if a backup folder must stay readable, and keep
 `evicted.jsonl` while oak sync runs on another of your machines. It names a backup folder set here too, which it never
 removes: the folder holds the backup of each machine that uses it.

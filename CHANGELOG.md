@@ -9,12 +9,19 @@ the release notes.
 ## [Unreleased]
 
 ### Added
+- In VS Code, **Show Tracelet** opens a session’s activity, edits, logs, file versions and sync details together.
+  It refreshes while you read, labels fetched copies and lets you open the trace, export it or open the folder.
+  The old **Clean store** and **Store location** commands now appear as **Clean tracelets…** and **Tracelets folder**.
+  Existing keybindings still work. **Export Trace** replaces **Export full session trace**.
+
 - The session docs pane folds away to the right: the `▸` at the right end of its tab bar narrows it to a strip at the
   right of its split, a tenth of the split's width (the least herdr gives a side), lists the files' names there, and
   gives focus back to the agent. The strip's `◂` or Enter opens the pane back to the width it had, as opening a file
   in it, *Show session docs* or dragging the divider does.
 
-- `oak open <file>` reads a session trace someone exported, without OAK's store or the files it names. It shows the
+- The terminal app's herdr tab names OAK docs' key on its key row (`ctrl+b f OAK docs`) and in the status after herdr's
+  prefix (`f OAK docs`), as herdr's config binds it; before, only OAK's tab keys were named there.
+- `oak open <file>` reads a session trace someone exported, without OAK's tracelets or the files it names. It shows the
   session, its files with their line counts and any likely secrets; `--edit N` prints an edit's diff, `--prompts` and
   `--actions` list those, and `--json` gives the whole view. Terminal control sequences in the file are removed.
 - `oak export --preview [--json]` shows what an export would hold before it is written: each section's count, the
@@ -27,24 +34,24 @@ the release notes.
   reads, as plain text and read-only: a header saying it was read from a file, the likely secrets (masked), the files
   with their edits and each edit's diff, and the prompts and actions. None offers keep, undo, comment or send, or opens
   a file the trace names; a file the CLI refuses shows its reason.
-- The session docs pane (OAK docs, in OAK's herdr plugin on Linux and macOS) lists the session's trace last, under
-  **Store**, and shows it read-only as `oak open` shows an exported trace: the files with each edit's diff, the
-  prompts, the actions and the likely secrets. `oak open --session <id> [--json]` builds that view live from the
-  store, and the pane runs it in a separate process, so a large session no longer holds up its keys while it builds;
-  `r` builds it again. `v` switches to the trace document's JSON (`oak open --raw`), `x` exports it with the preview
-  and confirm of the terminal palette's `export`, and `o` shows the store folder. A `.json` file in the list that is
-  an exported trace, or one opened with `oak docs open <path>`, renders the same way instead of as plain text, beyond
-  the pane's 1 MiB preview limit; any other `.json` file is pretty-printed. A trace's text is drawn without terminal
+- The session docs pane (OAK docs, in OAK's herdr plugin on Linux and macOS) opens the session's trace from its
+  tracelet, and shows it read-only as `oak open` shows an exported trace: the files with each edit's diff, the prompts,
+  the actions and the likely secrets. `oak open --session <id> [--json]` builds that view live from the session's
+  tracelet, and the pane runs it in a separate process, so a large session no longer holds up its keys while it builds;
+  `r` builds it again. `v` switches to the trace document's JSON (`oak open --raw`), `x` exports it with the preview and
+  confirm of the terminal palette's `export`, and `o` shows the tracelet folder. A `.json` file in the list that is an
+  exported trace, or one opened with `oak docs open <path>`, renders the same way instead of as plain text, beyond the
+  pane's 1 MiB preview limit; any other `.json` file is pretty-printed. A trace's text is drawn without terminal
   controls or bidirectional characters.
-- Export Session Trace shows the preview first on every surface, then saves the trace to a file you choose: VS Code,
-  JetBrains (Tools > OAK, the Traces window's options menu, and Find Action as **OAK: Export Session Trace…**), the
+- Export Trace shows the preview first on every surface, then saves the trace to a file you choose: VS Code,
+  JetBrains (Tools > OAK, the Traces window's options menu, and Find Action as **OAK: Export Trace…**), the
   terminal palette's `export`, and an **export** button in a terminal Observatory session's detail, which a copy
   `oak sync fetch` brought and another machine's session offer too. The palette also gains `summary`, which saves the Markdown review summary. VS Code no longer opens the trace as an
   untitled JSON document.
-- Copy a session's full id, and for this machine's own session the path of its store folder: row buttons in VS Code's
+- Copy a session's full id, and for this machine's own session the path of its tracelet folder: row buttons in VS Code's
   Switch Session and Timeline pickers, a right-click in JetBrains' session chooser, and the copy key (`y`, whose help
-  now says so) on a terminal Observatory row, whose session detail also gains a **store** button. Another machine's session, or a copy
-  `oak sync fetch` brought, offers its id only.
+  now says so) on a terminal Observatory row, whose session detail also gains a **↗ tracelet** button. Another machine's
+  session, or a copy `oak sync fetch` brought, offers its id only.
 - Session Docs discovers Markdown written through shell commands and scripts in Claude and Codex sessions.
   It checks write targets and scans working folders within each command’s time window, skipping unchanged
   tracked files in the scan. Focus auto-open reuses the latest discovery for unchanged transcripts.
@@ -115,12 +122,78 @@ the release notes.
   shown as one record per row. A web link shows its address after its label and a local file link its label; links
   are OSC 8 hyperlinks, and a click on a local file link, or on a cited range such as `src/parse.ts:10-20` in prose,
   opens it in the pane at those lines. With colour off, emphasis, code spans and fences keep their markers.
+- The terminal app and the session docs pane show a session's tracelet, read-only, as `oak tracelet` shows it: its
+  activity, edits, logs, file versions and sync state under their headings, each entry on one line with its time, oldest
+  first, and a section holding only its newest entries says how many older ones it left out. In the Observatory, `T` or
+  the session detail's **↗ tracelet** button shows it over the detail, on every terminal and with or without herdr; in
+  the docs pane, its **Tracelet** row opens it in a tab. Both read it again every 2 seconds while it is shown, and
+  never while it is not. From it, `t` opens the session's trace, `x` exports the trace and `o` shows the tracelet
+  folder. A copy `oak sync fetch` brought says which machine it came from; another machine's session says its
+  tracelet is read there. `T` joins the Observatory's own keys, which a Review verb cannot be rebound to.
+- `oak tracelet --session <id> [--section <name>] [--limit <n>] [--json]` shows one session's tracelet in sections, each
+  in time order: **activity** (the prompts, replies and tool calls, as the Feed shows them), **edits** (the edit log:
+  file, time, tool, and whether it is pending, kept or undone), **logs** (OAK's own records of the session, each
+  labelled with the file it came from: `capture-events.jsonl`, `attention-log.jsonl`, `attention.json`, `capture-skips`
+  and the capture failures in `log.jsonl`, and `ignore-sweep.json`), **versions** (the file versions in `blobs/` and
+  `staging/` that the edits refer to: file, time, size and hash) and **sync** (whether it is a copy `oak sync` fetched
+  from another machine and from which, its sync generation, and when it last synced). Each list holds its newest 200
+  entries, or `--limit`, and says how many older ones it left out. It changes nothing in the tracelet, and a copy
+  fetched from another machine shows what the copy holds.
+- In JetBrains, **OAK: Show Tracelet** shows a session's tracelet in five tabs: Activity, Edits, Logs, File versions and
+  Sync. Each tab holds the newest entries in time order and says how many older ones it left out. The view is read-only,
+  reads the tracelet again every 3 seconds while it is open, and names the machine of a copy `oak sync fetch` brought.
+  Its buttons open the session's trace in the read-only trace view, export it (**Export Trace…**) and open the
+  tracelet's folder. It is in Tools > OAK, the Traces window's options menu and Find Action, beside **Open Tracelet
+  Folder** on the review toolbar, in the Timeline's session selector, and on the right-click menu of a session in the
+  Overview's Sessions tab and the session chooser.
 
 ### Changed
 
-- The session docs pane lists **Session trace** first, under **Store**, with the files after it under **Files**. Last in
-  the list, it was off screen in a session with more files than the pane has rows. The cursor still starts on the newest
-  file.
+- The session docs pane lists **Tracelet** first, with the files after it under **Files**. Last in the list, the
+  session's trace was off screen in a session with more files than the pane has rows. The cursor still starts on the
+  newest file.
+- The session docs pane finds the markdown an agent's scripts write anywhere in a repository: git names the changed, new
+  and ignored files under each folder a command ran in, at any depth, and OAK searches the ignored folders, where
+  generated output often goes. Outside a repository it searches six folders deep instead of two. It skips dependency,
+  build, cache and editor folders, searches the latest command's folders first, and leaves out the home folder, the
+  filesystem root and folders that hold the workspace, so a session that ran a command there is no longer reported as
+  incomplete for them.
+- The Docs pane hides heading marks, draws dim quote bars on every wrapped line and formats basic inline HTML.
+  Web links show just their labels. Ctrl+click a label in herdr to open the address.
+
+- **OAK's store is now called the tracelets.** A session's whole record (its edit log, the file versions in `blobs/`,
+  OAK's logs of it and its sync state) is its *tracelet*, and the folder that holds them is the *tracelets folder*.
+  `oak tracelet` replaces `oak store`: `oak tracelet` shows the folder, `--move <dir>` moves it, `--default` puts it
+  back and `--json` prints it, as `oak store` did. `oak store` still works and is no longer listed in `oak help`, and
+  `oak uninstall --all --purge-tracelets` replaces `--purge-store`, which still works. Messages, help and errors say
+  tracelet or tracelets folder where they said store; `--json` field names are unchanged.
+- OAK's folders in the Claude config folder are renamed: `claude-observatory/` (prefs.json, the caches, sync state, the
+  record logs and one folder per session) is now `oak/`, with the same layout inside; `claude-observatory-index/` is
+  `oak-index/` and `claude-observatory-move/` is `oak-move/`. The first OAK 0.13.0 process that finds a folder at its
+  old name and none at the new one renames it, and leaves a link at the old name (a symlink on Linux and macOS, a
+  junction on Windows), so an older OAK still running (an editor not yet updated, the focus server, another machine's
+  copy over ssh) keeps working through it. The rename is one step, so no process sees half a folder, and when several
+  start at once one renames and the others use the result. Open files keep working across it on Linux and macOS. On
+  Windows, where a folder with files open in it cannot be renamed, OAK keeps using the old folder and renames it at a
+  later start. The local index keeps its file, so nothing is rebuilt. A tracelets folder moved elsewhere with `oak
+  tracelet --move` keeps its place and name; only the default folder, which holds prefs.json, is renamed. If both names
+  hold a real folder, OAK uses `oak/`, merges nothing, and `oak doctor` names the old one. `CLAUDE_CONFIG_DIR`, and a
+  devcontainer's config folder, work the same way.
+- The preference for where the tracelets folder is, `storeDir` in prefs.json, is now `traceletsDir`. OAK writes both
+  with the same value, and keeps `storeDir` as a mirror for older versions: an OAK before 0.13.0 reads only `storeDir`,
+  and one that found none would write to the default folder. Where the two disagree, an older OAK moved the folder
+  (it rewrites `storeDir` and leaves `traceletsDir` as it was), so OAK follows `storeDir`.
+- A repository's own OAK settings move from `.claude/claude-observatory/prefs.json` to `.claude/oak/prefs.json`. OAK
+  reads the new file first and the old one while it is the only one, and writes to the file it reads, so a repository
+  with only the old file keeps it: OAK never moves or rewrites a file in your repository on its own, and never leaves
+  two files that disagree. Move it yourself when no one on the project runs an older OAK.
+- JetBrains says tracelet where it said store: **OAK: Clean Tracelets…** (was Clean Store…), **Open Tracelet Folder**,
+  **Copy tracelet path**, and in the Timeline's session selector **Open this session's tracelet folder** and
+  **Tracelets folder…** (was Store location…), with its messages to match. The Overview's Export menu offers
+  **Trace (JSON)…** (was Full Session Trace (JSON)…). Action ids are unchanged, so
+  keymaps keep working. The plugin runs `oak tracelet` where it ran `oak store`, and reads prefs.json in `oak/`, or in
+  `claude-observatory/` while only that folder is there.
+
 - A Codex agent from `oak agent start` now runs on the shared Codex server that `codex remote-control start` runs,
   so Codex remote control on your phone can follow and drive it; before, the agent's own Codex held its thread, and
   the phone was refused with "already has an active writer". OAK makes the agent's thread on that server with the
@@ -163,6 +236,9 @@ the release notes.
 
 ### Fixed
 
+- JetBrains reads oak sync's status again when sync's settings in prefs.json change, for example from the terminal.
+  The check for a change looked at the folder names in prefs.json's path, relative to the IDE's own folder, instead
+  of at the file, so a settings change showed only once another of sync's files changed or the day turned.
 - `oak update --machine <label>` and `oak machine … --machine <label>` ignored the flag; they now refuse it and say
   why (update reaches every saved machine on its own). `oak attach --machine <label>` attaches to that machine, in
   either spelling: `--machine=<label>` used to attach to this one.
@@ -183,7 +259,7 @@ the release notes.
   and replaces the span from the first change to the last. Line counts include that whole span.
 - JetBrains disables its decisions on a copy `oak sync fetch` brought. Keep, undo, redo, accept and reject (an edit, a
   file, a folder, a prompt or the session), rewind, clear resolved, the task decisions, an Overview file row's ✓ and ✗,
-  Clean Store, Add Review Comment, Analyze Edit and Refresh Recap stayed enabled on its toolbars, context menus,
+  Clean Tracelets, Add Review Comment, Analyze Edit and Refresh Recap stayed enabled on its toolbars, context menus,
   floating review bar, Review tab and stacked review, and said the session was a copy only after the click. Each is
   now disabled there, and its tooltip says the session is a copy from its machine, to be decided on that machine. The
   refusal stays for any path that reaches one without asking.
@@ -204,22 +280,21 @@ the release notes.
   other verb given `--machine` exits 2 and says it does not run on a saved machine.
 - The 8-character session id the terminal app and the editors show is a session id. `oak export --session <8
   characters>` wrote an empty trace with exit 0, and `oak diff 1 --session <8 characters>` said "no edit #1". A prefix
-  of 8 or more characters now names the one session here it begins (a store, a transcript, a Codex rollout or a copy
+  of 8 or more characters now names the one session here it begins (a tracelet, a transcript, a Codex rollout or a copy
   `oak sync fetch` brought), on a saved machine too with `--machine`. One that begins two or more sessions exits 1 and
   lists them. `export`, `summary`, `list`, `timeline`, `actions`, `metrics`, `insights` and `oplog` given an id this
   machine holds nothing of exit 1 instead of answering for an empty session.
 - A session brought here by `oak sync fetch` can be read here, with its machine offline. `diff`, `export`, `review`,
-  `prompts`, `conversation` and `comment list` showed nothing, since they looked only at this machine's own store
-  folder and passed over a transcript filed under the other machine's paths. They now read the copy oak sync keeps,
-  when no store folder of the id is here and one machine's copy is; copies from two machines are refused, naming them.
-  Each `--json` view of such a session adds `source: { kind: "replica", machine, host }`. Keep, undo, redo, resolve,
-  clean, the task decisions, `assign`, `analyze`, `recap`, `suggest`, the ignore sweep, `oplog --revert-last` and
-  every comment change refuse it, saying it is the other machine's copy, and nothing follows its file paths. A diff
-  whose content was evicted from the copy says so and names `oak sync fetch` instead of showing a wrong patch. VS Code,
-  JetBrains and the terminal app label such a session as a copy from its machine and refuse its decisions before any
-  dialog (VS Code and the terminal app also hide or disable them). JetBrains, which showed it as an empty session,
-  reads it too.
-- Export Session Trace and Export Review Summary of a saved machine's session come from that machine, with progress
+  `prompts`, `conversation` and `comment list` showed nothing, since they looked only at this machine's own store folder
+  and passed over a transcript filed under the other machine's paths. They now read the copy oak sync keeps, when no
+  tracelet folder of the id is here and one machine's copy is; copies from two machines are refused, naming them. Each
+  `--json` view of such a session adds `source: { kind: "replica", machine, host }`. Keep, undo, redo, resolve, clean,
+  the task decisions, `assign`, `analyze`, `recap`, `suggest`, the ignore sweep, `oplog --revert-last` and every comment
+  change refuse it, saying it is the other machine's copy, and nothing follows its file paths. A diff whose content was
+  evicted from the copy says so and names `oak sync fetch` instead of showing a wrong patch. VS Code, JetBrains and the
+  terminal app label such a session as a copy from its machine and refuse its decisions before any dialog (VS Code and
+  the terminal app also hide or disable them). JetBrains, which showed it as an empty session, reads it too.
+- Export Trace and Export Review Summary of a saved machine's session come from that machine, with progress
   and a Cancel. VS Code built both from this machine's store, which holds nothing of that session; JetBrains forwarded
   them with a 45-second limit (`OAK_MACHINE_TIMEOUT_MS`), which cut off an export the CLI allows 600 seconds, and
   reported any failure as "is the oak CLI installed?". A failure now shows the CLI's reason and saves nothing.
@@ -269,14 +344,14 @@ the release notes.
   needs (a `/usr/bin/node` ahead of a newer one under `~/.local`), every plugin action failed with "needs Node.js 24 or
   newer", so **Open in OAK**, `prefix+f` and the docs pane did nothing; herdr runs plugins with its server's PATH,
   where the system directories come first.
-- A session's derived caches no longer outlive it. `oak clean` removes the caches of a session that has neither a folder
-  in the store nor a conversation on this machine, as when Claude Code's retention deleted its transcript or Codex's
+- A session's derived caches no longer outlive it. `oak clean` removes the caches of a session that has neither a
+  tracelet nor a conversation on this machine, as when Claude Code's retention deleted its transcript or Codex's
   rollout, plain or compressed, is gone: the search index, the change map's payloads, the sibling summary, the
   transcript facts and the session's sidecar, and the derived transcript of a Codex rollout no longer at its path. A
   transcript in any project folder, a copy oak sync landed or fetched, a session's subagent folder, or a Codex rollout
-  in either tree keeps them. `oak clean --json` reports the count as `goneSessions`. `oak uninstall --all --purge-store`
-  now also removes the derived caches of sessions OAK only read, and the usage cursors, provenance sidecars and Codex
-  derived transcripts. Review comments kept among the caches by versions before 0.11.0 stay.
+  in either tree keeps them. `oak clean --json` reports the count as `goneSessions`. `oak uninstall --all
+  --purge-tracelets` now also removes the derived caches of sessions OAK only read, and the usage cursors, provenance
+  sidecars and Codex derived transcripts. Review comments kept among the caches by versions before 0.11.0 stay.
 - Codex sessions whose rollouts Codex has compressed (`rollout-….jsonl.zst`, which Codex writes for a rollout idle 7
   days or more) are listed and read again: the session list, conversation, prompts, usage, search, breakdown, the
   local database, both editors and the terminal app. A session OAK's hooks had not captured was missing before, and a
@@ -318,7 +393,7 @@ the release notes.
   server OAK reported as started was gone by the next command, and herdr's commands to that machine from another one
   failed until something else started a server. OAK now starts it the way herdr does when it brings up a server on
   another machine, and says so when the start fails instead of reporting it as started.
-- `oak fleet` and the terminal app's background views no longer run out of memory on a machine whose store holds
+- `oak fleet` and the terminal app's background views no longer run out of memory on a machine whose tracelets hold
   many large binary files written by an agent. Review units read each binary file as text and kept every large block
   in memory: 1,368 image writes of 12 MB each took `oak fleet` past 4 GB in 16 seconds and past 30 GB in 190
   seconds. A binary record now counts as a change to the whole file without its contents being read, and a block

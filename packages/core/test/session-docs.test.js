@@ -814,6 +814,7 @@ for (const agent of ['claude', 'codex']) test(`session docs: ${agent} shell writ
   const otherAction = stampDoc(put(f, 'sub/other-action.md'), 5);
   const skipped = stampDoc(put(f, 'sub/node_modules/dependency.md'), 5);
   const deep = stampDoc(put(f, 'sub/a/b/c/deep.md'), 5);
+  const tooDeep = stampDoc(put(f, 'sub/a/b/c/d/e/f/g/too-deep.md'), 5);
   const linked = path.join(outside, 'linked.md');
   fs.writeFileSync(linked, '# linked');
   stampDoc(linked, 5);
@@ -841,10 +842,12 @@ for (const agent of ['claude', 'codex']) test(`session docs: ${agent} shell writ
   assert.deepEqual(focus().files, [], 'a cold focus does not read the transcript or scan');
   const listed = core.listSessionDocs(SESSION);
   assert.ok(listed.ok, listed.reason);
-  for (const file of [named, generated]) assert.equal(listed.files.find(d => d.file === file)?.access, 'written', file);
+  // Four folders down is found now; a walk goes six down, and a folder below that makes the listing incomplete.
+  for (const file of [named, generated, deep]) assert.equal(listed.files.find(d => d.file === file)?.access, 'written', file);
+  assert.equal(listed.behind, true, 'a folder deeper than the walk goes');
   assert.equal(listed.files.find(d => d.file === citation)?.access, 'read');
   for (const file of [old, late, sibling, otherAction, skipped, fragment, linked, path.join(sub, 'link', 'linked.md'),
-    wrongFolder, outsideWindow, output, message, deep]) {
+    wrongFolder, outsideWindow, output, message, tooDeep]) {
     assert.ok(!listed.files.some(d => d.file === file), file);
   }
   assert.deepEqual(focus().files, listed.files.filter(d => d.access === 'written'));
@@ -852,6 +855,54 @@ for (const agent of ['claude', 'codex']) test(`session docs: ${agent} shell writ
   assert.ok(!focus().files.some(d => d.file === named), 'a cached path still has to match the discovered write');
   fs.appendFileSync(transcript, '\n');
   assert.deepEqual(focus().files, [], 'changing the transcript invalidates the focus cache');
+});
+
+test('session docs: in a repository git finds a script\'s markdown at any depth, ignored folders are walked, build and broad folders are not', { skip: skip || POSIX.skip }, (t) => {
+  const f = indexFixture(t, core);
+  const git = (...args) => assert.equal(require('node:child_process').spawnSync('git', args, { cwd: f.work, stdio: 'ignore' }).status, 0, args.join(' '));
+  git('init', '-q');
+  put(f, '.gitignore', 'notes/\nbuild/\n');
+  const clean = put(f, 'docs/guide.md', '# tracked\n');
+  const changed = put(f, 'docs/changed.md', '# tracked\n');
+  git('add', '.');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Fixture');
+  fs.writeFileSync(changed, '# changed by the script\n');
+  const deep = put(f, 'docs/a/b/c/d/e/f/g/h/deep.md');
+  const ignored = put(f, 'notes/x/y/notes.md');
+  const inIgnored = put(f, 'notes/tools/out.md');
+  const build = put(f, 'build/report.md');
+  const dependency = put(f, 'notes/node_modules/pkg/readme.md');
+  // The fixture's home folder holds the workspace; the folder above it is another folder that holds it.
+  const homeDoc = path.join(os.homedir(), 'home-report.md');
+  const above = path.dirname(os.homedir());
+  assert.ok(f.work.startsWith(os.homedir() + path.sep), 'the fixture keeps its workspace in its home folder');
+  const parentDoc = path.join(above, 'parent-report.md');
+  for (const file of [homeDoc, parentDoc]) fs.writeFileSync(file, '# report');
+  t.after(() => { for (const file of [homeDoc, parentDoc]) fs.rmSync(file, { force: true }); });
+  for (const file of [clean, changed, deep, ignored, inIgnored, build, dependency, homeDoc, parentDoc]) stampDoc(file, 5);
+  const bash = (id, command) => [call(id, 'Bash', { command }, 3), bashResult(id, 6)];
+  f.claude(SESSION, f.work, [ask('Generate docs', 0), ...bash('a', './generate'), ...bash('b', 'cd notes/tools && ./more'),
+    ...bash('d', `cd ${JSON.stringify(above)} && ./tidy`)]);
+  caughtUp().close();
+  const listing = core.listSessionDocs(SESSION);
+  assert.ok(listing.ok, listing.reason);
+  assert.deepEqual(listing.files.map((d) => d.file).sort(), [changed, deep, ignored, inIgnored].sort());
+  assert.equal(listing.behind, false, 'the home folder and the folder above the workspace are left out, not cut short');
+  // A command that ran only inside the ignored folder: git names the folder it is in, and that folder is walked.
+  const inner = '0d0c0000-0000-4000-8000-00000000000a';
+  f.claude(inner, f.work, [ask('More docs', 0), ...bash('e', 'cd notes/tools && ./more')]);
+  caughtUp().close();
+  assert.deepEqual(core.listSessionDocs(inner).files.map((d) => d.file), [inIgnored]);
+  // From a workspace outside it, the home folder is still left out.
+  const elsewhere = path.join(above, 'elsewhere');
+  fs.mkdirSync(elsewhere, { recursive: true });
+  t.after(() => fs.rmSync(elsewhere, { recursive: true, force: true }));
+  const fromElsewhere = '0d0c0000-0000-4000-8000-00000000000b';
+  f.claude(fromElsewhere, elsewhere, [ask('Tidy', 0), ...bash('f', 'cd ~ && ./tidy')]);
+  caughtUp().close();
+  const homeListing = core.listSessionDocs(fromElsewhere);
+  assert.deepEqual(homeListing.files, []);
+  assert.equal(homeListing.behind, false);
 });
 
 test('session docs: explicit shell write syntax works outside scan folders', { skip: skip || POSIX.skip }, (t) => {
@@ -966,6 +1017,34 @@ test('session docs: budget exhaustion leaves the partial result marked behind', 
   assert.deepEqual(listing.files.map(d => d.file), [named]);
   assert.equal(listing.behind, true);
   assert.equal(listing.indexBehind, false, 'a scan limit does not keep the pane retrying index catch-up');
+});
+
+test('session docs: the latest command\'s folder is searched first, so a budget an older folder spends does not hide it', { skip: skip || POSIX.skip }, (t) => {
+  const f = indexFixture(t, core);
+  const recent = stampDoc(put(f, 'recent/report.md'), 15);
+  fs.mkdirSync(path.join(f.work, 'old'));
+  for (let i = 0; i < 4200; i++) fs.writeFileSync(path.join(f.work, 'old', `unrelated-${i}.txt`), '');
+  f.claude(SESSION, f.work, [ask('Generate docs', 0), call('a', 'Bash', { command: 'cd old && ./generate' }, 3), bashResult('a', 6),
+    call('b', 'Bash', { command: 'cd recent && ./generate' }, 12), bashResult('b', 18)]);
+  caughtUp().close();
+  const listing = core.listSessionDocs(SESSION);
+  assert.deepEqual(listing.files.map(d => d.file), [recent]);
+  assert.equal(listing.behind, true);
+});
+
+test('session docs: a folder git cannot read (an empty or a broken .git) is walked instead', { skip: skip || POSIX.skip }, (t) => {
+  const f = indexFixture(t, core);
+  fs.mkdirSync(path.join(f.work, '.git'));
+  const generated = stampDoc(put(f, 'out/a/report.md'), 5);
+  const broken = path.join(f.work, 'broken');
+  fs.mkdirSync(path.join(broken, '.git'), { recursive: true });
+  fs.writeFileSync(path.join(broken, '.git', 'HEAD'), 'not a ref\n');
+  const inBroken = stampDoc(put(f, 'broken/notes/report.md'), 5);
+  f.claude(SESSION, f.work, [ask('Generate docs', 0), call('sh', 'Bash', { command: './generate && cd broken && ./generate' }, 3), bashResult('sh', 6)]);
+  caughtUp().close();
+  const listing = core.listSessionDocs(SESSION);
+  assert.deepEqual(listing.files.map(d => d.file).sort(), [generated, inBroken].sort());
+  assert.equal(listing.behind, false);
 });
 
 test('session docs: a slow filesystem stops discovery before it reads a directory entry', { skip: skip || POSIX.skip }, (t) => {

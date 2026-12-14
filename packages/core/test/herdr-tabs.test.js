@@ -404,8 +404,8 @@ test('herdr tabs driver: a failed rename keeps OAK\'s claim, so the next pass re
   const titleOf = titles({ 'sess-a': 'Fix the sidebar and header' });
   // OAK named the tab `Fix the sidebar` earlier; the session's title changed since.
   const s = homeSnap([tab(1, 'Fix the sidebar')], [pane(1, 1)], [agent(1, 'sess-a')]);
-  fs.mkdirSync(path.join(process.env.CLAUDE_CONFIG_DIR, 'claude-observatory'), { recursive: true });
-  fs.writeFileSync(path.join(process.env.CLAUDE_CONFIG_DIR, 'claude-observatory', 'herdr-tabs.json'), JSON.stringify({ local: { 'w1:t1': 'Fix the sidebar' } }));
+  fs.mkdirSync(path.join(process.env.CLAUDE_CONFIG_DIR, 'oak'), { recursive: true });
+  fs.writeFileSync(path.join(process.env.CLAUDE_CONFIG_DIR, 'oak', 'herdr-tabs.json'), JSON.stringify({ local: { 'w1:t1': 'Fix the sidebar' } }));
   assert.deepEqual(await pass(herdr, s, { monitor: null, titleOf }), []);
   fail = false;
   assert.deepEqual(await pass(herdr, s, { monitor: null, titleOf }), [{ kind: 'rename', tab_id: 'w1:t1', label: 'Fix the sidebar and header' }]);

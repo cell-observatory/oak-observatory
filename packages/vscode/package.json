@@ -382,8 +382,8 @@
         "icon": "$(split-horizontal)"
       },
       {
-        "command": "claudeObservatory.cleanStore",
-        "title": "Clean store",
+        "command": "claudeObservatory.cleanTracelets",
+        "title": "Clean tracelets…",
         "category": "OAK",
         "icon": "$(database)"
       },
@@ -519,9 +519,14 @@
       },
       {
         "command": "claudeObservatory.exportTrace",
-        "title": "Export full session trace",
+        "title": "Export Trace",
         "category": "OAK",
         "icon": "$(export)"
+      },
+      {
+        "command": "claudeObservatory.showTracelet",
+        "title": "Show Tracelet",
+        "category": "OAK"
       },
       {
         "command": "claudeObservatory.openTraceFile",
@@ -676,8 +681,8 @@
         "category": "OAK"
       },
       {
-        "command": "claudeObservatory.storeLocation",
-        "title": "Store location: show or move where the observatory keeps its data",
+        "command": "claudeObservatory.traceletsLocation",
+        "title": "Tracelets folder: show or move where OAK keeps its data",
         "category": "OAK",
         "icon": "$(database)"
       },
@@ -1238,7 +1243,7 @@
           "group": "navigation@11"
         },
         {
-          "command": "claudeObservatory.cleanStore",
+          "command": "claudeObservatory.cleanTracelets",
           "when": "view == claudeObservatory.reviewList && !claudeObservatory.copy",
           "group": "1_export"
         },

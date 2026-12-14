@@ -1,7 +1,7 @@
 /**
  * OAK — VS Code front-end.
  *
- * A sidebar over the SAME git-free store the CLI uses (~/.claude/claude-observatory/<session>/), so
+ * A sidebar over the SAME git-free store the CLI uses (~/.claude/oak/<session>/), so
  * undo/keep in either surface show up in the other. Reads the store + drives the shared surgical
  * undo engine from @oak-observatory/core. Capture itself is done by the hooks — this is review UI.
  */
@@ -3965,7 +3965,8 @@ function changeMapShell(): string {
     `<button class="ov-tb" id="ov-undoall" title="Reject (revert) every pending edit in this session"><i class="codicon codicon-close-all"></i> Reject All</button>` +
     `<button class="ov-tb" id="ov-clearres" title="Clear resolved (kept / reverted) edits"><i class="codicon codicon-clear-all"></i> Clear Resolved</button>` +
     `<button class="ov-tb" id="ov-export" title="Export — a shareable review summary (markdown), or the full session trace of everything recorded (JSON)"><i class="codicon codicon-export"></i> Export</button>` +
-    `<button class="ov-tb" id="ov-store" title="Open this session’s store folder on disk — where every edit’s before/after blobs and the review log live"><i class="codicon codicon-folder-opened"></i> Store <span id="ov-store-size"></span></button>` +
+    `<button class="ov-tb" id="ov-tracelet" title="Show Tracelet">Show Tracelet</button>` +
+    `<button class="ov-tb" id="ov-store" title="Open this session’s tracelet folder on disk — where every edit’s before/after blobs and the review log live"><i class="codicon codicon-folder-opened"></i> Tracelet folder <span id="ov-store-size"></span></button>` +
     `</span>` +
     // Right cluster: search · active only | spotlight · refresh (view/utility controls). It GROWS to
     // fill the row after the left group, so the search field scales with the panel width.
@@ -6696,20 +6697,21 @@ function activeSessionRows(rows: core.SessionMetaRow[], current: string | null |
 }
 
 /** The folder-reveal button a session picker row carries — a QuickPick row cannot link
- *  its store-size TEXT, so this opens the store folder instead (see revealStoreFolder). Shared by both
+ *  its store-size TEXT, so this opens the tracelet folder instead (see revealStoreFolder). Shared by both
  *  selectors, so they can never disagree about the affordance. */
 const workspaceWindowBtn: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('window'), tooltip: 'Open workspace window' };
-const revealStoreBtn: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('folder-opened'), tooltip: 'Reveal this session’s store folder on disk' };
+const traceletBtn: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('list-unordered'), tooltip: 'Show Tracelet' };
+const revealStoreBtn: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('folder-opened'), tooltip: 'Reveal this session’s tracelet folder on disk' };
 const copyIdBtn: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('copy'), tooltip: 'Copy the session’s full id' };
-const copyStoreBtn: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('files'), tooltip: 'Copy the path of this session’s store folder' };
-/** A session row's buttons in both pickers. Copy id is on every row; the store folder's two (copy its path, reveal it) only
+const copyStoreBtn: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('files'), tooltip: 'Copy the path of this session’s tracelet folder' };
+/** A session row's buttons in both pickers. Copy id is on every row; the tracelet folder's two (copy its path, reveal it) only
  *  where this machine holds one — a saved machine's session, another machine's listed here, and a copy oak sync fetched
  *  (read from sync/replicas, so its storeBytes is 0) have none. */
 function sessionRowButtons(storeBytes: number, local = true): vscode.QuickInputButton[] {
   if (!local) return [workspaceWindowBtn, copyIdBtn];
-  return [workspaceWindowBtn, copyIdBtn, ...(storeBytes ? [copyStoreBtn, revealStoreBtn] : []), deleteSessionBtn];
+  return [workspaceWindowBtn, copyIdBtn, traceletBtn, ...(storeBytes ? [copyStoreBtn, revealStoreBtn] : []), deleteSessionBtn];
 }
-/** Copy a picker row's session id, or its store folder's path; true when [button] was one of the two. */
+/** Copy a picker row's session id, or its tracelet folder's path; true when [button] was one of the two. */
 function copySessionRef(button: vscode.QuickInputButton, id: string): boolean {
   if (button === copyIdBtn) {
     void vscode.env.clipboard.writeText(id);
@@ -6719,11 +6721,11 @@ function copySessionRef(button: vscode.QuickInputButton, id: string): boolean {
   if (button !== copyStoreBtn) return false;
   const dir = core.storeDir(id);
   void vscode.env.clipboard.writeText(dir);
-  vscode.window.setStatusBarMessage(`OAK: copied the store folder ${dir}`, 3000);
+  vscode.window.setStatusBarMessage(`OAK: copied the tracelet folder ${dir}`, 3000);
   return true;
 }
 /**
- * Open a session's store folder — the ONE body behind every store affordance: the Overview's Store
+ * Open a session's tracelet folder — shared by the tracelet view, the Overview’s Tracelet folder
  * button, a Sessions row's size, and both session pickers' folder button.
  *
  * The manifest pins this extension to the workspace side, so in a remote window (Remote-SSH, WSL, a dev
@@ -6736,14 +6738,14 @@ function copySessionRef(button: vscode.QuickInputButton, id: string): boolean {
 function revealStoreFolder(id: string): void {
   let dir = '';
   try {
-    dir = core.storeDir(id);
+    dir = core.sessionReplica(id)?.dir ?? core.storeDir(id);
   } catch {
     /* not a session id — reported below as having no folder */
   }
   if (!dir || !fs.existsSync(dir)) {
     void vscode.window.showWarningMessage(id
-      ? `OAK: session ${id.slice(0, 8)} has no store folder yet — nothing from it has been captured.`
-      : 'OAK: no session is selected, so there is no store folder to open.');
+      ? `OAK: session ${id.slice(0, 8)} has no tracelet folder yet — nothing from it has been captured.`
+      : 'OAK: no session is selected, so there is no tracelet folder to open.');
     return;
   }
   const uri = vscode.Uri.file(dir);
@@ -6751,8 +6753,8 @@ function revealStoreFolder(id: string): void {
     ? vscode.commands.executeCommand('vscode.openFolder', uri, { forceNewWindow: true, noRecentEntry: true })
     : vscode.env.openExternal(uri);
   opened.then(
-    (ok) => { if (ok === false) void vscode.window.showWarningMessage(`OAK: could not open the store folder ${dir}`); },
-    (e) => void vscode.window.showWarningMessage(`OAK: could not open the store folder ${dir} — ${e instanceof Error ? e.message : String(e)}`)
+    (ok) => { if (ok === false) void vscode.window.showWarningMessage(`OAK: could not open the tracelet folder ${dir}`); },
+    (e) => void vscode.window.showWarningMessage(`OAK: could not open the tracelet folder ${dir} — ${e instanceof Error ? e.message : String(e)}`)
   );
 }
 
@@ -6955,13 +6957,13 @@ async function exportSummary(): Promise<void> {
  * here, and the previewed trace is the one written. Nothing opens as an untitled document any more: that skipped the
  * preview, and Save on it was the one step the preview exists to come before.
  */
-async function exportTrace(version: string): Promise<void> {
-  const s = currentSession();
+async function exportTrace(version: string, localSession?: string): Promise<void> {
+  const s = localSession ?? currentSession();
   if (!s) {
     vscode.window.showWarningMessage('OAK: no active Claude Code session to export.');
     return;
   }
-  const machine = currentMachine();
+  const machine = localSession ? undefined : currentMachine();
   let preview: TracePreviewView;
   let trace: core.SessionTrace | undefined;
   if (machine) {
@@ -7081,10 +7083,96 @@ async function confirmTracePreview(p: TracePreviewView, machine?: string): Promi
   return ok;
 }
 
+/** The CLI supplies the newest entries in time order. Only the escaped body changes on refresh. */
+function traceletBody(view: core.TraceletView): string {
+  const { activity, edits, logs, versions, sync } = view.sections;
+  if (!activity || !edits || !logs || !versions || !sync) throw new Error('incomplete tracelet');
+  const time = (ts: number) => ts ? new Date(ts).toLocaleString() : '';
+  const section = <T extends { ts: number }>(name: string, list: core.TraceletList<T>, describe: (e: T) => string) =>
+    `<h2>${name}</h2>` +
+    (list.truncated ? `<p>${escHtml(list.truncated)} older ${list.truncated === 1 ? 'entry' : 'entries'} omitted</p>` : '') +
+    (list.note ? `<p>${escHtml(list.note)}</p>` : '') +
+    (list.entries.length ? list.entries.map(e =>
+      `<div><time>${escHtml(time(e.ts))}</time> ${escHtml(describe(e))}</div>`).join('') : '<p>No entries</p>');
+  const origin = sync.copy ? `Fetched copy from ${sync.copy.machine}` : 'This machine';
+  return `<p>${escHtml(origin)} · Read-only · ${escHtml(view.session)}</p>` +
+    // A command whole (the Feed's `cmd`), not its one-line head, which the Feed cuts at 300 characters.
+    section('Activity', activity, e => [e.label, e.promptText, e.reasoning, e.cmd ?? e.target, e.detail, e.ok === false && '(failed)'].filter(Boolean).join(' ')) +
+    section('Edits', edits, e => `#${e.id} · ${e.tool} · ${e.status} · ${e.file}`) +
+    section('Logs', logs, e => `${e.source} · ${e.kind} ${e.text}`) +
+    section('File versions', versions, e => `${e.file} · ${e.hash} · ${e.size === null ? 'missing' : core.compactBytes(e.size)} · ${e.staging ? 'staging' : '#' + e.edit}`) +
+    `<h2>Sync</h2><p>${escHtml(origin)} · Generation ${escHtml(sync.generation ?? 'unknown')}${sync.generationMarked ? '' : ' (unmarked)'} · Last sync ${escHtml(sync.lastSyncMs ? time(sync.lastSyncMs) : 'never')}</p>`;
+}
+
+const TRACELET_SCRIPT = `(function(){
+  var api = acquireVsCodeApi(), last;
+  ['trace','export','folder'].forEach(function(id){
+    document.getElementById(id).onclick = function(){ api.postMessage({type:id}); };
+  });
+  window.addEventListener('message', function(e){
+    if (e.data.html !== last) document.querySelector('main').innerHTML = last = e.data.html;
+  });
+  api.postMessage({type:'ready'});
+})();`;
+
+/** Bind every action to this local session, even when another review becomes current. */
+function showTracelet(id: string, version: string): void {
+  if (!core.isSafeSessionId(id) || id.startsWith('-') || core.isReservedStoreDir(id)) return;
+  const panel = vscode.window.createWebviewPanel('claudeObservatory.tracelet', `Tracelet · ${id.slice(0, 8)}`, vscode.ViewColumn.Active,
+    { enableScripts: true, enableCommandUris: false, localResourceRoots: [] });
+  let disposed = false, busy = false, timer: ReturnType<typeof setTimeout> | undefined;
+  const read = async () => {
+    if (disposed || busy || panel.visible === false) return;
+    busy = true;
+    let html: string;
+    try {
+      const r = await runOak(['tracelet', '--session', id, '--json'], { timeoutMs: 30000 });
+      if (r.code !== 0) throw new Error(oakFailure(r, 'oak tracelet gave no view'));
+      const view: core.TraceletView = JSON.parse(r.stdout);
+      if (view.session !== id) throw new Error('unexpected session');
+      html = traceletBody(view);
+    } catch (e) {
+      html = `<p>Could not read the tracelet — ${escHtml(e)}</p>`;
+    }
+    busy = false;
+    if (disposed) return;
+    void panel.webview.postMessage({ html });
+    timer = setTimeout(() => { timer = undefined; return read(); }, 5000);
+  };
+  panel.onDidDispose(() => { disposed = true; clearTimeout(timer); });
+  panel.webview.onDidReceiveMessage(async m => {
+    if (m?.type === 'ready' && !timer) await read();
+    if (m?.type === 'folder') revealStoreFolder(id);
+    if (m?.type === 'export') await exportTrace(version, id);
+    if (m?.type === 'trace') {
+      const r = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: 'OAK: building the trace…' },
+        () => runOak(['open', '--session', id, '--json'], { timeoutMs: 120_000 }));
+      let view: TraceFileView | null = null;
+      try { if (r.code === 0) view = JSON.parse(r.stdout); } catch { /* reported below */ }
+      if (view?.source?.kind === 'session-store' && view.source.session === id) showTraceFileView(view);
+      else void vscode.window.showErrorMessage(`OAK: could not open the trace — ${oakFailure(r, 'oak open gave no view')}`);
+    }
+  });
+  const nonce = getNonce();
+  panel.webview.html = `<!doctype html><html><head>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}';">
+<style nonce="${nonce}">
+body{color:var(--vscode-foreground);font-family:var(--vscode-font-family);overflow-wrap:anywhere}
+nav{position:sticky;top:0;background:var(--vscode-editor-background);padding:12px 0}
+button{font:inherit;padding:5px 10px;border:0;background:var(--vscode-button-background);color:var(--vscode-button-foreground);cursor:pointer}
+button:hover{background:var(--vscode-button-hoverBackground)}
+h2{font-size:1.15em;margin-top:1.6em}
+div{white-space:pre-wrap;padding:6px 0;border-top:1px solid var(--vscode-panel-border)}
+time,p{color:var(--vscode-descriptionForeground)}
+</style></head><body>
+<nav><button id="trace">Open Trace</button> <button id="export">Export Trace</button> <button id="folder">Open Tracelet Folder</button></nav>
+<main>Reading tracelet…</main><script nonce="${nonce}">${TRACELET_SCRIPT}</script></body></html>`;
+}
+
 /** `oak open <file> --json` (packages/cli/src/open.ts): another person's trace, one read-only view. Its strings arrive
  *  stripped of control sequences, and this view still treats each as untrusted text. */
 interface TraceFileView {
-  source: { kind: string; path: string; exportedAt: string; tool: string; session: string; title: string; root: string };
+  source: core.TraceViewSource;
   files: { path: string; added: number; removed: number; edits: number[] }[];
   edits: { n: number; file: string; op: string; added: number; removed: number; diff: string; ts: number }[];
   prompts: { index: number; text: string; ts: number }[] | null;
@@ -7123,7 +7211,7 @@ function showTraceFileView(view: TraceFileView): void {
   const id = String(++traceFileViews);
   const name = view.source.title || `session ${String(view.source.session).slice(0, 8)}`;
   // No command links, no local resources: the page is text this extension escaped, and one click message.
-  const panel = vscode.window.createWebviewPanel('claudeObservatory.traceFile', `Trace file: ${name}`, vscode.ViewColumn.Active,
+  const panel = vscode.window.createWebviewPanel('claudeObservatory.traceFile', view.source.kind === 'trace-file' ? `Trace file: ${name}` : `Trace: ${name}`, vscode.ViewColumn.Active,
     { enableScripts: true, enableCommandUris: false, localResourceRoots: [] });
   for (const e of Array.isArray(view.edits) ? view.edits : [])
     if (Number.isSafeInteger(e.n)) traceFileDiffs.set(`/${id}/edit-${e.n}.diff`, String(e.diff ?? ''));
@@ -7159,10 +7247,11 @@ function traceFileHtml(v: TraceFileView, nonce: string): string {
   const edits = new Map(list(v.edits).map((e) => [e.n, e]));
   const count = (a: unknown[] | null | undefined, what: string) => `${Array.isArray(a) ? a.length : '—'} ${what}`;
   const out: string[] = [];
-  out.push(`<p class="banner">Read from a file: ${escHtml(s.path)}<br>This is a trace someone exported, shown read-only — nothing in it can be kept, undone, commented on or sent.</p>`);
+  if (s.kind === 'session-store') out.push(`<p class="banner">Read-only trace built from ${s.replica ? 'a copy from ' + escHtml(s.replica.machine) : 'this session’s tracelet'}.</p>`);
+  else out.push(`<p class="banner">Read from a file: ${escHtml(s.path)}<br>This is a trace someone exported, shown read-only — nothing in it can be kept, undone, commented on or sent.</p>`);
   out.push(`<h1>${escHtml(s.title || 'Session trace')}</h1><table>` +
     `<tr><th>Session</th><td>${escHtml(s.session)}</td></tr>` +
-    `<tr><th>Exported</th><td>${escHtml(s.exportedAt)} by ${escHtml(s.tool)}</td></tr>` +
+    `<tr><th>${s.kind === 'trace-file' ? 'Exported' : 'Built'}</th><td>${escHtml(s.exportedAt)} by ${escHtml(s.tool)}</td></tr>` +
     `<tr><th>Root</th><td>${escHtml(s.root)}</td></tr></table>`);
   out.push(`<p class="dim">${escHtml([count(v.edits, 'edits'), count(v.files, 'files'), count(v.prompts, 'prompts'), count(v.actions, 'actions'), count(v.subagents, 'subagents')].join(' · '))}</p>`);
   const secrets = list(v.secrets);
@@ -10288,6 +10377,7 @@ class ChangeMapViewProvider implements vscode.WebviewViewProvider {
       else if (m.type === 'exportSummary') void vscode.commands.executeCommand('claudeObservatory.exportSummary');
       else if (m.type === 'exportMenu') void vscode.commands.executeCommand('claudeObservatory.exportMenu');
       else if (m.type === 'openWorkspaceWindow') void openWorkspaceWindow(String(m.id || ''), m.machine || undefined);
+      else if (m.type === 'showTracelet') void vscode.commands.executeCommand('claudeObservatory.showTracelet', m.id);
       else if (m.type === 'openStore') revealStoreFolder(String(m.id || currentSession() || ''));
       // A session row opens its conversation in the Feed tab.
       else if (m.type === 'openConversation' && typeof m.id === 'string' && m.id)
@@ -11664,7 +11754,7 @@ const OVERVIEW_SCRIPT = `
       bits.push(fmtDur(r.durationMs||0));
       // The store's on-disk footprint, clickable: the same fact the session
       // pickers carry, missing only from this panel — and the click opens the folder, everywhere.
-      if(r.storeBytes) bits.push('<span class="mt-store" data-store="'+esc(String(r.id))+'" title="This session’s store on disk — every edit’s before/after blobs and the review log. Click to open the folder.">'+fmtBytes(r.storeBytes)+'</span>');
+      if(r.storeBytes) bits.push('<span class="mt-store" data-store="'+esc(String(r.id))+'" title="This session’s tracelet on disk — every edit’s before/after blobs and the review log. Click to open the folder.">'+fmtBytes(r.storeBytes)+'</span>');
       var meta=bits.length? '<span class="mt-meta">'+bits.join(' · ')+'</span>' : '';
       var chip=r.effort? '<span class="mt-schip">'+esc(r.effort)+' effort</span>' : '';
       // WHO ran it: Claude stays the unmarked default; any other agent is
@@ -11681,6 +11771,7 @@ const OVERVIEW_SCRIPT = `
         '<span class="mt-tct">'+esc(ago(r.lastActiveMs))+(mine?' · reviewing':'')+'</span>'+
         '<button class="mt-resolve" data-workspace-window="'+esc(r.id)+'">Open workspace window</button>'+
         '<button class="mt-resolve" data-conversation="'+esc(r.id)+'" title="Read this conversation">conversation</button>'+ 
+        '<button class="mt-resolve" data-tracelet="'+esc(r.id)+'">Show Tracelet</button>'+
         // Resolve: accept what is left and stop carrying the history. Only offered where there IS
         // something to resolve, so the row never advertises a no-op.
         (r.pending? '<button class="mt-resolve" data-resolve="'+esc(r.id)+'" data-name="'+esc(name)+'" data-pending="'+r.pending+'" title="Resolve this session — accept its '+r.pending+' pending edit(s), then clear its records. Files on disk are NOT changed.">resolve</button>' : '')+
@@ -11701,6 +11792,8 @@ const OVERVIEW_SCRIPT = `
     for(var b=0;b<bs.length;b++) bs[b].addEventListener('click', function(){ var agent=this.getAttribute('data-agent-row'); if(agent) setFeed('agent', agent, this.getAttribute('data-worker-title')||'', this.getAttribute('data-sess-switch'), this.getAttribute('data-machine')); else switchTo(this.getAttribute('data-sess-switch')); });
     var ww=host.querySelectorAll('[data-workspace-window]');
     for(var w=0;w<ww.length;w++) ww[w].addEventListener('click', function(ev){ ev.stopPropagation(); vscode.postMessage({type:'openWorkspaceWindow',id:this.getAttribute('data-workspace-window'),machine:this.getAttribute('data-machine')||''}); });
+    var tl=host.querySelectorAll('[data-tracelet]');
+    for(var ti=0;ti<tl.length;ti++) tl[ti].addEventListener('click', function(ev){ ev.stopPropagation(); vscode.postMessage({type:'showTracelet',id:this.getAttribute('data-tracelet')}); });
     var sst=host.querySelectorAll('[data-store]');
     for(var s2=0;s2<sst.length;s2++) sst[s2].addEventListener('click', function(ev){ ev.stopPropagation(); vscode.postMessage({type:'openStore', id:this.getAttribute('data-store')}); });
     var db=host.querySelectorAll('[data-conversation]');
@@ -12245,7 +12338,7 @@ const OVERVIEW_SCRIPT = `
     tbtn('ov-acceptfile','keepOpenFile'); tbtn('ov-rejectfile','undoOpenFile');
     tbtn('ov-folderprev','navFolderPrev'); tbtn('ov-foldernext','navFolderNext');
     tbtn('ov-acceptfolder','acceptCurrentFolder'); tbtn('ov-rejectfolder','rejectCurrentFolder');
-    tbtn('ov-export','exportMenu'); tbtn('ov-store','openStore');
+    tbtn('ov-export','exportMenu'); tbtn('ov-store','openStore'); tbtn('ov-tracelet','showTracelet');
     tbtn('ov-spotlight','toggleHeatmap');
     // Search is an inline field and Filter an inline dropdown now (not the palette pop-ups) — wired here.
     wireFilterUI();
@@ -14365,6 +14458,10 @@ export function activate(context: vscode.ExtensionContext): void {
     })
   );
 
+  // Keep existing keybindings working without contributing the old ids to menus or the palette.
+  const registerAlias = (id: string, old: string, handler: () => unknown) =>
+    [vscode.commands.registerCommand(id, handler), vscode.commands.registerCommand(old, handler)];
+
   const withSession = (fn: (session: string) => void | Promise<void>) => async () => {
     const s = currentSession();
     if (!s) {
@@ -14555,6 +14652,13 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('claudeObservatory.exportSummary', exportSummary),
     // The FULL session trace — everything the observatory recorded, as one JSON document (core.buildSessionTrace; the CLI
     // `export` verb and JetBrains produce the identical shape), previewed, then saved to a file the reader picks.
+    vscode.commands.registerCommand('claudeObservatory.showTracelet', (row?: string) => {
+      const id = row ?? currentSession();
+      if (!id) return void vscode.window.showWarningMessage('OAK: no session is selected.');
+      if (!row && currentMachine() && !core.sessionReplica(id))
+        return void vscode.window.showWarningMessage('OAK: fetch a copy with oak sync to view this tracelet here.');
+      showTracelet(id, String(context.extension?.packageJSON?.version ?? ''));
+    }),
     vscode.commands.registerCommand('claudeObservatory.exportTrace', () => exportTrace(String(context.extension?.packageJSON?.version ?? ''))),
     // A trace someone exported, read-only (`oak open --json`).
     vscode.commands.registerCommand('claudeObservatory.openTraceFile', openTraceFile),
@@ -14563,7 +14667,7 @@ export function activate(context: vscode.ExtensionContext): void {
       const pick = await vscode.window.showQuickPick(
         [
           { label: 'Review summary', description: 'kept / reverted per file — markdown', cmd: 'claudeObservatory.exportSummary' },
-          { label: 'Full session trace', description: 'everything recorded — every edit with its diff, prompts, actions, tasks, subagents, egress, observations, usage — a JSON file, previewed with its likely secrets before it is saved', cmd: 'claudeObservatory.exportTrace' },
+          { label: 'Export Trace', description: 'everything recorded — every edit with its diff, prompts, actions, tasks, subagents, egress, observations, usage — a JSON file, previewed with its likely secrets before it is saved', cmd: 'claudeObservatory.exportTrace' },
         ],
         { title: 'Export', placeHolder: 'What to export' }
       );
@@ -15016,13 +15120,14 @@ export function activate(context: vscode.ExtensionContext): void {
         qp.onDidAccept(() => resolve(qp.selectedItems[0]));
         qp.onDidHide(() => { alive = false; resolve(undefined); });
         // Two row buttons: 🗑 deletes the session (shared confirm + core.deleteSession), 📁 reveals its
-        // store folder in the OS file manager WITHOUT switching the review to it.
+        // tracelet folder in the OS file manager WITHOUT switching the review to it.
         // Delete keeps the picker OPEN — ignoreFocusOut holds it through the modal confirm's focus theft,
         // then the accepted row is dropped from the live item list; the `alive` guard skips the mutation
         // if the picker closed anyway.
         qp.onDidTriggerItemButton(async (e) => {
           const it = e.item as Item;
           if (e.button === workspaceWindowBtn) { await openWorkspaceWindow(it.id, it.remote || it.synced?.machine.label); return; }
+          if (e.button === traceletBtn) { void vscode.commands.executeCommand('claudeObservatory.showTracelet', it.id); return; }
           if (copySessionRef(e.button, it.id)) return;
           if (e.button !== deleteSessionBtn) { revealStoreFolder(it.id); return; }
           const prev = qp.ignoreFocusOut;
@@ -15069,7 +15174,7 @@ export function activate(context: vscode.ExtensionContext): void {
      * changed where NEW data goes while leaving the old data behind would strand a session's history
      * somewhere the product no longer looks.
      */
-    vscode.commands.registerCommand('claudeObservatory.storeLocation', async () => {
+    ...registerAlias('claudeObservatory.traceletsLocation', 'claudeObservatory.storeLocation', async () => {
       const current = core.rootDir();
       const prefs = core.readPrefs();
       const MOVE = 'Move it…';
@@ -15080,34 +15185,34 @@ export function activate(context: vscode.ExtensionContext): void {
           { label: MOVE, detail: 'Pick a new directory — your existing sessions move with it' },
           ...(prefs.storeDir ? [{ label: DEFAULT, detail: 'Move it back beside your agent config' }] : []),
         ],
-        { title: 'OAK — store location' }
+        { title: 'OAK — tracelets folder' }
       );
       if (!pick || pick.label === current) return;
       let target = '';
       if (pick.label === MOVE) {
         const chosen = await vscode.window.showOpenDialog({
-          canSelectFolders: true, canSelectFiles: false, canSelectMany: false, openLabel: 'Move the store here',
+          canSelectFolders: true, canSelectFiles: false, canSelectMany: false, openLabel: 'Move the tracelets folder here',
         });
         if (!chosen?.length) return;
         // Canonical (#43), as the OS and every other surface spell it: moveStore compares the target with the store's
         // own path to refuse a move into itself, and records it as given.
         target = canonFsPath(chosen[0]);
       } else {
-        target = path.join(core.claudeConfigDir(), 'claude-observatory');
+        target = core.oakFolder('data');
       }
       // The move records the new location in prefs.json itself, over the file as it is then, while captures wait for it.
       const res = core.moveStore(target);
       if ('error' in res) {
-        void vscode.window.showErrorMessage(`OAK: store not moved — ${res.error}`);
+        void vscode.window.showErrorMessage(`OAK: tracelets folder not moved — ${res.error}`);
         return;
       }
       if (res.unrecorded) {
-        void vscode.window.showErrorMessage(`OAK: the store moved to ${res.to}, but prefs.json could not record it, so OAK looks for it where it was — ${res.unrecorded}`);
+        void vscode.window.showErrorMessage(`OAK: the tracelets folder moved to ${res.to}, but prefs.json could not record it, so OAK looks for it where it was — ${res.unrecorded}`);
         return;
       }
       const notes = [res.left, res.missed ? core.missedDuringMove(res.missed) : undefined].filter(Boolean);
-      if (notes.length) void vscode.window.showWarningMessage(`OAK: store moved to ${res.to} — ${notes.join(' — ')}`);
-      else void vscode.window.showInformationMessage(`OAK: store moved to ${res.to}`);
+      if (notes.length) void vscode.window.showWarningMessage(`OAK: tracelets folder moved to ${res.to} — ${notes.join(' — ')}`);
+      else void vscode.window.showInformationMessage(`OAK: tracelets folder moved to ${res.to}`);
       void vscode.commands.executeCommand('claudeObservatory.refresh', NO_SWEEP);
     }),
     // The Timeline's selector as a command, so the Prompts tab's chip and the palette drive one
@@ -15138,7 +15243,7 @@ export function activate(context: vscode.ExtensionContext): void {
       const pick = await new Promise<Item | undefined>((resolve) => {
         qp.onDidAccept(() => resolve(qp.selectedItems[0]));
         qp.onDidHide(() => { alive = false; resolve(undefined); });
-        // 🗑 deletes the session (shared confirm + core.deleteSession); 📁 reveals its store folder in the
+        // 🗑 deletes the session (shared confirm + core.deleteSession); 📁 reveals its tracelet folder in the
         // OS file manager without switching the review. Delete keeps the picker OPEN —
         // ignoreFocusOut holds it through the modal confirm, then the row is dropped from the live list
         // (the `alive` guard skips that if the picker closed anyway). The "All sessions…" row has no
@@ -15146,6 +15251,7 @@ export function activate(context: vscode.ExtensionContext): void {
         qp.onDidTriggerItemButton(async (e) => {
           const it = e.item as Item;
           if (e.button === workspaceWindowBtn) { await openWorkspaceWindow(it.id); return; }
+          if (e.button === traceletBtn) { void vscode.commands.executeCommand('claudeObservatory.showTracelet', it.id); return; }
           if (copySessionRef(e.button, it.id)) return;
           if (e.button !== deleteSessionBtn) { revealStoreFolder(it.id); return; }
           const prev = qp.ignoreFocusOut;
@@ -15239,7 +15345,7 @@ export function activate(context: vscode.ExtensionContext): void {
     // The Overview, as an editor tab. Default stays the bottom panel; this is opt-in per invocation or
     // via claudeObservatory.overviewLocation.
     vscode.commands.registerCommand('claudeObservatory.openOverviewInEditor', () => changeMapProvider.openInEditor()),
-    vscode.commands.registerCommand('claudeObservatory.cleanStore', () =>
+    ...registerAlias('claudeObservatory.cleanTracelets', 'claudeObservatory.cleanStore', () =>
       withSession(async (s) => {
         const pick = await vscode.window.showQuickPick(
           [
@@ -15251,7 +15357,7 @@ export function activate(context: vscode.ExtensionContext): void {
             { label: '$(history) Clear completed sessions…', description: 'drop finished sessions with nothing left to review', act: 'completed' as const },
             { label: '$(close) Drop this session…', description: "delete this session's captured edits + blobs (files on disk are NOT changed)", act: 'drop' as const },
           ],
-          { placeHolder: 'Clean the OAK store' }
+          { placeHolder: 'Clean tracelets…' }
         );
         if (!pick) return;
         if (pick.act === 'completed') {
@@ -15590,8 +15696,8 @@ export function activate(context: vscode.ExtensionContext): void {
     storeStamp++; // any session's change can move the shared listing's rows (see sharedListing)
     if (relevantStoreEvent(uri)) scheduleRefresh();
   };
-  // Made again whenever the store has moved (this window's Store location command, the terminal app's options, `oak
-  // store --move`): left on the folder it started on, it saw no capture or verdict again, and the panels stopped
+  // Made again whenever the store has moved (this window's Tracelets folder command, the terminal app's options, `oak
+  // tracelet --move`): left on the folder it started on, it saw no capture or verdict again, and the panels stopped
   // following another surface's work. Every refresh checks, and an agent's transcript writes refresh.
   let storeWatch: { root: string; watcher: vscode.FileSystemWatcher; sync: vscode.FileSystemWatcher[] } | undefined;
   watchStore = () => {

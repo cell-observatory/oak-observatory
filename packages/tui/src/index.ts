@@ -26,6 +26,7 @@ export * from './frame';
 export * from './editor';
 export * from './docs-pane';
 export * from './docs-transcript';
+export * from './tracelet-view';
 export { runTui, helpLines, COMMANDS } from './app';
 export { createBackend } from './backend';
 export * from './server';

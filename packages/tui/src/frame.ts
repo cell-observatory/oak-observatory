@@ -155,8 +155,8 @@ const defaultKey = (action: string): string => REBINDABLE.find((r) => r.action =
 /** The OBSERVATORY tab's own key hints — its session blobs and master/detail panes answer to different
  *  keys than the review dock, so its footer says so. Widest-that-fits, like KEY_HINTS. */
 const OBS_HINT_TEMPLATES: readonly string[] = [
-  '↑↓ session · ←→ pane · ↵ pin · c reply · esc leave reply · t ↗herdr · W window · R resolve · X stop · B archived · F4/F5 zoom · : palette · Tab tabs · {help} keys',
-  '↑↓ · ←→ · ↵ pin · c reply/esc leave · t herdr · W window · R/X · B archived · : · {help}',
+  '↑↓ session · ←→ pane · ↵ pin · c reply · esc leave reply · t ↗herdr · T tracelet · W window · R resolve · X stop · B archived · F4/F5 zoom · : palette · Tab tabs · {help} keys',
+  '↑↓ · ←→ · ↵ pin · c reply/esc leave · t herdr · T tracelet · W window · R/X · B archived · : · {help}',
   '↑↓ · ↵ pin · c reply/esc leave · W window · t herdr · {help}',
   'c reply · esc leave · {help}',
 ];
@@ -174,8 +174,9 @@ export function tabKeysHint(free: readonly string[], named = false): string {
 /** The herdr tab's key hints, naming herdr's prefix as its config sets it (each one, `ctrl+space or ctrl+s`,
  *  where it lists several), the key after it that goes back to OAK's tabs (`m`, or `M` or `V` when herdr's config
  *  took `m`; null when it took all three, and only a click on OAK's tab bar or a tab key leaves), and the tab keys
- *  herdr's config leaves to OAK (`tabs`, f1 to f3). */
-export function herdrHints(prefix: string, tmux = false, back: string | null = 'm', tabs: readonly string[] = Object.keys(TAB_KEYS)): string[] {
+ *  herdr's config leaves to OAK (`tabs`, f1 to f3), and how OAK's session docs action is pressed (`docs`, `ctrl+b f`) when
+ *  herdr's config binds it. */
+export function herdrHints(prefix: string, tmux = false, back: string | null = 'm', tabs: readonly string[] = Object.keys(TAB_KEYS), docs: string | null = null): string[] {
   // Inside tmux a prefix tmux also uses reaches herdr only when pressed twice; which one tmux uses is
   // tmux's setting, so the row says so rather than assuming ctrl+b.
   const twice = tmux ? ' (twice if tmux uses it too)' : '';
@@ -191,12 +192,14 @@ export function herdrHints(prefix: string, tmux = false, back: string | null = '
   const prefixes = `${prefix} ${prefix.includes(' or ') ? "are herdr's prefixes" : "is herdr's prefix"}${twice}`;
   // Whole segments, so a narrower tier drops a part rather than cutting one; no tab keys free, no segment for them.
   const row = (...parts: string[]): string => parts.filter(Boolean).join(' · ');
+  const doc = docs ? `${docs} OAK docs` : '', shortDoc = docs ? `${docs} docs` : '';
   return [...new Set([
-    row("herdr's tab bar below starts agents", prefixes, leave, named, quit),
-    row("herdr's tab bar below starts agents", prefixes, leave, keys, quit),
+    row("herdr's tab bar below starts agents", prefixes, leave, named, doc, quit),
+    row("herdr's tab bar below starts agents", prefixes, leave, keys, doc, quit),
     // Inside tmux the prefix's note outranks the agents hint: pressed once there, the prefix may never reach herdr.
-    twice ? row(prefixes, leave, keys, quit) : '',
-    row("herdr's tab bar below starts agents", leave, keys, quit),
+    twice ? row(prefixes, leave, keys, doc, quit) : '',
+    row("herdr's tab bar below starts agents", leave, keys, doc, quit),
+    row('herdr bar starts agents', short, keys, shortDoc, q),
     row('herdr bar starts agents', short, keys, q),
     row(short, keys, q),
     back && keys ? row(`${prefix} ${back} or ${keys}`, q) : '',
@@ -206,10 +209,11 @@ export function herdrHints(prefix: string, tmux = false, back: string | null = '
 }
 /** The status row after herdr's prefix on the herdr tab, widest first: the keys OAK takes after it (`oak`, the ones herdr's
  *  config leaves unbound) and its tab keys (`tabs`, likewise), then that every other key is herdr's. With none of them left,
- *  a click on OAK's tab bar is the way out. */
-export function herdrPrefixHints(label: string, oak: readonly string[], tabs: readonly string[]): string[] {
+ *  a click on OAK's tab bar is the way out. `docs` is the key after the prefix that herdr's config binds to OAK's session
+ *  docs action, if any: herdr's key, named because it is OAK's. */
+export function herdrPrefixHints(label: string, oak: readonly string[], tabs: readonly string[], docs: string | null = null): string[] {
   const what: Readonly<Record<string, string>> = { m: 'OAK tabs', M: 'Observatory', V: 'Review' };
-  const offer = (tabKeys: string): string => [...oak.map((k) => `${k} ${what[k] ?? ''}`.trim()), tabKeys].filter(Boolean).join(' · ') || "click OAK's tab bar to leave";
+  const offer = (tabKeys: string): string => [...oak.map((k) => `${k} ${what[k] ?? ''}`.trim()), docs ? `${docs} OAK docs` : '', tabKeys].filter(Boolean).join(' · ') || "click OAK's tab bar to leave";
   const named = tabKeysHint(tabs, true), keys = tabKeysHint(tabs), bare = keys.replace(/ OAK tabs$/, '');
   return [...new Set([
     `${label} — ${offer(named)} · any other key is herdr's`,
@@ -281,6 +285,8 @@ export interface DashState {
   herdrBack?: string | null;
   /** OAK's tab keys (f1 to f3) herdr's config leaves to OAK on its tab, for that tab's key row. */
   herdrTabs?: readonly string[];
+  /** How OAK's session docs action is pressed on the herdr tab (`ctrl+b f`), or null/absent when herdr's config does not bind it. */
+  herdrDocs?: string | null;
   /** How the `agents` producer draws: `mini` is the compact sidebar — active agents,
    *  a status dot and a name, nothing else — and undefined is the full Workers board (every agent, its
    *  subagents nested, grouped by agent kind). */
@@ -3704,7 +3710,7 @@ function renderNativeFrame(state: DashState, opts: FrameOpts, lay: Layout, g: Gl
   for (let i = 0; i < bodyH; i++) out.push(fitVisible(grid[i] ?? '', cols));
   const status = state.nativeNote ? tint(state.nativeNote, 'accent', depth) : state.status === 'ready' ? '' : state.status;
   const hints = state.tabs?.[state.activeTab ?? 0]?.id === 'herdr'
-    ? herdrHints(state.herdrPrefix ?? 'ctrl+b', !!process.env.TMUX, state.herdrBack === undefined ? 'm' : state.herdrBack, state.herdrTabs) : NATIVE_HINTS;
+    ? herdrHints(state.herdrPrefix ?? 'ctrl+b', !!process.env.TMUX, state.herdrBack === undefined ? 'm' : state.herdrBack, state.herdrTabs, state.herdrDocs ?? null) : NATIVE_HINTS;
   const keys = hints.find(s => displayWidth(s) <= cols - 1) ?? '?';
   return bottomChrome(state, out, cols, rows, status, keys, g, depth, opts.bottom);
 }

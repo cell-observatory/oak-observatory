@@ -127,6 +127,13 @@ object ObservatoryCli {
      *  starts with a dash a file. */
     internal fun openTraceArgs(file: String): List<String> = listOf("open", "--json", "--", file)
 
+    /** `oak open --session <id> --json`: the same view of a session's trace, built live from its tracelet here. */
+    internal fun openSessionTraceArgs(session: String): List<String> = listOf("open", "--session", session, "--json")
+
+    /** `oak tracelet --session <id> --json`: one session's tracelet in its five sections (core traceletView), read here: this
+     *  machine's own, or the copy oak sync fetched. The CLI forwards no `tracelet` to a saved machine. */
+    internal fun traceletArgs(session: String): List<String> = listOf("tracelet", "--session", session, "--json")
+
     /** A run that can take minutes (a trace export, a summary from a saved machine, a trace file read), with progress
      *  and a Cancel that stops it, the ssh it started with it; past its deadline it is a failure, never an empty answer. */
     fun runCancellable(args: List<String>, workDir: String?, indicator: com.intellij.openapi.progress.ProgressIndicator): CliResult = try {
@@ -857,7 +864,7 @@ object ObservatoryCli {
     /** `store --json` — the resolved store root. Null when the CLI is too old to know the verb, which
      *  the caller shows as "unavailable" rather than inventing a path. */
     fun store(workDir: String?): StoreInfo? {
-        val res = run(listOf("store", "--json"), workDir)
+        val res = run(listOf("tracelet", "--json"), workDir)
         if (!res.ok) return null
         return try {
             val o = JsonParser.parseString(res.stdout).asJsonObject
@@ -909,15 +916,17 @@ object ObservatoryCli {
      *  stands can carry notes ([storeMoveNotes]). The budget is a long copy's, not a read's: timed out, the CLI is
      *  killed part way through the move. */
     fun storeMove(workDir: String?, dir: String?): ChangeResult {
-        val res = run(if (dir == null) listOf("store", "--default") else listOf("store", "--move", dir), workDir, timeoutMs = 600_000)
-        return if (res.ok) ChangeResult(null, storeMoveNotes(res.stderr)) else ChangeResult(res.stderr.trim().ifBlank { "could not move the store" })
+        val res = run(if (dir == null) listOf("tracelet", "--default") else listOf("tracelet", "--move", dir), workDir, timeoutMs = 600_000)
+        return if (res.ok) ChangeResult(null, storeMoveNotes(res.stderr)) else ChangeResult(res.stderr.trim().ifBlank { "could not move the tracelets folder" })
     }
 
     /** What the IDE says when `store --move` fails: the CLI's reason, as a refusal. Except a move that stood but
-     *  `prefs.json` could not record: said as "Store not moved — the store moved to …", it contradicted itself. */
+     *  `prefs.json` could not record: said as "Store not moved — the store moved to …", it contradicted itself. The CLI
+     *  says "the tracelets folder moved to …" since 0.13.0, and "the store moved to …" before. */
     internal fun storeMoveFailure(error: String): String {
         val why = error.removePrefix("oak: ")
-        return if (why.startsWith("the store moved to ")) why.replaceFirstChar { it.uppercase() } else "Store not moved — $why"
+        val stood = why.startsWith("the tracelets folder moved to ") || why.startsWith("the store moved to ")
+        return if (stood) why.replaceFirstChar { it.uppercase() } else "Tracelets folder not moved — $why"
     }
 
     /** The `note:` lines a move that stood prints on stderr: what the removal of the original left behind, and the

@@ -1503,7 +1503,7 @@ test('groups: undoGroup is ONE merge — the unit reverts whole, members flip in
   assert.equal(fs.readFileSync(F, 'utf8'), 'L0\nL1\nL2\nL3\nX\n', "the unit's region reverts; the later edit stays");
   assert.equal(core.findRecord(S, 3).status, 'pending');
   const ops = fs
-    .readFileSync(path.join(home, '.claude', 'claude-observatory', S, 'log.jsonl'), 'utf8')
+    .readFileSync(path.join(home, '.claude', 'oak', S, 'log.jsonl'), 'utf8')
     .trim().split('\n').map((l) => JSON.parse(l)).filter((o) => o.op === 'status');
   assert.deepEqual(ops.map((o) => o.id).sort((a, b) => a - b), [1, 2], 'one status op per member, none doubled');
   // The DISCRIMINATING one-batch witness: the member-by-member engine journaled nothing (each
@@ -2504,7 +2504,7 @@ test('undo/redo under a held lock: the status write waits longer, and what it ca
     assert.equal(r.ok ?? false, false, n);
     assert.deepEqual(r.unrecorded.ids, ids, `${n}: exactly the records whose files moved`);
     assert.deepEqual(r.unrecorded.commands, verbs.map((v) => `oak ${v} --record-only --session ${k.S}`), n);
-    assert.match(r.unrecorded.message, /on disk, but the store stayed busy for 10 s/, n);
+    assert.match(r.unrecorded.message, /on disk, but the tracelet stayed busy for 10 s/, n);
     for (const cmd of r.unrecorded.commands) assert.ok(r.unrecorded.message.includes(cmd), `${n}: the message names ${cmd}`);
     assert.ok(r.ms >= 9500, `${n} waited the whole budget (${r.ms} ms)`);
   }
@@ -4877,7 +4877,7 @@ test('paths: CLAUDE_CONFIG_DIR relocates the store, sessions, hooks, and usage t
   process.env.CLAUDE_CONFIG_DIR = cfg;
   try {
     assert.equal(core.claudeConfigDir(), cfg);
-    assert.equal(core.rootDir(), path.join(cfg, 'claude-observatory'), 'edit store under CLAUDE_CONFIG_DIR');
+    assert.equal(core.rootDir(), path.join(cfg, 'oak'), 'edit store under CLAUDE_CONFIG_DIR');
     assert.equal(core.projectDir('/Users/x/proj'), path.join(cfg, 'projects', '-Users-x-proj'), 'transcripts under it');
     assert.equal(core.settingsPath(), path.join(cfg, 'settings.json'), 'hook install target under it');
 
@@ -4913,7 +4913,7 @@ test('paths: without CLAUDE_CONFIG_DIR everything falls back to ~/.claude (uncha
   delete process.env.CLAUDE_CONFIG_DIR;
   const hc = path.join(home, '.claude');
   assert.equal(core.claudeConfigDir(), hc);
-  assert.equal(core.rootDir(), path.join(hc, 'claude-observatory'));
+  assert.equal(core.rootDir(), path.join(hc, 'oak'));
   assert.equal(core.projectDir('/a/b'), path.join(hc, 'projects', '-a-b'));
   assert.equal(core.settingsPath(), path.join(hc, 'settings.json'));
 });
@@ -5454,7 +5454,7 @@ test('capture: hook subprocess records an edit and prints NOTHING to stdout', ()
   fs.writeFileSync(F, 'ONE\ntwo\n'); // the edit
   const post = JSON.stringify({ session_id: S, cwd: dir, hook_event_name: 'PostToolUse', tool_name: 'Edit', tool_input: { file_path: F } });
   assert.equal(cp.execFileSync('node', [CAPTURE], { input: post, env, encoding: 'utf8' }), '', 'Post: no stdout');
-  const lines = fs.readFileSync(path.join(home, '.claude', 'claude-observatory', S, 'log.jsonl'), 'utf8').trim().split('\n');
+  const lines = fs.readFileSync(path.join(home, '.claude', 'oak', S, 'log.jsonl'), 'utf8').trim().split('\n');
   assert.equal(lines.length, 1);
   const rec = JSON.parse(lines[0]);
   assert.equal(rec.tool, 'Edit');
@@ -5493,7 +5493,7 @@ function runHook(home, session, dir, event, tool, file, keyField = 'file_path') 
   return cp.execFileSync('node', [CAPTURE], { input: payload, env: { ...process.env, HOME: home }, encoding: 'utf8' });
 }
 function readStoreLog(home, session) {
-  const p = path.join(home, '.claude', 'claude-observatory', session, 'log.jsonl');
+  const p = path.join(home, '.claude', 'oak', session, 'log.jsonl');
   if (!fs.existsSync(p)) return [];
   return fs.readFileSync(p, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
 }
@@ -5521,7 +5521,7 @@ test('capture: a binary file (PDF/image) is TRACKED byte-exact, shown as a size 
   assert.ok(rec.afterBlob, 'and a real after-blob');
 
   // BYTE-EXACT: the blob on disk equals the bytes written, NOT a lossy utf8 decode.
-  const blobPath = path.join(home, '.claude', 'claude-observatory', S, 'blobs', rec.afterBlob);
+  const blobPath = path.join(home, '.claude', 'oak', S, 'blobs', rec.afterBlob);
   assert.ok(fs.readFileSync(blobPath).equals(v1), 'the stored blob is the exact bytes, byte for byte');
 
   // The diff surfaces substitute a size summary; the line delta is zero (no line model).
@@ -6161,7 +6161,7 @@ const statsCacheIn = (dir) => {
     return undefined;
   }
 };
-const statsCachePath = () => statsCacheIn(path.join(os.homedir(), '.claude', 'claude-observatory'));
+const statsCachePath = () => statsCacheIn(path.join(os.homedir(), '.claude', 'oak'));
 
 test('stats: cache reused when unchanged, invalidated on mtime change, pruned for deleted files', (fallbackTest) => {
   // These exercise the transcript fallback; database history has its own account-union tests.
@@ -6351,8 +6351,8 @@ test('stats: transcriptFiles honors CLAUDE_CONFIG_DIR for the transcript scan', 
     assert.equal(st.daily[29].messages, 1, 'transcripts read from CLAUDE_CONFIG_DIR');
     // Unified config dir: the store (and its stats-cache) now follows CLAUDE_CONFIG_DIR too, instead
     // of splitting the cache into the home ~/.claude while transcripts came from the relocated dir.
-    assert.ok(statsCacheIn(path.join(alt, 'claude-observatory')), 'cache lives under the relocated store dir');
-    assert.ok(!statsCacheIn(path.join(home, '.claude', 'claude-observatory')), 'not split back into home ~/.claude');
+    assert.ok(statsCacheIn(path.join(alt, 'oak')), 'cache lives under the relocated store dir');
+    assert.ok(!statsCacheIn(path.join(home, '.claude', 'oak')), 'not split back into home ~/.claude');
   } finally {
     delete process.env.CLAUDE_CONFIG_DIR;
   }
@@ -7678,11 +7678,11 @@ test('store: a prefs.json that does not parse leaves a running process on the st
   assert.equal(core.rootDir(), moved, 'so does a file caught empty in the middle of a write');
   put(JSON.stringify({ theme: 'mono' }));
   await turn();
-  assert.equal(core.rootDir(), path.join(core.claudeConfigDir(), 'claude-observatory'), 'once it parses and names no location, the default');
+  assert.equal(core.rootDir(), path.join(core.claudeConfigDir(), 'oak'), 'once it parses and names no location, the default');
   fs.rmSync(prefs);
   put(`{"storeDir": ${JSON.stringify(moved)},`);
   core.clearRootMemo();
-  assert.equal(core.rootDir(), path.join(core.claudeConfigDir(), 'claude-observatory'), 'a process that never knew a location has only the default');
+  assert.equal(core.rootDir(), path.join(core.claudeConfigDir(), 'oak'), 'a process that never knew a location has only the default');
 });
 
 test('dashframe: every screen fits its budget at every width', () => {
@@ -8580,7 +8580,7 @@ test('capture: Bash tool full-snapshots cwd and records modify/create/delete (un
   assert.equal(runHookBash(home, S, dir, 'PostToolUse'), '', 'Post: no stdout');
 
   const log = fs
-    .readFileSync(path.join(home, '.claude', 'claude-observatory', S, 'log.jsonl'), 'utf8')
+    .readFileSync(path.join(home, '.claude', 'oak', S, 'log.jsonl'), 'utf8')
     .trim().split('\n').map(JSON.parse);
   const at = (f) => log.find((r) => r.file === f);
   assert.ok(at(A) && at(A).tool === 'Bash', 'modified file recorded as a Bash edit');
@@ -8604,7 +8604,7 @@ test('capture: CLAUDE_OBSERVATORY_NO_BASH opts out of Bash capture', () => {
   bash('PreToolUse');
   fs.writeFileSync(F, 'TWO\n');
   bash('PostToolUse');
-  assert.equal(fs.existsSync(path.join(home, '.claude', 'claude-observatory', S, 'log.jsonl')), false, 'no log written when opted out');
+  assert.equal(fs.existsSync(path.join(home, '.claude', 'oak', S, 'log.jsonl')), false, 'no log written when opted out');
 });
 
 test('capture: the Bash full-tree walk never snapshots secret files (.env), only ordinary edits', () => {
@@ -8621,14 +8621,14 @@ test('capture: the Bash full-tree walk never snapshots secret files (.env), only
   runHookBash(home, S, dir, 'PostToolUse');
 
   const log = fs
-    .readFileSync(path.join(home, '.claude', 'claude-observatory', S, 'log.jsonl'), 'utf8')
+    .readFileSync(path.join(home, '.claude', 'oak', S, 'log.jsonl'), 'utf8')
     .trim().split('\n').map(JSON.parse);
   assert.ok(log.some((r) => r.file === SRC), 'ordinary source edit is captured');
   assert.ok(!log.some((r) => r.file === ENV), '.env is never recorded');
   // and its secret content never lands in a blob
-  const blobs = fs.readdirSync(path.join(home, '.claude', 'claude-observatory', S, 'blobs'));
+  const blobs = fs.readdirSync(path.join(home, '.claude', 'oak', S, 'blobs'));
   const anySecret = blobs.some((b) =>
-    fs.readFileSync(path.join(home, '.claude', 'claude-observatory', S, 'blobs', b), 'utf8').includes('sk-secret')
+    fs.readFileSync(path.join(home, '.claude', 'oak', S, 'blobs', b), 'utf8').includes('sk-secret')
   );
   assert.ok(!anySecret, 'no blob contains the .env secret');
 });
@@ -13593,31 +13593,31 @@ test('titles: `oak titles` reads claude.ai with the saved login, reports, and sw
     assert.equal(listed.title, 'Docs pass', 'the JSON listing both editors render carries it');
     // A save that is refused (prefs.json not parsing, a hand edit half done) leaves the titles: removed first, they went
     // while the setting stayed on, and the next poll fetched them again.
-    const prefsFile = path.join(cfg, 'claude-observatory', 'prefs.json');
+    const prefsFile = path.join(cfg, 'oak', 'prefs.json');
     const had = fs.existsSync(prefsFile) ? fs.readFileSync(prefsFile) : null;
     fs.writeFileSync(prefsFile, '{"theme": "mono",');
     const refused = await run(['titles', '--off']);
     assert.equal(refused.code, 1, refused.stdout);
     assert.match(refused.stderr, /prefs\.json is not valid JSON, so it was left as it is/);
-    assert.ok(fs.existsSync(path.join(cfg, 'claude-observatory', 'remote-cache', 'session-titles.json')), 'the titles stay while the switch is not saved');
+    assert.ok(fs.existsSync(path.join(cfg, 'oak', 'remote-cache', 'session-titles.json')), 'the titles stay while the switch is not saved');
     if (had) fs.writeFileSync(prefsFile, had); else fs.rmSync(prefsFile);
     const off = await run(['titles', '--off']);
     assert.match(off.stdout, /off/);
-    assert.ok(!fs.existsSync(path.join(cfg, 'claude-observatory', 'remote-cache', 'session-titles.json')), '--off drops the cache');
-    assert.equal(JSON.parse(fs.readFileSync(path.join(cfg, 'claude-observatory', 'prefs.json'), 'utf8')).remoteTitles, false);
+    assert.ok(!fs.existsSync(path.join(cfg, 'oak', 'remote-cache', 'session-titles.json')), '--off drops the cache');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(cfg, 'oak', 'prefs.json'), 'utf8')).remoteTitles, false);
     assert.equal(JSON.parse((await run(['sessions', '--json'])).stdout).sessions.find((s) => s.id === 'bridgedFixture').title, 'Update the docs index', 'off, the row falls back to its first prompt');
     const again = await run(['titles', '--refresh']);
     assert.match(again.stdout, /off/, 'no read while off');
     assert.equal(seen.length, 1);
     await run(['titles', '--on']);
-    assert.equal(JSON.parse(fs.readFileSync(path.join(cfg, 'claude-observatory', 'prefs.json'), 'utf8')).remoteTitles, undefined);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(cfg, 'oak', 'prefs.json'), 'utf8')).remoteTitles, undefined);
     // The pollers' trigger: `oak usage` claims a refresh and runs it detached. The only run here that lets OAK
     // start its background children, which the test bootstrap otherwise turns off.
     await run(['usage'], { OAK_NO_BACKGROUND: '' });
     const deadline = Date.now() + 8000;
     while (seen.length < 2 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
     assert.equal(seen.length, 2, '`oak usage` (every editor poll) kicked one detached refresh');
-    const cache = path.join(cfg, 'claude-observatory', 'remote-cache', 'session-titles.json');
+    const cache = path.join(cfg, 'oak', 'remote-cache', 'session-titles.json');
     while (!fs.existsSync(cache) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
     await run(['titles', '--refresh', '--if-due']);
     assert.equal(seen.length, 2, "the pollers' --if-due honours the throttle a person's --refresh skips");
@@ -13722,6 +13722,10 @@ test('statusline: the session title follows the same order — rename, claude.ai
   assert.equal(title(), 'Nightly triage', 'a cleared rename falls back');
   fs.writeFileSync(path.join(cdir, 'claude-observatory', 'prefs.json'), JSON.stringify({ remoteTitles: false }));
   assert.equal(title(), 'Upload test flakiness', 'remoteTitles:false: no claude.ai title');
+  // OAK's folder is oak/ since 0.13.0 (claude-observatory/ above is its name before): once oak/ is there, it is read.
+  fs.mkdirSync(path.join(cdir, 'oak', 'remote-cache'), { recursive: true });
+  fs.writeFileSync(path.join(cdir, 'oak', 'remote-cache', 'session-titles.json'), JSON.stringify({ version: 1, titles: { fixtureAlpha: 'Weekly triage' }, fetchedAt: 1, deepAt: 1, attemptedAt: 1, status: 'ok' }));
+  assert.equal(title(), 'Weekly triage', "oak/'s cached title, and not the old folder's remoteTitles:false");
 });
 
 test('statusline: in a herdr pane it starts `oak __tab-sync` in the background only when the title or the pane changed (2026-09-27)', async (t) => {
@@ -18542,13 +18546,13 @@ test('cli: a move prefs.json cannot record is put back, and one that cannot be p
   const move = (extra) => cp.spawnSync('node', ['--require', preload, CLI, 'store', '--move', second], { env: { ...env, HALF_EDIT_AFTER: second, HALF_EDIT_PREFS: core.prefsPath(), ...extra }, encoding: 'utf8' });
   let r = move({});
   assert.equal(r.status, 1, r.stdout);
-  assert.match(r.stderr, /prefs\.json could not record the new location, so the store was left where it was: prefs\.json is not valid JSON/);
+  assert.match(r.stderr, /prefs\.json could not record the new location, so the tracelets folder was left where it was: prefs\.json is not valid JSON/);
   assert.ok(fs.existsSync(path.join(first, S, 'log.jsonl')) && !fs.existsSync(second), 'the store is back where prefs.json names it');
   fs.writeFileSync(core.prefsPath(), JSON.stringify({ storeDir: first }));
   r = move({ NO_PUT_BACK: '1' });
   assert.equal(r.status, 1, r.stdout);
-  assert.ok(r.stderr.includes(`the store moved to ${second}, but prefs.json could not record it, so OAK looks for it where it was`), r.stderr);
-  assert.ok(r.stderr.includes(`set its "storeDir" to ${second}`), 'and how to record it');
+  assert.ok(r.stderr.includes(`the tracelets folder moved to ${second}, but prefs.json could not record it, so OAK looks for it where it was`), r.stderr);
+  assert.ok(r.stderr.includes(`set its "traceletsDir" and "storeDir" to ${second}`), 'and how to record it');
   assert.ok(fs.existsSync(path.join(second, S, 'log.jsonl')), 'control: the store is there');
 });
 
@@ -18702,7 +18706,7 @@ test('store: a capture waits for a move only so long, and the move records what 
   assert.equal(res.missed, 1, JSON.stringify(res));
   assert.equal(core.missedDuringMove(res.missed), '1 edit could not wait for the move and was not captured; it is recorded as a capture gap in its session');
   assert.match(core.missedDuringMove(3), /^3 edits could not wait for the move and were not captured; each is/);
-  assert.deepEqual(core.readSkips(S).map((k) => [k.file, k.reason]), [[F, 'the store was being moved, and the move outlasted the 10 s a capture waits for one — edit not captured']]);
+  assert.deepEqual(core.readSkips(S).map((k) => [k.file, k.reason]), [[F, 'the tracelets folder was being moved, and the move outlasted the 10 s a capture waits for one — edit not captured']]);
   assert.deepEqual(fs.readdirSync(core.storeMoveDir()), [], 'the note is gone once recorded');
   // A Pre that could not wait is said by its Post, which finds no before-snapshot: only a Post leaves a note.
   assert.equal(core.missedCapture({ session_id: S, hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: F } }), undefined);
@@ -18802,11 +18806,12 @@ test('cli: a command that records decisions reads and writes the store only whil
   const cfg = core.claudeConfigDir();
   const preload = path.join(tmpDir('cli-registered-'), 'first-look.js');
   fs.writeFileSync(preload, `const fs = require('fs'), path = require('path');
-const cfg = ${JSON.stringify(cfg)}, out = process.env.FIRST_LOOK, moveDir = path.join(cfg, 'claude-observatory-move');
+const cfg = ${JSON.stringify(cfg)}, out = process.env.FIRST_LOOK, moveDir = path.join(cfg, 'oak-move'), oldMoveDir = path.join(cfg, 'claude-observatory-move');
 let looked = false, busy = false;
 const look = (p) => {
-  // The guard's own files (its registration, the move lock) are how it registers, not a look at the store.
-  if (looked || busy || typeof p !== 'string' || !path.resolve(p).startsWith(cfg + path.sep) || path.resolve(p).startsWith(moveDir)) return;
+  // The guard's own files (its registration, the move lock, the move folder under its name before 0.13.0) are how it
+  // registers, not a look at the tracelets.
+  if (looked || busy || typeof p !== 'string' || !path.resolve(p).startsWith(cfg + path.sep) || path.resolve(p).startsWith(moveDir) || path.resolve(p).startsWith(oldMoveDir)) return;
   busy = true; looked = true;
   let mine = false;
   try { mine = fs.readdirSync(moveDir).some((n) => n.startsWith('writer-') && fs.readFileSync(path.join(moveDir, n), 'utf8').startsWith(process.pid + ':')); } catch {}
@@ -18864,7 +18869,7 @@ test('store: every write of a decision waits for a move, and one that outlasts i
   core.addComment(S, { unit: 1, text: 'kept' });
   core.hideSession('hidden-one');
   const log = fs.readFileSync(core.logPath(S), 'utf8');
-  const moving = /the store is being moved \(process \d+\) and the move outlasted the 10 s this waits for one, so nothing was recorded/;
+  const moving = /the tracelets folder is being moved \(process \d+\) and the move outlasted the 10 s this waits for one, so nothing was recorded/;
   // The log lock: keep (and undo's and redo's statuses, resolve, an ignore sweep, a clean).
   assert.throws(() => duringLiveMove(t, () => core.setStatusMany(S, [1, 2], 'kept')), moving);
   assert.throws(() => duringLiveMove(t, () => core.dropIgnored(S)), moving);
@@ -19088,7 +19093,7 @@ test('store: a move that crashed never holds a capture, and a live one refuses a
   // A live move's lock: a second move is refused, and says by whom.
   fs.writeFileSync(lock, `${process.pid}:token:${mono()}`);
   const dest = path.join(tmpDir('store-second-'), 'observatory');
-  assert.match(core.moveStore(dest).error, new RegExp(`another store move is in progress \\(process ${process.pid}\\)`));
+  assert.match(core.moveStore(dest).error, new RegExp(`another move of the tracelets folder is in progress \\(process ${process.pid}\\)`));
   assert.equal(fs.existsSync(dest), false, 'nothing moved');
   // A dead mover's lock does not stop the next move.
   fs.writeFileSync(lock, `${dead}:token:${mono() - 11_000}`);
@@ -19336,7 +19341,7 @@ test('store: a move lock a minute without a refresh holds nothing up, even with 
     assert.equal(core.readLog(S).length, 1);
     // Control: a running move's lock, taken a minute ago and dated a moment ago, still holds.
     plant(lock, 61_000, 0);
-    assert.match(core.moveStore(path.join(tmpDir('store-reused-'), 'observatory')).error ?? '', new RegExp(`another store move is in progress \\(process ${other.pid}\\)`));
+    assert.match(core.moveStore(path.join(tmpDir('store-reused-'), 'observatory')).error ?? '', new RegExp(`another move of the tracelets folder is in progress \\(process ${other.pid}\\)`));
     fs.rmSync(lock);
     // The session's own locks keep their rules: the same holder, a minute old, is still working as far as they know.
     const F = path.join(cwd, 'held.ts');
@@ -19421,7 +19426,7 @@ test('store: a move whose lock was taken while it waited for a capture to finish
   let res;
   try { res = core.moveStore(dest); } finally { fs.readdirSync = realReaddir; }
   assert.equal(turns, 2, 'control: the move waited for the capture');
-  assert.match(res.error ?? '', /^the store was not moved: its lock went 60 s without a refresh/, JSON.stringify(res));
+  assert.match(res.error ?? '', /^the tracelets folder was not moved: its lock went 60 s without a refresh/, JSON.stringify(res));
   assert.equal(fs.existsSync(dest), false, 'nothing moved');
   core.clearRootMemo();
   assert.equal(core.rootDir(), from);
@@ -19459,7 +19464,7 @@ test('store: a move whose lock was taken while it copied undoes the copy, and th
   let res;
   try { res = core.moveStore(dest); } finally { fs.renameSync = realRename; fs.cpSync = realCp; }
   assert.ok(broken, 'control: the session was copied');
-  assert.match(res.error ?? '', /^could not move the store: its lock went 60 s without a refresh/, JSON.stringify(res));
+  assert.match(res.error ?? '', /^could not move the tracelets folder: its lock went 60 s without a refresh/, JSON.stringify(res));
   core.clearRootMemo();
   assert.equal(core.rootDir(), from, 'the store is where it was');
   assert.deepEqual(core.readLog(S).map((r) => path.basename(r.file)).sort(), ['a.ts', 'b.ts'], 'with the edit made while it copied');
@@ -19497,7 +19502,7 @@ test('store: a move whose lock a second move took while it copied undoes the cop
   let res;
   try { res = core.moveStore(dest); } finally { fs.renameSync = realRename; fs.cpSync = realCp; }
   assert.ok(taken, 'control: the lock was taken over while the session was copied');
-  assert.match(res.error ?? '', /^could not move the store: its lock went 60 s without a refresh/, JSON.stringify(res));
+  assert.match(res.error ?? '', /^could not move the tracelets folder: its lock went 60 s without a refresh/, JSON.stringify(res));
   core.clearRootMemo();
   assert.equal(core.rootDir(), from, 'the store is where it was');
   assert.deepEqual(fs.existsSync(dest) ? fs.readdirSync(dest) : [], [], 'and no copy is left');
@@ -19532,7 +19537,7 @@ test('store: a move whose lock was taken while it recorded the new location keep
   let res;
   try { res = core.moveStore(dest); } finally { fs.renameSync = realRename; }
   assert.ok(broken, 'control: the lock was taken as the new location was recorded');
-  assert.match(res.error ?? '', /^could not move the store: its lock went 60 s without a refresh/, JSON.stringify(res));
+  assert.match(res.error ?? '', /^could not move the tracelets folder: its lock went 60 s without a refresh/, JSON.stringify(res));
   core.clearRootMemo();
   assert.equal(core.rootDir(), from, 'the store is where it was');
   assert.deepEqual([core.readPrefs().storeDir, core.readPrefs().billDay], [undefined, 7], 'and prefs.json says so, with the other settings');
@@ -19571,7 +19576,7 @@ test('store: a move whose lock another move took meanwhile moves nothing, and th
   let res;
   try { res = core.moveStore(dest); } finally { fs.existsSync = realExists; }
   assert.ok(moved, 'control: the second move ran while this one was stopped');
-  assert.match(res.error ?? '', /^the store was not moved: its lock went 60 s without a refresh/, JSON.stringify(res));
+  assert.match(res.error ?? '', /^the tracelets folder was not moved: its lock went 60 s without a refresh/, JSON.stringify(res));
   core.clearRootMemo();
   assert.equal(core.rootDir(), other, 'the store is where the second move put it');
   assert.equal(core.readLog(S).length, 1);
@@ -19605,7 +19610,7 @@ test('store: a move that finds the store gone with a move that took its lock rec
   let res;
   try { res = core.moveStore(dest); } finally { fs.existsSync = realExists; }
   assert.ok(moved, 'control: the second move ran while this one was stopped');
-  assert.match(res.error ?? '', /^the store was not moved: its lock went 60 s without a refresh/, JSON.stringify(res));
+  assert.match(res.error ?? '', /^the tracelets folder was not moved: its lock went 60 s without a refresh/, JSON.stringify(res));
   core.clearRootMemo();
   assert.equal(core.rootDir(), other, 'the store is where the second move put it');
   assert.equal(core.readLog(S).length, 1);
@@ -19884,6 +19889,12 @@ test('statusline: the month segment follows the BILL CYCLE, clamped like card bi
   const st2 = run(home, mar5, 'state-clamp.json');
   assert.equal(st2.mo_start, Date.UTC(2026, 1, 28) / 1000, 'a bill day past a short month clamps to its last day (Feb 28)');
   assert.equal(st2.mo_end, Date.UTC(2026, 2, 31) / 1000, '…and the cycle ends on the real 31st');
+
+  // OAK's folder is oak/ since 0.13.0: its prefs.json answers, and claude-observatory/'s only while oak/ is not there.
+  fs.mkdirSync(path.join(home, 'oak'));
+  fs.writeFileSync(path.join(home, 'oak', 'prefs.json'), JSON.stringify({ billDay: 10 }));
+  assert.equal(run(home, sep20, 'state-oak.json').mo_start, Date.UTC(2026, 8, 10) / 1000, "oak/prefs.json's bill day (the 10th), not the old folder's 31st");
+  fs.rmSync(path.join(home, 'oak'), { recursive: true });
 
   // No prefs: the ACCOUNT itself answers — Claude Code caches subscriptionCreatedAt, and
   // anniversary billing renews on that day-of-month.
@@ -27035,6 +27046,19 @@ test('keymap: every verb has a DOOR, and no two differ only by case', () => {
   }
 });
 
+test('herdr prefix: the key herdr’s config binds to OAK’s session docs action, for the key hints', () => {
+  const docs = (text) => core.herdrPrefixFrom(text).docs;
+  const command = (key, extra = '') => `[[keys.command]]\nkey = ${JSON.stringify(key)}\ntype = "plugin_action"\ncommand = "${core.HERDR_DOCS_ACTION}"\n${extra}`;
+  assert.equal(docs(''), null, 'not bound by default');
+  assert.deepEqual(docs(command('prefix+f')), { keys: 'ctrl+b f', afterPrefix: 'f' });
+  assert.deepEqual(docs('[keys]\nprefix = "ctrl+g"\n' + command('prefix+d')), { keys: 'ctrl+g d', afterPrefix: 'd' }, 'after the prefix the config sets');
+  assert.deepEqual(docs(command('alt+d')), { keys: 'alt+d', afterPrefix: null }, 'a key of its own');
+  assert.equal(docs(command('prefix+f').replace('plugin_action', 'shell')), null, 'another command type');
+  assert.equal(docs('[[keys.command]]\nkey = "prefix+f"\ntype = "plugin_action"\ncommand = "someone.else"\n'), null, 'another plugin’s action');
+  assert.equal(docs(command('f')), null, 'a printable key without the prefix, which herdr disables');
+  assert.deepEqual(docs(command(['f', 'prefix+f'])), { keys: 'ctrl+b f', afterPrefix: 'f' }, 'the first key herdr takes');
+});
+
 test('herdr prefix: read from herdr’s config; OAK takes m, M and V after it only while herdr leaves them unbound', () => {
   const none = core.herdrPrefixFrom('');
   assert.deepEqual([none.label, none.prefix, none.oak], ['ctrl+b', { key: 'b', ctrl: true }, ['m', 'M', 'V']], 'herdr’s default prefix');
@@ -27375,7 +27399,9 @@ test('options: every preference that PERSISTS has a row to change it', () => {
     keys: { keep: 'K' }, theme: 'light',
   }, file);
   // Every key but the mark of a file this build wrote (`prefsFormat`), which is no preference.
-  const persisted = Object.keys(JSON.parse(fs.readFileSync(file, 'utf8'))).filter((k) => k !== core.PREFS_FORMAT_KEY);
+  // `traceletsDir` is the `storeDir` row's place under its name since 0.13.0, written beside it (prefs.ts).
+  const persisted = Object.keys(JSON.parse(fs.readFileSync(file, 'utf8'))).filter((k) => k !== core.PREFS_FORMAT_KEY)
+    .map((k) => (k === 'traceletsDir' ? 'storeDir' : k));
   assert.ok(persisted.length >= 10, `the fixture must actually persist something, got ${JSON.stringify(persisted)}`);
 
   // `store` is passed because that row is shown only when the caller knows the resolved root.
@@ -28045,15 +28071,15 @@ test('doctor: "writable" and "the setting persists" are separate claims', () => 
       // The channel lives in the STORE root. A moved store that refuses writes fails a switch even though
       // the config dir accepts them, so the probe has to be the store's file, not one beside it.
       process.env.CLAUDE_CONFIG_DIR = ok;
-      fs.mkdirSync(path.join(ok, 'claude-observatory'), { recursive: true });
-      fs.writeFileSync(path.join(ok, 'claude-observatory', 'prefs.json'), JSON.stringify({ storeDir: ro }));
+      fs.mkdirSync(path.join(ok, 'oak'), { recursive: true });
+      fs.writeFileSync(path.join(ok, 'oak', 'prefs.json'), JSON.stringify({ storeDir: ro }));
       core.clearRootMemo();
       const moved = core.diagnose({ cwd: process.cwd() }).find((c) => c.id === 'channel-persist');
       assert.equal(moved.level, 'fail', 'a read-only moved store is reported');
       assert.ok(moved.detail.includes(path.join(ro, 'channel')), moved.detail);
-      assert.match(moved.fix, /oak store --move/);
+      assert.match(moved.fix, /oak tracelet --move/);
       assert.equal(fs.existsSync(path.join(ok, 'channel')), false, 'and no probe file lands in the config dir');
-      fs.rmSync(path.join(ok, 'claude-observatory', 'prefs.json'));
+      fs.rmSync(path.join(ok, 'oak', 'prefs.json'));
       core.clearRootMemo();
     }
   } finally {
@@ -29151,7 +29177,7 @@ test('store: the location is shown, movable, and the move takes the history AND 
 
   // Refusals, each with its own reason.
   assert.match(core.moveStore(core.rootDir()).error, /already there/);
-  assert.match(core.moveStore(path.join(core.rootDir(), 'inner')).error, /inside the current store/);
+  assert.match(core.moveStore(path.join(core.rootDir(), 'inner')).error, /inside the current tracelets folder/);
   const busy = tmpDir('store-busy-');
   fs.writeFileSync(path.join(busy, 'something.txt'), 'x');
   assert.match(core.moveStore(busy).error, /not empty/);
@@ -29173,7 +29199,7 @@ test('store: the location is shown, movable, and the move takes the history AND 
   for (const p of ['~', '~/obs', '~\\obs']) assert.equal(core.parseStorePath(p).dir, p, p);
   fs.writeFileSync(core.prefsPath(), JSON.stringify({ storeDir: '~x/obs' }));
   core.clearRootMemo();
-  assert.equal(core.rootDir(), path.join(core.claudeConfigDir(), 'claude-observatory'), 'and one written by hand is not a location');
+  assert.equal(core.rootDir(), path.join(core.claudeConfigDir(), 'oak'), 'and one written by hand is not a location');
 });
 
 test('options: start focus round-trips and retired remotes are ignored', () => {

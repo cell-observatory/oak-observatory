@@ -61,7 +61,7 @@ let given = {};
 const moves = [];
 const core = { ...realCore, readPrefs: () => ({ color: 'none', glyphs: 'ascii', layout: { active: 'observatory' }, ...(rebind ? realCore.readPrefs(prefsFile) : {}), ...given }), writePrefs: p => saves.push(p),
   // Recorded in prefs.json by the move itself, as core's records it while captures wait for it.
-  moveStore: (to) => { moves.push(to); if (to === path.join(home, '.claude', 'claude-observatory')) delete given.storeDir; else given.storeDir = to; return { moved: true, from: '/moved/elsewhere', to }; },
+  moveStore: (to) => { moves.push(to); if (to === path.join(home, '.claude', 'oak')) delete given.storeDir; else given.storeDir = to; return { moved: true, from: '/moved/elsewhere', to }; },
   findHerdrBin: () => '/fake/herdr', startAgentSession: () => { throw Error('no agents'); },
   deleteSession: (id) => deleted.push(id), sessionWorkspace: () => home, defaultTuiSession: () => (firstRun ? null : 'claude-conversation'), announceAttention() {},
   connectDaemon: async () => null, ensureDaemon: async () => ({ client: null, why: 'probe' }),
@@ -514,7 +514,7 @@ const actions = () => (state.overlay?.lines ?? []).filter(l => /^..action\s/.tes
     assert.equal(JSON.stringify(state.tabs.find(t => t.id === 'review').panes ?? null), reviewPanes, 'Review’s windows did not move');
     await key('R');
     assert.equal(state.confirm?.verb, 'resolve');
-    assert.match(state.confirm.label, /accept every pending edit in .* and clear its store/);
+    assert.match(state.confirm.label, /accept every pending edit in .* and clear its tracelet/);
     await key('\x1b');
     assert.equal(state.confirm, null);
     assert.equal(state.status, 'cancelled');
@@ -570,7 +570,7 @@ const actions = () => (state.overlay?.lines ?? []).filter(l => /^..action\s/.tes
     await key(':');
     assert.ok(state.overlay, 'control: the palette is open on the Observatory');
     const obs = actions();
-    for (const want of ['Browse sessions', 'Filter', 'Keys', 'Options', 'Refresh', 'Resolve the session: keep its pending edits and clear its store', 'Close the focused pane'])
+    for (const want of ['Browse sessions', 'Filter', 'Keys', 'Options', 'Refresh', 'Resolve the session: keep its pending edits and clear its tracelet', 'Close the focused pane'])
       assert.ok(obs.includes(want), `${want} is offered: ${JSON.stringify(obs)}`);
     assert.ok(!obs.includes('Keep the selection') && !obs.includes('Mark the row for a bulk keep or undo'), 'Review’s verbs are not');
     await key('\x1b');
@@ -669,7 +669,7 @@ const actions = () => (state.overlay?.lines ?? []).filter(l => /^..action\s/.tes
     await toReview();
     const before = saves.length;
     await key('o'); await key('\x1b[B'); await key('\r'); await key('\r');
-    assert.deepEqual(moves, [path.join(home, '.claude', 'claude-observatory')], `control: the store moved back to the default (${state.status})`);
+    assert.deepEqual(moves, [path.join(home, '.claude', 'oak')], `control: the store moved back to the default (${state.status})`);
     assert.deepEqual(saves.slice(before), [], 'the app saves nothing of its own over what the move recorded');
     await key('\x1b'); await key('\x1b2'); await wait(200);
     assert.ok(saves.length > before, 'control: the tab switch saved the layout');

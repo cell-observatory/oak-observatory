@@ -62,7 +62,7 @@ end is not review. OAK keeps you **in the loop on every edit**, deciding one cha
   says who is waiting. On macOS, when OAK runs in iTerm2, Ghostty, WezTerm or kitty, the
   terminal posts the notification under its own name, and clicking it brings the terminal forward.
 - **Any surface** — the CLI, the terminal app, the VS Code extension and the JetBrains plugin read and
-  write the same store, so terminal and editor stay in sync, including over Remote-SSH and in
+  write the same tracelets, so terminal and editor stay in sync, including over Remote-SSH and in
   devcontainers where the agent runs on another host.
 - **Usage at a glance** — the Usage bars show your Claude plan's 5-hour and weekly usage and your Codex rate
   limits, read on each machine for itself; where this machine has no current reading of your Claude
@@ -153,6 +153,14 @@ take effect on a fresh session — after installing, tell me to quit you, run
 > Full install options (Windows, build-from-source, per-editor, teams) are in [Install](#install) below;
 > remote/SSH/devcontainer setup is in **[docs/REMOTE.md](docs/REMOTE.md)**.
 
+### A session's tracelet
+
+OAK keeps one tracelet per session: its edit log, the file versions those edits wrote, OAK's own logs of the
+session and its sync state, in the tracelets folder (`~/.claude/oak/`; `oak tracelet` prints it and
+`oak tracelet --move <dir>` moves it). `oak tracelet --session <id>` shows one in sections, each in time order:
+activity, edits, logs, versions and sync. `--section <name>` shows one of them, `--limit <n>` the newest n entries
+of each (200 by default), and `--json` all of it.
+
 ### Share a session trace
 
 Run `oak export --session <id> --preview` to review the size, section counts, omissions and masked
@@ -161,12 +169,12 @@ retains the flagged text and lists any diffs or sections omitted to fit the 64 M
 
 A recipient can run `oak open trace.json` to see the file totals. Use `--edit N` for an edit's diff,
 `--prompts` or `--actions` for those sections, or `--json` for the full viewer payload. Opening a
-trace reads the given JSON file and operates independently of the local session store. Use
+trace reads the given JSON file and operates independently of the local tracelets. Use
 `oak tui --open trace.json` or `:open trace.json` in the terminal app for a read-only viewer with a Diff pane.
 From Observatory or Review, `:export` previews and saves the selected session’s trace, and `:summary`
 saves its Markdown review summary. Both let you edit the destination before saving.
 
-In VS Code and JetBrains, **Export Session Trace** shows the same preview and saves the trace to a file you
+In VS Code and JetBrains, **Export Trace** shows the same preview and saves the trace to a file you
 choose; for a saved machine's session, the preview and the file come from that machine. **Open Trace File…**
 shows a trace file read-only, as plain text: its header, likely secrets, files with each edit's diff, prompts
 and actions.
@@ -248,8 +256,8 @@ in herdr's copy mode (prefix, `[`, move, `v`, extend, `prefix+f`), or without a 
 agent's screen; a mouse selection does not reach herdr plugins. Ctrl+click opens `file://` links where a program
 prints them. `oak docs auto-open off` stops it opening on its own; herdr's **Show session docs** action opens it on
 demand. Last in its list, under **Store**, the session's trace opens rendered as `oak open` renders an exported one,
-built live from the store in a separate process: `enter` on an edit shows its diff, `v` switches to the raw JSON, `x`
-exports it after a preview, `o` shows the store folder and `r` builds it again. A listed or opened `.json` file that
+built live from its tracelet in a separate process: `enter` on an edit shows its diff, `v` switches to the raw JSON, `x`
+exports it after a preview, `o` shows the tracelet's folder and `r` builds it again. A listed or opened `.json` file that
 is an exported trace renders the same way; any other `.json` file is pretty-printed. Not in the VS Code or JetBrains
 extensions, or on Windows
 ([plugin README](packages/herdr-plugin/README.md#session-docs-pane)).
@@ -342,8 +350,8 @@ host.
 
 ## The local database and `oak sync`
 
-Each machine keeps a local database of its sessions: one SQLite file in `~/.claude/claude-observatory-index/`, beside the
-store's configuration and never inside the store. It holds each session, every prompt and the answer to it, edit metadata
+Each machine keeps a local database of its sessions: one SQLite file in `~/.claude/oak-index/`, beside the
+tracelets folder's configuration and never inside it. It holds each session, every prompt and the answer to it, edit metadata
 (never file contents), tool calls, workers, raised hands, review comments, plans, memories and skills, and the usage of
 every message. OAK builds it from this machine's files with the SQLite built into Node.js and catches it up as each
 command reads, and, once `oak sync` has run there, in the background as the capture hooks record, at most once a
@@ -352,7 +360,7 @@ minute and at once when a hook raised, changed or lowered a hand; the hooks neve
 the files, and `OAK_INDEX=off` makes OAK read the files instead. The other machines' raised hands, which only the database
 holds, are read from it as it stands, caught up or not: `oak inbox` lists them and `oak notify --watch` announces them.
 The database also keeps what a session did after its files are gone, as its archive. Only a deliberate delete forgets a
-session: `oak sessions --delete`, and `oak demo --clean` and `oak uninstall --purge-store` for the sessions they remove.
+session: `oak sessions --delete`, and `oak demo --clean` and `oak uninstall --purge-tracelets` for the sessions they remove.
 It grows with the text of the prompts and answers, not with tool output: on a
 synthetic machine whose 398 MB of transcripts held 38 MB of prompts and answers, the database took 123 MB.
 
@@ -409,7 +417,7 @@ dist/*
 ```
 
 **One mode, and it is the sharp one.** There is no "hide but keep" — anything a rule matches simply
-never enters the store. That makes this the one file in the product where a typo costs data rather
+never enters the tracelets. That makes this the one file in the product where a typo costs data rather
 than visibility, which is why `ignore --check` names the rule that decided and why the linter below
 reports a rule that can never fire. A rule you add later also applies to what is already recorded:
 the matching edits are dropped on the next capture, and the count is reported.
@@ -581,7 +589,7 @@ names Git Bash and the script by their Windows paths, in a form that Git Bash an
 Inside a WSL distro, `oak install-extensions` skips the Windows editor it reaches through
 interop: install OAK on Windows for that editor, and a window connected to WSL runs the extension from
 the distro's editor server. Windows paths are canonicalized
-for drive-letter case everywhere (capture, lookups, both editors); a store written by v0.8.9 or earlier
+for drive-letter case everywhere (capture, lookups, both editors); a tracelet written by v0.8.9 or earlier
 may hold phantom `+N −0` / `+0 −N` edit pairs from that bug — they heal on read, and
 `oak clean --phantoms` removes them for good (#43).
 
@@ -656,7 +664,7 @@ afterward, add the [plugin repository](packages/jetbrains/README.md#auto-updates
 Both editors also review sessions on saved machines from a local window: task decisions run on the owning machine, conversation search labels each machine's hits, and keyboard edit/file navigation opens remote patches. Review's reply box sends directly to the selected session's agent and keeps refused drafts. See [remote editor behavior](docs/REMOTE.md).
 
 The extension runs on the **remote host** (where the agent, the
-transcripts, and the store live). Full setup — Remote-SSH, JetBrains Gateway/Toolbox, the devcontainer
+transcripts, and the tracelets live). Full setup — Remote-SSH, JetBrains Gateway/Toolbox, the devcontainer
 template, and relocating `CLAUDE_CONFIG_DIR` — is in **[docs/REMOTE.md](docs/REMOTE.md)**.
 
 ## How it works
@@ -664,11 +672,11 @@ template, and relocating `CLAUDE_CONFIG_DIR` — is in **[docs/REMOTE.md](docs/R
 | Piece | What it does |
 | --- | --- |
 | **Capture hook** (`capture`) | PreToolUse snapshots the file before an edit, PostToolUse commits before + after, and PostToolUseFailure does the same for a tool that failed (a Bash command that exits non-zero). Zero-dep, always `exit 0`, never writes to the model context. A missing `oak` never fails the tool call: on macOS and Linux the hook in your user settings does nothing when it finds no `oak` on the PATH, and each Claude Code entry carries `onFailure: "continue"`. Captures `Edit` / `Write` / `MultiEdit` / `NotebookEdit` — and files changed by `Bash` (set `CLAUDE_OBSERVATORY_NO_BASH=1` to opt out). The same command sits on six *attention* events — `Notification`, `PermissionRequest`, `Stop`, `UserPromptSubmit`, `SessionEnd`, `SubagentStop` — recording what each session is waiting on (a permission prompt and its tool, your input, a finished turn). It clears the wait when the agent moves on (an edit or Bash call starts, or the edit or Bash call a permission prompt was for returns), when a prompt answers it, or when the session ends; a permission prompt on any other tool (a web fetch, an MCP call) stays up until one of those, or until the turn ends. A subagent shares its parent's session, so a permission prompt keeps the agent that asked for each of its calls: a call's start lowers only the calls its own agent asked for, a prompt that names no call (one raised by `Notification` alone) is lowered by any call's start, and a subagent's prompts come down when it finishes (`SubagentStop`). It never answers a permission and never writes to stdout. Inside a herdr pane, `Stop` and `UserPromptSubmit` also start a detached `oak __tab-sync`, which renames the session's herdr tab after its title. |
-| **Store** | `~/.claude/claude-observatory/<session_id>/` — `log.jsonl` (append-only) + content-addressed `blobs/`. No network. |
+| **Tracelets** | `~/.claude/oak/<session_id>/` (`claude-observatory/` before 0.13.0) — one tracelet per session: `log.jsonl` (append-only) + content-addressed `blobs/`. `oak tracelet --session <id>` shows one. No network. |
 | **Session resolution** | The active session is the newest transcript **that holds a real conversation**. Local commands (`/effort`, `/model`), interrupted commands, and bridge records write command-only transcript stubs; those never displace the session under review (0.8.4). When the current session has no edits yet, the panels say so honestly and offer a one-click switch to the previous session's work. |
 | **Undo engine** | Position-anchored 3-way line merge (base = the file right after the edit; sides = current on-disk content and the pre-edit content). Later edits to other lines survive; a genuine overlap → clear conflict + per-file restore. Anchoring on line positions (not fuzzy text search) keeps it safe against duplicated content. |
 | **Observations** | Correlates each edit with the agent's real reasoning + to-dos parsed from the session transcript — zero token. |
-| **Front-ends** | The CLI and the terminal app (in-process), the VS Code sidebar (in-process `core`), and the JetBrains plugin (over the CLI + store) — all on the same store + engine. |
+| **Front-ends** | The CLI and the terminal app (in-process), the VS Code sidebar (in-process `core`), and the JetBrains plugin (over the CLI + tracelets) — all on the same tracelets + engine. |
 | **Agent backend** | herdr owns terminals and agents; OAK captures edits with hooks and transcript parsing and renders the conversation from transcripts. |
 | **codex hooks** *(0.10.0)* | `init --codex` installs the same capture for codex ≥0.147.0, whose hook system speaks Claude Code's payload dialect. Shell edits land with real before/after content; codex's rollout file supplies prompts, tokens (with the cache split), model + effort. Installation checks configuration without starting a model; `status` re-checks trust and `integrity --session <id>` reports capture gaps. Sessions retain native IDs and model tags. Current contract and validation limits: [Codex/GPT support](docs/CODEX-SUPPORT.md). |
 
@@ -678,7 +686,7 @@ Architecture deep-dive: **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
 
 One data layer, one backend, three front ends:
 
-- `packages/core` — capture + store + surgical undo + transcript observations + shared installer (pure TS;
+- `packages/core` — capture + tracelets + surgical undo + transcript observations + shared installer (pure TS;
   runtime dependencies are `diff` and `smol-toml`). No model calls, and
   no rendering.
 - `packages/cli` — the `oak` bin: installer, every verb, and the machine-readable
@@ -734,7 +742,7 @@ Adjacent work that informed the design is credited in the
   rather than being swept into a neighboring task. `task-keep`, `task-undo`, and `task-clear` act on that
   strict span and on nothing else.
 - Capture and observability cost **zero extra model tokens**, with no telemetry or model calls
-  of OAK's own. Local views read transcripts and the local store. **Saved herdr machines (automatic)**:
+  of OAK's own. Local views read transcripts and the local tracelets. **Saved herdr machines (automatic)**:
   the terminal Observatory requests per-machine snapshots over herdr’s SSH tunnel, and over SSH reads
   each machine's session list (from the local database instead while `oak sync` keeps that machine's records
   current here and nothing there may be running) and, for a session running there, its conversation, edit
@@ -743,7 +751,7 @@ Adjacent work that informed the design is credited in the
   machine), and over herdr's tunnel it keeps each machine's `btop` tab and renames the tabs that
   machine's OAK cannot name. VS Code and JetBrains read each saved machine's session list
   over the same SSH path, and reviewing one of those sessions runs that machine's `oak` there. Both editors share
-  these background reads across their session selectors and worker lists, and also list other machines' synced records from the local database. Edit stores and transcripts
+  these background reads across their session selectors and worker lists, and also list other machines' synced records from the local database. Tracelets and transcripts
   remain on their source machine unless `oak sync` copies
   them. **oak sync (once you run it)**: `oak sync now` pulls over SSH, from the saved machines, the memory,
   plans, skills, agents, commands, sessions, OAK edit logs and record logs this machine keeps, and with a backup folder set

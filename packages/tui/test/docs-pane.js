@@ -14,8 +14,8 @@ test('docs pane: a document is parsed as markdown; the dashboard\'s line rendere
   assert.equal(typeof tui.mdAnsiLine, 'function');
   assert.equal(tui.mdAnsiLine('# Title', '256'), '\x1b[1mTitle\x1b[22m');
   const r = tui.renderDoc('# Title\n- item **bold**', 80, { markdown: true, depth: '256' });
-  // Codex's layout: the heading keeps its `#`, a blank row separates blocks, and `•` marks an item.
-  assert.deepEqual(r.rows, ['\x1b[1;4m# Title\x1b[0m', '', '• item \x1b[1mbold\x1b[0m']);
+  // A blank row separates the styled heading from the list.
+  assert.deepEqual(r.rows, ['\x1b[1;4mTitle\x1b[0m', '', '• item \x1b[1mbold\x1b[0m']);
   assert.deepEqual(r.src, [0, 2]);
 });
 
@@ -23,9 +23,9 @@ test('docs pane: a fenced block is a block: its body is not read as markdown', (
   const text = ['Intro', '```sh', '# not a heading', '- not a bullet', '```', '# Heading'].join('\n');
   const r = tui.renderDoc(text, 80, { markdown: true, depth: '256' });
   // Codex's code block: a blank row before it, no fences, and the body highlighted as its language.
-  assert.deepEqual(r.rows.map(stripSgr), ['Intro', '', '# not a heading', '- not a bullet', '', '# Heading']);
+  assert.deepEqual(r.rows.map(stripSgr), ['Intro', '', '# not a heading', '- not a bullet', '', 'Heading']);
   assert.match(r.rows[2], /^\x1b\[38;5;\d+m#\x1b\[0m not a heading$/, 'a shell comment');
-  assert.equal(r.rows[5], '\x1b[1;4m# Heading\x1b[0m', 'markdown again after the closing fence');
+  assert.equal(r.rows[5], '\x1b[1;4mHeading\x1b[0m', 'markdown again after the closing fence');
   assert.deepEqual(r.src, [0, 2, 2, 3, 5, 5]);
   // Without colour the fences stay, so the block still reads as code. Indentation survives wrapping: a code line's
   // own, and a list item's hanging indent.
@@ -536,9 +536,9 @@ test('trace viewer renders CLI text as data and keeps edit navigation separate',
   assert.equal(model.edits.get(model.lines.findIndex(line => line.includes('#12'))).diff, '+new');
 });
 
-// --- the Store section and rendered traces ----------------------------------------------------------------------------
+// --- the Tracelet row and rendered traces -----------------------------------------------------------------------------
 
-test('docs pane: the Store section comes first, on screen however long the list; the newest file keeps the default selection', { skip: process.platform === 'win32' && 'the session docs pane is Linux and macOS only' }, () => {
+test('docs pane: the Tracelet row comes first, on screen however long the list; the newest file keeps the default selection', { skip: process.platform === 'win32' && 'the session docs pane is Linux and macOS only' }, () => {
   let v = { ...withTranscripts(), store: { copy: null }, cursor: 1 };
   v.entries = [{ file: '/w/docs/newest.md', ts: 200 }, ...v.entries];
   const items = tui.chooserItems(v);
@@ -546,48 +546,51 @@ test('docs pane: the Store section comes first, on screen however long the list;
   const text = tui.docsFrame(v, 60, 24, null, 'none').map((l) => stripSgr(l).trimEnd());
   // The tab strip's first row says Files too: the heading is the last row that does.
   const at = (s) => text.lastIndexOf(s);
-  assert.ok(at('Store') < at('Files') && at('Files') < at('Subagents') && at('Side chats') > at('Subagents'), text.join('\n'));
-  assert.equal(text[at('Store') + 1], '  Session trace');
+  assert.ok(at('  Tracelet') < at('Files') && at('Files') < at('Subagents') && at('Side chats') > at('Subagents'), text.join('\n'));
+  // One row of its own, with no heading: the row above it is the list's filter line.
+  assert.match(text[at('  Tracelet') - 1], /^filter: ▏/);
+  assert.equal(text[at('  Tracelet') + 1], 'Files');
+  assert.ok(!text.includes('Store') && !text.some((l) => l.includes('Session trace')), text.join('\n'));
   assert.equal(text[at('Files') + 1], '› docs/newest.md', 'the files have their heading, and the cursor is on the newest');
   assert.match(text.join('\n'), /filter: ▏  8 of 8/);
   assert.equal(tui.homeCursor(v), 1, 'the cursor starts on the newest file');
   // A list far longer than the pane still shows the entry, at the top.
   const many = { ...v, entries: Array.from({ length: 200 }, (_, i) => ({ file: `/w/f${i}.md`, ts: 1000 - i })) };
   const long = tui.docsFrame(many, 60, 24, null, 'none').map((l) => stripSgr(l).trimEnd());
-  assert.ok(long.includes('  Session trace') && long.includes('› f0.md'), long.join('\n'));
+  assert.ok(long.includes('  Tracelet') && long.includes('› f0.md'), long.join('\n'));
   const press = (k, mods) => { const r = tui.docsKey(v, key(k, mods), 10, null); v = r.v; return r.effect; };
   assert.deepEqual(press('enter'), { t: 'show', file: '/w/docs/newest.md' });
   // Typing, Backspace and Esc put the cursor back on the first match after the entry, so enter opens a file.
-  for (const k of ['s', 'backspace']) { press('home'); press(k); assert.equal(v.cursor, 1, `after ${k}`); }
+  for (const k of ['e', 'backspace']) { press('home'); press(k); assert.equal(v.cursor, 1, `after ${k}`); }
   press('p');
   assert.deepEqual([tui.chooserItems(v)[0].kind, v.cursor], ['file', 0], 'a filter the entry does not match starts on the first match');
   press('backspace');
   press('l'); press('a'); press('home'); press('escape');
   assert.deepEqual([v.filter, v.cursor], ['', 1]);
   press('home');
-  assert.deepEqual(press('enter'), { t: 'trace' }, 'Enter on the entry opens the session\'s trace');
+  assert.deepEqual(press('enter'), { t: 'tracelet' }, 'Enter on the row opens the session\'s tracelet');
   assert.equal(press('e', { ctrl: true }), null, 'nothing to edit');
-  // A click on it opens it too; the heading is not a row of the list.
+  // A click on it opens it too.
   const layout = tui.docsLayout(v, 60, 24, null, 'none');
   const row = layout.hits.find((h) => h.kind === 'item' && h.index === 0);
-  assert.equal(stripSgr(layout.lines[row.row - 1]).trim(), 'Store');
-  assert.deepEqual(tui.docsMouse(v, { t: 'mouse', kind: 'down', button: 0, row: row.row, col: 3, ctrl: false, alt: false, shift: false }, layout, null).effect, { t: 'trace' });
-  // The filter matches its label as it matches a title; a filter it does not match hides the section.
-  assert.deepEqual(tui.chooserItems({ ...v, filter: 'sesstrace' }).map((i) => i.kind), ['store']);
+  assert.equal(stripSgr(layout.lines[row.row]).trim(), '› Tracelet');
+  assert.deepEqual(tui.docsMouse(v, { t: 'mouse', kind: 'down', button: 0, row: row.row, col: 3, ctrl: false, alt: false, shift: false }, layout, null).effect, { t: 'tracelet' });
+  // The filter matches its label as it matches a title; a filter it does not match hides the row.
+  assert.deepEqual(tui.chooserItems({ ...v, filter: 'tracel' }).map((i) => i.kind), ['store']);
   assert.ok(!tui.chooserItems({ ...v, filter: 'newest' }).some((i) => i.kind === 'store'));
-  assert.ok(!tui.docsFrame({ ...v, filter: 'newest' }, 60, 24, null, 'none').some((l) => stripSgr(l).trimEnd() === 'Store'));
-  // A copy oak sync fetched is labelled with its machine; no store and no transcript, no section.
-  assert.match(tui.docsFrame({ ...v, store: { copy: 'build-box' } }, 60, 24, null, 'none').map(stripSgr).join('\n'), /Session trace · copy from build-box/);
+  assert.ok(!tui.docsFrame({ ...v, filter: 'newest' }, 60, 24, null, 'none').some((l) => stripSgr(l).trim() === 'Tracelet'));
+  // A copy oak sync fetched is labelled with its machine; no tracelet and no transcript, no row.
+  assert.match(tui.docsFrame({ ...v, store: { copy: 'build-box' } }, 60, 24, null, 'none').map(stripSgr).join('\n'), /\n[ ›] Tracelet · copy from build-box\n/);
   assert.ok(!tui.chooserItems({ ...v, store: null }).some((i) => i.kind === 'store'));
   // Alone in the list, it still says the session has no files yet.
   const alone = tui.docsFrame({ ...tui.emptyDocsView('claude', '/w', '/h'), store: { copy: null } }, 60, 16, null, 'none').map((l) => stripSgr(l).trimEnd());
-  assert.deepEqual(alone.slice(alone.indexOf('No files from this session yet.'), alone.indexOf('No files from this session yet.') + 4), ['No files from this session yet.', '', 'Store', '› Session trace']);
+  assert.deepEqual(alone.slice(alone.indexOf('No files from this session yet.'), alone.indexOf('No files from this session yet.') + 3), ['No files from this session yet.', '', '› Tracelet']);
 });
 
 /** A trace tab and the rows the pane renders for its view: a heading, then the viewer's lines, one per row. */
 function traceTab(view = {}) {
   const v = tui.showDocsTab({ ...view_(), store: { copy: null } }, { kind: 'trace', title: 'Session trace', mode: 'view', cursor: 0, ...view }, `trace:${view.file ?? ''}`);
-  const rows = ['Built from the session store · Fixture', 'Built 2026-01-01 · oak', '/store/s', '', 'Files and edits', 'a.txt  +1 −1', '  #4 modify  +1 −1', ...Array.from({ length: 30 }, (_, i) => `prompt ${i}`)];
+  const rows = ['Built from the session\'s tracelet · Fixture', 'Built 2026-01-01 · oak', '/store/s', '', 'Files and edits', 'a.txt  +1 −1', '  #4 modify  +1 −1', ...Array.from({ length: 30 }, (_, i) => `prompt ${i}`)];
   return { v, doc: { rows, src: rows.map((_, i) => i), logicalRows: rows, edits: new Map([[6, 4]]), status: 'Session trace · built 12:00:00' } };
 }
 const view_ = () => view(['/w/a.md', '/w/shared.json', '/w/b.md']);
@@ -598,7 +601,7 @@ test('docs pane: a trace tab moves a cursor over its lines, opens an edit\'s dif
   const tab = () => tui.activeDocsTab(v);
   const frame = (d = doc) => tui.docsFrame(v, 160, 16, d, 'none').map((l) => stripSgr(l).trimEnd()).join('\n');
   assert.match(frame(), /Session trace · built 12:00:00/);
-  assert.match(frame(), /j\/k move · enter edit diff · v raw JSON · x export · o store folder · r rebuild · ctrl\+f find · q list/);
+  assert.match(frame(), /j\/k move · enter edit diff · v raw JSON · x export · o tracelet folder · r rebuild · ctrl\+f find · q list/);
   // Enter acts on an edit's line only.
   assert.equal(press('enter'), null);
   assert.equal(tab().view.mode, 'view');
@@ -627,7 +630,7 @@ test('docs pane: a trace tab moves a cursor over its lines, opens an edit\'s dif
   press('v');
   assert.deepEqual([tab().view.mode, tab().scroll], ['raw', 0]);
   const raw = { rows: Array.from({ length: 40 }, (_, i) => `"row": ${i}`), src: [], status: 'Session trace · raw JSON · built 12:00:01' };
-  assert.match(frame(raw), /raw JSON · built 12:00:01[\s\S]*j\/k scroll · v rendered · x export · o store folder · r rebuild/);
+  assert.match(frame(raw), /raw JSON · built 12:00:01[\s\S]*j\/k scroll · v rendered · x export · o tracelet folder · r rebuild/);
   press('j', {}, raw);
   assert.equal(tab().scroll, 1);
   press('v', {}, raw);
@@ -644,7 +647,7 @@ test('docs pane: a trace tab moves a cursor over its lines, opens an edit\'s dif
   assert.equal(v.active, 0);
 });
 
-test('docs pane: a trace file\'s tab has no export or store folder, and n and p step through the list as a file\'s do', () => {
+test('docs pane: a trace file\'s tab has no export or tracelet folder, and n and p step through the list as a file\'s do', () => {
   let { v, doc } = traceTab({ file: '/w/shared.json', title: 'shared.json' });
   const press = (k) => { const r = tui.docsKey(v, key(k), 10, doc); v = r.v; return r.effect; };
   assert.match(tui.docsFrame(v, 100, 16, doc, 'none').map(stripSgr).join('\n'), /v raw JSON · n\/p next\/prev · r reload · ctrl\+f find · q list/);
@@ -653,6 +656,93 @@ test('docs pane: a trace file\'s tab has no export or store folder, and n and p 
   assert.deepEqual(press('n'), { t: 'show', file: '/w/b.md' });
   v = traceTab({ file: '/w/shared.json', title: 'shared.json' }).v;
   assert.deepEqual(press('p'), { t: 'show', file: '/w/a.md' });
+});
+
+/** A tracelet as `oak tracelet --session <id> --json` prints it: every section, the logs holding only their newest. */
+function traceletView(copy = null) {
+  const t0 = Date.parse('2026-01-01T10:00:00Z');
+  const evil = '\x1b]0;PWNED\x07\x1b[31mred\x1b[0m\u202e';
+  return { session: 's-fixture', dir: '/h/.claude/oak/s-fixture', limit: 200, sections: {
+    activity: { entries: [{ ts: t0, kind: 'prompt', label: '#0', promptText: `Fix the\nbuild ${evil}` }, { ts: t0 + 1000, kind: 'action', label: 'Edit', target: '/w/a.txt', ok: false },
+      { ts: t0 + 2000, kind: 'reasoning', label: 'said', reasoning: 'Done.' }], total: 3, truncated: 0, note: 'no transcript — showing captured edits and hook events' },
+    edits: { entries: [{ id: 7, ts: t0 + 1000, tool: 'Edit', file: '/w/a.txt', status: 'pending' }, { id: 12, ts: t0 + 1500, tool: 'MultiEdit', file: '/w/b.txt', status: 'kept' }], total: 2, truncated: 0 },
+    logs: { entries: [{ ts: t0 + 500, source: 'capture-events.jsonl', kind: 'compact', text: 'compact phase=pre' }], total: 41, truncated: 40 },
+    versions: { entries: [{ ts: t0 + 1000, file: '/w/a.txt', hash: '84'.repeat(32), size: 2048, edit: 7 }, { ts: t0 + 3000, file: '/w/c.txt', hash: 'cd'.repeat(32), size: null, edit: null, staging: true }], total: 2, truncated: 0 },
+    sync: { copy: copy ? { machine: copy, host: 'abc123abc123' } : null, generation: '0123456789abcdef', generationMarked: copy !== null, lastSyncMs: copy ? t0 + 4000 : null } } };
+}
+
+test('docs pane: a tracelet shows a command whole, not the one-line head the Feed cuts short', () => {
+  const long = `node build.js ${'--flag '.repeat(60)}&&\n  echo done`;
+  const view = { session: 's', dir: '/d', limit: 200, sections: { activity: { total: 1, truncated: 0, entries: [
+    { ts: 1, kind: 'action', label: 'Bash', target: `${long.replace(/\s+/g, ' ').slice(0, 299)}…`, cmd: long, ok: true }] } } };
+  const row = tui.traceletLines(view, 2).lines.find((l) => l.includes('Bash'));
+  assert.match(row, /--flag &&\s+echo done$/);
+  assert.ok(!row.includes('…'), row);
+});
+
+test('docs pane: a tracelet is drawn in its five sections, in time order, as text; a section holding its newest says what it left out; a copy says whose', () => {
+  const now = Date.parse('2026-01-01T12:00:00Z');
+  const { lines, heads } = tui.traceletLines(traceletView(), now);
+  assert.deepEqual(heads.map((h) => lines[h].split(' · ')[0]), ['Activity', 'Edits', 'Logs', 'File versions', 'Sync']);
+  const text = lines.join('\n');
+  assert.equal(lines[0], '/h/.claude/oak/s-fixture');
+  assert.match(text, /Activity · 3\n {2}no transcript — showing captured edits and hook events\n/);
+  // Each entry on one line, its time first; a multi-line prompt is one line, and nothing in it drives the terminal.
+  const activity = lines.slice(heads[0] + 2, heads[1] - 1);
+  assert.equal(activity.length, 3, activity.join('\n'));
+  assert.match(activity[0], /^ {2}\S.* {2}prompt {5}#0 Fix the build red/);
+  assert.doesNotMatch(activity[0], /[\x00-\x1f\x7f-\x9f]|PWNED/);
+  // The pane draws it as a file's rows are drawn, so a bidirectional control goes too.
+  assert.ok(!tui.renderDoc(lines.join('\n'), 80, { markdown: false, depth: 'none' }).rows.join('\n').includes('\u202e'));
+  assert.match(activity[1], /action {5}Edit \/w\/a\.txt \(failed\)$/);
+  assert.match(activity[2], /reasoning {2}said: Done\.$/);
+  assert.match(text, /\n {2}\S+ {2}#7 {3}Edit {7}pending {2}\/w\/a\.txt\n {2}\S+ {2}#12 {2}MultiEdit {2}kept {5}\/w\/b\.txt\n/);
+  assert.match(text, /\nLogs · the newest 1 of 41 · 40 older not shown\n {2}\S+ {2}capture-events\.jsonl {2}compact phase=pre\n/);
+  assert.match(text, /\n {2}\S+ {2}848484848484 {2}2KB {6}\/w\/a\.txt {2}\(edit #7\)\n {2}\S+ {2}cdcdcdcdcdcd {2}missing {2}\/w\/c\.txt {2}\(staging\)\n/);
+  assert.match(text, /\nSync\n {2}This machine’s own\n {2}Generation {3}0123456789abcdef {2}\(not written down by oak sync yet\)\n {2}Last synced {2}never$/);
+  // A copy oak sync fetched: the view says whose, as the CLI marks it.
+  const copy = tui.traceletLines(traceletView('build-box'), now).lines.join('\n');
+  assert.match(copy, /\n {2}A copy oak sync fetched from build-box\n {2}Generation {3}0123456789abcdef {2}\(written down\)\n {2}Last synced {2}\S/);
+  assert.equal(tui.traceletCopy(traceletView('build-box')), 'build-box');
+  assert.equal(tui.traceletCopy({ ...traceletView(), source: { kind: 'replica', machine: 'archive' }, sections: {} }), 'archive');
+  assert.equal(tui.traceletCopy(traceletView()), null);
+  // An empty section says so.
+  const empty = tui.traceletLines({ ...traceletView(), sections: { edits: { entries: [], total: 0, truncated: 0 } } }, now).lines;
+  assert.deepEqual(empty.slice(1), ['', 'Edits · 0', '  None.']);
+});
+
+test('docs pane: the Tracelet tab scrolls as a file does; t opens the trace, x exports it, o shows the folder', () => {
+  const { lines } = tui.traceletLines(traceletView('build-box'));
+  const doc = { ...tui.renderDoc(lines.join('\n'), 80, { markdown: false, depth: 'none' }), status: 'Tracelet · copy from build-box · read 12:00:00' };
+  let v = tui.showDocsTab({ ...view_(), store: { copy: 'build-box' } }, { kind: 'tracelet', title: 'Tracelet' }, 'tracelet');
+  const press = (k, mods) => { const r = tui.docsKey(v, key(k, mods), 10, doc); v = r.v; return r.effect; };
+  const frame = () => tui.docsFrame(v, 120, 16, doc, 'none').map((l) => stripSgr(l).trimEnd()).join('\n');
+  assert.match(frame(), /^Files Tracelet ×/);
+  assert.match(frame(), /\nTracelet · copy from build-box · read 12:00:00\n\/h\/\.claude\/oak\/s-fixture\n\nActivity · 3/);
+  assert.match(frame(), /j\/k scroll · t trace · x export trace · o folder · ctrl\+f find · q list/);
+  assert.deepEqual(press('t'), { t: 'trace' });
+  assert.deepEqual(press('x'), { t: 'export' });
+  assert.deepEqual(press('o'), { t: 'reveal' });
+  assert.equal(press('t', { ctrl: true }), null, 'ctrl+t is not t');
+  press('j');
+  assert.equal(tui.activeDocsTab(v).scroll, 1);
+  press('G');
+  assert.equal(tui.activeDocsTab(v).scroll, doc.rows.length - 10);
+  assert.match(tui.docsFrame(v, 120, 16, doc, 'none').map(stripSgr).join('\n'), /Last synced/);
+  press('g');
+  assert.equal(tui.activeDocsTab(v).scroll, 0);
+  // n and p step through nothing here: the tracelet is no file of the list.
+  assert.equal(press('n'), null);
+  // Find searches every section at once.
+  press('f', { ctrl: true });
+  for (const ch of 'Last synced') press(ch);
+  assert.match(frame(), /Find: Last synced▏ {2}1\/1/);
+  press('escape');
+  press('q');
+  assert.equal(v.active, 0);
+  // From the list, Enter on the row opens it.
+  v = { ...v, cursor: 0 };
+  assert.deepEqual(press('enter'), { t: 'tracelet' });
 });
 
 test('docs pane: the export prompt shows the preview, edits its destination, and saves only on Enter', () => {
@@ -714,7 +804,7 @@ test('docs pane: a listed trace file is told apart by its first bytes; any other
 
 // The pane process itself, with a scripted herdr inside it and a stub CLI: the session's trace builds in a child
 // process while keys keep working, and every string a hostile trace carries is drawn as plain text.
-test('docs pane: the session\'s trace builds off the input path; its view, raw JSON, export and store folder; listed JSON files', {
+test('docs pane: the session\'s tracelet, read again only while shown; its trace builds off the input path; its view, raw JSON, export and tracelet folder; listed JSON files', {
   skip: (process.platform === 'win32' && 'the session docs pane is Linux and macOS only'), timeout: 90000,
 }, async (t) => {
   const core = require('../../core/dist');
@@ -741,6 +831,16 @@ test('docs pane: the session\'s trace builds off the input path; its view, raw J
   const stub = path.join(f.dir, 'stub-cli.js');
   const log = path.join(f.dir, 'cli-log');
   const built = path.join(f.dir, 'built');
+  // What `oak tracelet --session <id> --json` answers: a file the test rewrites, so a read after it shows the change.
+  const traceletFile = path.join(f.dir, 'tracelet.json');
+  const t0 = Date.parse('2026-01-01T10:00:00Z');
+  const traceletJson = (edits, copy = null) => JSON.stringify({ session: SID, dir: core.storeDir(SID), limit: 200, ...(copy ? { source: { kind: 'replica', machine: copy, host: 'abc123abc123' } } : {}), sections: {
+    activity: { entries: [{ ts: t0, kind: 'prompt', label: '#0', promptText: hostile('Fix the build') }], total: 1, truncated: 0 },
+    edits: { entries: edits.map((id) => ({ id, ts: t0 + id * 1000, tool: 'Edit', file: path.join(f.work, `edited-${id}.txt`), status: 'pending' })), total: edits.length, truncated: 0 },
+    logs: { entries: [{ ts: t0 + 500, source: 'capture-events.jsonl', kind: 'compact', text: 'compact phase=pre' }], total: 3, truncated: 2 },
+    versions: { entries: [{ ts: t0 + 1000, file: path.join(f.work, 'edited-1.txt'), hash: 'ab'.repeat(32), size: 12, edit: 1 }], total: 1, truncated: 0 },
+    sync: { copy: copy ? { machine: copy, host: 'abc123abc123' } : null, generation: '0123456789abcdef', generationMarked: false, lastSyncMs: null } } });
+  fs.writeFileSync(traceletFile, traceletJson([1]));
   fs.writeFileSync(stub, `
 const fs = require('node:fs');
 const args = process.argv.slice(2);
@@ -754,7 +854,10 @@ if (args[0] === 'open' && has('--session') && has('--json')) {
 else if (args[0] === 'open' && has('--json')) process.stdout.write(${JSON.stringify(JSON.stringify(fileView))});
 else if (args[0] === 'export' && has('--preview')) process.stdout.write(JSON.stringify({ counts: { edits: 1, prompts: 1 }, sizeBytes: 321, dropped: [], errors: [], secrets: [{ kind: 'api-key', section: 'prompts', index: 0, field: 'text', preview: 'sk-…' }] }));
 else if (args[0] === 'export' && has('--out')) fs.writeFileSync(args[args.indexOf('--out') + 1], '{"format":"oak-trace"}');
-else { process.stderr.write('stub: unexpected ' + args.join(' ')); process.exitCode = 2; }
+else if (args[0] === 'tracelet' && has('--session') && has('--json')) {
+  fs.appendFileSync(${JSON.stringify(log + '-tracelet')}, Date.now() + '\\n');
+  process.stdout.write(fs.readFileSync(${JSON.stringify(traceletFile)}, 'utf8'));
+} else { process.stderr.write('stub: unexpected ' + args.join(' ')); process.exitCode = 2; }
 `);
   // A file manager that records what it was asked to open.
   const bin = path.join(f.dir, 'bin');
@@ -828,22 +931,78 @@ setInterval(() => {
     assert.deepEqual(calls().at(-1), want);
   };
 
-  // The list: the Store section first, then the files newest first, the cursor on the newest file.
-  await seen('Store', '  Session trace', 'Files', '› notes.md', 'other.json', 'shared.json');
+  // The list: the Tracelet row first, then the files newest first, the cursor on the newest file.
+  await seen('  Tracelet', 'Files', '› notes.md', 'other.json', 'shared.json');
   const list = screen().split('\n');
-  assert.ok(list.indexOf('Store') < list.lastIndexOf('Files') && list.lastIndexOf('Files') < list.findIndex((l) => l.includes('notes.md')), list.join('\n'));
-  // Selecting the entry starts the build; the keys work while the CLI takes seconds.
+  assert.ok(list.indexOf('  Tracelet') < list.lastIndexOf('Files') && list.lastIndexOf('Files') < list.findIndex((l) => l.includes('notes.md')), list.join('\n'));
+  // Enter on the row opens the tracelet: its five sections in order, read by the CLI in the session's folder.
   await type('\x1b[A\r');
-  await seen('Session trace ×', 'Session trace · building…', 'Building the session\'s trace from its store');
-  await called(['open', '--session', SID, '--json']);
+  await seen('Tracelet ×', 'Activity · 1', 'Fix the build', 'Edits · 1', 'edited-1.txt', 'Logs · the newest 1 of 3 · 2 older not shown',
+    'File versions · 1', 'abababababab', 'j/k scroll · t trace · x export trace · o folder');
+  assert.match(screen(), /Tracelet · read \d\d:\d\d:\d\d/);
+  const order = ['Activity ·', 'Edits ·', 'Logs ·', 'File versions ·'].map((h) => screen().indexOf(h));
+  assert.deepEqual([...order].sort((a, b) => a - b), order, 'the sections in their order');
+  // The last section, Sync, is below the fold (its heading too where long paths wrap, as macOS's /private/tmp makes
+  // them): G scrolls to it, g back.
+  await type('G');
+  await seen('Sync', 'This machine’s own', 'Generation   0123456789abcdef', 'Last synced  never');
+  await type('g');
+  await seen('Activity · 1');
+  await called(['tracelet', '--session', SID, '--json']);
   assert.equal(fs.readFileSync(log + '-cwd', 'utf8').split('\n')[0], f.work, 'the CLI runs in the session\'s folder');
+  for (const bad of ['PWNED', '\x1b[5;5H', '\x1b[38;5;196m', '\u009b', '\u202e', '\u2066']) assert.ok(!raw().includes(bad), `the tracelet drew ${JSON.stringify(bad)}`);
+  // o: the tracelet's folder, its path said and a file manager asked to open it.
+  await type('o');
+  await seen(`Tracelet folder: ${core.storeDir(SID)}`);
+  for (let i = 0; i < 100 && !fs.existsSync(opened); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(fs.readFileSync(opened, 'utf8'), core.storeDir(SID) + '\n');
+  // Shown, it is read again, never sooner than 2 s after the last read began; a read that finds a change shows it, and
+  // a copy oak sync fetched says whose it is.
+  const reads = () => fs.readFileSync(log + '-tracelet', 'utf8').trim().split('\n').map(Number);
+  fs.writeFileSync(traceletFile, traceletJson([1, 2], 'build-box'));
+  await seen('Edits · 2', 'edited-2.txt', 'Tracelet · copy from build-box');
+  await type('G');
+  await seen('A copy oak sync fetched from build-box');
+  await type('g');
+  for (let i = 0; i < 200 && reads().length < 4; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+  const gaps = reads().slice(1).map((at, i) => at - reads()[i]);
+  assert.ok(gaps.length >= 3 && gaps.every((gap) => gap >= 1500), `read again every 2 s at most: ${gaps.join(', ')} ms apart`);
+  // Not shown, it is not read: the list is shown for 3 s, and no read starts. q comes just after a read is logged, so
+  // no read the stub has yet to log is under way.
+  const logged = reads().length;
+  for (let i = 0; i < 100 && reads().length === logged; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+  await type('q');
+  await seen('filter: ▏');
+  const before = reads().length;
+  await new Promise((resolve) => setTimeout(resolve, 3000));
+  assert.equal(reads().length, before, 'no read while the list is shown');
+  // x, back on it: the export's preview, as from the trace; Esc cancels it, and nothing is written. The tracelet is not
+  // read while the prompt is open.
+  await type('\x1b[C');
+  await seen('Tracelet · copy from build-box');
+  // Shown again after 3 s, it is read at once. The stub logs a read only once its process runs, late on a slow runner,
+  // so that read is counted before the prompt opens.
+  for (let i = 0; i < 100 && reads().length === before; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(reads().length, before + 1, 'read once shown again');
+  await type('x');
+  await seen('Export preview · enter saves · esc cancels', 'Save to oak-trace-0d0c0000.json▏');
+  const prompted = reads().length;
+  await new Promise((resolve) => setTimeout(resolve, 2500));
+  assert.equal(reads().length, prompted, 'no read while the export prompt is open');
+  await type('\x1b');
+  await seen('Tracelet · copy from build-box');
+  assert.ok(!calls().some((c) => c.includes('--out')), 'nothing written');
+  // t: the session's trace starts building; the keys work while the CLI takes seconds.
+  await type('t');
+  await seen('Session trace ×', 'Session trace · building…', 'Building the session\'s trace from its tracelet');
+  await called(['open', '--session', SID, '--json']);
   await type('q');
   await type('zz');
   await seen('filter: zz▏');
   assert.ok(!fs.existsSync(built), 'the list answered keys while the trace was still being built');
-  await type('\x7f\x7f\x1b[C');
+  await type('\x7f\x7f\x1b[C\x1b[C');
   await seen('Session trace · building…');
-  await seen('Built from the session store · Title', 'Files and edits', 'Likely secret · api-key', 'Prompt', 'Read · target');
+  await seen('Built from the session\'s tracelet · Title', 'Files and edits', 'Likely secret · api-key', 'Prompt', 'Read · target');
   assert.match(screen(), /Session trace · built \d\d:\d\d:\d\d/);
   // Nothing the trace carried drives the terminal: no title, cursor move, colour, C1 or bidi control reaches the screen.
   const all = raw();
@@ -880,11 +1039,11 @@ setInterval(() => {
   await seen(`Wrote ${dest}`);
   await called(['export', '--session', SID, '--out', dest]);
   assert.equal(fs.readFileSync(dest, 'utf8'), '{"format":"oak-trace"}');
-  // o: the store folder's path, and the file manager asked to open it.
+  // o: the tracelet folder's path, and the file manager asked to open it, from the trace as from the tracelet.
   await type('o');
-  await seen(`Store: ${core.storeDir(SID)}`);
-  for (let i = 0; i < 100 && !fs.existsSync(opened); i++) await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.equal(fs.readFileSync(opened, 'utf8'), core.storeDir(SID) + '\n');
+  await seen(`Tracelet folder: ${core.storeDir(SID)}`);
+  for (let i = 0; i < 100 && fs.readFileSync(opened, 'utf8').split('\n').length < 3; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(fs.readFileSync(opened, 'utf8'), `${core.storeDir(SID)}\n${core.storeDir(SID)}\n`);
   // A listed trace file renders through `oak open <file> --json`, labelled as read from a file.
   await type('q');
   await type('shared');
@@ -1053,7 +1212,10 @@ test('docs pane: after its CLI is updated, a pane starts its new version in plac
 const fs = require('node:fs');
 const { EventEmitter } = require('node:events');
 const net = require('node:net');
-fs.appendFileSync(${JSON.stringify(starts)}, process.pid + ' ' + (process.env.OAK_DOCS_AGENT || '-') + ' ' + process.cwd() + '\\n');
+fs.appendFileSync(${JSON.stringify(starts)}, process.pid + ' ' + (process.env.OAK_DOCS_AGENT || '-') + ' ' + process.cwd() + ' ' + (process.env.OAK_DOCS_FOLDED || '-') + '\\n');
+// The tab: the agent (w1:p1) with this pane (w1:p2) split to its right, at a ratio kept across restarts in a file.
+const ratioFile = ${JSON.stringify(starts)} + '.ratio';
+const ratio = () => fs.existsSync(ratioFile) ? Number(fs.readFileSync(ratioFile, 'utf8')) : 0.6;
 net.createConnection = () => {
   const socket = new EventEmitter();
   socket.setEncoding = () => {};
@@ -1064,6 +1226,11 @@ net.createConnection = () => {
     let result;
     if (q.method === 'pane.get') result = { type: 'pane', pane: { pane_id: q.params.pane_id, tab_id: 'w1:t1', terminal_id: 't-' + q.params.pane_id, agent: 'claude' } };
     if (q.method === 'events.subscribe') result = { type: 'subscription_started' };
+    if (q.method === 'layout.export') result = { type: 'layout_export', layout: { workspace_id: 'w1', tab_id: 'w1:t1', zoomed: false, focused_pane_id: 'w1:p2',
+      root: { type: 'split', direction: 'right', ratio: ratio(), first: { type: 'pane', pane_id: 'w1:p1' }, second: { type: 'pane', pane_id: 'w1:p2' } } } };
+    if (q.method === 'layout.set_split_ratio') { fs.writeFileSync(ratioFile, String(q.params.ratio)); result = { type: 'layout_split_ratio_set', layout: {} }; }
+    if (q.method === 'pane.focus') result = { type: 'pane_info', pane: { pane_id: q.params.pane_id } };
+    if (q.method === 'pane.layout') result = { type: 'pane_layout', layout: { zoomed: false, panes: [], splits: [] } };
     if (!result) throw new Error('unexpected fake herdr request: ' + q.method);
     queueMicrotask(() => socket.emit('data', JSON.stringify({ id: q.id, result }) + '\\n'));
   };
@@ -1108,14 +1275,25 @@ setInterval(() => {
   version(3, 'broken install');
   await until('the failed update was not reported', () => screen().replace(/\s/g, '').includes('itsnewversiondidnotstart(brokeninstall)'));
   assert.equal(lines().length, 1, 'a version that does not start is not started');
-  // A good update: the same process starts again, with the agent it had, in the new CLI's folder.
+  // Folded (its ▸), the pane restarts folded.
+  fs.writeFileSync(input, '\x1b[<0;79;1M\x1b[<0;79;1m');
+  await until('the pane did not fold', () => screen().startsWith('◂ docs') && fs.existsSync(`${starts}.ratio`) && fs.readFileSync(`${starts}.ratio`, 'utf8') === '0.9');
+  // A good update: the same process starts again, with the agent it had, in the new CLI's folder, still folded.
+  const clears = fs.readFileSync(output, 'utf8').split('\x1b[2J').length;
   version(0, 'v3 works');
   await until('the pane did not restart', () => lines().length === 2);
   const [first, second] = lines().map((l) => l.split(' '));
   assert.equal(second[0], first[0], 'the same process: herdr sees the pane go on');
   assert.deepEqual([first[1], second[1]], ['-', 'w1:p1']);
   assert.equal(second[2], fs.realpathSync(dir));
-  await until('the restarted pane did not draw', () => screen().includes('OAK docs'));
+  assert.deepEqual([first[3], second[3]], ['-', '0.6'], 'folded, with the width it opens back to');
+  // A new process's first frame clears the screen; then it settles.
+  await until('the restarted pane did not draw', () => fs.readFileSync(output, 'utf8').split('\x1b[2J').length > clears);
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  assert.ok(screen().startsWith('◂ docs'), `restarted folded:\n${screen()}`);
+  // Enter opens it back, to the width it had before the fold.
+  fs.writeFileSync(input, '\r');
+  await until('the restarted pane did not open back', () => screen().includes('OAK docs') && fs.readFileSync(`${starts}.ratio`, 'utf8') === '0.6');
   fs.writeFileSync(input, '\x11');
   assert.deepEqual(await exited, [0, null]);
 });

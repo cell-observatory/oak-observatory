@@ -103,7 +103,7 @@ export function runServer(core: Core, opts: { idleExitMs?: number } = {}): void 
   };
   const followStore = (): void => {
     if (stopping) return;
-    if (moved()) { log('the store moved; stopping, so the next OAK terminal starts a focus server where it went'); shutdown(); return; }
+    if (moved()) { log('the tracelets folder moved; stopping, so the next OAK terminal starts a focus server where it went'); shutdown(); return; }
     setTimeout(followStore, 2000).unref();
   };
   server.on('error', error => die(`cannot listen on ${paths.sock}: ${error.message}`));
