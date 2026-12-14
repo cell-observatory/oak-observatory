@@ -129,6 +129,8 @@ the release notes.
   build, cache and editor folders, searches the latest command's folders first, and leaves out the home folder, the
   filesystem root and folders that hold the workspace, so a session that ran a command there is no longer reported as
   incomplete for them.
+- The Docs pane hides heading marks, draws dim quote bars on every wrapped line and formats basic inline HTML.
+  Web links show just their labels. Ctrl+click a label in herdr to open the address.
 - A Codex agent from `oak agent start` now runs on the shared Codex server that `codex remote-control start` runs,
   so Codex remote control on your phone can follow and drive it; before, the agent's own Codex held its thread, and
   the phone was refused with "already has an active writer". OAK makes the agent's thread on that server with the

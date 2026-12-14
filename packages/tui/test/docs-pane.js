@@ -14,8 +14,8 @@ test('docs pane: a document is parsed as markdown; the dashboard\'s line rendere
   assert.equal(typeof tui.mdAnsiLine, 'function');
   assert.equal(tui.mdAnsiLine('# Title', '256'), '\x1b[1mTitle\x1b[22m');
   const r = tui.renderDoc('# Title\n- item **bold**', 80, { markdown: true, depth: '256' });
-  // Codex's layout: the heading keeps its `#`, a blank row separates blocks, and `•` marks an item.
-  assert.deepEqual(r.rows, ['\x1b[1;4m# Title\x1b[0m', '', '• item \x1b[1mbold\x1b[0m']);
+  // A blank row separates the styled heading from the list.
+  assert.deepEqual(r.rows, ['\x1b[1;4mTitle\x1b[0m', '', '• item \x1b[1mbold\x1b[0m']);
   assert.deepEqual(r.src, [0, 2]);
 });
 
@@ -23,9 +23,9 @@ test('docs pane: a fenced block is a block: its body is not read as markdown', (
   const text = ['Intro', '```sh', '# not a heading', '- not a bullet', '```', '# Heading'].join('\n');
   const r = tui.renderDoc(text, 80, { markdown: true, depth: '256' });
   // Codex's code block: a blank row before it, no fences, and the body highlighted as its language.
-  assert.deepEqual(r.rows.map(stripSgr), ['Intro', '', '# not a heading', '- not a bullet', '', '# Heading']);
+  assert.deepEqual(r.rows.map(stripSgr), ['Intro', '', '# not a heading', '- not a bullet', '', 'Heading']);
   assert.match(r.rows[2], /^\x1b\[38;5;\d+m#\x1b\[0m not a heading$/, 'a shell comment');
-  assert.equal(r.rows[5], '\x1b[1;4m# Heading\x1b[0m', 'markdown again after the closing fence');
+  assert.equal(r.rows[5], '\x1b[1;4mHeading\x1b[0m', 'markdown again after the closing fence');
   assert.deepEqual(r.src, [0, 2, 2, 3, 5, 5]);
   // Without colour the fences stay, so the block still reads as code. Indentation survives wrapping: a code line's
   // own, and a list item's hanging indent.

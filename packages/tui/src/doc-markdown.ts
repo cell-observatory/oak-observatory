@@ -1,12 +1,12 @@
 /**
- * Markdown in the docs pane, laid out as Codex's sidebar lays it out. markdown-it parses the file (CommonMark with GFM
- * tables, strikethrough and autolinks, task lists and footnotes), and its block tokens keep their source lines. The
- * writer is a port of Codex's (codex-rs/tui/src/markdown_render.rs, its markdown_render/ modules and
- * table_detect.rs, Apache-2.0): headings keep their `#` marks, each source line of a paragraph starts a row and wraps
- * at word boundaries, lists number and indent as Codex does and leave a blank row after an item of several rows, task
- * items show ☐ and ☑, tables fit the width (or turn into records when a grid would not read), a web link shows its
- * target and a local file link its label. Mermaid flowcharts, math and images are handlers inside the writer (doc-mermaid.ts, doc-math.ts,
- * doc-images.ts).
+ * Markdown in the docs pane. markdown-it parses CommonMark with GFM tables, strikethrough and autolinks, task
+ * lists and footnotes. Its block tokens keep their source lines. The writer is a port of Codex's
+ * (codex-rs/tui/src/markdown_render.rs, its markdown_render/ modules and table_detect.rs, Apache-2.0).
+ * Each source line of a paragraph starts a row and wraps at word boundaries. Lists number and indent as Codex
+ * does and leave a blank row after an item of several rows. Task items show ☐ and ☑ and tables fit the width.
+ * The pane drops heading marks, draws dim quote bars, styles basic inline HTML and puts web and file destinations
+ * on their labels. Mermaid flowcharts, math and images are handled inside the writer (doc-mermaid.ts,
+ * doc-math.ts, doc-images.ts).
  *
  * Rows carry their source line (`src`), the unwrapped text of each line for find (`logicalRows`, `indents`) and the
  * links on them (`links`, drawn as OSC 8 hyperlinks by docs-view.ts): every row holds SGR colour only.
@@ -41,14 +41,13 @@ export interface MarkdownRender {
 
 // --- styles -----------------------------------------------------------------------------------------------------------
 
-interface Style { fg?: string; bold?: boolean; dim?: boolean; italic?: boolean; underline?: boolean; strike?: boolean }
+interface Style { fg?: string; bold?: boolean; dim?: boolean; italic?: boolean; underline?: boolean; strike?: boolean; script?: 'sub' | 'sup' }
 interface Run { text: string; style: Style; link?: string; image?: number }
 
 const patch = (a: Style, b: Style | undefined): Style => (b ? { ...a, ...b } : a);
 const HEADING: Style[] = [{ bold: true, underline: true }, { bold: true }, { bold: true, italic: true }, { italic: true }, { italic: true }, { italic: true }];
 const CODE: Style = { fg: '36' };
 const LINK: Style = { fg: '36', underline: true };
-const QUOTE: Style = { fg: '32' };
 const ORDERED: Style = { fg: '94' };
 const HEADER: Style = { bold: true };
 const DIM: Style = { dim: true };
@@ -279,6 +278,64 @@ function mathInline(state: MarkdownIt.StateInline, silent: boolean): boolean {
   return true;
 }
 
+// markdown-it has already recognised a complete inline tag. Pair only properly nested tags within the
+// same Markdown span so a stray closing tag can never pop the surrounding emphasis or heading.
+const HTML_STYLE: Record<string, Style> = {
+  b: { bold: true }, strong: { bold: true }, i: { italic: true }, em: { italic: true }, u: { underline: true },
+  s: { strike: true }, del: { strike: true }, code: CODE, kbd: CODE, sub: { script: 'sub' }, sup: { script: 'sup' },
+};
+
+function inlineTags(tokens: Token[]): Map<Token, Style | string | null> {
+  const pairs = new Map<Token, Style | string | null>();
+  const stack: { token: Token; name: string; value: Style | string }[] = [];
+  let anchor = false;
+  let inLink = false;
+  for (const token of tokens) {
+    if (token.type === 'link_open') inLink = true;
+    if (token.type === 'link_close') inLink = false;
+    if ((token.nesting < 0 && stack.length && stack[stack.length - 1].token.level > token.level) || (anchor && inLink)) {
+      stack.length = 0;
+      anchor = false;
+    }
+    if (token.type !== 'html_inline') continue;
+    const tag = /^<(\/?)([a-z]+)(?=[\s/>])/i.exec(token.content);
+    if (!tag) continue;
+    const name = tag[2].toLowerCase();
+    if (name !== 'a' && !Object.hasOwn(HTML_STYLE, name)) continue;
+    if (tag[1]) {
+      const open = stack.pop();
+      if (!open || open.name !== name || open.token.level !== token.level) {
+        stack.length = 0;
+        anchor = false;
+        continue;
+      }
+      pairs.set(open.token, open.value);
+      pairs.set(token, null);
+      if (name === 'a') anchor = false;
+    } else if (!token.content.endsWith('/>')) {
+      if (name !== 'a') stack.push({ token, name, value: HTML_STYLE[name] });
+      else {
+        // Skip quoted values whole so a title containing "href=" cannot supply the target.
+        const attrs = token.content.matchAll(/\s([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g);
+        const href = Array.from(attrs).find((m) => m[1].toLowerCase() === 'href');
+        if (!href || inLink || anchor) continue;
+        const md = markdown();
+        const url = md.normalizeLink(md.utils.unescapeAll(href[2] ?? href[3] ?? href[4]));
+        if (!url || !md.validateLink(url)) continue;
+        stack.push({ token, name, value: url });
+        anchor = true;
+      }
+    }
+  }
+  return pairs;
+}
+
+// Terminals have no portable baseline shift. Keep characters without a Unicode equivalent intact.
+const SCRIPTS = {
+  sub: ['0123456789+-=()aehijklmnoprstuvx', '₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ'],
+  sup: ['0123456789+-=()abcdefghijklmnoprstuvwxyz', '⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻ'],
+};
+
 // --- links ------------------------------------------------------------------------------------------------------------
 
 const WEB = /^https?:\/\/[^\s/?#]+/i;
@@ -436,15 +493,15 @@ class Writer {
   /** Rows laid out already (a table, a diagram, an image), after the containers' prefix. */
   private pushPrewrapped(runs: Run[], style: Style, tag: number, pending: boolean): void {
     this.flush();
-    const base = this.quoteActive() ? patch(QUOTE, style) : style;
+    const base = this.quoteActive() ? patch(DIM, style) : style;
     const prefix = this.fitPrefix(this.prefixRuns(pending));
     const all = [...prefix, ...runs];
     this.emit(all, base, tag, 0, plainOf(all));
   }
 
-  /** A prefix leaves at least eight columns (or the whole row when narrower) for the text. */
+  /** Keep quote bars on narrow rows while leaving room for a wide character. */
   private fitPrefix(prefix: Run[]): Run[] {
-    const room = this.width - Math.min(8, this.width);
+    const room = this.width - (this.quoteActive() ? 2 : Math.min(8, this.width));
     if (runsWidth(prefix) <= room) return prefix;
     return wrapRuns(prefix, room || 1, room || 1, 'code')[0] ?? [];
   }
@@ -507,7 +564,7 @@ class Writer {
   private pushLine(runs: Run[] = []): void {
     this.flush();
     const pending = this.pendingMarker;
-    this.cur = { runs: [...runs], initial: this.prefixRuns(pending), subsequent: this.prefixRuns(false), style: this.quoteActive() ? QUOTE : PLAIN, code: this.inCode, tag: this.line, images: [] };
+    this.cur = { runs: [...runs], initial: this.prefixRuns(pending), subsequent: this.prefixRuns(false), style: this.quoteActive() ? DIM : PLAIN, code: this.inCode, tag: this.line, images: [] };
     this.pendingMarker = false;
   }
 
@@ -528,6 +585,10 @@ class Writer {
 
   /** A piece of inline text in the current style, into the table cell or the line. */
   private span(text: string, style: Style = this.style(), link?: string): void {
+    if (style.script) {
+      const [plain, raised] = SCRIPTS[style.script];
+      text = text.replace(/./gu, (c) => raised[plain.indexOf(c)] ?? c);
+    }
     let run: Run = { text, style, ...(link ? { link } : {}) };
     const l = this.link;
     if (l && l.kind !== 'none') {
@@ -603,7 +664,7 @@ class Writer {
           if (this.needsNewline) { this.pushLine(); this.needsNewline = false; }
           const level = Number(t.tag.slice(1));
           const style = HEADING[level - 1];
-          this.pushLine([{ text: `${'#'.repeat(level)} `, style }]);
+          this.pushLine();
           this.styles.push(patch(this.style(), style));
           this.needsNewline = false;
           break;
@@ -614,7 +675,7 @@ class Writer {
           break;
         case 'blockquote_open':
           if (this.needsNewline) { this.pushBlankLine(); this.needsNewline = false; }
-          this.indent.push({ prefix: [{ text: '> ', style: PLAIN }], marker: null, isList: false, quote: true });
+          this.indent.push({ prefix: [{ text: '│ ', style: DIM }], marker: null, isList: false, quote: true });
           break;
         case 'blockquote_close':
           this.flush();
@@ -914,7 +975,9 @@ class Writer {
     this.line = start;
     const end = Math.max(start + 1, t.map?.[1] ?? this.lineEnd);
     const next = (): void => { if (this.line < end - 1) this.line++; };
-    for (const k of t.children ?? []) {
+    const children = t.children ?? [];
+    const tags = children.some((k) => k.type === 'html_inline') ? inlineTags(children) : null;
+    for (const k of children) {
       switch (k.type) {
         case 'text':
           this.text(k.content);
@@ -933,9 +996,22 @@ class Writer {
           this.startInline();
           this.span(k.content);
           break;
-        case 'html_inline':
-          this.html(k.content, true);
+        case 'html_inline': {
+          const tag = tags?.get(k);
+          if (/^<br\s*\/?>$/i.test(k.content)) {
+            this.startInline();
+            if (this.table?.cell) this.table.cell.lines.push([]);
+            else this.pushLine();
+          } else if (tag === undefined) this.html(k.content, true);
+          else if (tag === null) {
+            if (/^<\/a\s*>$/i.test(k.content)) this.closeLink();
+            else this.styles.pop();
+          } else if (typeof tag === 'string') {
+            this.startInline();
+            this.openLink(tag);
+          } else this.styles.push(patch(this.style(), tag));
           break;
+        }
         case 'em_open': case 'strong_open': case 's_open':
           this.styles.push(patch(this.style(), k.type === 'em_open' ? { italic: true } : k.type === 'strong_open' ? { bold: true } : { strike: true }));
           if (this.none) { this.startInline(); this.span(k.markup); }
@@ -946,7 +1022,7 @@ class Writer {
           break;
         case 'link_open':
           this.startInline();
-          this.openLink(k);
+          this.openLink(String(k.attrGet('href') ?? ''), k.markup === 'linkify');
           break;
         case 'link_close':
           this.closeLink();
@@ -967,24 +1043,23 @@ class Writer {
     }
   }
 
-  private openLink(k: Token): void {
-    const href = String(k.attrGet('href') ?? '');
+  private openLink(href: string, bare = false): void {
     const display = markdown().normalizeLinkText(href);
     const file = fileLink(href, this.o.file);
-    const kind: LinkState['kind'] = k.markup === 'linkify' ? (WEB.test(href) ? 'bare' : 'none')
+    const kind: LinkState['kind'] = bare ? (WEB.test(href) ? 'bare' : 'none')
       : WEB.test(href) ? 'web' : file ? 'file' : LOCAL_PATH.test(href) ? 'path' : 'other';
     const cell = this.table?.cell;
     this.link = { kind, display, url: kind === 'web' || kind === 'bare' ? href : file?.url, visible: false,
       at: cell ? cell.lines[cell.lines.length - 1].length : this.cur?.runs.length ?? 0, line: cell ? null : this.cur };
   }
 
-  /** Codex's pop_link: a web link shows its target after the label, a file link only its label. */
+  /** An empty label needs visible text to carry the OSC 8 link. */
   private closeLink(): void {
     const l = this.link;
     if (!l) return;
     this.link = null;
-    const target = (style: Style, url?: string): void => { this.span(' ('); this.span(l.display, patch(this.style(), style), url); this.span(')'); };
-    if (l.kind === 'web') target(LINK, l.url);
+    const target = (style: Style): void => { this.span(' ('); this.span(l.display, patch(this.style(), style)); this.span(')'); };
+    if (l.kind === 'web' && !l.visible) this.span(l.display, patch(this.style(), LINK), l.url);
     else if (l.kind === 'file' && !l.visible) this.span(l.display, patch(this.style(), CODE), l.url);
     else if (l.kind === 'path') {
       const cell = this.table?.cell;

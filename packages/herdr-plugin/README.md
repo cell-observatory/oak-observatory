@@ -186,16 +186,18 @@ trace.
   pane, which draws the same viewer.
 
 **Markdown.** The pane reads Markdown as CommonMark with GitHub's tables, task lists,
-strikethrough and autolinks, plus footnotes, and lays it out as Codex's sidebar does:
+strikethrough and autolinks, plus footnotes.
 
-- Headings keep their `#` marks. Lists are numbered or bulleted with `•`, nest, and hang wrapped
+- Headings use bold, underline or italics without the leading marks. Lists are numbered or bulleted with `•`, nest, and hang wrapped
   lines under their text; an item that wraps is followed by a blank row. Task items show ☐ and ☑.
-  Quotes nest, rules are drawn, code blocks keep their syntax colours without the fences, HTML is
-  shown as text, and footnotes are numbered where they are cited and drawn where they are defined.
+  Quotes use dim text and one vertical bar per level, including on wrapped lines. Code blocks keep
+  their syntax colours without the fences. Footnotes are numbered where cited and drawn where defined.
+- Inline HTML supports bold, italics, underline, strikethrough, code, keyboard input, subscripts,
+  superscripts, line breaks and links. Other tags and HTML blocks stay visible as text.
 - Tables fit the pane: numbers align right under a heavy header rule, cells wrap at word
   boundaries, a path column wraps before a prose column is squeezed, and a table that would not
   read as a grid is shown as one record per row.
-- A web link shows its address after its label; a local file link shows its label. A click on a
+- Web and file links show their labels. Ctrl+click a web link to open it in herdr. A click on a
   local file link, or on a cited range such as `src/parse.ts:10-20` or `notes.md#L3-L5` in prose,
   opens it in the pane at those lines. Links are also OSC 8 hyperlinks.
 - With colour off, emphasis, code spans and fences keep their markers, so the page still reads.

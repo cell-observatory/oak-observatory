@@ -444,8 +444,8 @@ test('docs render: inline math draws Greek letters, scripts and symbols; prices 
     [String.raw`Run echo $$ to print PID. Then $\alpha$`, 'Run echo $$ to print PID. Then α'],
     [String.raw`money: $5.00 and $10.00; shell: $HOME, ${'$'}{HOME}, $(echo x), $5 and $10`, 'money: $5.00 and $10.00; shell: $HOME, ${HOME}, $(echo x), $5 and $10'],
     [String.raw`Value: <$x$> and <\(\alpha\)>.`, 'Value: <x> and <α>.'],
-    [String.raw`[x](https://example.com/$HOME) and $\alpha$`, 'x (https://example.com/$HOME) and α'],
-    [String.raw`<https://example.com/$HOME> and $\alpha$`, 'https://example.com/$HOME (https://example.com/$HOME) and α'],
+    [String.raw`[x](https://example.com/$HOME) and $\alpha$`, 'x and α'],
+    [String.raw`<https://example.com/$HOME> and $\alpha$`, 'https://example.com/$HOME and α'],
     // An escaped dollar opens nothing, and markdown drops the backslash (CommonMark, as Codex shows it).
     [String.raw`escaped \$\alpha$ stays`, String.raw`escaped $\alpha$ stays`],
     [String.raw`a $x $ b and $5$ and $0$`, 'a $x $ b and $5$ and 0'],
@@ -453,7 +453,7 @@ test('docs render: inline math draws Greek letters, scripts and symbols; prices 
   ]) assert.equal(md(source), want, source);
   // Code spans are not math; math is not emphasis.
   assert.equal(tui.renderDoc('`$\\alpha$` and $a_1 * b_2 * c$', 80, { markdown: true, depth: '256' }).rows[0], '\x1b[36m$\\alpha$\x1b[0m and a₁ * b₂ * c');
-  assert.equal(md('# Energy $E=mc^2$'), '# Energy E=mc²');
+  assert.equal(md('# Energy $E=mc^2$'), 'Energy E=mc²');
   assert.equal(tui.renderDoc('$\\text{a_b_c}$ and $\\text{x*y*z}$ and *em*', 80, { markdown: true, depth: '256' }).rows[0], 'a_b_c and x*y*z and \x1b[3mem\x1b[0m');
   assert.deepEqual(math.inlineMath('$a$ and `$b$`', [[7, 12]]).map((s) => s.text), ['a']);
 });
