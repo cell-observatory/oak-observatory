@@ -677,7 +677,7 @@ test('app: the editor, a remote GUI editor and the file manager ask for their wi
       herdrMachines: async () => [{ id: 'm1', label: 'build-box', target: 'a@one', enabled: true }] } });
   await launch('build-box', 'code', '/w/a', false);
   appPart('revealStore', { fs: { statSync: () => ({ isDirectory: () => true }) }, state, schedulePaint() {}, revealStoreFolder: require('../dist/shared-trace').revealStoreFolder,
-    core: { storeDir: () => '/store/s', spawnTool } })('s');
+    core: { storeDir: () => '/store/s', spawnTool, sessionReplica: () => null } })('s');
   const fileManager = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
   assert.deepEqual(asked, [['gui-editor', false], ['tty-editor', false], ['code', false], [fileManager, false]]);
 });
@@ -1276,12 +1276,16 @@ test('Observatory copy uses the selected session’s entire id', () => {
   assert.deepEqual(copied, [id]);
 });
 
-test('reveal store reports a missing folder and leaves the file manager closed', () => {
+test('the tracelet folder\'s reveal reports a missing folder, and a fetched copy\'s, whose it is; neither starts the file manager', () => {
   const state = {};
+  let copy = null;
   const reveal = appPart('revealStore', { state, fs: { statSync: () => undefined }, schedulePaint() {}, revealStoreFolder: require('../dist/shared-trace').revealStoreFolder,
-    core: { storeDir: () => '/fixture/store', spawnTool: () => assert.fail('file manager started') } });
+    core: { storeDir: () => '/fixture/store', spawnTool: () => assert.fail('file manager started'), sessionReplica: () => copy } });
   reveal('fixture-session');
-  assert.equal(state.status, 'store folder does not exist: /fixture/store');
+  assert.equal(state.status, 'tracelet folder does not exist: /fixture/store');
+  copy = { machine: 'build-box' };
+  reveal('fixture-session');
+  assert.equal(state.status, 'this is build-box\'s session: its tracelet is on build-box, and this machine holds the copy oak sync fetched');
 });
 
 test('the dashboard and the docs pane reveal a store folder through one function, not copies of it', () => {
@@ -1388,7 +1392,7 @@ test('picker search: closing the picker clears the typing timer, stops every run
   assert.equal(runs.length, 2, '…and the text waiting behind it never runs, beside a reopened picker\'s own search');
   // Every dismissal goes through closeOverlay, and it stops them.
   let cancelled = 0;
-  const close = appPart('closeOverlay', { rowMenu: null, jumpRows: null, paletteSearchCancel: undefined, state: { overlay: { title: 'sessions' }, confirm: null }, pickerFilter: '', helpFilter: null,
+  const close = appPart('closeOverlay', { rowMenu: null, jumpRows: null, paletteSearchCancel: undefined, tracelet: null, state: { overlay: { title: 'sessions' }, confirm: null }, pickerFilter: '', helpFilter: null,
     pickerOpen: true, schedulePaint() {}, cancelPickerSearch() { cancelled++; } });
   assert.equal(close(), true);
   assert.equal(cancelled, 1);

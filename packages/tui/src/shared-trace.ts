@@ -20,7 +20,7 @@ type Trace = {
   errors: string[];
 };
 
-/** Open a session's store folder in the file manager (open, xdg-open or explorer), detached. Each caller words what
+/** Open a session's tracelet folder in the file manager (open, xdg-open or explorer), detached. Each caller words what
  *  happened and shows the path, which is the feedback that always arrives: a box over SSH has no file manager. */
 export function revealStoreFolder(core: typeof Core, session: string, files: Pick<typeof fs, 'statSync'> = fs): { dir: string; state: 'shown' | 'missing' | 'unreadable'; error?: unknown } {
   const dir = core.storeDir(session);
@@ -62,9 +62,9 @@ export class TraceViewer {
   constructor(json: string) {
     const trace = JSON.parse(json) as Trace;
     const source = trace.source;
-    // A trace file says it was read from a file; a session's trace, built live, names its store (`oak open --session`).
+    // A trace file says it was read from a file; a session's trace, built live, names its tracelet (`oak open --session`).
     const from = source.kind === 'trace-file' ? 'Read from a file'
-      : source.replica ? `Copy from ${source.replica.machine} · built from its store` : 'Built from the session store';
+      : source.replica ? `Copy from ${source.replica.machine} · built from its tracelet` : 'Built from the session\'s tracelet';
     this.heading = cell(`${from} · ${source.title || 'Session trace'}`);
     this.lines.push(cell(`${source.kind === 'trace-file' ? 'Exported' : 'Built'} ${source.exportedAt} · ${source.tool}`),
       cell(source.kind === 'trace-file' ? source.path : source.store));

@@ -9480,8 +9480,9 @@ function usage(): void {
       `                       them below the files and opens each one's transcript in a tab. The pane draws\n` +
       `                       markdown as Codex's sidebar does (tables, task lists, footnotes, math, Mermaid)\n` +
       `                       and PNG, JPEG, GIF and WebP images; a click opens a local file link in it.\n` +
-      `                       Its Store section opens the session's trace as oak open --session shows it (r builds it\n` +
-      `                       again, v raw JSON, x export, o tracelet folder); a listed .json trace file renders alike\n` +
+      `                       Its Tracelet row opens the session's tracelet as oak tracelet shows it, read again\n` +
+      `                       every 2 s; there t opens its trace as oak open --session shows it (r builds it again,\n` +
+      `                       v raw JSON, x export, o tracelet folder); a listed .json trace file renders alike\n` +
       `                       docs auto-open on|off controls automatic opening\n` +
       `  docs open <path>[:L[-M]]  open a file beside the current agent from inside its herdr pane\n` +
       `  server start|stop|status [--json]  local focus endpoint; herdr owns terminals and agents\n` +

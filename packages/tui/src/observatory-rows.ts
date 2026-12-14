@@ -531,7 +531,8 @@ export function observatoryDetailRows(state: DashState, cols: number, g: Glyphs,
     }
     // Export reads, so a copy oak sync fetched and another machine's session offer it too.
     labels.push(['export', '↓ export']);
-    if (!copy && local) labels.push(['store', '↗ store']);
+    // The tracelet reads, so a copy oak sync fetched offers it too; another machine's session is read there.
+    if (local) labels.push(['tracelet', '↗ tracelet']);
     let line = '';
     let buttons: { action: string; x: number; w: number }[] = [];
     let n = 0;

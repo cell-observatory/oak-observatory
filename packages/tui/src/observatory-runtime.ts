@@ -134,7 +134,7 @@ export function createObservatory(core: Core, state: DashState, opts: {
         let sessions: unknown;
         const started = Date.now();
         try { sessions = reader.sessions ? await reader.sessions(session, root) : core.sessionMeta(root, session); }
-        catch (error) { opts.status(`session store: ${errorText(error)}`); break; }
+        catch (error) { opts.status(`session tracelets: ${errorText(error)}`); break; }
         if (closed || (state.session !== session && opts.catalogFresh?.())) break;
         sessionsRead(sessions, started);
         opts.catalog?.(sessions);
@@ -1047,7 +1047,7 @@ export function createObservatory(core: Core, state: DashState, opts: {
       if (!opts.catalogFresh?.()) void refreshSessions();
       void publishStore(); tail(); refreshWorkers(); changed();
     },
-    onDegrade: (_dir, why) => opts.status(`Observatory store watcher: ${why}`),
+    onDegrade: (_dir, why) => opts.status(`Observatory tracelet watcher: ${why}`),
   });
   const timers: NodeJS.Timeout[] = [];
   if (opts.timers !== false) {

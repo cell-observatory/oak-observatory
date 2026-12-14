@@ -1380,7 +1380,8 @@ test('check:webview parses the script as it ships, after the template literal re
   const baseline = read('packages/vscode/src/extension.ts');
   const clean = gate(baseline);
   assert.equal(clean.status, 0, clean.stdout);
-  assert.match(clean.stdout, /parsed: 6 {3}failed: 0/, 'control: the unchanged source parses');
+  assert.match(clean.stdout, /TRACELET_SCRIPT/);
+  assert.match(clean.stdout, /parsed: 7 {3}failed: 0/, 'control: the unchanged source parses');
   const opening = 'const TIMELINE_SCRIPT = `';
   assert.equal(baseline.split(opening).length, 2, 'one TIMELINE_SCRIPT literal to plant into');
   const planted = gate(baseline.replace(opening, opening + "\nvar planted = 'it\\'s';"));

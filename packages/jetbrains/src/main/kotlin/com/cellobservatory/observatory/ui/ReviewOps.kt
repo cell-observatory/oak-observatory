@@ -983,7 +983,11 @@ object ReviewOps {
     fun exportTrace(project: Project) {
         val service = ObservatoryService.getInstance(project)
         val session = service.currentSession() ?: return notify(project, "No active Claude Code session for this project", NotificationType.WARNING)
-        val machine = service.currentMachine()
+        exportTrace(project, session, service.currentMachine())
+    }
+
+    /** [exportTrace] of [session], on [machine] when it is that machine's: the tracelet view exports the session it shows. */
+    fun exportTrace(project: Project, session: String, machine: String?) {
         val on = machine?.let { " on $it" } ?: ""
         runBgCancellable(project, "Building the session trace$on…") { indicator ->
             val r = ObservatoryCli.runCancellable(ObservatoryCli.exportArgs(session, machine), project.basePath, indicator)
@@ -1054,6 +1058,37 @@ object ReviewOps {
                 if (project.isDisposed || indicator.isCanceled) return@invokeLater
                 if (view != null) TraceFileDialog(project, view).show()
                 else notify(project, "Could not open ${file.name} — ${if (r.ok) "the oak CLI gave no trace view" else cliReason(r, "the oak CLI could not read it")}", NotificationType.ERROR)
+            }
+        }
+    }
+
+    /** A session's trace, built live from its tracelet here (`oak open --session <id> --json`), in the same read-only view a
+     *  trace file opens in. */
+    fun openSessionTrace(project: Project, session: String) {
+        runBgCancellable(project, "Building the trace of ${session.take(8)}…") { indicator ->
+            val r = ObservatoryCli.runCancellable(ObservatoryCli.openSessionTraceArgs(session), project.basePath, indicator)
+            val view = if (r.ok) com.cellobservatory.observatory.model.TraceParser.file(r.stdout) else null
+            ApplicationManager.getApplication().invokeLater {
+                if (project.isDisposed || indicator.isCanceled) return@invokeLater
+                if (view != null) TraceFileDialog(project, view).show()
+                else notify(project, "Could not open the trace of ${session.take(8)} — ${if (r.ok) "the oak CLI gave no trace view" else cliReason(r, "the oak CLI could not build it")}", NotificationType.ERROR)
+            }
+        }
+    }
+
+    /** Show Tracelet: [session]'s tracelet (the reviewed session's when null) in [TraceletDialog], read off the EDT by
+     *  `oak tracelet --session <id> --json`. A session this machine holds nothing of shows the CLI's reason. */
+    fun showTracelet(project: Project, session: String? = null) {
+        val id = session ?: ObservatoryService.getInstance(project).currentSession()
+            ?: return notify(project, "No session is selected, so there is no tracelet to show.", NotificationType.WARNING)
+        // A pooled thread, as storeLocation reads it; the read runs on this machine (never --machine).
+        com.intellij.util.concurrency.AppExecutorUtil.getAppExecutorService().submit {
+            val r = ObservatoryCli.run(ObservatoryCli.traceletArgs(id), project.basePath)
+            val view = if (r.ok) com.cellobservatory.observatory.model.TraceletParser.parse(r.stdout) else null
+            ApplicationManager.getApplication().invokeLater {
+                if (project.isDisposed) return@invokeLater
+                if (view != null) TraceletDialog(project, view).show()
+                else notify(project, "Could not show the tracelet of ${id.take(8)} — ${if (r.ok) "the oak CLI gave no tracelet" else cliReason(r, "the oak CLI could not read it")}", NotificationType.ERROR)
             }
         }
     }
@@ -1157,8 +1192,8 @@ object ReviewOps {
         }
     }
 
-    /** Store maintenance (parity with the CLI `clean`): GC orphaned blobs, or drop the whole session.
-     *  Shared by the Observations panel toolbar and the registered Clean Store action; the chooser popup
+    /** Tracelet maintenance (parity with the CLI `clean`): GC orphaned blobs, or drop the whole session.
+     *  Shared by the Observations panel toolbar and the registered Clean Tracelets action; the chooser popup
      *  centers on [anchor], or in the current window when invoked from Find Action / a keymap. */
     fun cleanStore(project: Project, anchor: javax.swing.JComponent? = null) {
         val session = ObservatoryService.getInstance(project).currentSession()
@@ -1170,7 +1205,7 @@ object ReviewOps {
         val dropOpt = "Drop this session — delete its edits + blobs (files on disk are unchanged)"
         val popup = com.intellij.openapi.ui.popup.JBPopupFactory.getInstance()
             .createPopupChooserBuilder(listOf(gcOpt, completedOpt, dropOpt))
-            .setTitle("Clean the store")
+            .setTitle("Clean the tracelets")
             .setItemChosenCallback { chosen ->
                 val drop = chosen == dropOpt
                 val completed = chosen == completedOpt
@@ -1256,7 +1291,7 @@ object ReviewOps {
     /** The destructive half of cleanStore, in its own background task — the confirm dialogs above stay
      *  pure UI. */
     private fun runClean(project: Project, session: String, verb: CleanVerb) {
-        runBg(project, "Cleaning store…", session = session) {
+        runBg(project, "Cleaning the tracelets…", session = session) {
                     val r = when (verb) {
                         CleanVerb.DROP -> ObservatoryCli.dropSession(session, project.basePath)
                         CleanVerb.COMPLETED -> ObservatoryCli.cleanCompleted(project.basePath)
@@ -1333,6 +1368,9 @@ object ReviewOps {
     /** The session choosers' delete row. A string chooser has no per-row buttons (VS Code's quick picks
      *  carry a 🗑 on each row), so this row opens [chooseSessionToDelete] over the same sessions. */
     const val DELETE_SESSION = "🗑  Delete a session…"
+
+    /** A session row's right-click item that opens its tracelet view ([showTracelet]). */
+    const val SHOW_TRACELET = "Show tracelet"
 
     /** Pick which session to delete, then [confirmAndDeleteSession] it. */
     fun chooseSessionToDelete(project: Project, rows: List<SessionRow>, anchor: javax.swing.JComponent?) {
@@ -1444,7 +1482,7 @@ object ReviewOps {
         val popup = com.intellij.openapi.ui.popup.JBPopupFactory.getInstance()
             .createPopupChooserBuilder(items)
             .setTitle("Review which session?")
-            .setAdText("Right-click a session to copy its id or store path, or open its workspace window")
+            .setAdText("Right-click a session to show its tracelet, copy its id or tracelet path, or open its workspace window")
             .setSelectedValue(selected, true)
             .setItemChosenCallback { chosen ->
                 val saved = remote[chosen]
@@ -1459,13 +1497,13 @@ object ReviewOps {
         return popup
     }
 
-    /** A chooser row's copy items: the full id (the row shows 8 characters), and, for this machine's session with a store
-     *  folder of its own, that folder's path. Another machine's session, or a copy oak sync fetched, has no store folder
+    /** A chooser row's copy items: the full id (the row shows 8 characters), and, for this machine's session with a tracelet
+     *  folder of its own, that folder's path. Another machine's session, or a copy oak sync fetched, has no tracelet folder
      *  of its own here. */
     internal fun sessionCopyItems(id: String, local: Boolean): List<Pair<String, String>> {
         val store = com.cellobservatory.observatory.core.ClaudePaths.storeDir(id)
         return listOf("Copy session id" to id) +
-            (if (local && java.nio.file.Files.isDirectory(store)) listOf("Copy store path" to store.toString()) else emptyList())
+            (if (local && java.nio.file.Files.isDirectory(store)) listOf("Copy tracelet path" to store.toString()) else emptyList())
     }
 
     /** Both selectors stay open as independent machine reads land. The listener lives only as long as the popup. */
@@ -1488,6 +1526,10 @@ object ReviewOps {
                 javax.swing.JPopupMenu().apply {
                     add(javax.swing.JMenuItem("Open workspace window").apply {
                         addActionListener { WorkspaceWindow.open(project, target.first, target.second) }
+                    })
+                    // This machine's session only: `oak tracelet` reads a session here, or the copy oak sync fetched.
+                    if (target.second == null) add(javax.swing.JMenuItem(SHOW_TRACELET).apply {
+                        addActionListener { showTracelet(project, target.first.id) }
                     })
                     for ((text, value) in sessionCopyItems(target.first.id, local = target.second == null)) add(javax.swing.JMenuItem(text).apply {
                         addActionListener { com.intellij.openapi.ide.CopyPasteManager.getInstance().setContents(java.awt.datatransfer.StringSelection(value)) }
@@ -1595,7 +1637,7 @@ object ReviewOps {
     /**
      * Where the observatory keeps its data — shown, and changeable.
      *
-     * Driven through the `store` verb, so the move itself is `core.moveStore`, shared with the
+     * Driven through the `tracelet` verb, so the move itself is `core.moveStore`, shared with the
      * terminal's options window and VS Code. A setting that changed where NEW data goes while
      * leaving the old data behind would strand a session's history where nothing looks for it.
      */
@@ -1605,7 +1647,7 @@ object ReviewOps {
             ApplicationManager.getApplication().invokeLater {
                 if (project.isDisposed) return@invokeLater
                 if (info == null) {
-                    notify(project, "Could not read the store location — `oak store` did not answer.", NotificationType.WARNING)
+                    notify(project, "Could not read where the tracelets folder is — `oak tracelet` did not answer.", NotificationType.WARNING)
                     return@invokeLater
                 }
                 val move = "Move it…"
@@ -1625,7 +1667,7 @@ object ReviewOps {
                             move -> {
                                 val dir = com.intellij.openapi.fileChooser.FileChooser.chooseFile(
                                     com.intellij.openapi.fileChooser.FileChooserDescriptorFactory.createSingleFolderDescriptor()
-                                        .withTitle("Move the store here"),
+                                        .withTitle("Move the tracelets folder here"),
                                     project, null,
                                 )?.path
                                 if (dir != null) applyStoreMove(project, dir)
@@ -1644,9 +1686,9 @@ object ReviewOps {
     @Volatile internal var openFolder: (File) -> Unit = { com.intellij.ide.actions.RevealFileAction.openDirectory(it) }
 
     /**
-     * Open a session's store folder in the OS file manager — the ONE body behind every store affordance: a
-     * Sessions row's size (Overview), the review toolbar's Open Store Folder, and the Timeline chip's row.
-     * [path] is the store directory; blank or null means no session is selected. A session with no folder
+     * Open a session's tracelet folder in the OS file manager — the ONE body behind every folder affordance: a
+     * Sessions row's size (Overview), the review toolbar's Open Tracelet Folder, the Timeline chip's row, and the
+     * tracelet view's Open Folder. [path] is the tracelet's directory; blank or null means no session is selected. A session with no folder
      * yet is SAID: the platform's reveal only logs a folder it could not open, so the click did nothing.
      */
     fun revealStoreFolder(project: Project, path: String?) {
@@ -1654,8 +1696,8 @@ object ReviewOps {
         if (dir == null || !dir.isDirectory) {
             notify(
                 project,
-                if (dir == null) "No session is selected, so there is no store folder to open."
-                else "Session ${dir.name.take(8)} has no store folder yet — nothing from it has been captured.",
+                if (dir == null) "No session is selected, so there is no tracelet folder to open."
+                else "Session ${dir.name.take(8)} has no tracelet folder yet — nothing from it has been captured.",
                 NotificationType.WARNING,
             )
             return
@@ -1675,7 +1717,7 @@ object ReviewOps {
                     // direct read in that refresh still resolves the location we just left.
                     com.cellobservatory.observatory.core.ClaudePaths.forgetRoot()
                     com.intellij.openapi.application.ApplicationManager.getApplication().getService(com.cellobservatory.observatory.core.StoreWatcher::class.java).restart()
-                    val said = if (dir == null) "Store restored to the default location" else "Store moved to $dir"
+                    val said = if (dir == null) "Tracelets folder restored to the default location" else "Tracelets folder moved to $dir"
                     if (res.notes.isEmpty()) notify(project, said)
                     else notify(project, (listOf(said) + res.notes).joinToString(" — "), NotificationType.WARNING)
                     ObservatoryService.getInstance(project).refresh(force = true)

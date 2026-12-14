@@ -437,7 +437,7 @@ const ROWS_TABLE = [
     }], check: status(/wrote .*oak-summary-keysSess.md/) },
   { id: 'Observatory copies the full session id', tab: 'observatory', unlisted: true,
     keys: [K.down, 'y'], check: r => assert.deepEqual(r.copied, ['keysSess']) },
-  { id: 'the palette runs a typed command', keys: [':', ...'version', K.enter], mentions: 'type a command (status, doctor, store, ignore, version', wait: 1500, check: status(/oak \d+\.\d+\.\d+/) },
+  { id: 'the palette runs a typed command', keys: [':', ...'version', K.enter], mentions: 'type a command (status, doctor, tracelet, ignore, version', wait: 1500, check: status(/oak \d+\.\d+\.\d+/) },
   { id: 'the palette row "Open in the terminal editor" opens the selection', keys: [...OPEN_B, ':', ...'Open in the terminal editor', K.enter], mentions: 'find sessions, tabs, workspaces and actions', wait: 500,
     check: (r) => assert.deepEqual(r.editor, [['code', 'b.ts']]) },
   { id: 'e typed in the palette is text', keys: [':', 'e'], mentions: 'the palette, the session picker and', check: (r) => { assert.deepEqual(r.editor, []); assert.match(r.text, /: e▏/); } },
@@ -523,12 +523,12 @@ const ROWS_TABLE = [
         assert.deepEqual(given(saved), want, 'the option kept them');
       } };
   })(),
-  // The store row moves the store, and the status row says what the move could not do, as every surface says it: here an
+  // The tracelets folder row moves the folder, and the status row says what the move could not do, as every surface says it: here an
   // edit an agent made meanwhile that could not wait for the move (the note it left beside the move lock).
   (() => {
     let fx = null, dest = '';
     // Wide enough for the whole status: the row is cut at the terminal's edge (and copied whole by a drag).
-    return { id: 'the store row moves the store, and says what the move could not do', mentions: 'options (editor, display, store, sync, keys)', wait: 800, cols: 320,
+    return { id: 'the tracelets folder row moves the folder, and says what the move could not do', mentions: 'options (editor, display, tracelets, sync, keys)', wait: 800, cols: 320,
       prep: (f) => {
         fx = f; dest = path.join(fx.dir, 'moved-by-options');
         const moveDir = path.join(fx.home, '.claude/oak-move');
@@ -537,16 +537,16 @@ const ROWS_TABLE = [
       },
       keys: ['o', K.down, K.enter, (child) => child.write(dest), K.enter],
       check: (r) => {
-        assert.match(r.bottom.replace(/\s+/g, ' '), new RegExp(`store moved to ${dest.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} — 1 edit could not wait for the move and was not captured; it is recorded as a capture gap in its session`));
+        assert.match(r.bottom.replace(/\s+/g, ' '), new RegExp(`tracelets folder moved to ${dest.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} — 1 edit could not wait for the move and was not captured; it is recorded as a capture gap in its session`));
         assert.equal(JSON.parse(fs.readFileSync(path.join(fx.home, '.claude/oak/prefs.json'), 'utf8')).storeDir, dest, 'the move recorded where it went');
         assert.ok(fs.existsSync(path.join(dest, fx.session, 'log.jsonl')), 'and the session went with it');
       } };
   })(),
-  // A move whose new location prefs.json cannot record, and that cannot be undone, says so: said as "store moved", it hid
-  // that OAK looks for the store where it was. Here the default folder cannot come back, nor the store go back to it.
+  // A move whose new location prefs.json cannot record, and that cannot be undone, says so: said as "moved", it hid that
+  // OAK looks for the folder where it was. Here the default folder cannot come back, nor the tracelets go back to it.
   (() => {
     let dest = '';
-    const row = { id: 'the store row says when the move could not be recorded', mentions: 'options (editor, display, store, sync, keys)', wait: 800, cols: 320, prefs: { billDay: 3 },
+    const row = { id: 'the tracelets folder row says when the move could not be recorded', mentions: 'options (editor, display, tracelets, sync, keys)', wait: 800, cols: 320, prefs: { billDay: 3 },
       prep: (fx) => {
         dest = path.join(fx.dir, 'moved-unrecorded');
         const home = path.join(fx.home, '.claude/oak');
@@ -556,7 +556,7 @@ fs.renameSync = function (a, b, ...r) { if (String(b) === ${JSON.stringify(home)
         row.env = { NODE_OPTIONS: `--require ${preload}` };
       },
       keys: ['o', K.down, K.enter, (child) => child.write(dest), K.enter],
-      check: (r) => assert.match(r.bottom.replace(/\s+/g, ' '), new RegExp(`store moved to ${dest.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}, but its location was not saved, so OAK looks for it where it was — EBUSY`)) };
+      check: (r) => assert.match(r.bottom.replace(/\s+/g, ' '), new RegExp(`tracelets folder moved to ${dest.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}, but its location was not saved, so OAK looks for it where it was — EBUSY`)) };
     return row;
   })(),
   // A prefs.json that does not parse (a hand edit half done) is left as it is, and the status row says so: read as no
@@ -623,8 +623,11 @@ fs.renameSync = function (a, b, ...r) { if (String(b) === ${JSON.stringify(home)
   { id: 'Observatory c focuses the reply box', tab: 'observatory', keys: [K.down, K.enter, 'c'], help: 'c / esc', check: status(/No live pane/) },
   { id: 'Observatory t goes to the herdr pane', tab: 'observatory', keys: [K.down, 't'], help: 't', check: status(/no live herdr pane/) },
   { id: 'Observatory R asks to resolve', tab: 'observatory', keys: [K.down, 'R'], help: 'R', check: (r) => { untouched(r); assert.match(r.bottom, /resolve — accept every pending edit in ws/); } },
-  { id: 'Observatory R then y resolves', tab: 'observatory', keys: [K.down, 'R', 'y'], mentions: 'keep its pending edits and clear its store', wait: 800, check: (r) => assert.doesNotMatch(Object.values(r.edits).join(), /pending/) },
+  { id: 'Observatory R then y resolves', tab: 'observatory', keys: [K.down, 'R', 'y'], mentions: 'keep its pending edits and clear its tracelet', wait: 800, check: (r) => assert.doesNotMatch(Object.values(r.edits).join(), /pending/) },
   { id: 'Observatory X asks to stop the agent', tab: 'observatory', keys: [K.down, 'X'], help: 'X', check: status(/kill — stop the running agent for ws/) },
+  // The session's tracelet, read by the real CLI from the store the capture hook wrote: its five sections, in order.
+  { id: 'Observatory T shows the session\'s tracelet', tab: 'observatory', keys: [K.down, 'T'], help: 'T', wait: 800,
+    check: (r) => assert.match(r.text, /Tracelet · ws · read \d\d:\d\d:\d\d · t trace[\s\S]*Activity · \d[\s\S]*Edits · [1-9][\s\S]*Logs · \d[\s\S]*File versions · [1-9]/) },
   { id: 'Observatory B shows archived sessions', tab: 'observatory', keys: ['B'], help: 'B', check: status(/show archived sessions/) },
   { id: 'Observatory F5 twice zooms the detail', tab: 'observatory', keys: [K.f5, K.f5], help: 'F4, F5, …', check: (r) => assert.doesNotMatch(r.text, /Sessions ─/) },
   { id: 'Observatory F6 says there is no third pane', tab: 'observatory', keys: [K.f6], mentions: 'F4, F5, …', check: status(/no pane F6 here — F4–F5 focus the 2 panes/) },
@@ -896,10 +899,10 @@ fs.writeFileSync(${JSON.stringify(fx.edLog)}, JSON.stringify([requests.length ? 
   { id: 'the session picker Tab cycles the state', keys: ['b', K.tab], mentions: 'choose a session, here or on a saved machine', check: (r) => assert.match(r.text, /\[working\]/) },
   { id: 'Observatory: the session picker types', tab: 'observatory', keys: ['b', 'k', 'e'], mentions: 'type to search names and what was said', check: (r) => { assert.match(r.text, /^search ke▏/m); assert.deepEqual(r.editor, []); } },
   { id: 'the options close on q', keys: ['o', 'q'], mentions: 'esc or q closes', check: (r) => assert.doesNotMatch(r.text, /options {2}— {2}↑↓ move/) },
-  { id: 'the options move on ↓', keys: ['o', K.down], mentions: 'options (editor, display, store, sync, keys)', check: (r) => assert.match(r.text, /options {2}— {2}↑↓ move/) },
+  { id: 'the options move on ↓', keys: ['o', K.down], mentions: 'options (editor, display, tracelets, sync, keys)', check: (r) => assert.match(r.text, /options {2}— {2}↑↓ move/) },
   (() => {
     let fx;
-    return { id: 'the options GUI editor row steps Auto and the GUI editors found here, and keeps the choice', mentions: 'options (editor, display, store, sync, keys)', cols: 160,
+    return { id: 'the options GUI editor row steps Auto and the GUI editors found here, and keeps the choice', mentions: 'options (editor, display, tracelets, sync, keys)', cols: 160,
       prep: (f) => { fx = f; onlyEditors('code', 'cursor', 'nvim')(f); },
       keys: ['o', toOption('GUI editor'), K.right, K.right],
       check: (r) => {
@@ -937,7 +940,7 @@ fs.writeFileSync(${JSON.stringify(fx.edLog)}, JSON.stringify([requests.length ? 
     let fx;
     // ctrl+d at the prompt used to end stdin (the prompt read with the terminal not raw), and nothing could answer it again.
     return { id: 'ctrl+d at the "back to OAK" prompt goes back as Enter does (review 2026-11-05)',
-      prep: (f) => { fx = f; syncWorld(f); }, mentions: 'options (editor, display, store, sync, keys)', wait: 800,
+      prep: (f) => { fx = f; syncWorld(f); }, mentions: 'options (editor, display, tracelets, sync, keys)', wait: 800,
       keys: ['o', toOption('Backup'), K.enter, (c, { until }) => until(/Choose 1, 2 or 3/), '1', K.enter, (c, { until }) => until(/Press Enter to go back to OAK/), '\x04'],
       check: (r) => {
         assert.match(r.bottom, /back from oak sync setup/, 'OAK took the terminal back');
@@ -947,7 +950,7 @@ fs.writeFileSync(${JSON.stringify(fx.edLog)}, JSON.stringify([requests.length ? 
   (() => {
     let fx;
     return { id: 'the options Backup row hands the terminal to oak sync setup, which asks; its last words stay until Enter',
-      prep: (f) => { fx = f; syncWorld(f); }, mentions: 'options (editor, display, store, sync, keys)', wait: 800,
+      prep: (f) => { fx = f; syncWorld(f); }, mentions: 'options (editor, display, tracelets, sync, keys)', wait: 800,
       keys: ['o', toOption('Backup'), K.enter, (c, { until }) => until(/Choose 1, 2 or 3/), '1', K.enter, (c, { until }) => until(/Press Enter to go back to OAK/), K.enter],
       check: (r) => {
         const prefs = JSON.parse(fs.readFileSync(path.join(fx.home, '.claude/oak/prefs.json'), 'utf8'));
@@ -960,7 +963,7 @@ fs.writeFileSync(${JSON.stringify(fx.edLog)}, JSON.stringify([requests.length ? 
   })(),
   (() => {
     let share;
-    return { id: 'the options Sync now row runs oak sync now and shows what the run did', mentions: 'options (editor, display, store, sync, keys)', wait: 2500,
+    return { id: 'the options Sync now row runs oak sync now and shows what the run did', mentions: 'options (editor, display, tracelets, sync, keys)', wait: 2500,
       keys: ['o', toOption('Sync now'), K.enter],
       prep: (fx) => { share = path.join(fx.dir, 'share'); cp.execFileSync(process.execPath, [CLI, 'sync', 'setup', '--folder', share, '--json'], { cwd: fx.ws, env: fx.env }); },
       check: (r) => {
@@ -978,7 +981,7 @@ fs.writeFileSync(${JSON.stringify(fx.edLog)}, JSON.stringify([requests.length ? 
       assert.match(text, /Claude Code transcript retention cleanupPeriodDays is not set[^→]*→ Set "cleanupPeriodDays": 3650/);
       assert.match(text, /Local database/);
     } },
-  { id: 'a machine with no saved machine and no sync shows no SYNC options', keys: ['o', ...Array(22).fill(K.down)], mentions: 'options (editor, display, store, sync, keys)',
+  { id: 'a machine with no saved machine and no sync shows no SYNC options', keys: ['o', ...Array(22).fill(K.down)], mentions: 'options (editor, display, tracelets, sync, keys)',
     check: (r) => { assert.match(r.text, /Cooldown[\s\S]*KEYS/, 'the place a SYNC section would be is on screen'); assert.doesNotMatch(r.text, /SYNC|Sync now/); } },
   { id: 'the filter options toggle a bucket on x', keys: ['\\', K.down, 'x'], mentions: 'the file-type / extension buckets', check: (r) => assert.match(r.text, /filter: \.ts/) },
   { id: 'the filter options close on esc', keys: ['\\', K.esc], mentions: 'filter options', check: (r) => assert.doesNotMatch(r.text, /space toggles/) },

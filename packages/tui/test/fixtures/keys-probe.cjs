@@ -514,7 +514,7 @@ const actions = () => (state.overlay?.lines ?? []).filter(l => /^..action\s/.tes
     assert.equal(JSON.stringify(state.tabs.find(t => t.id === 'review').panes ?? null), reviewPanes, 'Review’s windows did not move');
     await key('R');
     assert.equal(state.confirm?.verb, 'resolve');
-    assert.match(state.confirm.label, /accept every pending edit in .* and clear its store/);
+    assert.match(state.confirm.label, /accept every pending edit in .* and clear its tracelet/);
     await key('\x1b');
     assert.equal(state.confirm, null);
     assert.equal(state.status, 'cancelled');
@@ -570,7 +570,7 @@ const actions = () => (state.overlay?.lines ?? []).filter(l => /^..action\s/.tes
     await key(':');
     assert.ok(state.overlay, 'control: the palette is open on the Observatory');
     const obs = actions();
-    for (const want of ['Browse sessions', 'Filter', 'Keys', 'Options', 'Refresh', 'Resolve the session: keep its pending edits and clear its store', 'Close the focused pane'])
+    for (const want of ['Browse sessions', 'Filter', 'Keys', 'Options', 'Refresh', 'Resolve the session: keep its pending edits and clear its tracelet', 'Close the focused pane'])
       assert.ok(obs.includes(want), `${want} is offered: ${JSON.stringify(obs)}`);
     assert.ok(!obs.includes('Keep the selection') && !obs.includes('Mark the row for a bulk keep or undo'), 'Review’s verbs are not');
     await key('\x1b');

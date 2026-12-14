@@ -340,3 +340,71 @@ test('VS Code Open Trace File: a refused file shows the CLI\'s own reason, and n
   await x.openTraceFile();
   assert.equal(log.length + calls.errors.length + calls.panels.length, 0);
 });
+
+test('Show Tracelet renders all five sections in order, with omissions and escaped text', () => {
+  const { traceletBody } = load(['escHtml', 'traceletBody'], { core });
+  const list = (...entries) => ({ total: entries.length + 3, truncated: 3, entries });
+  const html = traceletBody({ session: 'synthetic', sections: {
+    activity: list({ ts: 1, label: 'Prompt', promptText: '<script>ask</script>' }, { ts: 2, label: 'Reply', reasoning: 'answer' },
+      { ts: 2, label: 'Bash', target: 'make all --jobs…', cmd: 'make all --jobs 8 && make test' }),
+    edits: list({ ts: 3, id: 7, file: 'a.ts', tool: 'Edit', status: 'pending' }),
+    logs: { ...list({ ts: 4, source: 'attention.json', kind: 'waiting', text: 'needs input' }), note: 'partial log' },
+    versions: list({ ts: 5, file: 'b.ts', hash: 'abc123', size: null, edit: 7 }),
+    sync: { copy: null, generation: 'gen-one', generationMarked: true, lastSyncMs: null },
+  } });
+  assert.deepEqual([...html.matchAll(/<h2>([^<]+)/g)].map(m => m[1]), ['Activity', 'Edits', 'Logs', 'File versions', 'Sync']);
+  assert.equal(html.match(/3 older entries/g).length, 4);
+  assert.match(html, /&lt;script&gt;ask&lt;\/script&gt;.*answer/s);
+  assert.match(html, /Bash make all --jobs 8 &amp;&amp; make test/, 'a command whole, not the Feed\'s cut head');
+  assert.match(html, /Edits.*#7.*Edit.*pending.*a\.ts/s);
+  assert.match(html, /Logs.*partial log.*attention.json.*waiting.*needs input/s);
+  assert.match(html, /File versions.*b\.ts.*abc123.*missing/s);
+  assert.match(html, /Sync.*gen-one.*never/s);
+});
+
+test('Show Tracelet follows a fetched copy through refresh, folder, live trace and export', async () => {
+  const id = 'synthetic-fetched', machine = 'abcdefabcdef';
+  localSession(id, 'copy text');
+  const dir = path.join(core.rootDir(), 'sync', 'replicas', machine, id);
+  fs.mkdirSync(path.dirname(dir), { recursive: true });
+  fs.renameSync(core.storeDir(id), dir);
+  const { vscode, calls } = mockVscode();
+  const log = [], opened = [], updates = [];
+  vscode.env = { openExternal: async uri => opened.push(uri.fsPath) };
+  let tick;
+  const x = load([...new Set([...OPEN, ...EXPORT, 'showTracelet', 'traceletBody', 'TRACELET_SCRIPT', 'revealStoreFolder'])],
+    sandbox(vscode, { runOak: realOak(process.env, log), workspaceRoot: () => ws, currentSession: () => 'other',
+      currentMachine: () => 'elsewhere', setTimeout(f, ms) { assert.ok(ms >= 3000); tick = f; return 1; }, clearTimeout() { tick = null; } }));
+  x.showTracelet(id, '1.0');
+  const panel = calls.panels[0];
+  panel.webview.postMessage = async m => updates.push(m);
+  const main = {}, buttons = {}, messages = [];
+  let render;
+  vm.runInNewContext(x.TRACELET_SCRIPT, {
+    acquireVsCodeApi: () => ({ postMessage: m => messages.push(m.type) }),
+    document: { getElementById: id => buttons[id] = {}, querySelector: () => main },
+    window: { addEventListener: (_, handler) => { render = handler; } },
+  });
+  assert.deepEqual(messages, ['ready']);
+  await panel.recv({ type: messages.shift() });
+  assert.deepEqual([...log[0].args], ['tracelet', '--session', id, '--json']);
+  render({ data: updates[0] });
+  assert.match(main.innerHTML, /Fetched copy from abcdefabcdef/);
+  assert.match(updates[0].html, /synthetic-fetched.txt/);
+  fs.writeFileSync(path.join(dir, 'capture-events.jsonl'), JSON.stringify({ ts: 10, kind: 'refresh-test' }) + '\n');
+  await tick();
+  assert.match(updates.at(-1).html, /refresh-test/);
+  for (const type of ['folder', 'trace', 'export']) {
+    assert.ok(panel.webview.html.includes('id="' + type + '"'));
+    buttons[type].onclick();
+    assert.equal(messages.shift(), type);
+    await panel.recv({ type, id: 'other', dir: ws });
+  }
+  assert.deepEqual(opened, [dir]);
+  assert.match(calls.panels[1].webview.html, /synthetic-fetched.txt/);
+  assert.doesNotMatch(calls.panels[1].webview.html, /Read from a file/);
+  assert.match(calls.picks[0].title, /abcdefabcdef/);
+  assert.equal(fs.existsSync(core.storeDir(id)), false);
+  panel.dispose();
+  assert.equal(tick, null);
+});

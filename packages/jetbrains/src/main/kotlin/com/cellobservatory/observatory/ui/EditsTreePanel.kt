@@ -96,10 +96,10 @@ class EditsTreePanel(private val project: Project, private val mode: Mode) :
     @Volatile var reviewOnlyIds: Set<Int> = emptySet()
     @Volatile var captureById: Map<Int, String> = emptyMap()
 
-    /** Open the reviewed session's store folder on disk, next to Export — where
+    /** Open the reviewed session's tracelet folder on disk, next to Export — where
      *  every edit's before/after blobs and the review log live. The label carries the CURRENT size
-     *  (refreshed with the tree), so "how big has this session's store grown" reads on hover. */
-    private val storeAction: AnAction = action("Open Store Folder", AllIcons.Nodes.Folder) {
+     *  (refreshed with the tree), so "how big has this session's tracelet grown" reads on hover. */
+    private val storeAction: AnAction = action("Open Tracelet Folder", AllIcons.Nodes.Folder) {
         ReviewOps.revealStoreFolder(project, service().currentSession()?.let { com.cellobservatory.observatory.core.ClaudePaths.storeDir(it).toString() })
     }
 
@@ -282,12 +282,12 @@ class EditsTreePanel(private val project: Project, private val mode: Mode) :
             for (f in sortFolders(vm.folders.filter { folderVisible(it) })) addFolderNode(root, f)
             for (file in sortFiles(vm.files.filter { fileVisible(it) })) addFileNode(root, file)
         }
-        // The store button's label tracks the store it opens
+        // The folder button's label tracks the tracelet it opens
         // — refreshed here, where the tree already rebuilds on every store tick.
         run {
             val s = service().currentSession()
             val sz = if (service().currentMachine() == null) s?.let { storeSizeText(it) } else null
-            storeAction.templatePresentation.text = if (sz != null) "Open Store Folder ($sz)" else "Open Store Folder"
+            storeAction.templatePresentation.text = if (sz != null) "Open Tracelet Folder ($sz)" else "Open Tracelet Folder"
         }
         model.reload()
         expandAllBounded(tree)
@@ -444,6 +444,7 @@ class EditsTreePanel(private val project: Project, private val mode: Mode) :
                     ReviewOps.status(project, "Inline review " + (if (on) "on" else "off"))
                 }),
             action("Export Review Summary", AllIcons.ToolbarDecorator.Export) { exportSummary() },
+            action("Show Tracelet", AllIcons.Actions.ListFiles) { withSession { s -> ReviewOps.showTracelet(project, s) } },
             storeAction,
             action("Setup Check (doctor)", AllIcons.General.Information) { ReviewOps.openDoctor(project) },
         )

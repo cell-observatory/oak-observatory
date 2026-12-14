@@ -208,7 +208,7 @@ class ObservationsPanel(private val project: Project) : SimpleToolWindowPanel(tr
         val session = session() ?: return
         val edit = selectedEdit() ?: return ReviewOps.notify(project, "Select an edit to undo (expand a run to its rows)")
         val rec = ObservatoryService.getInstance(project).log().find { it.id == edit.id }
-            ?: return ReviewOps.notify(project, "Edit #${edit.id} is no longer in the store")
+            ?: return ReviewOps.notify(project, "Edit #${edit.id} is no longer in the tracelet")
         ReviewOps.undoOrRedo(project, session, rec, redo = false)
     }
 
@@ -262,7 +262,7 @@ class ObservationsPanel(private val project: Project) : SimpleToolWindowPanel(tr
                 }
             },
             action("Install Capture Hooks", AllIcons.Actions.Install) { ReviewOps.installHooks(project) },
-            action("Clean Store…", AllIcons.Vcs.Remove, decides = true) { ReviewOps.cleanStore(project, tree) },
+            action("Clean Tracelets…", AllIcons.Vcs.Remove, decides = true) { ReviewOps.cleanStore(project, tree) },
             action("Switch Session", AllIcons.Vcs.Branch) { ReviewOps.chooseSession(project, tree) },
             // Opt-in `claude -p` recap (spends tokens): regenerate, then repaint the recap row with it.
             action("Refresh Recap", Icons.Star, decides = true) {

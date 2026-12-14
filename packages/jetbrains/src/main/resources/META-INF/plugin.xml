@@ -5,8 +5,8 @@
   <description><![CDATA[
     Per-edit <b>Keep / Undo</b> for Claude Code and Codex, with a log of captured file changes.
     Capture runs in local hooks, outside the model loop, without git or extra model tokens.<br/><br/>
-    Requires the <code>oak</code> CLI on this machine (the plugin drives it for all
-    store mutations) and the capture hooks installed via <code>oak init</code>.
+    Requires the <code>oak</code> CLI on this machine (the plugin drives it for every
+    change to a session's tracelet) and the capture hooks installed via <code>oak init</code>.
     Works in every JetBrains IDE; on Remote Development the plugin installs on the host.
   ]]></description>
 
@@ -174,8 +174,12 @@
               description="Export a shareable markdown review summary (kept/reverted per file)"/>
       <action id="ClaudeObservatory.ExportTrace"
               class="com.cellobservatory.observatory.actions.ExportTraceAction"
-              text="OAK: Export Session Trace…"
+              text="OAK: Export Trace…"
               description="Preview the full session trace — counts, size, likely secrets — then save it as JSON"/>
+      <action id="ClaudeObservatory.ShowTracelet"
+              class="com.cellobservatory.observatory.actions.ShowTraceletAction"
+              text="OAK: Show Tracelet"
+              description="The session's tracelet: its activity, edits, logs, file versions and sync state, read-only, with its trace and folder"/>
       <action id="ClaudeObservatory.OpenTraceFile"
               class="com.cellobservatory.observatory.actions.OpenTraceFileAction"
               text="OAK: Open Trace File…"
@@ -186,7 +190,7 @@
               description="Pick which capture session the observatory shows"/>
       <action id="ClaudeObservatory.CleanStore"
               class="com.cellobservatory.observatory.actions.CleanStoreAction"
-              text="OAK: Clean Store…"
+              text="OAK: Clean Tracelets…"
               description="Garbage-collect orphaned blobs, or drop the whole session"/>
       <action id="ClaudeObservatory.InstallHooks"
               class="com.cellobservatory.observatory.actions.InstallHooksAction"
@@ -251,9 +255,10 @@
               text="OAK: Exit Demo Mode"
               description="Leave demo mode and remove every trace: both sessions, the demo folder, and the report written outside the workspace"/>
     </group>
-    <!-- The trace's share actions where a menu reader finds them: Tools > OAK, and (ObservatoryToolWindowFactory)
-         the Traces window's options menu, as VS Code puts them in its Review view's menu. -->
+    <!-- The session's tracelet and the trace's share actions where a menu reader finds them: Tools > OAK, and
+         (ObservatoryToolWindowFactory) the Traces window's options menu, as VS Code puts them in its Review view's menu. -->
     <group id="ClaudeObservatory.TraceMenu" text="OAK" popup="true">
+      <reference ref="ClaudeObservatory.ShowTracelet"/>
       <reference ref="ClaudeObservatory.ExportTrace"/>
       <reference ref="ClaudeObservatory.ExportSummary"/>
       <reference ref="ClaudeObservatory.OpenTraceFile"/>

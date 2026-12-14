@@ -159,15 +159,27 @@ first. The filter matches their titles.
   previous subagent or side chat.
 - Side chats are read-only: the pane does not start or continue them.
 
-**Store and traces.** First in the chooser, under **Store**, is **Session trace**, listed when
-this machine holds the session's tracelet or transcript, and labelled `copy from <machine>` for a copy
-`oak sync fetch` brought. The files follow under **Files**, and the cursor starts on the newest.
-Enter or a click opens the session's trace, rendered read-only as `oak open` renders an exported
-trace.
+**Tracelet and traces.** First in the chooser is **Tracelet**, listed when this machine holds the
+session's tracelet or transcript, and labelled `copy from <machine>` for a copy `oak sync fetch`
+brought. The files follow under **Files**, and the cursor starts on the newest. Enter or a click
+opens the session's tracelet in a tab, read-only, as `oak tracelet` shows it.
+
+- Its five sections follow one another under their headings: Activity, Edits, Logs, File versions
+  and Sync, each entry on one line, its time first, oldest first. A section that holds more than the
+  newest 200 says how many older ones it left out. Sync says whether the tracelet is this machine's
+  own or a copy `oak sync` fetched, and from which machine. Headings, not a second row of tabs: the
+  pane's one tab bar holds its documents, and Ctrl+F finds a word in every section at once.
+- The CLI reads it, `oak tracelet --session <id> --json`, in a child process, never on the pane's
+  input path, and again every 2 seconds while the tab is shown; folded, behind another tab or the
+  picker, it is not read. The header says when it was read.
+- `j`/`k`, Space/`b`, `g`/`G`, Ctrl+F and `q` work as in a file. `t` opens the session's trace,
+  `x` exports the trace and `o` shows the tracelet's folder, as from the trace.
+
+The trace is rendered read-only as `oak open` renders an exported trace.
 
 - The CLI builds it, `oak open --session <id> --json`, in a child process, never on the pane's
   input path. A large session takes seconds: the tab says it is building, keys keep working, and
-  the header says when it was built. It is built again when opened from the chooser and on `r`.
+  the header says when it was built. It is built again when opened from the tracelet and on `r`.
 - `j`/`k`, Space/`b` and `g`/`G` move a cursor over its lines; Enter on an edit shows its diff
   read-only, and Esc goes back. `v` switches to the trace document's JSON (`oak open --raw`) and
   back. `x` exports it with the terminal palette's preview, then asks for the file: Enter saves,

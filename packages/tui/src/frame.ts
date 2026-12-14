@@ -155,8 +155,8 @@ const defaultKey = (action: string): string => REBINDABLE.find((r) => r.action =
 /** The OBSERVATORY tab's own key hints — its session blobs and master/detail panes answer to different
  *  keys than the review dock, so its footer says so. Widest-that-fits, like KEY_HINTS. */
 const OBS_HINT_TEMPLATES: readonly string[] = [
-  '↑↓ session · ←→ pane · ↵ pin · c reply · esc leave reply · t ↗herdr · W window · R resolve · X stop · B archived · F4/F5 zoom · : palette · Tab tabs · {help} keys',
-  '↑↓ · ←→ · ↵ pin · c reply/esc leave · t herdr · W window · R/X · B archived · : · {help}',
+  '↑↓ session · ←→ pane · ↵ pin · c reply · esc leave reply · t ↗herdr · T tracelet · W window · R resolve · X stop · B archived · F4/F5 zoom · : palette · Tab tabs · {help} keys',
+  '↑↓ · ←→ · ↵ pin · c reply/esc leave · t herdr · T tracelet · W window · R/X · B archived · : · {help}',
   '↑↓ · ↵ pin · c reply/esc leave · W window · t herdr · {help}',
   'c reply · esc leave · {help}',
 ];

@@ -194,7 +194,7 @@ class ObservatoryCliParseTest {
 
     @Test
     fun `a store move that failed is a refusal, except one that moved but could not be recorded`() {
-        assertEquals("Store not moved — /x is not empty", ObservatoryCli.storeMoveFailure("oak: /x is not empty"))
+        assertEquals("Tracelets folder not moved — /x is not empty", ObservatoryCli.storeMoveFailure("oak: /x is not empty"))
         assertEquals(
             "The store moved to /x, but prefs.json could not record it, so OAK looks for it where it was: busy",
             ObservatoryCli.storeMoveFailure("oak: the store moved to /x, but prefs.json could not record it, so OAK looks for it where it was: busy"),

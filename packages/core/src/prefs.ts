@@ -90,7 +90,7 @@ export type Action = (typeof REBINDABLE)[number]['action'];
  */
 export const RESERVED_KEYS: ReadonlySet<string> = new Set([
   ' ', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', ':', "'", '`',
-  'c', 'd', 'f', 't', 'v', 'B', 'H', 'J', 'K', 'L', 'R', 'W', 'X', '|', '-',
+  'c', 'd', 'f', 't', 'v', 'B', 'H', 'J', 'K', 'L', 'R', 'T', 'W', 'X', '|', '-',
 ]);
 
 /** What a session can be waiting on (attention.json's kinds plus the transcript-derived `question`).

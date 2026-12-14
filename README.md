@@ -174,7 +174,7 @@ trace reads the given JSON file and operates independently of the local tracelet
 From Observatory or Review, `:export` previews and saves the selected session’s trace, and `:summary`
 saves its Markdown review summary. Both let you edit the destination before saving.
 
-In VS Code and JetBrains, **Export Session Trace** shows the same preview and saves the trace to a file you
+In VS Code and JetBrains, **Export Trace** shows the same preview and saves the trace to a file you
 choose; for a saved machine's session, the preview and the file come from that machine. **Open Trace File…**
 shows a trace file read-only, as plain text: its header, likely secrets, files with each edit's diff, prompts
 and actions.

@@ -1,5 +1,5 @@
 +- Session                                       +
-| ↓ export   ↗ store                             |
+| ↓ export   ↗ tracelet                          |
 | +- You                             1970-01-01 +|
 | |Read this conversation                       ||
 | +---------------------------------------------+|

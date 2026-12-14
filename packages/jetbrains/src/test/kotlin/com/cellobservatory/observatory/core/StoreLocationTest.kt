@@ -18,8 +18,9 @@ import java.nio.file.Paths
  */
 class StoreLocationTest {
 
-    private fun writePrefs(cfg: java.nio.file.Path, json: String) {
-        val dir = cfg.resolve("claude-observatory")
+    /** OAK's folder in the config dir: `oak` since 0.13.0, `claude-observatory` before ([folder]). */
+    private fun writePrefs(cfg: java.nio.file.Path, json: String, folder: String = "oak") {
+        val dir = cfg.resolve(folder)
         Files.createDirectories(dir)
         Files.writeString(dir.resolve("prefs.json"), json)
     }
@@ -29,7 +30,46 @@ class StoreLocationTest {
         val cfg = Files.createTempDirectory("cp-default")
         ClaudePaths.configDirOverride = cfg
         ClaudePaths.forgetRoot()
-        assertEquals(cfg.resolve("claude-observatory"), ClaudePaths.rootDir())
+        assertEquals(cfg.resolve("oak"), ClaudePaths.rootDir())
+    }
+
+    /** The CLI renames `claude-observatory` to `oak` the first time it runs and leaves a link at the old name; this plugin only
+     *  reads, so it reads `oak`, or the old folder while only that one is there (an OAK before 0.13.0, or no CLI run since). */
+    @Test
+    fun `OAK's folder is oak, or the folder an OAK before 0 13 0 left while only that one is there`() {
+        val cfg = Files.createTempDirectory("cp-oak-dir")
+        try {
+            ClaudePaths.configDirOverride = cfg
+            assertEquals("neither: the new name, where the CLI makes it", cfg.resolve("oak"), ClaudePaths.oakDir())
+            val dest = Files.createTempDirectory("cp-old-dest").resolve("obs")
+            writePrefs(cfg, """{"storeDir": "${dest.toString().replace("\\", "\\\\")}"}""", folder = "claude-observatory")
+            ClaudePaths.forgetRoot()
+            assertEquals("only the old one: it is read", cfg.resolve("claude-observatory"), ClaudePaths.oakDir())
+            assertEquals("and its prefs.json says where the tracelets are", dest, ClaudePaths.rootDir())
+            writePrefs(cfg, "{}")
+            ClaudePaths.forgetRoot()
+            assertEquals("both: the new one", cfg.resolve("oak"), ClaudePaths.oakDir())
+            assertEquals("and its own prefs.json, which moved nothing", cfg.resolve("oak"), ClaudePaths.rootDir())
+            dest.parent.toFile().deleteRecursively()
+        } finally {
+            ClaudePaths.configDirOverride = null
+            cfg.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `the backup setting is read from oak's prefs json, or the old folder's while only it is there`() {
+        val cfg = Files.createTempDirectory("cp-oak-backup")
+        try {
+            ClaudePaths.configDirOverride = cfg
+            writePrefs(cfg, """{"prefsFormat":2,"sync":{"backup":{"kind":"folder","path":"/mnt/b"}}}""", folder = "claude-observatory")
+            assertTrue("the old folder's, while only it is there", ClaudePaths.folderBackup())
+            writePrefs(cfg, """{"prefsFormat":2,"sync":{"backup":{"kind":"machine","label":"nas"}}}""")
+            assertTrue("oak's once it is there", !ClaudePaths.folderBackup())
+        } finally {
+            ClaudePaths.configDirOverride = null
+            cfg.toFile().deleteRecursively()
+        }
     }
 
     @Test
@@ -53,18 +93,18 @@ class StoreLocationTest {
         ClaudePaths.configDirOverride = cfg
         writePrefs(cfg, "{ not json")
         ClaudePaths.forgetRoot()
-        assertEquals(cfg.resolve("claude-observatory"), ClaudePaths.rootDir())
+        assertEquals(cfg.resolve("oak"), ClaudePaths.rootDir())
 
         writePrefs(cfg, """{"storeDir": "   "}""")
         ClaudePaths.forgetRoot()
-        assertEquals(cfg.resolve("claude-observatory"), ClaudePaths.rootDir())
+        assertEquals(cfg.resolve("oak"), ClaudePaths.rootDir())
 
         // A relative location, `~name/…` among them, is not one, as core reads it: it would resolve against the IDE's own
         // working folder, where no other surface looks.
         for (relative in listOf("obs/store", "~x/obs")) {
             writePrefs(cfg, """{"storeDir": "$relative"}""")
             ClaudePaths.forgetRoot()
-            assertEquals(relative, cfg.resolve("claude-observatory"), ClaudePaths.rootDir())
+            assertEquals(relative, cfg.resolve("oak"), ClaudePaths.rootDir())
         }
     }
 
@@ -84,11 +124,11 @@ class StoreLocationTest {
         val a = Files.createTempDirectory("cp-seam-a")
         val b = Files.createTempDirectory("cp-seam-b")
         ClaudePaths.configDirOverride = a
-        assertEquals(a.resolve("claude-observatory"), ClaudePaths.rootDir()) // populates the cache
+        assertEquals(a.resolve("oak"), ClaudePaths.rootDir()) // populates the cache
         ClaudePaths.configDirOverride = b // deliberately NO forgetRoot() here
         assertEquals(
             "the seam answered with the previous root, so the cache outlived the redirect",
-            b.resolve("claude-observatory"),
+            b.resolve("oak"),
             ClaudePaths.rootDir(),
         )
     }
@@ -105,7 +145,7 @@ class StoreLocationTest {
         val watcher = StoreWatcher()
         try {
             watcher.addListener {}
-            assertEquals("control: it watches the default", cfg.resolve("claude-observatory"), watcher.watching)
+            assertEquals("control: it watches the default", cfg.resolve("oak"), watcher.watching)
             writePrefs(cfg, """{"storeDir": "${dest.toString().replace("\\", "\\\\")}"}""")
             val end = System.currentTimeMillis() + 10_000
             while (watcher.watching != dest && System.currentTimeMillis() < end) Thread.sleep(50)
@@ -128,7 +168,7 @@ class StoreLocationTest {
         org.junit.Assume.assumeTrue(System.getProperty("os.name").startsWith("Linux"))
         val cfg = Files.createTempDirectory("cp-rewatch")
         ClaudePaths.configDirOverride = cfg
-        val root = cfg.resolve("claude-observatory")
+        val root = cfg.resolve("oak")
         val watcher = StoreWatcher()
         fun until(what: String, ok: () -> Boolean) {
             val end = System.currentTimeMillis() + 10_000
@@ -160,7 +200,7 @@ class StoreLocationTest {
         val cfg = Files.createTempDirectory("cp-kept")
         try {
             ClaudePaths.configDirOverride = cfg
-            val copy = cfg.resolve("claude-observatory").resolve("sync")
+            val copy = cfg.resolve("oak").resolve("sync")
             Files.createDirectories(copy)
             Files.writeString(copy.resolve("settings.json"), """{"sync":{"backup":{"kind":"folder","path":"/mnt/b"}}}""")
             writePrefs(cfg, """{"prefsFormat":2,"sync":{"backup":{"kind":"folder","path":"/mnt/b"}}}""")
@@ -173,7 +213,7 @@ class StoreLocationTest {
             assertTrue("sync put back since stands as written: no backup", !ClaudePaths.folderBackup())
             writePrefs(cfg, """{"prefsFormat":2,"sort":"name"}""")
             assertTrue("removed by hand, the mark left: no backup", !ClaudePaths.folderBackup())
-            Files.delete(cfg.resolve("claude-observatory").resolve("prefs.json"))
+            Files.delete(cfg.resolve("oak").resolve("prefs.json"))
             assertTrue("nor with no prefs.json at all", !ClaudePaths.folderBackup())
             writePrefs(cfg, """{"sync":{"backup":{"kind":"machine","label":"nas"}}}""")
             assertTrue("one set since is the one read", !ClaudePaths.folderBackup())

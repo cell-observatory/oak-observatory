@@ -29,6 +29,7 @@ import { createKittyImages, renderImageDoc, type DocImage, type ImageCaps } from
 import { isImagePath } from './doc-image-decode';
 import { renderMarkdown, type DocLink } from './doc-markdown';
 import { openTraceArgs, previewRows, revealStoreFolder, TraceViewer, traceText, type ExportPreview } from './shared-trace';
+import { TRACELET_REFRESH_MS, traceletCopy, traceletLines, type TraceletJson } from './tracelet-view';
 
 // --- reading and rendering a file -----------------------------------------------------------------------------------
 
@@ -239,12 +240,19 @@ const traceRun = (): TraceRun => ({ child: null, at: 0, error: '' });
 const clock = (ms: number): string => new Date(ms).toTimeString().slice(0, 8);
 const firstLine = (s: string): string => traceText(s).trim().split('\n')[0] ?? '';
 
-/** Reveal a session's store folder as the terminal app's `store` button does: the path always shows, and a file manager
- *  opens where there is one (a headless machine over ssh has none). */
+/** Reveal a session's tracelet folder as the terminal app's tracelet view does: the path always shows, and a file
+ *  manager opens where there is one (a headless machine over ssh has none). */
 function revealStore(session: string): string {
   const { dir, state } = revealStoreFolder(core, session);
-  return state === 'missing' ? `Store folder does not exist: ${dir}` : state === 'unreadable' ? `Store folder cannot be read: ${dir}` : `Store: ${dir}`;
+  return state === 'missing' ? `Tracelet folder does not exist: ${dir}` : state === 'unreadable' ? `Tracelet folder cannot be read: ${dir}` : `Tracelet folder: ${dir}`;
 }
+
+/** The Tracelet tab's read: `oak tracelet --session <id> --json`, by the CLI in a child process, started at most every
+ *  TRACELET_REFRESH_MS and only while the tab is shown. `at` is when the last read finished. */
+interface TraceletRead { child: ChildProcess | null; started: number; at: number; error: string; json: string; view: TraceletJson | null;
+  /** Its rows, drawn again only when what was read or the width changed: a read that found nothing new keeps them. */
+  doc: { width: number; doc: RenderedDoc } | null }
+const traceletRead = (): TraceletRead => ({ child: null, started: 0, at: 0, error: '', json: '', view: null, doc: null });
 
 export interface DocsPaneOptions {
   env?: NodeJS.ProcessEnv;
@@ -316,6 +324,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
   const diffs = new Map<string, { patch: string; rendered: RenderedDoc | null; width: number; loading: boolean; checked: number }>();
   const transcripts = new Map<string, TranscriptTab>();
   const traces = new Map<string, TraceTab>();
+  let tracelet = traceletRead();
   let sourcePaths: string[] = [];
   let editing = false;
   let ended = false;
@@ -404,6 +413,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
       return tr ? transcriptDoc(tr) : null;
     }
     if (view.kind === 'trace') return traceDoc(activeDocsTab(state).id, view);
+    if (view.kind === 'tracelet') return traceletDoc();
     if (view.kind === 'diff') {
       const d = diffs.get(view.file ?? '');
       if (!d) return null;
@@ -554,7 +564,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
     readTranscript(id);
   };
 
-  // --- traces: the session's own, built live from its store, and trace files, each built by the CLI in a child process,
+  // --- traces: the session's own, built live from its tracelet, and trace files, each built by the CLI in a child process,
   // never on the input path: a large session takes seconds (jsdiff is slow on scattered changes).
   /** Run the CLI; its stdout is kept up to `cap` bytes, and a child that writes more is stopped there. */
   const cliRun = (args: string[], cap: number, done: (r: { code: number | null; stdout: string; stderr: string; truncated: boolean }) => void): ChildProcess | null => {
@@ -662,7 +672,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
         : renderDoc(tr.raw.text + (tr.raw.truncated ? `\n\n[The first ${core.DOCS_MAX_BYTES} bytes are shown.${tr.file ? '' : ' x exports the whole trace.'}]` : ''), cols(), { markdown: false, depth });
       doc.status = `${what} · raw JSON · ${when}`;
     } else {
-      doc = !viewer ? message(run.error || (tr.file ? 'Reading the trace file…' : 'Building the session\'s trace from its store… a large session takes a few seconds.'))
+      doc = !viewer ? message(run.error || (tr.file ? 'Reading the trace file…' : 'Building the session\'s trace from its tracelet… a large session takes a few seconds.'))
         : { ...renderDoc([viewer.heading, ...viewer.lines].join('\n'), cols(), { markdown: false, depth }),
           edits: new Map([...viewer.edits].map(([line, edit]) => [line + 1, edit.n])) };
       doc.status = `${what} · ${when}`;
@@ -671,7 +681,53 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
     return doc;
   };
 
-  // --- the export prompt and the store folder
+  // --- the tracelet: read by the CLI in a child process, never on the input path (its activity is the Feed's, which reads
+  // the transcript), at most every TRACELET_REFRESH_MS and only while its tab is shown.
+  const traceletShown = (): boolean => !state.folded && !state.picker && !state.save && activeDocsTab(state).view.kind === 'tracelet';
+  const readTracelet = (): void => {
+    const tl = tracelet;
+    if (!agent.session || tl.child || Date.now() - tl.started < TRACELET_REFRESH_MS) return;
+    tl.started = Date.now();
+    tl.child = cliRun(['tracelet', '--session', agent.session, '--json'], 16 * 1024 * 1024, (r) => {
+      if (tracelet !== tl) return; // closed, or the pane moved to another agent
+      tl.child = null;
+      tl.at = Date.now();
+      tl.error = '';
+      if (r.code !== 0 || r.truncated) tl.error = r.truncated ? 'the tracelet is larger than this pane reads' : firstLine(r.stderr) || `oak tracelet exited ${r.code ?? 'on a signal'}`;
+      else if (r.stdout !== tl.json) {
+        try { tl.view = JSON.parse(r.stdout) as TraceletJson; tl.json = r.stdout; tl.doc = null; }
+        catch (e) { tl.error = `the tracelet could not be read: ${firstLine(String((e as Error).message || e))}`; }
+      }
+      if (tl.error && !tl.view) tl.doc = null;
+      if (traceletShown()) { constrainScroll(); paint(); }
+    });
+  };
+  const openTracelet = (): void => {
+    if (!agent.session) return;
+    state = showDocsTab(state, { kind: 'tracelet', title: 'Tracelet' }, 'tracelet');
+    readTracelet();
+  };
+  /** The Tracelet tab's rows: its sections, each heading bold, and a header that says whose it is and when it was read. */
+  const traceletDoc = (): RenderedDoc => {
+    const tl = tracelet;
+    const copy = traceletCopy(tl.view) ?? state.store?.copy ?? null;
+    const when = tl.error ? `could not be read at ${clock(tl.at)}: ${tl.error}` : tl.at ? `read ${clock(tl.at)}` : 'reading…';
+    if (!tl.doc || tl.doc.width !== cols()) {
+      let doc: RenderedDoc;
+      if (!tl.view) doc = renderDoc(tl.error ? `The tracelet could not be read: ${tl.error}` : 'Reading the session\'s tracelet…', cols(), { markdown: false, depth });
+      else {
+        const { lines, heads } = traceletLines(tl.view);
+        doc = renderDoc(lines.join('\n'), cols(), { markdown: false, depth });
+        if (depth !== 'none') for (const h of heads) doc.rows[doc.src[h]] = `\x1b[1m${doc.rows[doc.src[h]]}\x1b[22m`;
+      }
+      tl.doc = { width: cols(), doc };
+    }
+    tl.doc.doc.status = `Tracelet${copy ? ` · copy from ${copy}` : ''} · ${when}`;
+    return tl.doc.doc;
+  };
+  const stopTracelet = (): void => { tracelet.child?.kill(); tracelet = traceletRead(); };
+
+  // --- the export prompt and the tracelet's folder
   let preview: object | null = null;
   const saveDest = (file: string): string => path.resolve(state.cwd ?? agent.cwd ?? os.homedir(), file);
   const exportTrace = (): void => {
@@ -708,7 +764,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
     const session = agent.session;
     if (!session) return;
     const copy = state.store?.copy;
-    state = { ...state, message: copy ? `This is ${copy}'s session: its store is on ${copy}, and this machine holds the copy oak sync fetched.` : revealStore(session) };
+    state = { ...state, message: copy ? `This is ${copy}'s session: its tracelet is on ${copy}, and this machine holds the copy oak sync fetched.` : revealStore(session) };
   };
 
   // --- the terminal
@@ -736,6 +792,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
     sub?.close();
     clearInterval(tick);
     for (const tr of traces.values()) stopTrace(tr);
+    stopTracelet();
     leave();
     if (opts.handoff && o.cli) {
       // An opener places a new pane beside the agent that took focus; it waits its dwell and checks everything again.
@@ -765,6 +822,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
     const execve = (process as { execve?: (file: string, args: string[], env: NodeJS.ProcessEnv) => never }).execve;
     if (typeof execve !== 'function') return refuseUpdate('OAK was updated: close this pane (ctrl+q) and open it again to use the new version.');
     for (const tr of traces.values()) stopTrace(tr);
+    stopTracelet();
     leave();
     try {
       // The old install's folder is gone; the new process starts in the new one's.
@@ -880,6 +938,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
         transcripts.clear();
         for (const tr of traces.values()) stopTrace(tr);
         traces.clear();
+        stopTracelet();
         preview = null;
         sourcePaths = [];
         sourcesStamp = '';
@@ -935,6 +994,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
     void takeRequests();
     const { view } = activeDocsTab(state);
     if (view.kind === 'diff') refreshDiff(view.file);
+    if (traceletShown()) readTracelet();
     for (const id of transcripts.keys()) if (readTranscript(id)) dirty = true;
     if (Date.now() - lastSourcesCheck > 2000) {
       lastSourcesCheck = Date.now();
@@ -982,6 +1042,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
         refreshDiff(e.file, true);
       }
       if (e?.t === 'transcript') openTranscript(e.id);
+      if (e?.t === 'tracelet') openTracelet();
       if (e?.t === 'trace') openTrace();
       if (e?.t === 'trace-rebuild') rebuildTrace();
       if (e?.t === 'export') exportTrace();
@@ -1006,6 +1067,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
       for (const file of diffs.keys()) if (!state.tabs.some(({ view }) => view.kind === 'diff' && (view.file ?? '') === file)) diffs.delete(file);
       for (const id of transcripts.keys()) if (!state.tabs.some(({ view }) => view.kind === 'transcript' && view.id === id)) transcripts.delete(id);
       for (const [id, tr] of traces) if (!state.tabs.some((tab) => tab.id === id)) { stopTrace(tr); traces.delete(id); }
+      if (tracelet.started && !state.tabs.some((tab) => tab.view.kind === 'tracelet')) stopTracelet();
     }
     paint();
   };

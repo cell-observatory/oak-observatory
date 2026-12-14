@@ -18,11 +18,13 @@ export type DocsTabView =
   /** A subagent's or side chat's transcript, by its id in `DocsView.transcripts`. */
   | { kind: 'transcript'; title: string; id: string }
   /**
-   * A trace, rendered read-only as `oak open` renders it: the session's own, built live from its store (no `file`), or
-   * a trace file. `view` lists its files, edits, prompts and actions with a cursor on one line (`cursor`); `raw` is the
+   * A trace, rendered read-only as `oak open` renders it: the session's own, built live from its tracelet (no `file`),
+   * or a trace file. `view` lists its files, edits, prompts and actions with a cursor on one line (`cursor`); `raw` is the
    * trace document's JSON; `diff` is edit `edit`'s diff.
    */
-  | { kind: 'trace'; title: string; file?: string; mode: 'view' | 'raw' | 'diff'; cursor: number; edit?: number; viewScroll?: number };
+  | { kind: 'trace'; title: string; file?: string; mode: 'view' | 'raw' | 'diff'; cursor: number; edit?: number; viewScroll?: number }
+  /** The session's tracelet (tracelet-view.ts): its five sections under their headings, read again while it is shown. */
+  | { kind: 'tracelet'; title: string };
 
 interface DocsSearch { query: string; match: number }
 
@@ -40,8 +42,8 @@ export interface DocsView {
   entries: DocsEntry[];
   /** The session's subagents (running first, each followed by its own) and then its side chats, listed under the files. */
   transcripts: SessionTranscript[];
-  /** The Store section's one entry, the session's trace, listed last: null when this machine holds neither the session's
-   *  store nor its transcript. `copy` names the machine whose session it is when the store is a copy oak sync fetched. */
+  /** The Tracelet row, listed first: null when this machine holds neither the session's tracelet nor its transcript.
+   *  `copy` names the machine whose session it is when the tracelet is a copy oak sync fetched. */
   store: { copy: string | null } | null;
   /** The export's preview and its destination, asked before anything is written (`x` on a session's trace); `lines`
    *  is null while the preview is built. */
@@ -109,12 +111,12 @@ export function visibleEntries(v: DocsView): DocsEntry[] {
   return v.filter ? v.entries.filter((e) => fuzzyMatch(docsDisplayPath(e.file, v.cwd, v.home), v.filter) !== null) : v.entries;
 }
 
-/** What the Files chooser lists, in its order: the Store section's entry, then the files, then the subagents, then the
- *  side chats. The filter matches a file's path, a transcript's title and the entry's label. */
+/** What the Files chooser lists, in its order: the Tracelet row, then the files, then the subagents, then the side
+ *  chats. The filter matches a file's path, a transcript's title and the row's label. */
 export type DocsItem = { kind: 'file'; entry: DocsEntry } | { kind: 'transcript'; transcript: SessionTranscript } | { kind: 'store'; label: string };
 
-/** The Store section's entry, as the list shows it. */
-export const storeLabel = (store: { copy: string | null }): string => `Session trace${store.copy ? ` · copy from ${store.copy}` : ''}`;
+/** The Tracelet row, as the list shows it. */
+export const storeLabel = (store: { copy: string | null }): string => `Tracelet${store.copy ? ` · copy from ${store.copy}` : ''}`;
 
 export function chooserItems(v: DocsView): DocsItem[] {
   const files = visibleEntries(v).map((entry): DocsItem => ({ kind: 'file', entry }));
@@ -125,8 +127,8 @@ export function chooserItems(v: DocsView): DocsItem[] {
   return [...store, ...files, ...transcripts.map((transcript): DocsItem => ({ kind: 'transcript', transcript }))];
 }
 
-/** Where the chooser's cursor starts: on the first item after the Store entry (the newest file), so enter still opens
- *  it; on the entry when nothing else is listed. */
+/** Where the chooser's cursor starts: on the first item after the Tracelet row (the newest file), so enter still opens
+ *  it; on the row when nothing else is listed. */
 export function homeCursor(v: DocsView): number {
   const items = chooserItems(v);
   return items.length > 1 && items[0].kind === 'store' ? 1 : 0;
@@ -150,9 +152,9 @@ const pickerChoices = (v: DocsView): DocsLocation[] =>
 
 export type DocsEffect = ({ t: 'show'; byHand?: boolean } & DocsLocation) | { t: 'edit' } | { t: 'quit' }
   | { t: 'copy'; file: string } | { t: 'diff'; file?: string } | { t: 'transcript'; id: string }
-  /** Open the session's trace (and build it again); build the shown trace again; export it; reveal its store folder;
-   *  save the export to `file` once its preview was read. */
-  | { t: 'trace' } | { t: 'trace-rebuild' } | { t: 'export' } | { t: 'reveal' } | { t: 'export-save'; file: string }
+  /** Open the session's tracelet; open the session's trace (and build it again); build the shown trace again; export
+   *  it; reveal its tracelet's folder; save the export to `file` once its preview was read. */
+  | { t: 'tracelet' } | { t: 'trace' } | { t: 'trace-rebuild' } | { t: 'export' } | { t: 'reveal' } | { t: 'export-save'; file: string }
   /** Fold the pane to a strip at the right of its split, or open it back. */
   | { t: 'fold' } | null;
 
@@ -161,7 +163,7 @@ interface MatchSpan { from: number; to: number; match: number }
 interface SearchPiece { row: number; start: number; end: number; indent: number }
 
 const openItem = (item: DocsItem | undefined): DocsEffect =>
-  !item ? null : item.kind === 'file' ? { t: 'show', file: item.entry.file } : item.kind === 'store' ? { t: 'trace' } : { t: 'transcript', id: item.transcript.id };
+  !item ? null : item.kind === 'file' ? { t: 'show', file: item.entry.file } : item.kind === 'store' ? { t: 'tracelet' } : { t: 'transcript', id: item.transcript.id };
 
 const printable = (k: KeyEvent): boolean => !k.ctrl && !k.alt && [...k.key].length === 1 && k.key >= ' ';
 const removeLast = (text: string): string => [...text].slice(0, -1).join('');
@@ -305,6 +307,12 @@ export function docsKey(v0: DocsView, k: KeyEvent, page: number, doc: RenderedDo
     v = setDocsTab(v, { ...tab, search: { query: next, match: at }, scroll: at < 0 ? tab.scroll : clamp(matches[at], 0, max) });
     return ret();
   }
+  // The tracelet's keys: its session's trace, the trace's export, and its folder. The rest scroll it as a file's do.
+  if (tab.view.kind === 'tracelet' && !k.ctrl && !k.alt) {
+    if (k.key === 't') return ret({ t: 'trace' });
+    if (k.key === 'x') return ret({ t: 'export' });
+    if (k.key === 'o') return ret({ t: 'reveal' });
+  }
   if (tab.view.kind === 'trace') {
     const t = tab.view;
     const plain = !k.ctrl && !k.alt;
@@ -392,9 +400,9 @@ export function docsKey(v0: DocsView, k: KeyEvent, page: number, doc: RenderedDo
 }
 
 const fit = (s: string, cols: number): string[] => s ? wrapVisible(s, cols) : [''];
-/** A trace tab's keys: export and the store folder for the session's own trace only. */
+/** A trace tab's keys: export and the tracelet's folder for the session's own trace only. */
 const traceKeys = (t: Extract<DocsTabView, { kind: 'trace' }>): string => t.mode === 'diff' ? 'j/k scroll · ctrl+f find · esc back'
-  : `${t.mode === 'view' ? 'j/k move · enter edit diff · v raw JSON' : 'j/k scroll · v rendered'} · ${t.file ? 'n/p next/prev · r reload' : 'x export · o store folder · r rebuild'} · ctrl+f find · q list`;
+  : `${t.mode === 'view' ? 'j/k move · enter edit diff · v raw JSON' : 'j/k scroll · v rendered'} · ${t.file ? 'n/p next/prev · r reload' : 'x export · o tracelet folder · r rebuild'} · ctrl+f find · q list`;
 const dim = (s: string, depth: string): string => depth === 'none' ? s : `\x1b[2m${s}\x1b[22m`;
 const bold = (s: string, depth: string): string => depth === 'none' ? s : `\x1b[1m${s}\x1b[22m`;
 const inverse = (s: string): string => `\x1b[7m${s}\x1b[27m`;
@@ -462,6 +470,7 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
     : tab.view.kind === 'chooser' ? `filter: ${v.filter}▏  ${listed.length} of ${v.entries.length + v.transcripts.length + (v.store ? 1 : 0)}`
     : tab.view.kind === 'transcript' ? (transcript ? `${transcript.kind === 'side-chat' ? 'Side chat' : 'Subagent'} · ${transcript.status}` : 'No longer listed')
     : tab.view.kind === 'trace' ? (tab.view.mode === 'diff' ? `Diff · edit #${tab.view.edit} · read-only` : doc?.status ?? (tab.view.file ? 'Trace file' : 'Session trace'))
+    : tab.view.kind === 'tracelet' ? doc?.status ?? 'Tracelet'
     : file ? `${file}${at >= 0 ? `  ${at + 1}/${list.length}` : ''}` : 'Working tree';
   const out = [strip, ...fit(bold(sanitizeCell(`OAK docs · ${v.title}`), depth), cols).slice(0, 2),
     ...fit(dim(sanitizeCell(sub), depth), cols).slice(0, 2)];
@@ -474,6 +483,7 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
   }
   const keys = v.picker || v.save ? '' : tab.search ? '↑/↓ next/prev · esc close find'
     : tab.view.kind === 'trace' ? traceKeys(tab.view)
+    : tab.view.kind === 'tracelet' ? 'j/k scroll · t trace · x export trace · o folder · ctrl+f find · q list'
     : tab.view.kind === 'file' ? 'j/k scroll · n/p next/prev · e edit · c copy path · d file diff · ctrl+f find · q list'
     : tab.view.kind === 'diff' ? 'j/k scroll · ctrl+f find · q list'
     : tab.view.kind === 'transcript' ? 'j/k scroll · G follow · n/p next/prev · ctrl+f find · q list'
@@ -521,14 +531,16 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
       : item.kind === 'store' ? item.label
       : `${STATUS_MARK[item.transcript.status]} ${item.transcript.title} · ${item.transcript.status}`);
     const cursor = v.picker?.cursor ?? v.cursor;
-    // A section's heading rides on its first row's block, so scrolling and the cursor still count items.
+    // A section's heading rides on its first row's block, so scrolling and the cursor still count items. The Tracelet
+    // row has none: it is a section of its own.
     const heads = (v.picker ? [] : listed).map((item, i): string[] => {
       const before = listed[i - 1];
+      if (item.kind === 'store') return [];
       if (item.kind === 'file') return before?.kind === 'store' ? fit(bold('Files', depth), cols) : [];
       if (item.kind === 'transcript' && before?.kind === 'transcript' && before.transcript.kind === item.transcript.kind) return [];
-      return fit(bold(item.kind === 'store' ? 'Store' : item.transcript.kind === 'side-chat' ? 'Side chats' : 'Subagents', depth), cols);
+      return fit(bold(item.transcript.kind === 'side-chat' ? 'Side chats' : 'Subagents', depth), cols);
     });
-    // The Store section alone: the session has no files, as an empty list said before it was there.
+    // The Tracelet row alone: the session has no files, as an empty list said before it was there.
     if (!v.picker && !v.filter && listed.length === 1 && listed[0].kind === 'store') heads[0] = [...fit('No files from this session yet.', cols), '', ...heads[0]];
     // A subagent's own subagents are indented under it (wrapping starts each row bare, so the indent is added after).
     const blocks = items.map((label, i) => {

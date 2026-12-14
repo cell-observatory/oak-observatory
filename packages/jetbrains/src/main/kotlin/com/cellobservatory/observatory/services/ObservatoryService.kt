@@ -80,7 +80,7 @@ class ObservatoryService(private val project: Project) : Disposable {
                         if (!project.isDisposed) {
                             com.cellobservatory.observatory.ui.ReviewOps.notify(
                                 project,
-                                "Pinned session ${pin.take(8)} no longer exists on this machine (no store " +
+                                "Pinned session ${pin.take(8)} no longer exists on this machine (no tracelet " +
                                     "or transcript found) — following the newest session again.",
                                 com.intellij.notification.NotificationType.WARNING,
                             )

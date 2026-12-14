@@ -12,6 +12,7 @@
  * nothing and looks broken, with no hint that this program did it.
  */
 import { openTraceArgs, previewRows, revealStoreFolder, runTraceFile, TraceViewer, traceText, type ExportPreview } from './shared-trace';
+import { TRACELET_REFRESH_MS, traceletCopy, traceletLines, type TraceletJson } from './tracelet-view';
 import { chromeBottom } from './layout';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -417,7 +418,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   /** Save the keys `sets` names (APP_PREF_KEYS) as `next` has them, over prefs.json as it is now, so every other key
    *  stays as the file has it. Written whole, the copy read at start undid what the file was given while the app ran,
    *  at the next tab switch: a switch turned off (`oak titles --off`, `"machineUsage": false`) came back on, and a
-   *  store `oak store --move` moved was looked for where it had been. */
+   *  tracelets folder `oak tracelet --move` moved was looked for where it had been. */
   function writeOwn(next: import('@oak-observatory/core').Prefs, sets: readonly AppPrefKey[]): void {
     // A file that does not parse (a hand edit half done) is left as it is: `writePrefs` refuses it, and the caller says so.
     const now = core.readPrefs();
@@ -857,6 +858,10 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   const backspaced = (s: string): string => core.graphemeHead(s, s.length - 1);
   let traceSave: { kind: 'export' | 'summary'; session: string; machine?: string; file: string; lines: string[] } | null = null;
   let traceViewer: TraceViewer | null = null;
+  /** A session's tracelet over the Observatory (openTracelet): its read, `oak tracelet --session <id> --json`, started at
+   *  most every TRACELET_REFRESH_MS and only while its overlay, marked by `title`, is the one on screen. */
+  let tracelet: { session: string; label: string; title: string; view: TraceletJson | null; json: string; lines: string[]; at: number;
+    error: string; reading: boolean; started: number; timer: NodeJS.Timeout } | null = null;
   let traceDiff = false;
   let traceListOverlay: DashState['overlay'];
   let paletteOpen = false;
@@ -899,7 +904,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     }
     // An action row presses its key, so it is offered only where that key means the action: Review's verbs
     // on Review, and on the Observatory the ones both tabs share plus the Observatory's own (on the
-    // Observatory "Keep the selection" once pressed `a`, which asked to accept every edit and clear the store).
+    // Observatory "Keep the selection" once pressed `a`, which asked to accept every edit and clear the tracelet).
     const tabId = tabs[active]?.id;
     for (const r of core.REBINDABLE) {
       if (tabId === 'observatory' ? !OBSERVATORY_SHARED.has(r.action) : tabId !== 'review' && !['session', 'options', 'help'].includes(r.action)) continue;
@@ -915,7 +920,8 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
         ['Reply to the pinned conversation', 'c', () => void observatoryKey('c')],
         ["Go to the session's herdr pane", 't', () => void observatoryKey('t')],
         ['Pin the selected conversation', 'enter', () => void observatoryKey('enter')],
-        ['Resolve the session: keep its pending edits and clear its store', 'R', () => void observatoryKey('R')],
+        ['Resolve the session: keep its pending edits and clear its tracelet', 'R', () => void observatoryKey('R')],
+        ["Show the session's tracelet", 'T', () => void observatoryKey('T')],
         ["Stop the session's agent", 'X', () => void observatoryKey('X')],
         ['Show or hide archived sessions', 'B', () => void observatoryKey('B')],
         ['Choose what the focused pane shows', 'v', () => paneOp('view')],
@@ -3326,15 +3332,20 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     pinSession(sessionId, machineId, pinLeaf, { agentId });
   }
 
-  /** Reveal a session's store folder on disk — the blob's store size is clickable.
+  /** Reveal a session's tracelet folder on disk — `o` in its tracelet view.
    *  Opens the OS file manager (open · xdg-open · explorer)
    *  detached AND prints the path: the path is the guaranteed feedback, since a headless box over SSH has
-   *  no file manager to open (a remote dev box is exactly that). */
+   *  no file manager to open (a remote dev box is exactly that). A copy oak sync fetched is another machine's. */
   function revealStore(session: string): void {
     if (!session) return;
+    const copy = core.sessionReplica(session)?.machine;
+    if (copy) {
+      state.status = `this is ${copy}'s session: its tracelet is on ${copy}, and this machine holds the copy oak sync fetched`;
+      return schedulePaint();
+    }
     const { dir, state: shown, error } = revealStoreFolder(core, session, fs);
     if (shown === 'unreadable') return traceFailure(error);
-    state.status = shown === 'missing' ? `store folder does not exist: ${dir}` : `store: ${dir}`;
+    state.status = shown === 'missing' ? `tracelet folder does not exist: ${dir}` : `tracelet folder: ${dir}`;
     schedulePaint();
   }
 
@@ -3370,8 +3381,8 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
 
   /**
    * Dispatch a session blob's button. `feed` drives it (its live feed + prompt);
-   * `review` opens the review tab on it; `resolve` accepts every pending edit and clears its store (asks
-   * first — it is destructive to the review state, though never to the files); `kill` stops its agent
+   * `review` opens the review tab on it; `resolve` accepts every pending edit and clears its tracelet (asks
+   * first — it is destructive to the review state, though never to the files); `tracelet` shows its tracelet; `kill` stops its agent
    * (asks first). Shared by the mouse (a button click) and the keyboard (f/r/a/x on the selection).
    */
   function blobAction(action: string, session: string, label: string, selection?: ObservatorySelection): void {
@@ -3391,16 +3402,13 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     }
     if (action === 'review') return reviewSession(session, selection);
     if (action === 'export') return void prepareTraceSave('export', { session, machine });
-    if (action === 'store') {
-      if (machine || core.sessionReplica(session)) return;
-      return revealStore(session);
-    }
+    if (action === 'tracelet') return openTracelet(session, label, machine);
     if ((action === 'resolve' || action === 'kill') && refuseReplica(session, machine)) return;
     // An irreversible verb names where it acts: a session reviewed on another machine says so,
     // and its agent runs there, beyond this machine's reach.
     const on = action === 'resolve' || action === 'kill' ? machine : undefined;
     if (action === 'resolve') {
-      state.confirm = { verb: 'resolve', ids: [], session, label: `accept every pending edit in ${label}${on ? ` on ${on}` : ''} and clear its store` };
+      state.confirm = { verb: 'resolve', ids: [], session, label: `accept every pending edit in ${label}${on ? ` on ${on}` : ''} and clear its tracelet` };
       return schedulePaint();
     }
     if (action === 'kill') {
@@ -5887,12 +5895,12 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
           }
           const res = core.moveStore(parsed.dir);
           if ('error' in res) {
-            state.status = `store not moved — ${res.error}`;
+            state.status = `tracelets folder not moved — ${res.error}`;
             return (schedulePaint(), true);
           }
-          // Said as "store moved", one prefs.json could not record hid that it still names where the store was.
+          // Said as "moved", one prefs.json could not record hid that it still names where the tracelets folder was.
           if (res.unrecorded) {
-            state.status = `store moved to ${res.to}, but its location was not saved, so OAK looks for it where it was — ${res.unrecorded}`;
+            state.status = `tracelets folder moved to ${res.to}, but its location was not saved, so OAK looks for it where it was — ${res.unrecorded}`;
             return (schedulePaint(), true);
           }
           // The move recorded the new location in prefs.json (while captures waited for it); this copy follows it.
@@ -5900,7 +5908,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
           if (want) next.storeDir = parsed.dir;
           else delete next.storeDir;
           prefs = next;
-          state.status = `store moved to ${res.to}${res.left ? ` — ${res.left}` : ''}${res.missed ? ` — ${core.missedDuringMove(res.missed)}` : ''}`;
+          state.status = `tracelets folder moved to ${res.to}${res.left ? ` — ${res.left}` : ''}${res.missed ? ` — ${core.missedDuringMove(res.missed)}` : ''}`;
           ask();
           return (schedulePaint(), true);
         }
@@ -5963,7 +5971,7 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
       else if (row.kind === 'toggle') saveOptions(applyOption(prefs, row.id, 1));
       else if (row.id === 'reset') {
         // Irreversible in one key, so it asks: the file goes, and with it every rebind and the layout.
-        state.confirm = { verb: 'reset', ids: [], label: 'reset every option to its default — keys, layout, editor, theme and the store location (the store itself is not moved)' };
+        state.confirm = { verb: 'reset', ids: [], label: 'reset every option to its default — keys, layout, editor, theme and the tracelets folder (its tracelets are not moved)' };
       }
       return (schedulePaint(), true);
     }
@@ -6713,6 +6721,7 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
   function closeOverlay(): boolean {
     traceSave = null;
     traceViewer = null;
+    if (tracelet) { clearInterval(tracelet.timer); tracelet = null; }
     traceDiff = false;
     traceListOverlay = null;
     searchOpen = false;
@@ -7000,12 +7009,13 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
     } catch (error) { traceFailure(error); }
   }
 
-  async function openTrace(file: string): Promise<void> {
-    const loading = { title: 'Opening trace file…', lines: ['Esc cancels'], scroll: 0 };
+  /** Open a trace file, or (`{ session }`) the session's trace as `oak open --session` builds it from its tracelet. */
+  async function openTrace(source: string | { session: string }): Promise<void> {
+    const loading = { title: typeof source === 'string' ? 'Opening trace file…' : 'Building the session\'s trace…', lines: ['Esc cancels'], scroll: 0 };
     state.overlay = loading;
     schedulePaint();
     try {
-      const raw = await backend!.run(openTraceArgs(file), undefined, { checked: true });
+      const raw = await backend!.run(typeof source === 'string' ? openTraceArgs(source) : ['open', '--session', source.session, '--json'], undefined, { checked: true });
       if (state.overlay?.lines !== loading.lines) return;
       traceViewer = new TraceViewer(raw);
       state.overlay = { title: `${traceViewer.heading} · Enter opens an edit’s Diff · Esc closes`, lines: traceViewer.lines.map(line => '  ' + line), cursor: 0, scroll: 0 };
@@ -7017,7 +7027,68 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
     }
   }
 
+  const traceletShown = (): boolean => !!tracelet && state.overlay?.title === tracelet.title;
+  /** Show a session's tracelet over the Observatory, in the five sections `oak tracelet --session` reads: this machine's,
+   *  or a copy oak sync fetched. `t` opens its trace, `x` exports it, `o` shows its folder; Esc closes. Another machine's
+   *  session has its tracelet there, which this machine does not read. */
+  function openTracelet(session: string, label: string, machine?: string): void {
+    if (machine) {
+      state.status = `${label} is on ${machine}: its tracelet is read there (oak tracelet --session ${session})`;
+      return schedulePaint();
+    }
+    closeOverlay();
+    // Checked every half second, as the docs pane checks on its tick: a timer of the bound's own period fired a moment
+    // before the bound had passed, and skipped a whole period.
+    const timer = setInterval(readTracelet, 500);
+    timer.unref?.();
+    tracelet = { session, label, title: '', view: null, json: '', lines: [], at: 0, error: '', reading: false, started: 0, timer };
+    renderTracelet(0);
+    readTracelet();
+  }
+  function renderTracelet(scroll = state.overlay?.scroll ?? 0): void {
+    const tl = tracelet!;
+    const copy = traceletCopy(tl.view);
+    const when = tl.error ? `could not be read at ${core.relTime(tl.at)}: ${tl.error}` : tl.at ? `read ${core.relTime(tl.at)}` : 'reading…';
+    tl.title = `Tracelet · ${tl.label}${copy ? ` · copy from ${copy}` : ''} · ${when} · t trace · x export · o folder · esc closes`;
+    if (!tl.view) tl.lines = ['  ' + (tl.error ? `The tracelet could not be read: ${tl.error}` : 'Reading the session\'s tracelet…')];
+    state.overlay = { title: tl.title, lines: tl.lines, scroll };
+    schedulePaint();
+  }
+  /** Read the shown tracelet again, once TRACELET_REFRESH_MS has passed since the last read began; a tracelet no longer
+   *  on screen (another overlay took its place) is read no more. */
+  function readTracelet(): void {
+    const tl = tracelet;
+    if (!tl) return;
+    if (tl.started && !traceletShown()) { clearInterval(tl.timer); tracelet = null; return; }
+    if (tl.reading || Date.now() - tl.started < TRACELET_REFRESH_MS) return;
+    tl.reading = true;
+    tl.started = Date.now();
+    void backend!.run(['tracelet', '--session', tl.session, '--json'], undefined, { checked: true }).then((raw) => {
+      tl.error = '';
+      if (raw === tl.json) return;
+      tl.view = JSON.parse(raw) as TraceletJson;
+      tl.json = raw;
+      const { lines, heads } = traceletLines(tl.view);
+      const head = new Set(heads);
+      tl.lines = lines.map((line, i) => '  ' + (head.has(i) && colorDepth !== 'none' ? `\x1b[1m${line}\x1b[22m` : line));
+    }).catch((error) => { tl.error = traceText(String(error?.message || error)).trim().split('\n')[0]; }).finally(() => {
+      tl.reading = false;
+      tl.at = Date.now();
+      if (tracelet === tl && traceletShown()) renderTracelet();
+    });
+  }
+
   function traceKey(ev: { key: string; ctrl?: boolean; alt?: boolean }): boolean {
+    // The tracelet's keys: its session's trace, the trace's export, and its folder. The rest scroll it or close it.
+    if (traceletShown() && !ev.ctrl && !ev.alt && ['t', 'x', 'o'].includes(ev.key)) {
+      const { session } = tracelet!;
+      if (ev.key === 'o') revealStore(session);
+      else {
+        closeOverlay();
+        void (ev.key === 't' ? openTrace({ session }) : prepareTraceSave('export', { session }));
+      }
+      return true;
+    }
     if (traceSave) {
       if (ev.key === 'escape') closeOverlay();
       else if (ev.key === 'enter') void saveTrace();
@@ -7182,7 +7253,7 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
       return schedulePaint();
     }
     // `rest` is deliberately DROPPED, not forwarded — see COMMANDS. Say so rather than ignoring it
-    // silently, or `:store --move /tmp/x` looks like it worked.
+    // silently, or `:tracelet --move /tmp/x` looks like it worked.
     state.status = rest.length ? `${name} takes no arguments here — running the plain form…` : `running ${name}…`;
     schedulePaint();
     runVerb(name, cmd.args());
@@ -7613,7 +7684,7 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
     const reviewed = (): string => tabs.find((t) => t.id === 'review')?.session || state.session;
     const session = selection?.session || reviewed();
     const label = selection?.label || session.slice(0, 8);
-    if (selection?.agentId && (key === 'R' || key === 'X' || key === 't')) {
+    if (selection?.agentId && (key === 'R' || key === 'X' || key === 't' || key === 'T')) {
       state.status = 'Worker log · select the parent session for its herdr pane or session actions'; schedulePaint(); return true;
     }
     if (keys().get(key) === 'copy' && selection?.session) {
@@ -7642,6 +7713,7 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
       // Both ask first, and esc (or n) cancels: the blob's resolve and stop buttons, from the keyboard.
       case 'R': blobAction('resolve', session, label, selection || undefined); return true;
       case 'X': blobAction('kill', session, label, selection || undefined); return true;
+      case 'T': blobAction('tracelet', session, label, selection || undefined); return true;
       case 'B':
         // Changes retention, not identity. A pinned conversation survives the filter.
         state.allSessions = !state.allSessions;
@@ -8613,7 +8685,7 @@ export const COMMANDS: Readonly<Record<string, { args: () => string[]; what: str
   // `?` is the key the frame advertises for help everywhere else, so it is the thing a reader types
   // into a prompt first. It answered "no command" until now.
   '?': { args: () => ['help'], what: 'the CLI’s own help — every verb this build has' },
-  store: { args: () => ['store'], what: 'where the observatory keeps its data' },
+  tracelet: { args: () => ['tracelet'], what: 'the tracelets folder, where OAK keeps each session’s tracelet' },
   doctor: { args: () => ['doctor'], what: 'check the setup' },
   status: { args: () => ['status'], what: 'hooks, session and edit counts' },
   version: { args: () => ['version'], what: 'this build' },
@@ -8698,10 +8770,12 @@ export function helpLines(prefs: import('@oak-observatory/core').Prefs, herdr: i
       '                        in herdr; no pane disables replies',
       "    t                   go to the session's herdr pane",
       '    W                   open this workspace window in your GUI editor (one machine and workspace)',
-      '    R                   resolve the session: keep its pending edits and clear its store (asks first)',
+      '    R                   resolve the session: keep its pending edits and clear its tracelet (asks first)',
       "    X                   stop the session's running agent (asks first; esc or n cancels either)",
+      "    T                   the session's tracelet: activity, edits, logs, file versions and sync, read again",
+      '                        every 2 s; t its trace, x export the trace, o its folder (a copy oak sync fetched too)',
       '    B                   show or hide archived sessions (no pane, no pending edits and no worker at it)',
-      '    buttons             ↗ herdr · ⌕ review · ⚑ resolve · ■ stop, under the session title',
+      '    buttons             ↗ herdr · ⌕ review · ⚑ resolve · ■ stop · ↗ tracelet, under the session title',
       '    F4, F5, …           focus a pane; press again to zoom, again to restore',
       '    ←/→                 focus master / detail; wheel or PgUp/PgDn scroll each pane',
       "                        (on a session's workers row, → opens its group and ← closes it)",
@@ -8794,10 +8868,10 @@ export function helpLines(prefs: import('@oak-observatory/core').Prefs, herdr: i
       `    ${(km.get('E') ? k('editor') : `${k('editor')} / E`).padEnd(14)} open the selection in the terminal editor (GUI editors detach; terminal ones take over until exit; a saved machine's file opens there, over ssh or Remote-SSH)`,
       `    W              open the selection in the GUI editor, at the edit's line when an edit is selected (${k('options')} sets it; a saved machine's file opens through Remote-SSH, a JetBrains IDE's project through Gateway)`,
       ...boundRows([
-        ['options', 'options (editor, display, store, sync, keys)'],
+        ['options', 'options (editor, display, tracelets, sync, keys)'],
         ['help', 'these keys'],
       ]),
-      '    :              the palette: type a command (status, doctor, store, ignore, version, help,',
+      '    :              the palette: type a command (status, doctor, tracelet, ignore, version, help,',
       '                   comment [<line>:] <note>, send-comments, quote) and Enter runs it; or type to',
       '                   find sessions, tabs, workspaces and actions (scattered letters work)',
       '',
@@ -8808,7 +8882,7 @@ export function helpLines(prefs: import('@oak-observatory/core').Prefs, herdr: i
       '',
       '  Every verb key above is READ FROM YOUR OWN KEYMAP, so a rebind shows here the moment you',
       '  make it, and the options window rebinds them. It refuses the keys the frame keeps for',
-      "  itself — Space, the digits, : ' ` and the Observatory's own c d f t v B H J K L R W X | -;",
+      "  itself — Space, the digits, : ' ` and the Observatory's own c d f t v B H J K L R T W X | -;",
       '  F-keys, arrows, Tab, Enter and Esc are never offered, because they are how you leave a mode.',
   ];
 }

@@ -78,7 +78,7 @@ class StoreFolderRevealTest : ObservatoryPlatformTestCase() {
         ReviewOps.revealStoreFolder(project, ClaudePaths.storeDir("fixturegone").toString())
         ReviewOps.revealStoreFolder(project, "")
         assertEquals("a missing folder and no session open nothing", listOf(store), opened)
-        assertTrue("a missing folder is SAID: $warnings", warnings.any { it.contains("fixtureg has no store folder yet") })
+        assertTrue("a missing folder is SAID: $warnings", warnings.any { it.contains("fixtureg has no tracelet folder yet") })
         assertTrue("no session is SAID: $warnings", warnings.any { it.contains("No session is selected") })
     }
 

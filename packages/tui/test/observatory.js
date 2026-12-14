@@ -15,19 +15,30 @@ const { workspaceFixture } = require('../../core/test/fixtures/workspace-fixture
 process.env.TZ = 'UTC';
 const g = tui.glyphs('ascii');
 
-test('store button belongs to local sessions and a fetched copy is read-only', () => {
+test('T is the Observatory\'s tracelet key: a Review verb cannot take it, so one letter never means two things', () => {
+  const refused = tui.setOption({}, 'key:keep', 'T');
+  assert.match(refused.__reject ?? '', /^T is kept for the frame itself \(.*\bR T X\b.*\) — choose another key$/);
+  assert.equal(refused.keys, undefined, 'nothing saved');
+  // A prefs file that binds it (an older build allowed T) keeps it out of the live keymap.
+  const p = core.parsePrefs({ keys: { keep: 'T' } });
+  assert.deepEqual([p.keys, p.blockedKeys], [undefined, { keep: 'T' }]);
+  assert.equal(core.keymap(p).get('T'), undefined);
+  assert.deepEqual(tui.setOption({}, 'key:keep', 'Z').keys, { keep: 'Z' }, 'control: an ordinary key is saved');
+});
+
+test('tracelet button belongs to this machine\'s sessions, a fetched copy\'s included, and a fetched copy is read-only', () => {
   const detail = (id, machine, copy) => {
     const state = tui.selectAndPin(fixture(), id, 'obs-detail', machine);
     state.localReplica = () => copy;
     return tui.observatoryDetailRows(state, 120, g, 'none');
   };
   const buttons = rows => rows.flatMap(row => (row.buttons ?? []).map(button => button.action));
-  assert.ok(buttons(detail('claude-conversation', 'local')).includes('store'));
-  assert.ok(!buttons(detail('remote-done', 'build')).includes('store'));
+  assert.ok(buttons(detail('claude-conversation', 'local')).includes('tracelet'));
+  assert.ok(!buttons(detail('remote-done', 'build')).includes('tracelet'), 'another machine\'s session has its tracelet there');
   assert.ok(buttons(detail('remote-done', 'build')).includes('export'), 'another machine\'s session exports from there');
   const copy = detail('claude-conversation', 'local', 'archive-box');
   assert.match(copy.map(row => row.cells).join('\n'), /Copy from archive-box/);
-  assert.deepEqual(buttons(copy), ['review', 'export'], 'a copy reads and exports, and decides nothing');
+  assert.deepEqual(buttons(copy), ['review', 'export', 'tracelet'], 'a copy reads, exports and shows its tracelet, and decides nothing');
 });
 
 test('palette trace flow previews, saves, and opens the read-only Diff', t => {
@@ -2414,10 +2425,11 @@ test('herdr footer explains tmux send-prefix and preserves the ordinary hint', t
 for (const check of ['views', 'fallback', 'launch-failed', 'launch-refused', 'tick-pref', 'tick-flag', 'identity', 'hand-observatory', 'hand-wait', 'synced-hand', 'synced-hand-unsaved', 'help', 'delete', 'delete-folder',
   'sync-inbox', 'sync-options', 'sync-cursor', 'sync-stamp', 'sync-none', 'sync-saved', 'fixed-tabs', 'native-mouse', 'native-keys', 'native-kitty', 'prefix-quit', 'repeat-keys', 'usage', 'once', 'once-newest', 'once-screen', 'detail-scroll',
   'ctrl-q-herdr', 'ctrl-q-observatory', 'ctrl-q-review', 'ctrl-q-reply', 'ctrl-q-overlay', 'ctrl-q-palette', 'ctrl-q-confirm', 'ctrl-q-timeout', 'ctrl-q-prefix', 'ctrl-q-shared',
-  'click-pin', 'click-split', 'done-fold', 'workspace-nav', 'worker-rows', 'worker-preview', 'worker-vanish']) test(`Observatory app regression: ${check}`, () => {
+  'click-pin', 'click-split', 'done-fold', 'workspace-nav', 'worker-rows', 'worker-preview', 'worker-vanish', 'tracelet']) test(`Observatory app regression: ${check}`, () => {
   const result = require('child_process').spawnSync(process.execPath, [path.join(__dirname, 'fixtures/observatory-app-probe.cjs')], {
-    // The sync checks walk the options window a key at a time, as a reader does: seconds, more on a loaded machine.
-    encoding: 'utf8', timeout: check.startsWith('sync-') ? 30000 : 10000, env: { ...process.env, NODE_TEST_CONTEXT: '', OAK_APP_FIX_CHECK: check },
+    // The sync checks walk the options window a key at a time, as a reader does: seconds, more on a loaded machine. The
+    // tracelet check waits out its reads, 2 s apart.
+    encoding: 'utf8', timeout: check.startsWith('sync-') || check === 'tracelet' ? 30000 : 10000, env: { ...process.env, NODE_TEST_CONTEXT: '', OAK_APP_FIX_CHECK: check },
   });
   assert.equal(result.status, 0, result.stderr || result.error?.message);
   assert.match(result.stderr, new RegExp(`PASS: ${check}`));
@@ -2845,7 +2857,7 @@ test('Observatory detail: buttons a narrow pane breaks across rows keep their ow
     assert.ok(rows.length > 1, `${cols} columns break them`);
     // Every button is drawn where its row says, whole, and each once.
     assert.deepEqual(rows.flatMap((r) => r.buttons.map((b) => [b.action, r.cells.slice(b.x, b.x + b.w)])),
-      [['herdr', '↗ herdr'], ['review', '⌕ review'], ['resolve', '⚑ resolve'], ['kill', '■ stop'], ['export', '↓ export'], ['store', '↗ store']], `at ${cols} columns`);
+      [['herdr', '↗ herdr'], ['review', '⌕ review'], ['resolve', '⚑ resolve'], ['kill', '■ stop'], ['export', '↓ export'], ['tracelet', '↗ tracelet']], `at ${cols} columns`);
     for (const r of rows) assert.ok(tui.displayWidth(r.cells) <= cols, `${JSON.stringify(r.cells)} fits in ${cols}`);
   }
 });

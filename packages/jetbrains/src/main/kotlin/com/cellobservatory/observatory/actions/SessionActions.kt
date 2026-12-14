@@ -14,7 +14,7 @@ import com.intellij.openapi.ui.Messages
 
 /**
  * Session-level utility actions, registered in plugin.xml so the panel-only commands (Setup Check,
- * Export, Switch Session, Clean Store, Accept/Reject All, Clear Resolved, Spotlight, Search, Install
+ * Export, Switch Session, Show Tracelet, Clean Tracelets, Accept/Reject All, Clear Resolved, Spotlight, Search, Install
  * Hooks) are reachable from Find Action and can be keybound — parity with VS Code, where the same
  * commands live in the palette. Each reuses the SAME shared handler the tree toolbars call (ReviewOps
  * / the service), so behavior never forks.
@@ -64,6 +64,13 @@ class ExportTraceAction : SessionAction() {
     }
 }
 
+/** Show the reviewed session's tracelet: its activity, edits, logs, file versions and sync state, read-only. */
+class ShowTraceletAction : SessionAction() {
+    override fun actionPerformed(e: AnActionEvent) {
+        ReviewOps.showTracelet(e.project ?: return)
+    }
+}
+
 /** Open a trace file someone exported, read-only (`oak open`). Needs no session. */
 class OpenTraceFileAction : SessionAction() {
     override fun actionPerformed(e: AnActionEvent) {
@@ -78,7 +85,7 @@ class SwitchSessionAction : SessionAction() {
     }
 }
 
-/** Store maintenance: GC orphaned blobs, or drop the whole session. */
+/** Tracelet maintenance: GC orphaned blobs, or drop the whole session. */
 class CleanStoreAction : SessionDecisionAction() {
     override fun actionPerformed(e: AnActionEvent) {
         ReviewOps.cleanStore(e.project ?: return)

@@ -29,7 +29,8 @@ class TraceExportTest : ObservatoryPlatformTestCase() {
         ClaudePaths.configDirOverride = dir.toPath()
         oldBin = ObservatorySettings.instance.state.observatoryBin
         oldPin = ObservatorySettings.instance.state.session
-        ObservatorySettings.instance.state.observatoryBin = File(dir, "oak").apply {
+        // Not `oak`: in the config dir, that is OAK's own folder since 0.13.0.
+        ObservatorySettings.instance.state.observatoryBin = File(dir, "oak-stub").apply {
             writeText("""#!/bin/sh
 printf '%s | deadline=%s\n' "${'$'}*" "${'$'}OAK_MACHINE_TIMEOUT_MS" >> '${dir.path}/calls'
 case "${'$'}*" in
@@ -64,7 +65,7 @@ esac
         assertTrue(am.getAction("ClaudeObservatory.OpenTraceFile") is com.cellobservatory.observatory.actions.OpenTraceFileAction)
         assertTrue(am.getAction("ClaudeObservatory.ExportSummary") is com.cellobservatory.observatory.actions.ExportReviewSummaryAction)
         // …reached from menus, not only Find Action: Tools > OAK, and the Traces window's options menu.
-        val ids = listOf("ClaudeObservatory.ExportTrace", "ClaudeObservatory.ExportSummary", "ClaudeObservatory.OpenTraceFile")
+        val ids = listOf("ClaudeObservatory.ShowTracelet", "ClaudeObservatory.ExportTrace", "ClaudeObservatory.ExportSummary", "ClaudeObservatory.OpenTraceFile")
         val menu = com.cellobservatory.observatory.ui.ObservatoryToolWindowFactory.traceActions() as com.intellij.openapi.actionSystem.DefaultActionGroup
         assertEquals(ids, menu.childActionsOrStubs.map { am.getId(it) })
         val tools = am.getAction("ToolsMenu") as com.intellij.openapi.actionSystem.DefaultActionGroup
@@ -139,7 +140,7 @@ esac
         val id = "own-session-0001"
         assertEquals(listOf("Copy session id" to id), ReviewOps.sessionCopyItems(id, local = true))
         Files.createDirectories(ClaudePaths.storeDir(id))
-        assertEquals(listOf("Copy session id" to id, "Copy store path" to ClaudePaths.storeDir(id).toString()), ReviewOps.sessionCopyItems(id, local = true))
+        assertEquals(listOf("Copy session id" to id, "Copy tracelet path" to ClaudePaths.storeDir(id).toString()), ReviewOps.sessionCopyItems(id, local = true))
         assertEquals("another machine's row: its id only", listOf("Copy session id" to id), ReviewOps.sessionCopyItems(id, local = false))
     }
 
@@ -166,7 +167,7 @@ esac
         assertEquals(copy, service.currentSession())
         assertEquals(1, service.log().size)
         assertEquals(" · copy from lab-b · read-only", service.machineSuffix())
-        assertEquals("a fetched copy has no store folder of its own here", listOf("Copy session id" to copy), ReviewOps.sessionCopyItems(copy, local = true))
+        assertEquals("a fetched copy has no tracelet folder of its own here", listOf("Copy session id" to copy), ReviewOps.sessionCopyItems(copy, local = true))
 
         assertTrue(ReviewOps.refuseOnCopy(project, copy))
         ReviewOps.keepAll(project, copy)

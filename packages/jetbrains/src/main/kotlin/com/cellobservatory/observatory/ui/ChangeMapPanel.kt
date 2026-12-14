@@ -1137,6 +1137,7 @@ class ChangeMapPanel(private val project: Project) : SimpleToolWindowPanel(true,
                 }
                 JPopupMenu().apply {
                     add(menuItem("Open workspace window") { WorkspaceWindow.open(project, target.first, target.second) })
+                    if (row is SessionRow) add(menuItem(ReviewOps.SHOW_TRACELET) { ReviewOps.showTracelet(project, row.id) })
                     if (row is RemoteSessionRow) {
                         add(menuItem("Review on ${row.machine}") { ReviewOps.applyRemoteSessionChoice(project, row.machine, row.session.id) })
                         add(menuItem("Resolve on ${row.machine}") { resolveSessionRow(row.session, row.machine) })
@@ -2384,11 +2385,11 @@ class ChangeMapPanel(private val project: Project) : SimpleToolWindowPanel(true,
         }.apply {
             templatePresentation.icon = NavTint.tint(AllIcons.ToolbarDecorator.Export, NavTint.BLUE)
             templatePresentation.description =
-                "Export — a shareable review summary (markdown), or the full session trace of everything recorded (JSON)"
+                "Export — a shareable review summary (markdown), or the trace of everything recorded (JSON)"
             add(action("Review Summary (markdown)", AllIcons.FileTypes.Text) {
                 withSession { ReviewOps.exportSummary(project) }
             })
-            add(action("Full Session Trace (JSON)…", AllIcons.FileTypes.Json) {
+            add(action("Trace (JSON)…", AllIcons.FileTypes.Json) {
                 withSession { ReviewOps.exportTrace(project) }
             })
         }
@@ -3016,7 +3017,7 @@ class ChangeMapPanel(private val project: Project) : SimpleToolWindowPanel(true,
             if (row.pending > 0) panel.add(frag("resolve", JBColor.namedColor("Link.activeForeground", MT_WORKING), tag = SESSIONS_RESOLVE_TAG, small = true))
             panel.toolTipText = "${row.displayName}\nsession ${row.id}" +
                 (if (row.current) "\nthe live session for this workspace" else "") +
-                (if (row.storeBytes > 0) "\nstore on disk: ${compactBytes(row.storeBytes)} — click the size to open its folder" else "") +
+                (if (row.storeBytes > 0) "\ntracelet on disk: ${compactBytes(row.storeBytes)} — click the size to open its folder, or right-click the row to show it" else "") +
                 "\nClick to review this session — it becomes the subject of every observatory window."
         }
     }
