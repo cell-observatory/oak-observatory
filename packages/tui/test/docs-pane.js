@@ -967,7 +967,10 @@ setInterval(() => {
   for (let i = 0; i < 200 && reads().length < 4; i++) await new Promise((resolve) => setTimeout(resolve, 50));
   const gaps = reads().slice(1).map((at, i) => at - reads()[i]);
   assert.ok(gaps.length >= 3 && gaps.every((gap) => gap >= 1500), `read again every 2 s at most: ${gaps.join(', ')} ms apart`);
-  // Not shown, it is not read: the list is shown for 3 s, and no read starts.
+  // Not shown, it is not read: the list is shown for 3 s, and no read starts. q comes just after a read is logged, so
+  // no read the stub has yet to log is under way.
+  const logged = reads().length;
+  for (let i = 0; i < 100 && reads().length === logged; i++) await new Promise((resolve) => setTimeout(resolve, 50));
   await type('q');
   await seen('filter: ▏');
   const before = reads().length;
@@ -977,6 +980,10 @@ setInterval(() => {
   // read while the prompt is open.
   await type('\x1b[C');
   await seen('Tracelet · copy from build-box');
+  // Shown again after 3 s, it is read at once. The stub logs a read only once its process runs, late on a slow runner,
+  // so that read is counted before the prompt opens.
+  for (let i = 0; i < 100 && reads().length === before; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(reads().length, before + 1, 'read once shown again');
   await type('x');
   await seen('Export preview · enter saves · esc cancels', 'Save to oak-trace-0d0c0000.json▏');
   const prompted = reads().length;
