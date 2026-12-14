@@ -105,6 +105,12 @@ count.
 following focus counts as closed by hand: it does not open again beside that agent pane until
 **Show session docs** runs.
 
+**Updates.** A docs pane runs the OAK it started with. When `oak update` (or a rebuild) replaces
+OAK's files, the pane starts the new version in its place, beside the same agent, within a few
+seconds of the files settling: once the new version answers `--version`, and not while its editor,
+a save prompt, the file picker or a trace build is open. Open tabs start over. A new version that
+does not start is named in the pane, which keeps running the version it has.
+
 **Tabs and keys.** Files and diffs open in tabs. Opening the same file again selects its
 existing tab. Ctrl+Page Up and Ctrl+Page Down switch tabs, and Right advances. Ctrl+W or
 the tab’s × closes it.
@@ -145,10 +151,11 @@ first. The filter matches their titles.
   previous subagent or side chat.
 - Side chats are read-only: the pane does not start or continue them.
 
-**Store and traces.** Last in the chooser, under **Store**, is **Session trace**, listed when
+**Store and traces.** First in the chooser, under **Store**, is **Session trace**, listed when
 this machine holds the session's store or transcript, and labelled `copy from <machine>` for a copy
-`oak sync fetch` brought. Enter or a click opens the session's trace, rendered read-only as
-`oak open` renders an exported trace.
+`oak sync fetch` brought. The files follow under **Files**, and the cursor starts on the newest.
+Enter or a click opens the session's trace, rendered read-only as `oak open` renders an exported
+trace.
 
 - The CLI builds it, `oak open --session <id> --json`, in a child process, never on the pane's
   input path. A large session takes seconds: the tab says it is building, keys keep working, and

@@ -107,8 +107,8 @@ export function visibleEntries(v: DocsView): DocsEntry[] {
   return v.filter ? v.entries.filter((e) => fuzzyMatch(docsDisplayPath(e.file, v.cwd, v.home), v.filter) !== null) : v.entries;
 }
 
-/** What the Files chooser lists, in its order: the files, then the subagents, then the side chats, then the Store
- *  section's entry. The filter matches a file's path, a transcript's title and the entry's label. */
+/** What the Files chooser lists, in its order: the Store section's entry, then the files, then the subagents, then the
+ *  side chats. The filter matches a file's path, a transcript's title and the entry's label. */
 export type DocsItem = { kind: 'file'; entry: DocsEntry } | { kind: 'transcript'; transcript: SessionTranscript } | { kind: 'store'; label: string };
 
 /** The Store section's entry, as the list shows it. */
@@ -118,9 +118,16 @@ export function chooserItems(v: DocsView): DocsItem[] {
   const files = visibleEntries(v).map((entry): DocsItem => ({ kind: 'file', entry }));
   const transcripts = v.filter ? v.transcripts.filter((t) => fuzzyMatch(t.title, v.filter) !== null) : v.transcripts;
   const label = v.store ? storeLabel(v.store) : '';
-  // Pinned at the bottom, so the newest file stays first and keeps the default selection.
+  // First, so it is on screen however long the list: at the bottom, a session with more files than rows hid it.
   const store: DocsItem[] = v.store && (!v.filter || fuzzyMatch(label, v.filter) !== null) ? [{ kind: 'store', label }] : [];
-  return [...files, ...transcripts.map((transcript): DocsItem => ({ kind: 'transcript', transcript })), ...store];
+  return [...store, ...files, ...transcripts.map((transcript): DocsItem => ({ kind: 'transcript', transcript }))];
+}
+
+/** Where the chooser's cursor starts: on the first item after the Store entry (the newest file), so enter still opens
+ *  it; on the entry when nothing else is listed. */
+export function homeCursor(v: DocsView): number {
+  const items = chooserItems(v);
+  return items.length > 1 && items[0].kind === 'store' ? 1 : 0;
 }
 
 /** Codex's sidebar marks: a turn at work, the last one done or stopped, or failed. */
@@ -249,7 +256,7 @@ export function docsKey(v0: DocsView, k: KeyEvent, page: number, doc: RenderedDo
     const items = chooserItems(v);
     if (k.key === 'enter') return ret(openItem(items[v.cursor]));
     if (k.key === 'escape' || k.key === 'tab') {
-      if (k.key === 'escape' && v.filter) { v.filter = ''; v.cursor = 0; v.top = null; }
+      if (k.key === 'escape' && v.filter) { v.filter = ''; v.cursor = homeCursor(v); v.top = null; }
       else if (v.lastTab) v = selectTab(v, v.lastTab);
       return ret();
     }
@@ -262,8 +269,8 @@ export function docsKey(v0: DocsView, k: KeyEvent, page: number, doc: RenderedDo
     else if (k.key === 'home') delta = -items.length;
     else if (k.key === 'end') delta = items.length;
     else if (k.ctrl && k.key === 'e') return ret(items[v.cursor]?.kind === 'file' ? { t: 'edit' } : null);
-    else if (k.key === 'backspace') { v.filter = removeLast(v.filter); v.cursor = 0; v.top = null; }
-    else if (printable(k)) { v.filter += k.key; v.cursor = 0; v.top = null; }
+    else if (k.key === 'backspace') { v.filter = removeLast(v.filter); v.cursor = homeCursor(v); v.top = null; }
+    else if (printable(k)) { v.filter += k.key; v.cursor = homeCursor(v); v.top = null; }
     if (delta) { v.cursor = clamp(v.cursor + delta, 0, items.length - 1); v.top = null; }
     return ret();
   }
@@ -350,27 +357,29 @@ export function docsKey(v0: DocsView, k: KeyEvent, page: number, doc: RenderedDo
     case 'n': case ']': case 'p': case '[': {
       if (tab.view.kind === 'transcript') {
         // The next or previous subagent or side chat in the list.
-        const shown = chooserItems(v).filter((item) => item.kind === 'transcript');
+        const items = chooserItems(v);
+        const shown = items.filter((item) => item.kind === 'transcript');
         if (!shown.length) break;
         const id = tab.view.id;
         const at = shown.findIndex((item) => item.kind === 'transcript' && item.transcript.id === id);
         const next = k.key === 'n' || k.key === ']';
         const to = ((at < 0 ? (next ? -1 : 0) : at) + (next ? 1 : -1) + shown.length) % shown.length;
-        v.cursor = list.length + to;
+        v.cursor = items.indexOf(shown[to]);
         v.top = null;
         return ret(openItem(shown[to]));
       }
       if (!stepping || !list.length) break;
       const next = k.key === 'n' || k.key === ']';
       const at = list.findIndex((e) => e.file === stepping);
-      v.cursor = ((at < 0 ? (next ? -1 : 0) : at) + (next ? 1 : -1) + list.length) % list.length;
+      const to = ((at < 0 ? (next ? -1 : 0) : at) + (next ? 1 : -1) + list.length) % list.length;
+      v.cursor = chooserItems(v).findIndex((item) => item.kind === 'file' && item.entry === list[to]);
       v.top = null;
-      return ret({ t: 'show', file: list[v.cursor].file });
+      return ret({ t: 'show', file: list[to].file });
     }
     case 'e': if (file) return ret({ t: 'edit' }); break;
     case 'c': if (file) return ret({ t: 'copy', file }); break;
     case 'd': if (file) return ret({ t: 'diff', file }); break;
-    case '/': v.filter = ''; v.cursor = 0; v.top = null; v = selectTab(v, 0); break;
+    case '/': v.filter = ''; v.cursor = homeCursor(v); v.top = null; v = selectTab(v, 0); break;
     case 'q': case 'escape': case 'backspace': case 'h': case 'left': v = selectTab(v, 0); break;
   }
   return ret();
@@ -499,7 +508,8 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
     // A section's heading rides on its first row's block, so scrolling and the cursor still count items.
     const heads = (v.picker ? [] : listed).map((item, i): string[] => {
       const before = listed[i - 1];
-      if (item.kind === 'file' || (item.kind === 'transcript' && before?.kind === 'transcript' && before.transcript.kind === item.transcript.kind)) return [];
+      if (item.kind === 'file') return before?.kind === 'store' ? fit(bold('Files', depth), cols) : [];
+      if (item.kind === 'transcript' && before?.kind === 'transcript' && before.transcript.kind === item.transcript.kind) return [];
       return fit(bold(item.kind === 'store' ? 'Store' : item.transcript.kind === 'side-chat' ? 'Side chats' : 'Subagents', depth), cols);
     });
     // The Store section alone: the session has no files, as an empty list said before it was there.

@@ -20,7 +20,7 @@ import { createDecoder } from './input';
 import { colorDepth as detectColorDepth } from './glyphs';
 import { sanitizeCell, stripSgr, wrapVisible } from './textwidth';
 import { activeDocsTab, chooserItems, clamp, docsKey, docsLayout, docsMouse, docsPathCopy, emptyDocsView, followDocsTail,
-  scrollToDocsCitation, setDocsTab, showDocsTab, visibleEntries, type DocsEntry, type DocsItem, type DocsView } from './docs-view';
+  homeCursor, scrollToDocsCitation, setDocsTab, showDocsTab, type DocsEntry, type DocsItem, type DocsView } from './docs-view';
 import { readDocsDiff, renderDocsDiff } from './docs-diff';
 import { transcriptRows } from './docs-transcript';
 export * from './docs-view';
@@ -192,11 +192,11 @@ const itemKey = (item: DocsItem | undefined): string | undefined =>
 /** The cursor back on the item it was on in `before`, or within the list. */
 function keepCursor(before: DocsView, v: DocsView): DocsView {
   const listed = chooserItems(before);
-  // The Store entry alone in the list has the cursor by default, not by choice: the first item listed above it takes it.
+  // The Store entry alone in the list has the cursor by default, not by choice: the newest file listed after it takes it.
   const key = listed.length === 1 && listed[0].kind === 'store' ? undefined : itemKey(listed[before.cursor]);
   const items = chooserItems(v);
   const at = key ? items.findIndex((item) => itemKey(item) === key) : -1;
-  return { ...v, cursor: at >= 0 ? at : clamp(v.cursor, 0, Math.max(0, items.length - 1)) };
+  return { ...v, cursor: at >= 0 ? at : key ? clamp(v.cursor, 0, Math.max(0, items.length - 1)) : homeCursor(v) };
 }
 
 interface TranscriptTab {
@@ -252,6 +252,19 @@ export interface DocsPaneOptions {
 }
 
 interface AgentInfo { pane: string; terminal: string; session: string | null; kind: string | null; cwd: string | null; tab: string }
+
+/** How often a pane looks whether OAK's files changed under it (`oak update`, a rebuild). */
+const UPDATE_CHECK_MS = 2000;
+
+/** What `oak update` or a rebuild changes of the CLI a pane runs: its entry point (links followed) and the bundle beside
+ *  it, each by inode, size and modification time. Empty while the entry point is missing, as during an install. */
+export function cliStamp(cli: string): string {
+  let entry: string;
+  try { entry = fs.realpathSync(cli); } catch { return ''; }
+  return [entry, path.join(path.dirname(entry), 'cli.js')].map((file) => {
+    try { const st = fs.statSync(file); return `${file}\t${st.ino}\t${st.size}\t${st.mtimeMs}`; } catch { return `${file}\t-`; }
+  }).join('\n');
+}
 
 async function paneInfo(pane: string): Promise<core.HerdrApi.PaneInfo | null> {
   try { return (await core.herdrRequest('pane.get', { pane_id: pane }, { timeoutMs: 3000 })).pane; } catch { return null; }
@@ -691,6 +704,52 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
     process.exit(0);
   };
 
+  // --- a new version of OAK. A pane runs the code it started with until it ends, so after `oak update` (or a rebuild) it
+  // starts again on the new code in place: the same process (execve), so the same pane, lock and agent. It waits until
+  // the files stayed the same for one check and the new CLI answers --version, and for nothing to be under way: the
+  // editor, a save, the picker or a trace build.
+  const startStamp = o.cli ? cliStamp(o.cli) : '';
+  let seenStamp = startStamp, lastUpdateCheck = Date.now(), probing = false;
+  /** The files of an update this pane could not start: said once, and tried again when they change. */
+  let refusedStamp = '';
+  const refuseUpdate = (why: string): void => {
+    refusedStamp = seenStamp;
+    state = { ...state, message: why };
+    paint();
+  };
+  const restart = (): void => {
+    const execve = (process as { execve?: (file: string, args: string[], env: NodeJS.ProcessEnv) => never }).execve;
+    if (typeof execve !== 'function') return refuseUpdate('OAK was updated: close this pane (ctrl+q) and open it again to use the new version.');
+    for (const tr of traces.values()) stopTrace(tr);
+    leave();
+    try {
+      // The old install's folder is gone; the new process starts in the new one's.
+      try { process.chdir(path.dirname(fs.realpathSync(o.cli!))); } catch { process.chdir(os.homedir()); }
+      execve.call(process, process.execPath, [process.execPath, ...process.execArgv, ...process.argv.slice(1)], { ...env, OAK_DOCS_AGENT: agent.pane });
+    } catch (e) {
+      enter();
+      refuseUpdate(`OAK was updated, but this pane could not start its new version (${firstLine(String((e as Error).message || e))}): close it (ctrl+q) and open it again.`);
+    }
+  };
+  const restartIfUpdated = (): void => {
+    if (!o.cli || !startStamp || probing || Date.now() - lastUpdateCheck < UPDATE_CHECK_MS) return;
+    lastUpdateCheck = Date.now();
+    const stamp = cliStamp(o.cli);
+    const settled = stamp === seenStamp;
+    seenStamp = stamp;
+    if (!stamp || stamp === startStamp || stamp === refusedStamp || !settled) return;
+    if (editing || state.save || state.picker || [...traces.values()].some((tr) => tr.view.child || tr.raw.child)) return;
+    probing = true;
+    const probe = cliRun(['--version'], 64 * 1024, (r) => {
+      clearTimeout(timer);
+      probing = false;
+      if (ended || cliStamp(o.cli!) !== stamp) return;
+      if (r.code !== 0) return refuseUpdate(`OAK was updated, but its new version did not start (${firstLine(r.stderr) || `exit ${r.code ?? 'on a signal'}`}): this pane keeps the version it started with.`);
+      restart();
+    });
+    const timer = setTimeout(() => probe?.kill(), 15000);
+  };
+
   // --- the editor
   const edit = (file: string, line?: number): void => {
     const ed = core.docsEditor(prefs.editor, env, (bin) => core.whichOnPath(bin, env.PATH));
@@ -812,6 +871,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
   let lastSourcesCheck = 0;
   tick = setInterval(() => {
     if (ended || editing) return;
+    restartIfUpdated();
     let dirty = reloadIfChanged();
     void takeRequests();
     const { view } = activeDocsTab(state);
@@ -850,7 +910,8 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
       if (e?.t === 'show') show(e, e.byHand);
       if (e?.t === 'edit') {
         const { view } = activeDocsTab(state);
-        const file = view.kind === 'file' ? view.file : visibleEntries(state)[state.cursor]?.file;
+        const item = chooserItems(state)[state.cursor];
+        const file = view.kind === 'file' ? view.file : item?.kind === 'file' ? item.entry.file : undefined;
         if (file) return edit(file, view.kind === 'file' ? lineAtScroll() : undefined);
       }
       if (e?.t === 'copy') {
