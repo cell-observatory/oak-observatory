@@ -118,6 +118,9 @@ the release notes.
 
 ### Changed
 
+- The session docs pane lists **Session trace** first, under **Store**, with the files after it under **Files**. Last in
+  the list, it was off screen in a session with more files than the pane has rows. The cursor still starts on the newest
+  file.
 - A Codex agent from `oak agent start` now runs on the shared Codex server that `codex remote-control start` runs,
   so Codex remote control on your phone can follow and drive it; before, the agent's own Codex held its thread, and
   the phone was refused with "already has an active writer". OAK makes the agent's thread on that server with the
@@ -184,6 +187,9 @@ the release notes.
   floating review bar, Review tab and stacked review, and said the session was a copy only after the click. Each is
   now disabled there, and its tooltip says the session is a copy from its machine, to be decided on that machine. The
   refusal stays for any path that reaches one without asking.
+- An open session docs pane kept running the OAK it started with after `oak update`, so it lacked what the update
+  brought until it was closed and opened again. It now starts the new version in its place, beside the same agent, once
+  the new version answers `--version` and nothing in the pane is under way.
 - `oak export` run outside a session's workspace has its prompts, actions, tasks and subagents. It looked for the
   transcript from the current folder, so an editor exporting a session of another workspace got the edits alone,
   with no error. It now reads the session's own workspace, and names a transcript it cannot find in `errors`. The

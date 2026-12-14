@@ -360,6 +360,23 @@ test('docs pane: Enter or a click opens a subagent or side chat; ctrl+e edits fi
   assert.equal(r.v.cursor, 5);
 });
 
+test('docs pane: with the Store entry first, n and p leave the list\'s cursor on the file or transcript they opened', () => {
+  const doc = shownDoc(Array(50).fill('row'));
+  let v = { ...withTranscripts(), store: { copy: null } };
+  v.entries = [{ file: '/w/a.md', ts: 3 }, { file: '/w/b.md', ts: 2 }, ...v.entries];
+  const press = (k) => { const r = tui.docsKey(v, key(k), 10, doc); v = r.v; return r.effect; };
+  v = fileView(v, '/w/a.md');
+  assert.deepEqual(press('n'), { t: 'show', file: '/w/b.md' });
+  const at = () => tui.chooserItems(v)[v.cursor];
+  assert.equal(at().entry.file, '/w/b.md');
+  v = fileView(v, '/w/b.md');
+  assert.deepEqual(press('p'), { t: 'show', file: '/w/a.md' });
+  assert.equal(at().entry.file, '/w/a.md');
+  v = tui.showDocsTab(v, { kind: 'transcript', title: 'Euclid [explorer]', id: 'a1' });
+  assert.deepEqual(press('n'), { t: 'transcript', id: 'a2' });
+  assert.equal(at().transcript.id, 'a2');
+});
+
 test('docs pane: a transcript tab: its header names its kind and live status; n and p step through the subagents and side chats', () => {
   let v = tui.showDocsTab(withTranscripts(), { kind: 'transcript', title: 'Euclid [explorer]', id: 'a1' });
   assert.equal(tui.activeDocsTab(v).id, 'transcript:a1');
@@ -521,25 +538,38 @@ test('trace viewer renders CLI text as data and keeps edit navigation separate',
 
 // --- the Store section and rendered traces ----------------------------------------------------------------------------
 
-test('docs pane: the Store section sits after the files and the transcripts; the newest file keeps the default selection', { skip: process.platform === 'win32' && 'the session docs pane is Linux and macOS only' }, () => {
-  let v = { ...withTranscripts(), store: { copy: null } };
+test('docs pane: the Store section comes first, on screen however long the list; the newest file keeps the default selection', { skip: process.platform === 'win32' && 'the session docs pane is Linux and macOS only' }, () => {
+  let v = { ...withTranscripts(), store: { copy: null }, cursor: 1 };
   v.entries = [{ file: '/w/docs/newest.md', ts: 200 }, ...v.entries];
   const items = tui.chooserItems(v);
-  assert.deepEqual(items.map((i) => i.kind), ['file', 'file', 'transcript', 'transcript', 'transcript', 'transcript', 'transcript', 'store']);
+  assert.deepEqual(items.map((i) => i.kind), ['store', 'file', 'file', 'transcript', 'transcript', 'transcript', 'transcript', 'transcript']);
   const text = tui.docsFrame(v, 60, 24, null, 'none').map((l) => stripSgr(l).trimEnd());
-  const at = (s) => text.findIndex((l) => l === s);
-  assert.ok(at('Store') > at('  ○ Retry question · stopped') && at('Side chats') > at('Subagents'), text.join('\n'));
+  // The tab strip's first row says Files too: the heading is the last row that does.
+  const at = (s) => text.lastIndexOf(s);
+  assert.ok(at('Store') < at('Files') && at('Files') < at('Subagents') && at('Side chats') > at('Subagents'), text.join('\n'));
   assert.equal(text[at('Store') + 1], '  Session trace');
-  assert.equal(text.find((l) => l.startsWith('› ')), '› docs/newest.md', 'the cursor starts on the newest file');
+  assert.equal(text[at('Files') + 1], '› docs/newest.md', 'the files have their heading, and the cursor is on the newest');
   assert.match(text.join('\n'), /filter: ▏  8 of 8/);
+  assert.equal(tui.homeCursor(v), 1, 'the cursor starts on the newest file');
+  // A list far longer than the pane still shows the entry, at the top.
+  const many = { ...v, entries: Array.from({ length: 200 }, (_, i) => ({ file: `/w/f${i}.md`, ts: 1000 - i })) };
+  const long = tui.docsFrame(many, 60, 24, null, 'none').map((l) => stripSgr(l).trimEnd());
+  assert.ok(long.includes('  Session trace') && long.includes('› f0.md'), long.join('\n'));
   const press = (k, mods) => { const r = tui.docsKey(v, key(k, mods), 10, null); v = r.v; return r.effect; };
   assert.deepEqual(press('enter'), { t: 'show', file: '/w/docs/newest.md' });
-  press('end');
+  // Typing, Backspace and Esc put the cursor back on the first match after the entry, so enter opens a file.
+  for (const k of ['s', 'backspace']) { press('home'); press(k); assert.equal(v.cursor, 1, `after ${k}`); }
+  press('p');
+  assert.deepEqual([tui.chooserItems(v)[0].kind, v.cursor], ['file', 0], 'a filter the entry does not match starts on the first match');
+  press('backspace');
+  press('l'); press('a'); press('home'); press('escape');
+  assert.deepEqual([v.filter, v.cursor], ['', 1]);
+  press('home');
   assert.deepEqual(press('enter'), { t: 'trace' }, 'Enter on the entry opens the session\'s trace');
   assert.equal(press('e', { ctrl: true }), null, 'nothing to edit');
   // A click on it opens it too; the heading is not a row of the list.
   const layout = tui.docsLayout(v, 60, 24, null, 'none');
-  const row = layout.hits.find((h) => h.kind === 'item' && h.index === 7);
+  const row = layout.hits.find((h) => h.kind === 'item' && h.index === 0);
   assert.equal(stripSgr(layout.lines[row.row - 1]).trim(), 'Store');
   assert.deepEqual(tui.docsMouse(v, { t: 'mouse', kind: 'down', button: 0, row: row.row, col: 3, ctrl: false, alt: false, shift: false }, layout, null).effect, { t: 'trace' });
   // The filter matches its label as it matches a title; a filter it does not match hides the section.
@@ -798,12 +828,12 @@ setInterval(() => {
     assert.deepEqual(calls().at(-1), want);
   };
 
-  // The list: the files newest first, the Store section last, the cursor on the newest file.
-  await seen('› notes.md', 'other.json', 'shared.json', 'Store', '  Session trace');
+  // The list: the Store section first, then the files newest first, the cursor on the newest file.
+  await seen('Store', '  Session trace', 'Files', '› notes.md', 'other.json', 'shared.json');
   const list = screen().split('\n');
-  assert.ok(list.indexOf('Store') > list.findIndex((l) => l.includes('shared.json')), list.join('\n'));
+  assert.ok(list.indexOf('Store') < list.lastIndexOf('Files') && list.lastIndexOf('Files') < list.findIndex((l) => l.includes('notes.md')), list.join('\n'));
   // Selecting the entry starts the build; the keys work while the CLI takes seconds.
-  await type('\x1b[B\x1b[B\x1b[B\r');
+  await type('\x1b[A\r');
   await seen('Session trace ×', 'Session trace · building…', 'Building the session\'s trace from its store');
   await called(['open', '--session', SID, '--json']);
   assert.equal(fs.readFileSync(log + '-cwd', 'utf8').split('\n')[0], f.work, 'the CLI runs in the session\'s folder');
@@ -1003,4 +1033,89 @@ setInterval(() => {
   await type('\r');
   await until('Enter opened the pane', () => screen()[0]?.endsWith('▸'));
   assert.deepEqual(changes().filter(([m]) => m === 'layout.set_split_ratio').map(([, p]) => p.ratio), [tui.FOLDED_RATIO, 0.6, tui.FOLDED_RATIO, 0.6]);
+});
+
+// A pane runs the code it started with until it ends: after `oak update` it started a new pane only by hand.
+test('docs pane: after its CLI is updated, a pane starts its new version in place, once the new version answers', {
+  skip: process.platform === 'win32' && 'the session docs pane is Linux and macOS only',
+  timeout: 60000,
+}, async (t) => {
+  if (typeof process.execve !== 'function') return t.skip('this Node has no process.execve');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-docs-update-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const cli = path.join(dir, 'oak-cli.js');
+  // Each version answers --version as told; the length differs, so the files' stamp does too.
+  const version = (code, note) => fs.writeFileSync(cli, `if (process.argv[2] === '--version') { process.stderr.write(${JSON.stringify(note)}); process.exitCode = ${code}; }\n`);
+  version(0, 'v1');
+  const starts = path.join(dir, 'starts');
+  const fake = path.join(dir, 'fake-herdr.cjs');
+  fs.writeFileSync(fake, `
+const fs = require('node:fs');
+const { EventEmitter } = require('node:events');
+const net = require('node:net');
+fs.appendFileSync(${JSON.stringify(starts)}, process.pid + ' ' + (process.env.OAK_DOCS_AGENT || '-') + ' ' + process.cwd() + '\\n');
+net.createConnection = () => {
+  const socket = new EventEmitter();
+  socket.setEncoding = () => {};
+  socket.destroy = () => {};
+  socket.end = () => {};
+  socket.write = (bytes) => {
+    const q = JSON.parse(bytes);
+    let result;
+    if (q.method === 'pane.get') result = { type: 'pane', pane: { pane_id: q.params.pane_id, tab_id: 'w1:t1', terminal_id: 't-' + q.params.pane_id, agent: 'claude' } };
+    if (q.method === 'events.subscribe') result = { type: 'subscription_started' };
+    if (!result) throw new Error('unexpected fake herdr request: ' + q.method);
+    queueMicrotask(() => socket.emit('data', JSON.stringify({ id: q.id, result }) + '\\n'));
+  };
+  queueMicrotask(() => socket.emit('connect'));
+  return socket;
+};
+setInterval(() => {
+  const file = process.env.FIXTURE_INPUT;
+  if (!fs.existsSync(file)) return;
+  const input = fs.readFileSync(file);
+  fs.unlinkSync(file);
+  process.stdin.emit('data', input);
+}, 40);
+`);
+  const output = path.join(dir, 'frames');
+  const input = path.join(dir, 'input');
+  const fd = fs.openSync(output, 'w');
+  // No OAK_DOCS_AGENT: the pane takes its agent from herdr's context, and hands it to its new version.
+  const env = { ...process.env, HERDR_PANE_ID: 'w1:p2', HERDR_PLUGIN_CONTEXT_JSON: JSON.stringify({ focused_pane_id: 'w1:p1' }),
+    HERDR_PLUGIN_STATE_DIR: path.join(dir, 'plugin-state'), HERDR_SOCKET_PATH: path.join(dir, 'no-socket'), HERDR_BIN: path.join(dir, 'absent-herdr'),
+    XDG_CONFIG_HOME: path.join(dir, 'xdg'), OAK_NO_BACKGROUND: '1', FIXTURE_INPUT: input };
+  for (const name of Object.keys(env)) if (name.startsWith('HERDR_') && !['HERDR_PANE_ID', 'HERDR_PLUGIN_CONTEXT_JSON', 'HERDR_PLUGIN_STATE_DIR', 'HERDR_SOCKET_PATH', 'HERDR_BIN'].includes(name)) delete env[name];
+  delete env.OAK_DOCS_AGENT;
+  delete env.OAK_INDEX;
+  const pane = require('node:child_process').spawn(process.execPath, ['--require', fake, '-e',
+    `require(${JSON.stringify(path.join(__dirname, '../dist'))}).runDocsPane({ cli: ${JSON.stringify(cli)} })`], { env, cwd: dir, stdio: ['ignore', fd, fd] });
+  fs.closeSync(fd);
+  const exited = require('node:events').once(pane, 'exit');
+  t.after(() => { if (pane.exitCode === null) pane.kill(); });
+  const screen = () => (fs.readFileSync(output, 'utf8').split('\x1b[1;1H').at(-1) ?? '').split(/\x1b\[\d+;1H/).map((row) => stripSgr(row.replace(/\x1b\[K/g, ''))).join('\n');
+  const lines = () => fs.existsSync(starts) ? fs.readFileSync(starts, 'utf8').trim().split('\n') : [];
+  const until = async (what, ok, ms = 20000) => {
+    for (const end = Date.now() + ms; Date.now() < end; await new Promise((resolve) => setTimeout(resolve, 50))) if (ok()) return;
+    assert.fail(`${what}. Starts: ${JSON.stringify(lines())}. Last frame:\n${screen()}`);
+  };
+  await until('the pane did not draw', () => screen().includes('OAK docs'));
+  assert.equal(lines().length, 1);
+  // Unchanged files: no restart, through two checks.
+  await new Promise((resolve) => setTimeout(resolve, 4500));
+  assert.equal(lines().length, 1, 'no update, no restart');
+  // An update whose new version does not start: said once, and the pane keeps running.
+  version(3, 'broken install');
+  await until('the failed update was not reported', () => screen().replace(/\s/g, '').includes('itsnewversiondidnotstart(brokeninstall)'));
+  assert.equal(lines().length, 1, 'a version that does not start is not started');
+  // A good update: the same process starts again, with the agent it had, in the new CLI's folder.
+  version(0, 'v3 works');
+  await until('the pane did not restart', () => lines().length === 2);
+  const [first, second] = lines().map((l) => l.split(' '));
+  assert.equal(second[0], first[0], 'the same process: herdr sees the pane go on');
+  assert.deepEqual([first[1], second[1]], ['-', 'w1:p1']);
+  assert.equal(second[2], fs.realpathSync(dir));
+  await until('the restarted pane did not draw', () => screen().includes('OAK docs'));
+  fs.writeFileSync(input, '\x11');
+  assert.deepEqual(await exited, [0, null]);
 });
