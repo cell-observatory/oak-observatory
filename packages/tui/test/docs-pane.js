@@ -938,13 +938,14 @@ setInterval(() => {
   // Enter on the row opens the tracelet: its five sections in order, read by the CLI in the session's folder.
   await type('\x1b[A\r');
   await seen('Tracelet ×', 'Activity · 1', 'Fix the build', 'Edits · 1', 'edited-1.txt', 'Logs · the newest 1 of 3 · 2 older not shown',
-    'File versions · 1', 'abababababab', 'Sync', 'j/k scroll · t trace · x export trace · o folder');
+    'File versions · 1', 'abababababab', 'j/k scroll · t trace · x export trace · o folder');
   assert.match(screen(), /Tracelet · read \d\d:\d\d:\d\d/);
-  const order = ['Activity ·', 'Edits ·', 'Logs ·', 'File versions ·', 'Sync'].map((h) => screen().indexOf(h));
+  const order = ['Activity ·', 'Edits ·', 'Logs ·', 'File versions ·'].map((h) => screen().indexOf(h));
   assert.deepEqual([...order].sort((a, b) => a - b), order, 'the sections in their order');
-  // The last section is below the fold: G scrolls to it, g back.
+  // The last section, Sync, is below the fold (its heading too where long paths wrap, as macOS's /private/tmp makes
+  // them): G scrolls to it, g back.
   await type('G');
-  await seen('This machine’s own', 'Generation   0123456789abcdef', 'Last synced  never');
+  await seen('Sync', 'This machine’s own', 'Generation   0123456789abcdef', 'Last synced  never');
   await type('g');
   await seen('Activity · 1');
   await called(['tracelet', '--session', SID, '--json']);
