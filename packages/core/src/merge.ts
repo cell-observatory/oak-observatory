@@ -9,12 +9,7 @@
  *
  * Pure text + the `diff` package. No filesystem, no store, no model calls.
  */
-import { diffArrays } from 'diff';
-
-/** Split into lines that KEEP their trailing "\n" (last line may lack one); join('') round-trips. */
-export function tokenizeLines(s: string): string[] {
-  return s.match(/[^\n]*\n|[^\n]+$/g) || [];
-}
+import { lineParts, tokenizeLines } from './line-diff';
 
 /**
  * True when the ONLY difference between two texts is blank lines being added or removed.
@@ -53,7 +48,7 @@ export function lineChanges(base: string, other: string): LineChange[] {
 }
 
 function tokenChanges(baseTok: string[], otherTok: string[]): LineChange[] {
-  const parts = diffArrays(baseTok, otherTok);
+  const parts = lineParts(baseTok, otherTok);
   const out: LineChange[] = [];
   let baseIdx = 0;
   let i = 0;
@@ -71,7 +66,7 @@ function tokenChanges(baseTok: string[], otherTok: string[]): LineChange[] {
         del += parts[i].value.length;
         baseIdx += parts[i].value.length;
       } else {
-        ins.push(...parts[i].value);
+        for (const line of parts[i].value) ins.push(line);
       }
       i++;
     }
@@ -189,7 +184,7 @@ function mergeLines(base: string, ours: string, theirs: string): string | null {
   let i = 0;
   for (const ch of all) {
     while (i < ch.start) res.push(baseTok[i++]);
-    res.push(...ch.ins);
+    for (const line of ch.ins) res.push(line);
     i = ch.start + ch.del;
   }
   while (i < baseTok.length) res.push(baseTok[i++]);

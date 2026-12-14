@@ -585,6 +585,13 @@ test('CLI attach: resolves the target, ensures an oak pane, then hands over to t
   assert.match(argv, /--machine build-box tab focus t1/, 'focuses the oak tab so the attach lands on it');
   assert.match(argv, /--remote build-box\.example/, 'hands this terminal to the remote herdr');
   assert.equal(fs.readFileSync(identity, 'utf8'), 'CLAUDE_CODE_USE_BEDROCK\n', 'and hands it over without the session identity');
+  // `--machine <label>` names the machine as the word does, in either spelling.
+  for (const args of [['--machine=build-box'], ['--machine', 'build-box']]) {
+    fs.rmSync(log);
+    const r = run(b, process.execPath, [cli, 'attach', ...args]);
+    assert.equal(r.status, 0, r.stderr + r.stdout);
+    assert.match(fs.readFileSync(log, 'utf8'), /--remote build-box\.example/, args.join(' '));
+  }
 });
 
 test('CLI attach: an unreachable herdr gets no "the oak tab is up" line', { skip: process.platform === 'win32' && 'POSIX fake herdr' }, t => {
@@ -1737,9 +1744,9 @@ test('CLI --machine: a verb that cannot run on a saved machine refuses the flag 
   vm.runInNewContext(code, { module, exports: module.exports, Buffer, require, process: { env: {}, stdout: { isTTY: false }, stderr: { write() {} }, platform: 'linux' } });
   const { machineRefused, MACHINE_VERBS, OWN_MACHINE_VERBS, KNOWN_VERBS } = module.exports;
   const flag = ['--session', 's', '--machine', 'build-box'];
-  // Every parser of --machine keeps it: prompt and agent (herdr's machine), attach, sync, query, finding list, notify
-  // (another machine's hand), machine and update.
-  for (const verb of ['prompt', 'agent', 'attach', 'sync', 'query', 'machine', 'update', 'notify']) {
+  // Every parser of --machine keeps it: prompt and agent (herdr's machine), attach, sync, query, finding list and notify
+  // (another machine's hand).
+  for (const verb of ['prompt', 'agent', 'attach', 'sync', 'query', 'notify']) {
     assert.equal(OWN_MACHINE_VERBS.has(verb), true, verb);
     assert.equal(machineRefused(verb, flag), false, verb);
     assert.equal(machineRefused(verb, ['--machine=build-box']), false, `${verb} --machine=`);
@@ -1763,12 +1770,28 @@ test('CLI --machine: a verb that cannot run on a saved machine refuses the flag 
     assert.equal(r.stderr, `oak: \`oak ${args[0]}\` does not run on a saved machine: it answers from this machine only — run it on that machine, or leave out --machine\n`);
     assert.equal(r.stdout, '');
   }
+  // update and machine manage the machines saved here, and say so.
+  for (const [args, why] of [[['update', '--check'], 'it updates this machine and then every saved machine — leave out --machine'],
+    [['machine', 'list'], 'it manages the machines saved here — leave out --machine']]) {
+    const r = onMachine(f, args);
+    assert.equal(r.status, 2, `${args[0]}: ${r.stdout}${r.stderr}`);
+    assert.equal(r.stderr, `oak: \`oak ${args[0]}\` does not run on a saved machine: ${why}\n`);
+  }
   assert.equal(f.sshCalls().length, 0, 'nothing reached the saved machine');
   // …and the verbs that read the flag still run with it.
   for (const args of [['query', 'sessions', '--json', '--machine', 'self'], ['finding', 'list', '--json', '--machine', 'self'], ['sync', 'plan', '--json', '--machine', 'build-box']]) {
     const r = run(f.b, process.execPath, [cli, ...args]);
     assert.doesNotMatch(r.stderr, /does not run on a saved machine/, args.join(' '));
     assert.notEqual(r.status, 2, `${args.join(' ')}: ${r.stderr}`);
+  }
+});
+
+test('CLI: a command typed after a flag is named, finding as every other', t => {
+  const b = fixture(t);
+  for (const verb of ['status', 'finding']) {
+    const r = run(b, process.execPath, [cli, '--json', verb, 'list']);
+    assert.notEqual(r.status, 0, verb);
+    assert.match(r.stderr, new RegExp(`\`${verb}\` is a command, so it goes first: \`oak ${verb} --json list\``), verb);
   }
 });
 

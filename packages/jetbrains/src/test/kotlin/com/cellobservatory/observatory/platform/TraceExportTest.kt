@@ -71,6 +71,20 @@ esac
         assertTrue("Tools has the OAK menu", tools.childActionsOrStubs.any { am.getId(it) == "ClaudeObservatory.TraceMenu" })
     }
 
+    fun testTheTracesWindowOptionsMenuIsTheTraceActions() {
+        // The headless window drops gear actions (its setAdditionalGearActions is empty), so the factory builds into a
+        // window that records them and hands everything else to the real one.
+        val window = com.intellij.openapi.wm.ToolWindowManager.getInstance(project).registerToolWindow("Observatory Traces (gear)") {}
+        var gear: com.intellij.openapi.actionSystem.ActionGroup? = null
+        val recording = java.lang.reflect.Proxy.newProxyInstance(javaClass.classLoader, arrayOf(com.intellij.openapi.wm.ToolWindow::class.java)) { _, method, args ->
+            if (method.name == "setAdditionalGearActions") { gear = args[0] as com.intellij.openapi.actionSystem.ActionGroup; null }
+            else method.invoke(window, *(args ?: emptyArray()))
+        } as com.intellij.openapi.wm.ToolWindow
+        com.cellobservatory.observatory.ui.ObservatoryToolWindowFactory().createToolWindowContent(project, recording)
+        assertSame("the Traces window's options menu (⋮) is the trace actions", com.cellobservatory.observatory.ui.ObservatoryToolWindowFactory.traceActions(), gear)
+        assertEquals("Review and File History are built into the same window", listOf("Review", "File History"), window.contentManager.contents.map { it.displayName })
+    }
+
     fun testAForwardedExportOrSummaryGetsADeadlineThatFitsIt() {
         assertEquals(600_000, ObservatoryCli.machineTimeoutMs(listOf("export")))
         assertEquals(120_000, ObservatoryCli.machineTimeoutMs(listOf("summary")))

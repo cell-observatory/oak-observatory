@@ -676,7 +676,8 @@ test('app: the editor, a remote GUI editor and the file manager ask for their wi
       remoteEditorLaunch: () => ({ command: 'code', args: ['--remote', 'ssh-remote+a@one', '/w/a'], kind: 'gui' }),
       herdrMachines: async () => [{ id: 'm1', label: 'build-box', target: 'a@one', enabled: true }] } });
   await launch('build-box', 'code', '/w/a', false);
-  appPart('revealStore', { fs: { statSync: () => ({ isDirectory: () => true }) }, state, schedulePaint() {}, core: { storeDir: () => '/store/s', spawnTool } })('s');
+  appPart('revealStore', { fs: { statSync: () => ({ isDirectory: () => true }) }, state, schedulePaint() {}, revealStoreFolder: require('../dist/shared-trace').revealStoreFolder,
+    core: { storeDir: () => '/store/s', spawnTool } })('s');
   const fileManager = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
   assert.deepEqual(asked, [['gui-editor', false], ['tty-editor', false], ['code', false], [fileManager, false]]);
 });
@@ -1277,10 +1278,18 @@ test('Observatory copy uses the selected session’s entire id', () => {
 
 test('reveal store reports a missing folder and leaves the file manager closed', () => {
   const state = {};
-  const reveal = appPart('revealStore', { state, fs: { statSync: () => undefined }, schedulePaint() {},
+  const reveal = appPart('revealStore', { state, fs: { statSync: () => undefined }, schedulePaint() {}, revealStoreFolder: require('../dist/shared-trace').revealStoreFolder,
     core: { storeDir: () => '/fixture/store', spawnTool: () => assert.fail('file manager started') } });
   reveal('fixture-session');
   assert.equal(state.status, 'store folder does not exist: /fixture/store');
+});
+
+test('the dashboard and the docs pane reveal a store folder through one function, not copies of it', () => {
+  for (const file of ['app.ts', 'docs-pane.ts']) {
+    const source = fs.readFileSync(path.join(__dirname, '../src', file), 'utf8');
+    assert.match(source, /import \{[^}]*\brevealStoreFolder\b[^}]*\} from '\.\/shared-trace'/, file);
+    assert.doesNotMatch(source, /spawnTool\(cmd, \[dir\]/, `${file} starts no file manager for a store folder itself`);
+  }
 });
 
 test('Review blocks decisions on a received replica envelope', () => {

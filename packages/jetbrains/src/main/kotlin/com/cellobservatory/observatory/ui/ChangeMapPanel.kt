@@ -1457,15 +1457,18 @@ class ChangeMapPanel(private val project: Project) : SimpleToolWindowPanel(true,
         val label = row.task.subject.ifBlank { "task #${row.task.id}" }
         val pending = row.roll?.pending ?: 0
         val resolved = (row.roll?.kept ?: 0) + (row.roll?.undone ?: 0)
+        // The four verbs decide the session: on a fetched copy each is disabled, its tooltip saying why.
+        val copy = ReviewOps.copyReason(project)
+        fun javax.swing.JMenuItem.decides(enabled: Boolean) = apply { isEnabled = enabled && copy == null; toolTipText = copy }
         return JPopupMenu().apply {
             add(menuItem("Accept — keep this task’s ${pending} pending edit(s)") { onTarget { ReviewOps.keepTask(project, session, taskId, label) } }
-                .apply { isEnabled = pending > 0 })
+                .decides(pending > 0))
             add(menuItem("Reject — revert this task’s ${pending} pending edit(s)") { onTarget { ReviewOps.undoTask(project, session, taskId, label) } }
-                .apply { isEnabled = pending > 0 })
+                .decides(pending > 0))
             add(menuItem("Clear — drop this task’s ${resolved} resolved edit(s)") { onTarget { ReviewOps.clearTask(project, session, taskId, label) } }
-                .apply { isEnabled = resolved > 0 })
+                .decides(resolved > 0))
             addSeparator()
-            add(menuItem("Clear resolved edits of every completed task") { onTarget { ReviewOps.clearCompletedTasks(project, session) } })
+            add(menuItem("Clear resolved edits of every completed task") { onTarget { ReviewOps.clearCompletedTasks(project, session) } }.decides(true))
             addSeparator()
             add(menuItem("Chat About This Task") {
                 ReviewOps.chatContext(project, session, ChatRef.Task(taskId), "task “$label”")
@@ -2452,6 +2455,7 @@ class ChangeMapPanel(private val project: Project) : SimpleToolWindowPanel(true,
         override fun update(e: AnActionEvent) {
             val pick = scopedPrompt()
             e.presentation.text = if (pick != null) scopedText("#${pick.index}") else baseText
+            ReviewOps.presentDecision(e, true, null, project) // each bulk verb decides: disabled on a fetched copy
         }
 
         override fun actionPerformed(e: AnActionEvent) {
@@ -3480,6 +3484,8 @@ class ChangeMapPanel(private val project: Project) : SimpleToolWindowPanel(true,
         private inner class LedgerRenderer : JComponent(), ListCellRenderer<ChangeMapFile> {
             private var value: ChangeMapFile? = null
             private var selected = false
+            /** False on a fetched copy: ✓ and ✗ grey out, and the tooltip says why (ReviewOps.copyReason). */
+            private var decides = true
 
             init {
                 preferredSize = Dimension(JBUI.scale(200), JBUI.scale(18))
@@ -3490,13 +3496,15 @@ class ChangeMapPanel(private val project: Project) : SimpleToolWindowPanel(true,
             ): Component {
                 value = v
                 selected = isSelected
+                val copy = ReviewOps.copyReason(project)
+                decides = copy == null
                 toolTipText = buildString {
                     append(v.rel)
                     append("\n+${v.added} −${v.removed} · ${v.cnt} unit(s) · ${v.pending}⧗ pending · ${v.kept}✓ accepted · ${v.undone}✗ reverted")
                     if (v.classes.isNotEmpty()) append("\n" + v.classes.take(4).joinToString(", "))
                     v.reason?.let { append("\n“$it”") }
                     v.risk?.let { append("\n⚠ $it") }
-                    append("\nDouble-click → open the diff · ✓ keep this file · ✗ undo this file")
+                    append("\nDouble-click → open the diff · " + (copy?.let { "✓ ✗ off — $it" } ?: "✓ keep this file · ✗ undo this file"))
                 }
                 return this
             }
@@ -3569,9 +3577,9 @@ class ChangeMapPanel(private val project: Project) : SimpleToolWindowPanel(true,
                 g2.color = if (selected) fg else MT_WORKING
                 g2.drawString("⧉", cols.stackX, baseline)
 
-                // The two actions. Greyed — not hidden — when there is nothing pending, so the row keeps
-                // its shape as counts change and the tooltip carries the reason.
-                val live = v.pending > 0
+                // The two actions. Greyed — not hidden — when there is nothing pending or the session is a
+                // fetched copy, so the row keeps its shape as counts change and the tooltip carries the reason.
+                val live = v.pending > 0 && decides
                 g2.color = if (!live) JBColor.border() else if (selected) fg else CM_KEPT
                 g2.drawString("✓", cols.keepX, baseline)
                 g2.color = if (!live) JBColor.border() else if (selected) fg else CM_REVERTED

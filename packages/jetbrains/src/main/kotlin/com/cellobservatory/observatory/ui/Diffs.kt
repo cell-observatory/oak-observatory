@@ -65,8 +65,11 @@ object Diffs {
         return this
     }
 
-    private fun action(text: String, icon: javax.swing.Icon, run: () -> Unit): AnAction =
+    /** [decides]: the project of a verb that decides [session], disabled on a fetched copy (ReviewOps.presentDecision). */
+    private fun action(text: String, icon: javax.swing.Icon, decides: Project? = null, session: String? = null, run: () -> Unit): AnAction =
         object : AnAction(text, null, icon) {
+            override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.BGT
+            override fun update(e: AnActionEvent) { if (decides != null) ReviewOps.presentDecision(e, true, null, decides, session) }
             override fun actionPerformed(e: AnActionEvent) = run()
         }
 
@@ -112,8 +115,8 @@ object Diffs {
                 prompt.putUserData(
                     DiffUserDataKeys.CONTEXT_ACTIONS,
                     listOf(
-                        action("Keep #${rec.id}", NavTint.KEEP) { ReviewOps.keep(project, session, rec.id, advance = false) },
-                        action("Undo #${rec.id}", NavTint.UNDO) { ReviewOps.undoOrRedo(project, session, rec, redo = false, advance = false) },
+                        action("Keep #${rec.id}", NavTint.KEEP, decides = project, session = session) { ReviewOps.keep(project, session, rec.id, advance = false) },
+                        action("Undo #${rec.id}", NavTint.UNDO, decides = project, session = session) { ReviewOps.undoOrRedo(project, session, rec, redo = false, advance = false) },
                         action("Chat About #${rec.id}", AllIcons.General.Balloon) { ReviewOps.chatAbout(project, session, rec.id) },
                         // Step to the previous / next edit in THIS file and reopen the diff (parity with VS
                         // Code's diff-title Previous/Next edit); reuses the same tinted chevrons as the nav bar.

@@ -28,7 +28,7 @@ import { launchEditorHere } from './editor';
 import { createKittyImages, renderImageDoc, type DocImage, type ImageCaps } from './doc-images';
 import { isImagePath } from './doc-image-decode';
 import { renderMarkdown, type DocLink } from './doc-markdown';
-import { openTraceArgs, previewRows, TraceViewer, traceText, type ExportPreview } from './shared-trace';
+import { openTraceArgs, previewRows, revealStoreFolder, TraceViewer, traceText, type ExportPreview } from './shared-trace';
 
 // --- reading and rendering a file -----------------------------------------------------------------------------------
 
@@ -93,17 +93,29 @@ const expandTabs = (s: string): string => {
   return out;
 };
 
-/** Whether `file` is a trace `oak export` wrote: a `.json` file whose first key is `"format": "oak-trace"`. Only its first
- *  4 KiB are read: a trace may be far larger than the pane reads a file (`oak open` reads it, under its own bound). */
+/** Whether `file` is a trace `oak export` wrote: a `.json` file whose first key is `"format": "oak-trace"`, read from its
+ *  first 4 KiB alone (a trace may be far larger than the pane reads a file; `oak open` reads it, under its own bound).
+ *  A trace whose keys another tool wrote in another order is read whole within the pane's bound, and counts when its
+ *  top level has `"format": "oak-trace"` and a `formatVersion` number. */
 export function isTraceFile(file: string): boolean {
   if (path.extname(file).toLowerCase() !== '.json') return false;
   let fd: number | undefined;
   try {
     fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
-    if (!fs.fstatSync(fd).isFile()) return false;
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) return false;
     const head = Buffer.alloc(4096);
     const n = fs.readSync(fd, head, 0, head.length, 0);
-    return /^\uFEFF?\s*\{\s*"format"\s*:\s*"oak-trace"/.test(head.subarray(0, n).toString('utf8'));
+    if (/^\uFEFF?\s*\{\s*"format"\s*:\s*"oak-trace"/.test(head.subarray(0, n).toString('utf8'))) return true;
+    if (st.size <= n || st.size > core.DOCS_MAX_BYTES) return false;
+    const all = Buffer.alloc(st.size);
+    let read = 0;
+    for (let got = 1; read < all.length && got > 0; read += got) got = fs.readSync(fd, all, read, all.length - read, read);
+    const text = all.subarray(0, read);
+    if (!text.includes('"oak-trace"')) return false;
+    const value = JSON.parse(text.toString('utf8').replace(/^\uFEFF/, '')) as unknown;
+    return !!value && typeof value === 'object' && !Array.isArray(value)
+      && (value as { format?: unknown }).format === 'oak-trace' && typeof (value as { formatVersion?: unknown }).formatVersion === 'number';
   } catch {
     return false;
   } finally {
@@ -229,20 +241,9 @@ const firstLine = (s: string): string => traceText(s).trim().split('\n')[0] ?? '
 
 /** Reveal a session's store folder as the terminal app's `store` button does: the path always shows, and a file manager
  *  opens where there is one (a headless machine over ssh has none). */
-function revealStoreFolder(session: string): string {
-  const dir = core.storeDir(session);
-  try {
-    if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return `Store folder does not exist: ${dir}`;
-  } catch {
-    return `Store folder cannot be read: ${dir}`;
-  }
-  const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
-  try {
-    const child = core.spawnTool(cmd, [dir], { stdio: 'ignore', detached: true, windowsHide: false });
-    child.on('error', () => { /* no file manager: the path still shows */ });
-    child.unref();
-  } catch { /* no file manager: the path still shows */ }
-  return `Store: ${dir}`;
+function revealStore(session: string): string {
+  const { dir, state } = revealStoreFolder(core, session);
+  return state === 'missing' ? `Store folder does not exist: ${dir}` : state === 'unreadable' ? `Store folder cannot be read: ${dir}` : `Store: ${dir}`;
 }
 
 export interface DocsPaneOptions {
@@ -252,6 +253,27 @@ export interface DocsPaneOptions {
 }
 
 interface AgentInfo { pane: string; terminal: string; session: string | null; kind: string | null; cwd: string | null; tab: string }
+
+/** herdr keeps a split's ratio between 0.1 and 0.9 (measured on 0.9.5), so a pane folded to the right of its split
+ *  keeps a tenth of the split's width. */
+export const FOLDED_RATIO = 0.9;
+/** The ratio a fold opens back to when the pane was already about as narrow as folded (herdr's own split is 0.5). */
+const UNFOLDED_RATIO = 0.5;
+
+/** The innermost side-by-side split with `pane` on its right, as layout.set_split_ratio addresses it (from the tab's
+ *  root, false for the first side, true for the second), and its ratio: null when the pane is on no split's right. */
+export function rightSplitOf(root: core.HerdrApi.LayoutNode, pane: string): { path: boolean[]; ratio: number } | null {
+  let found: { path: boolean[]; ratio: number } | null = null;
+  const holds = (node: core.HerdrApi.LayoutNode, at: boolean[]): boolean => {
+    if (node.type === 'pane') return node.pane_id === pane;
+    if (holds(node.first, [...at, false])) return true;
+    if (!holds(node.second, [...at, true])) return false;
+    if (!found && node.direction === 'right') found = { path: at, ratio: node.ratio };
+    return true;
+  };
+  holds(root, []);
+  return found;
+}
 
 /** How often a pane looks whether OAK's files changed under it (`oak update`, a rebuild). */
 const UPDATE_CHECK_MS = 2000;
@@ -418,6 +440,28 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
     // draw are uploaded first (doc-images.ts), once each.
     out.write(kitty.flush(r?.images) + (painted ? '' : '\x1b[2J') + lines.map((l, i) => `\x1b[${i + 1};1H${l}\x1b[0m\x1b[K`).join(''));
     painted = true;
+  };
+
+  // --- fold: the split's ratio is set by herdr, so a drag on its border while folded is the user opening it.
+  let unfoldRatio = UNFOLDED_RATIO, folding = false;
+  const ownSplit = async () => rightSplitOf((await core.herdrRequest('layout.export', { pane_id: self }, { timeoutMs: 3000 })).layout.root, self);
+  const setFold = async (fold: boolean): Promise<void> => {
+    if (folding || fold === state.folded) return;
+    folding = true;
+    try {
+      const split = await ownSplit();
+      if (!split) { state = { ...state, message: 'This pane folds only from the right side of a split.' }; return; }
+      if (fold) unfoldRatio = split.ratio < FOLDED_RATIO - 0.05 ? split.ratio : UNFOLDED_RATIO;
+      await core.herdrRequest('layout.set_split_ratio', { pane_id: self, path: split.path, ratio: fold ? FOLDED_RATIO : unfoldRatio }, { timeoutMs: 3000 });
+      state = { ...state, folded: fold, hover: '', message: '' };
+      // Folded away, the pane gives the agent its keys back.
+      if (fold) await core.herdrRequest('pane.focus', { pane_id: agent.pane }, { timeoutMs: 3000 }).catch(() => undefined);
+    } catch (e) {
+      state = { ...state, message: `Could not ${fold ? 'fold' : 'open'} the pane: ${String((e as Error).message || e)}` };
+    } finally {
+      folding = false;
+      paint();
+    }
   };
 
   const constrainScroll = (): void => {
@@ -664,7 +708,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
     const session = agent.session;
     if (!session) return;
     const copy = state.store?.copy;
-    state = { ...state, message: copy ? `This is ${copy}'s session: its store is on ${copy}, and this machine holds the copy oak sync fetched.` : revealStoreFolder(session) };
+    state = { ...state, message: copy ? `This is ${copy}'s session: its store is on ${copy}, and this machine holds the copy oak sync fetched.` : revealStore(session) };
   };
 
   // --- the terminal
@@ -798,6 +842,8 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
         try { r = JSON.parse(fs.readFileSync(request, 'utf8')); } catch { continue; }
         finally { try { fs.unlinkSync(request); } catch { /* gone */ } }
         if (r?.kind === 'yield' && r.terminal === selfInfo.terminal_id && r.agent === agent.pane) return finish();
+        // A file, the picker or "Show session docs" asked of a folded pane opens it back.
+        if (state.folded && (r?.kind === 'open' || r?.kind === 'show' || r?.kind === 'picker')) await setFold(false);
         if (r?.kind === 'message' && r.text) state = { ...state, message: r.text };
         else if (r?.kind === 'show' && r.file) show({ file: r.file, line: r.line, endLine: r.endLine }, true);
         else if (r?.kind === 'picker') await openPicker();
@@ -928,6 +974,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
       if (e?.t === 'export') exportTrace();
       if (e?.t === 'export-save') saveExport(e.file);
       if (e?.t === 'reveal') reveal();
+      if (e?.t === 'fold') void setFold(!state.folded);
       if (!state.save) preview = null;
       else {
         const file = state.save.file.trim();
@@ -959,5 +1006,9 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
   out.on('resize', () => {
     for (const d of docs.values()) if (d.content.kind === 'image') d.rendered = null;
     painted = false; constrainScroll(); paint();
+    // Folded, and its border dragged open by hand: the pane is open again.
+    if (state.folded && !folding) void ownSplit().then((split) => {
+      if (split && split.ratio < FOLDED_RATIO - 0.02 && state.folded) { state = { ...state, folded: false }; painted = false; paint(); }
+    }, () => undefined);
   });
 }

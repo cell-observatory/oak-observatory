@@ -56,11 +56,13 @@ export interface DocsView {
   hover: string;
   message: string;
   notice: string;
+  /** Folded to a strip at the right of its split: the strip's ◂ opens it back (docs-pane.ts sets the split's ratio). */
+  folded: boolean;
 }
 
 export function emptyDocsView(title = '', cwd: string | null = null, home = os.homedir()): DocsView {
   return { title, cwd, home, entries: [], transcripts: [], store: null, save: null, tabs: [{ id: 'files', view: { kind: 'chooser', title: 'Files' }, scroll: 0 }],
-    active: 0, lastTab: 0, filter: '', cursor: 0, top: null, picker: null, hover: '', message: '', notice: '' };
+    active: 0, lastTab: 0, filter: '', cursor: 0, top: null, picker: null, hover: '', message: '', notice: '', folded: false };
 }
 
 export const activeDocsTab = (v: DocsView): DocsTab => v.tabs[v.active];
@@ -150,7 +152,9 @@ export type DocsEffect = ({ t: 'show'; byHand?: boolean } & DocsLocation) | { t:
   | { t: 'copy'; file: string } | { t: 'diff'; file?: string } | { t: 'transcript'; id: string }
   /** Open the session's trace (and build it again); build the shown trace again; export it; reveal its store folder;
    *  save the export to `file` once its preview was read. */
-  | { t: 'trace' } | { t: 'trace-rebuild' } | { t: 'export' } | { t: 'reveal' } | { t: 'export-save'; file: string } | null;
+  | { t: 'trace' } | { t: 'trace-rebuild' } | { t: 'export' } | { t: 'reveal' } | { t: 'export-save'; file: string }
+  /** Fold the pane to a strip at the right of its split, or open it back. */
+  | { t: 'fold' } | null;
 
 interface DocsAction { v: DocsView; effect: DocsEffect }
 interface MatchSpan { from: number; to: number; match: number }
@@ -217,6 +221,8 @@ export function docsKey(v0: DocsView, k: KeyEvent, page: number, doc: RenderedDo
   let v = { ...v0, message: '', hover: '' };
   const ret = (effect: DocsEffect = null): DocsAction => ({ v, effect });
   if (k.ctrl && (k.key === 'c' || k.key === 'q')) return ret({ t: 'quit' });
+  // The folded strip shows no list to act on: Enter opens it back.
+  if (v.folded) return ret(k.key === 'enter' ? { t: 'fold' } : null);
   if (v.picker) {
     const p = v.picker = { ...v.picker };
     const list = pickerChoices(v);
@@ -395,7 +401,7 @@ const inverse = (s: string): string => `\x1b[7m${s}\x1b[27m`;
 const hover = (s: string): string => `\x1b[4m${s}\x1b[24m`;
 const clip = (s: string, cols: number): string => displayWidth(s) <= cols ? s : sliceVisible(s, 0, cols - 1) + '…';
 
-interface DocsHit { row: number; from: number; to: number; kind: 'tab' | 'close' | 'item' | 'link'; index: number; url?: string }
+interface DocsHit { row: number; from: number; to: number; kind: 'tab' | 'close' | 'item' | 'link' | 'fold'; index: number; url?: string }
 export interface DocsLayout { lines: string[]; hits: DocsHit[]; page: number; top: number }
 
 const hitId = (hit: DocsHit): string => `${hit.kind}:${hit.index}`;
@@ -404,7 +410,12 @@ const paintHit = (s: string, v: DocsView, hit: DocsHit): string => v.hover === h
 /** Layout and hit boxes are built together, using display cells for wrapped paths and wide tab titles. */
 export function docsLayout(v: DocsView, cols: number, rows: number, doc: RenderedDoc | null, depth: string): DocsLayout {
   const hits: DocsHit[] = [];
+  if (v.folded) return foldedLayout(v, cols, rows, depth);
   const tab = activeDocsTab(v);
+  // The fold button sits one cell in from the tab row's end, with a space before it, when the pane has room: a row's
+  // erase-to-end after a character in the last column clears that character (the cursor waits on it to wrap).
+  const fold = cols >= 12;
+  const width = fold ? cols - 3 : cols;
   let strip = '', col = 0;
   const addTab = (index: number, space: number): void => {
     const label = clip(sanitizeCell(v.tabs[index].view.title), space - (index ? 3 : 1));
@@ -422,15 +433,20 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
     strip += (index === v.active ? inverse(piece) : piece) + ' ';
     col++;
   };
-  if (cols > 0) addTab(0, cols);
+  if (width > 0) addTab(0, width);
   const labels = v.tabs.slice(1).map((t) => (displayWidth(sanitizeCell(t.view.title)) || 1) + 3);
   // Keep the active tab visible when the strip is full, with the permanent chooser at the left.
   let start = 1;
   let need = labels.slice(0, v.active).reduce((sum, w) => sum + w, 0);
-  while (start < v.active && col + need > cols) need -= labels[start++ - 1];
-  for (let i = start; i < v.tabs.length && cols - col >= 4; i++) {
-    if (i > start && col + labels[i - 1] > cols) break;
-    addTab(i, Math.min(cols - col, labels[i - 1]));
+  while (start < v.active && col + need > width) need -= labels[start++ - 1];
+  for (let i = start; i < v.tabs.length && width - col >= 4; i++) {
+    if (i > start && col + labels[i - 1] > width) break;
+    addTab(i, Math.min(width - col, labels[i - 1]));
+  }
+  if (fold) {
+    const button: DocsHit = { row: 0, from: cols - 2, to: cols, kind: 'fold', index: 0 };
+    hits.push(button);
+    strip += ' '.repeat(Math.max(0, cols - 2 - col)) + paintHit('▸', v, button);
   }
 
   const list = visibleEntries(v);
@@ -576,6 +592,15 @@ export function hyperlinks(s: string, links: { from: number; to: number; url: st
   return out;
 }
 
+/** The folded strip: ◂ to open the pane back, then the list's names, as many as fit. */
+function foldedLayout(v: DocsView, cols: number, rows: number, depth: string): DocsLayout {
+  const button: DocsHit = { row: 0, from: 0, to: Math.max(1, cols), kind: 'fold', index: 0 };
+  const names = chooserItems(v).map((item) => item.kind === 'file' ? path.basename(item.entry.file) : item.kind === 'store' ? item.label : item.transcript.title);
+  const lines = [paintHit(clip(cols >= 6 ? '◂ docs' : '◂', cols), v, button), ...names.map((name) => dim(clip(sanitizeCell(name), cols), depth))];
+  while (lines.length < rows) lines.push('');
+  return { lines: lines.slice(0, rows), hits: [button], page: 0, top: 0 };
+}
+
 export function docsFrame(v: DocsView, cols: number, rows: number, doc: RenderedDoc | null, depth: string): string[] {
   return docsLayout(v, cols, rows, doc, depth).lines;
 }
@@ -583,6 +608,8 @@ export function docsFrame(v: DocsView, cols: number, rows: number, doc: Rendered
 export function docsMouse(v0: DocsView, m: MouseEvent, layout: DocsLayout, doc: RenderedDoc | null): DocsAction {
   let v = v0;
   const hit = layout.hits.find((h) => h.row === m.row && h.from <= m.col && m.col < h.to);
+  // The folded strip answers only its ◂ (and shows it hovered).
+  if (v.folded && m.kind !== 'move' && !(m.kind === 'down' && m.button === 0 && hit?.kind === 'fold')) return { v, effect: null };
   if (m.kind === 'move') {
     const hovered = hit && hit.kind !== 'link' ? hitId(hit) : '';
     if (hovered !== v.hover) v = { ...v, hover: hovered };
@@ -602,6 +629,7 @@ export function docsMouse(v0: DocsView, m: MouseEvent, layout: DocsLayout, doc: 
     const location = linkLocation(hit.url!);
     if (location) return { v, effect: { t: 'show', ...location, byHand: true } };
   } else if (m.kind === 'down' && m.button === 0 && !m.ctrl && !m.alt && !m.shift && hit) {
+    if (hit.kind === 'fold') return { v: { ...v, hover: '' }, effect: { t: 'fold' } };
     if (hit.kind === 'tab') v = selectTab(v, hit.index);
     else if (hit.kind === 'close') v = closeTab(v, hit.index);
     else if (v.picker) {

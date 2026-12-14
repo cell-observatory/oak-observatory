@@ -34,6 +34,11 @@ abstract class SessionAction : AnAction(), DumbAware {
     override fun update(e: AnActionEvent) { e.presentation.isEnabled = e.project != null }
 }
 
+/** A session action that decides the session: disabled on a copy oak sync fetched, saying why (ReviewOps.presentDecision). */
+abstract class SessionDecisionAction : SessionAction() {
+    override fun update(e: AnActionEvent) = ReviewOps.presentDecision(e, e.project != null, templatePresentation.description)
+}
+
 /** Run `doctor` and open the setup diagnostics (hooks, PATH, config, session, status line) in a tab. */
 class SetupCheckAction : SessionAction() {
     override fun actionPerformed(e: AnActionEvent) {
@@ -74,7 +79,7 @@ class SwitchSessionAction : SessionAction() {
 }
 
 /** Store maintenance: GC orphaned blobs, or drop the whole session. */
-class CleanStoreAction : SessionAction() {
+class CleanStoreAction : SessionDecisionAction() {
     override fun actionPerformed(e: AnActionEvent) {
         ReviewOps.cleanStore(e.project ?: return)
     }
@@ -88,7 +93,7 @@ class InstallHooksAction : SessionAction() {
 }
 
 /** Accept every pending agent edit in the session. */
-class AcceptAllEditsAction : SessionAction() {
+class AcceptAllEditsAction : SessionDecisionAction() {
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project ?: return
         val s = sessionOrNotify(project) ?: return
@@ -97,7 +102,7 @@ class AcceptAllEditsAction : SessionAction() {
 }
 
 /** Revert every pending agent edit in the session (with the dirty-buffer guard + confirm). */
-class RevertAllEditsAction : SessionAction() {
+class RevertAllEditsAction : SessionDecisionAction() {
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project ?: return
         val s = sessionOrNotify(project) ?: return
@@ -106,7 +111,7 @@ class RevertAllEditsAction : SessionAction() {
 }
 
 /** Re-apply every undone agent edit in the session (the forward mirror of Reject All). */
-class RedoAllEditsAction : SessionAction() {
+class RedoAllEditsAction : SessionDecisionAction() {
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project ?: return
         val s = sessionOrNotify(project) ?: return
@@ -115,7 +120,7 @@ class RedoAllEditsAction : SessionAction() {
 }
 
 /** Clear the resolved (kept/undone) edits from the session log; pending edits are kept. */
-class ClearResolvedEditsAction : SessionAction() {
+class ClearResolvedEditsAction : SessionDecisionAction() {
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project ?: return
         val s = sessionOrNotify(project) ?: return

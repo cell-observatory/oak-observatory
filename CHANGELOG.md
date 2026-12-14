@@ -9,6 +9,10 @@ the release notes.
 ## [Unreleased]
 
 ### Added
+- The session docs pane folds away to the right: the `▸` at the right end of its tab bar narrows it to a strip at the
+  right of its split, a tenth of the split's width (the least herdr gives a side), lists the files' names there, and
+  gives focus back to the agent. The strip's `◂` or Enter opens the pane back to the width it had, as opening a file
+  in it, *Show session docs* or dragging the divider does.
 
 - `oak open <file>` reads a session trace someone exported, without OAK's store or the files it names. It shows the
   session, its files with their line counts and any likely secrets; `--edit N` prints an edit's diff, `--prompts` and
@@ -159,6 +163,30 @@ the release notes.
 
 ### Fixed
 
+- `oak update --machine <label>` and `oak machine … --machine <label>` ignored the flag; they now refuse it and say
+  why (update reaches every saved machine on its own). `oak attach --machine <label>` attaches to that machine, in
+  either spelling: `--machine=<label>` used to attach to this one.
+- `oak --json finding list` and other command lines with `finding` after a flag now say that the command goes first,
+  as every other command does.
+- The session docs pane opens a trace whose keys another tool wrote in another order, with `format` no longer first,
+  as a trace, not as plain JSON.
+- `oak agent close` on a Codex agent now stops the commands the agent's thread started. On Linux they kept running
+  after the close, some for hours: a command still running when the turn is interrupted, or one Codex left running in
+  the background, outlives the turn, the tab and the Codex server. Codex's own stop ends only the outer process of its
+  sandbox, and the command inside runs on. Once the tab is closed, OAK asks the shared Codex server to stop the
+  thread's background commands. It then ends, on this machine, every process whose environment carries both the
+  thread's id (`CODEX_THREAD_ID`, which Codex sets) and the agent's id (`OAK_DELEGATED`): SIGTERM first, then SIGKILL
+  after 2 seconds. This covers an agent in its tab's own Codex too. Processes of other threads or agents are left
+  running. On macOS only the server's stop applies.
+- Reviewing or exporting a file with thousands of scattered changes could stall for seconds per edit.
+  OAK now limits the search for matching lines. When it reaches the limit, the patch says `simplified`
+  and replaces the span from the first change to the last. Line counts include that whole span.
+- JetBrains disables its decisions on a copy `oak sync fetch` brought. Keep, undo, redo, accept and reject (an edit, a
+  file, a folder, a prompt or the session), rewind, clear resolved, the task decisions, an Overview file row's ✓ and ✗,
+  Clean Store, Add Review Comment, Analyze Edit and Refresh Recap stayed enabled on its toolbars, context menus,
+  floating review bar, Review tab and stacked review, and said the session was a copy only after the click. Each is
+  now disabled there, and its tooltip says the session is a copy from its machine, to be decided on that machine. The
+  refusal stays for any path that reaches one without asking.
 - An open session docs pane kept running the OAK it started with after `oak update`, so it lacked what the update
   brought until it was closed and opened again. It now starts the new version in its place, beside the same agent, once
   the new version answers `--version` and nothing in the pane is under way.
