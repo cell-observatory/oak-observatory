@@ -1,4 +1,5 @@
 export * from './paths';
+export * from './data-dir';
 export * from './failure';
 export * from './spawn';
 export * from './graphemes';
@@ -58,6 +59,7 @@ export { runCapture, handleHookPayload, missedCapture, captureMutex, readAttenti
 export * from './demo';
 export * from './tour';
 export * from './trace';
+export * from './tracelet';
 export * from './ignore';
 export * from './prefs';
 // The terminal app's rendering — the frame, layout, glyphs, key decoder, options screen and rich

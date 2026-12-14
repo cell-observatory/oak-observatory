@@ -27,7 +27,7 @@ function fixture(t) {
   const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex'),
     XDG_CONFIG_HOME: path.join(home, '.config'), CLAUDE_BIN: path.join(bin, 'claude'), HERDR_SOCKET_PATH: path.join(home, 'no-herdr.sock'), PATH: `${bin}${path.delimiter}${process.env.PATH}` };
   for (const k of ['HERDR_PANE_ID', 'OAK_DELEGATED', 'CODEX_THREAD_ID', 'CLAUDE_OBSERVATORY_SESSION', 'OAK_AGENT_WAIT_MS', 'OAK_AGENT_FORWARD']) delete env[k];
-  const store = path.join(env.CLAUDE_CONFIG_DIR, 'claude-observatory');
+  const store = path.join(env.CLAUDE_CONFIG_DIR, 'oak');
   const work = path.join(home, 'work', 'tree');
   fs.mkdirSync(work, { recursive: true });
   return { home, bin, env, store, work, nativeFile };
@@ -323,7 +323,7 @@ test('oak agent across machines: start on a saved machine in its herdr, list and
   assert.equal((await m.onRemote(['agent', 'list', '--json'])).status, 0);
   // Over ssh: its own derivation there (working: no session yet is starting; its session linked, its rollout open).
   const session = '0199cccc-0000-7000-8000-0000000000b1';
-  fs.writeFileSync(path.join(m.remote, '.claude', 'claude-observatory', 'delegated', 'rb1.session'), session);
+  fs.writeFileSync(path.join(m.remote, '.claude', 'oak', 'delegated', 'rb1.session'), session);
   const rollout = path.join(m.remote, '.codex', 'sessions', '2026', '11', '03', `rollout-2026-11-03T14-00-00-${session}.jsonl`);
   fs.mkdirSync(path.dirname(rollout), { recursive: true });
   fs.writeFileSync(rollout, JSON.stringify({ timestamp: new Date().toISOString(), type: 'event_msg', payload: { type: 'task_started', turn_id: 'a' } }) + '\n');
@@ -337,7 +337,7 @@ test('oak agent across machines: start on a saved machine in its herdr, list and
   // That machine's side of an oak sync run: its agents derived again, then its records published.
   const published = await m.onRemote(['__sync-inventory', '--json', '--publish', '--user', os.userInfo().username]);
   assert.equal(published.status, 0, published.stderr);
-  const records = path.join(m.remote, '.claude', 'claude-observatory', 'records');
+  const records = path.join(m.remote, '.claude', 'oak', 'records');
   const [host] = fs.readdirSync(records).filter((n) => /^[0-9a-f]{12}$/.test(n));
   fs.cpSync(path.join(records, host), path.join(f.store, 'records', host), { recursive: true });
   fs.mkdirSync(path.join(f.store, 'sync'), { recursive: true });
@@ -431,7 +431,7 @@ test('agent tell: remote Claude and Codex use SSH, preserve hostile text and tel
   });
   if (!m) return;
   m.fake.snapshot = { panes: [0, 1].map(i => ({ pane_id: `p${i}`, agent_session: null })) };
-  const remote = { ...f, home: m.remote, store: path.join(m.remote, '.claude', 'claude-observatory') };
+  const remote = { ...f, home: m.remote, store: path.join(m.remote, '.claude', 'oak') };
   for (const [i, kind] of ['claude', 'codex'].entries()) {
     record(remote, { id: kind, kind, pane: `p${i}`, pid: agents[i].pid });
     record(f, { id: `r-${kind}`, kind, machine: 'build-box', remoteId: kind });
@@ -585,7 +585,7 @@ test('agent start --after: a remote dependency finishes through its synced datab
   const { f, fake, start } = q;
   const m = await savedMachine(t, f, {}); if (!m) return;
   m.fake.snapshot = {};
-  const remote = { ...f, home: m.remote, store: path.join(m.remote, '.claude', 'claude-observatory') };
+  const remote = { ...f, home: m.remote, store: path.join(m.remote, '.claude', 'oak') };
   record(remote, { id: 'remote-dep', state: 'done', endedMs: Date.now(), pane: null });
   record(f, { id: 'remote-dep', machine: 'build-box', remoteId: 'remote-dep', state: 'working' });
   f.env.SSH_FAKE_EXIT = '255';

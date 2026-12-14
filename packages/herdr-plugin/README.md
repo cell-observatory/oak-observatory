@@ -160,7 +160,7 @@ first. The filter matches their titles.
 - Side chats are read-only: the pane does not start or continue them.
 
 **Store and traces.** First in the chooser, under **Store**, is **Session trace**, listed when
-this machine holds the session's store or transcript, and labelled `copy from <machine>` for a copy
+this machine holds the session's tracelet or transcript, and labelled `copy from <machine>` for a copy
 `oak sync fetch` brought. The files follow under **Files**, and the cursor starts on the newest.
 Enter or a click opens the session's trace, rendered read-only as `oak open` renders an exported
 trace.
@@ -171,7 +171,7 @@ trace.
 - `j`/`k`, Space/`b` and `g`/`G` move a cursor over its lines; Enter on an edit shows its diff
   read-only, and Esc goes back. `v` switches to the trace document's JSON (`oak open --raw`) and
   back. `x` exports it with the terminal palette's preview, then asks for the file: Enter saves,
-  Esc cancels. `o` shows the store folder's path and opens it in a file manager where there is one.
+  Esc cancels. `o` shows the path of the tracelet's folder and opens it in a file manager where there is one.
 - A trace file opens in the same view, labelled as read from a file, through `oak open <file> --json`
   and its 64 MiB limit. The pane tells one by a `.json` file's first 4 KiB, where `oak export`
   writes `"format": "oak-trace"` first; a file of 1 MiB or less whose keys are in another order
@@ -270,7 +270,9 @@ been established; where they do not, use `prefix+f`.
 
 **Cost.** herdr runs `docs-focus.sh` on every focus change. It starts no process but `sh` when
 the focused pane is not an agent, when the tab already has a live docs pane, or when auto-open
-is off. For an agent pane it starts `oak docs __open`, which has its own small bundle and reads
+is off. It reads that setting from `oak/prefs.json` in the Claude config folder (`$CLAUDE_CONFIG_DIR`, or
+`~/.claude`), or from `claude-observatory/prefs.json`, the folder's name before OAK 0.13.0, while only that
+folder is there. For an agent pane it starts `oak docs __open`, which has its own small bundle and reads
 OAK's index read-only. It reuses shell discoveries from the pane or `oak docs` while the
 transcript and edit log are unchanged. For a session with only shell-written Markdown, run
 `oak docs --session <id>` or use **Show session docs** to discover files before focus auto-open

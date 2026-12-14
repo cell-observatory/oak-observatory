@@ -50,7 +50,7 @@ test('a session that changes directory lists under the folder it was launched in
  const core=require('../packages/core/dist');
  if(core.indexRuntime().ok)assert.deepEqual(indexed(),['~/work']);
  // The provenance files the build before this fix left (version 2: no homeCwd, the latest cwd) are read again.
- const sidecars=path.join(env.CLAUDE_CONFIG_DIR,'claude-observatory','session-meta','provenance');
+ const sidecars=path.join(env.CLAUDE_CONFIG_DIR,'oak','session-meta','provenance');
  const planted=fs.readdirSync(sidecars);assert.ok(planted.length>0);
  for(const n of planted){const p=path.join(sidecars,n),{homeCwd,...v}=JSON.parse(fs.readFileSync(p,'utf8'));fs.writeFileSync(p,JSON.stringify({...v,version:2,cwd:sub}));}
  assert.deepEqual(workspaces({OAK_INDEX:'off'}),['~/work']);

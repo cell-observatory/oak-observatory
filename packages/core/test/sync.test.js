@@ -868,7 +868,7 @@ test('sync engine: a family that keeps peers apart mirrors their files whole int
   const r = await as(B, () => core.syncNow(inProcess({ a: A })));
   assert.equal(fs.readFileSync(replica, 'utf8'), '{"id":2}\n');
   assert.deepEqual(r.done.filter((d) => d.family === 'test-logs').map((d) => d.action), ['replace']);
-  assert.ok(fs.existsSync(path.join(B, '.claude', 'claude-observatory', 'sync', 'trash')), 'the replaced copy kept');
+  assert.ok(fs.existsSync(path.join(B, '.claude', 'oak', 'sync', 'trash')), 'the replaced copy kept');
   // Unchanged: nothing fetched again; and A never takes in a replica of its own log from B.
   assert.deepEqual((await as(B, () => core.syncNow(inProcess({ a: A })))).done.filter((d) => d.family === 'test-logs'), []);
   await as(A, () => core.syncNow(inProcess({ b: B })));
@@ -893,7 +893,7 @@ test('sync doctor: no row before sync is used here; then an unset cleanupPeriodD
     const row = (id) => core.diagnoseSync().find((r) => r.id === id);
     // A machine that does not sync (every new install's `oak doctor --fix`) is told nothing about keeping transcripts.
     assert.deepEqual(core.diagnoseSync(), [], 'no row before sync is used here, with cleanupPeriodDays unset');
-    const dir = path.join(claude, 'claude-observatory', 'sync');
+    const dir = path.join(claude, 'oak', 'sync');
     fs.mkdirSync(dir, { recursive: true });
     const run = { pulled: { files: 0, bytes: 0 }, conflicts: 0, pending: { files: 0, bytes: 0 }, errors: [] };
     fs.writeFileSync(path.join(dir, 'status.json'), JSON.stringify({ at: Date.now(), durationMs: 5, status: 'ok', warnings: [], machines: [{ label: 'build-box', status: 'ok', ...run }] }));
@@ -1127,7 +1127,7 @@ test('sync folder: only what went on purpose leaves the backup\'s record (a sess
     const projects = path.join(home, '.claude', 'projects', '-x-proj');
     fs.mkdirSync(projects, { recursive: true });
     for (const n of ['a', 'b']) fs.writeFileSync(path.join(projects, `${n}.jsonl`), '{"type":"user"}\n');
-    const store = path.join(home, '.claude', 'claude-observatory');
+    const store = path.join(home, '.claude', 'oak');
     const blob = (sid, text) => {
       const h = require('crypto').createHash('sha256').update(text).digest('hex');
       fs.mkdirSync(path.join(store, sid, 'blobs'), { recursive: true });
@@ -1205,10 +1205,10 @@ test('sync store: a session put back from another machine\'s copy never lands ov
   const A = path.join(base, 'a'), B = path.join(base, 'b');
   const hostA = await as(A, () => core.syncInventory({ user: core.localUserName() }).host);
   // B holds a copy of A's session S; A no longer has it (lost), so A puts it back.
-  const copy = path.join(B, '.claude', 'claude-observatory', 'sync', 'replicas', hostA, 'S', 'log.jsonl');
+  const copy = path.join(B, '.claude', 'oak', 'sync', 'replicas', hostA, 'S', 'log.jsonl');
   fs.mkdirSync(path.dirname(copy), { recursive: true });
   fs.writeFileSync(copy, '{"id":1,"old":true}\n');
-  const live = path.join(A, '.claude', 'claude-observatory', 'S', 'log.jsonl');
+  const live = path.join(A, '.claude', 'oak', 'S', 'log.jsonl');
   const transport = (during) => ({
     machines: async () => [{ id: 'm0', label: 'b', target: 'b', session: 'default', enabled: true, selected: false }],
     inventory: async (target, user) => ({ text: JSON.stringify(await as(B, () => core.syncInventory({ user }))) }),
@@ -1226,7 +1226,7 @@ test('sync store: a session put back from another machine\'s copy never lands ov
   assert.equal(fs.readFileSync(live, 'utf8'), '{"id":1,"captured":"here"}\n', 'the capture stands');
   assert.ok(r.done.some((d) => d.family === 'oak-log' && d.action === 'skipped' && /changed here/.test(d.detail)), JSON.stringify(r.done));
   // Control: with nothing written meanwhile, the copy is put back.
-  fs.rmSync(path.join(A, '.claude', 'claude-observatory', 'S'), { recursive: true });
+  fs.rmSync(path.join(A, '.claude', 'oak', 'S'), { recursive: true });
   await as(A, () => core.syncNow(transport(() => {})));
   assert.equal(fs.readFileSync(live, 'utf8'), '{"id":1,"old":true}\n');
 });
@@ -1293,7 +1293,7 @@ test('sync store: a copy of another machine\'s log that only grew is replaced wi
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const A = path.join(base, 'a'), B = path.join(base, 'b');
   const S = 'sess-grows';
-  const log = path.join(A, '.claude', 'claude-observatory', S, 'log.jsonl');
+  const log = path.join(A, '.claude', 'oak', S, 'log.jsonl');
   fs.mkdirSync(path.dirname(log), { recursive: true });
   const rec = (i) => `${JSON.stringify({ id: i, pad: 'x'.repeat(300) })}\n`;
   // Each write dated a second on, ten minutes back: no session running now.
@@ -1301,8 +1301,8 @@ test('sync store: a copy of another machine\'s log that only grew is replaced wi
   fs.writeFileSync(log, rec(0));
   dated(0);
   const hostA = await as(A, () => core.syncInventory({ user: core.localUserName() }).host);
-  const replica = path.join(B, '.claude', 'claude-observatory', 'sync', 'replicas', hostA, S, 'log.jsonl');
-  const trash = path.join(B, '.claude', 'claude-observatory', 'sync', 'trash');
+  const replica = path.join(B, '.claude', 'oak', 'sync', 'replicas', hostA, S, 'log.jsonl');
+  const trash = path.join(B, '.claude', 'oak', 'sync', 'trash');
   await as(B, () => core.syncNow(inProcess({ a: A })));
   assert.equal(fs.readFileSync(replica, 'utf8'), rec(0), 'control: the copy is here');
   for (let k = 1; k <= 5; k++) {
@@ -1353,7 +1353,7 @@ core.syncNow({ machines: async () => [], inventory: async () => ({ status: 'fail
     const share = path.join(base, `share-${what.replace(/\W/g, '')}`);
     await folderBackup(A, share, core.newSyncKey());
     const S = 'sess-restored';
-    const dir = path.join(A, '.claude', 'claude-observatory', S);
+    const dir = path.join(A, '.claude', 'oak', S);
     fs.mkdirSync(path.join(dir, 'blobs'), { recursive: true });
     for (const b of blobs) fs.writeFileSync(path.join(dir, 'blobs', h(b)), b);
     fs.writeFileSync(path.join(dir, 'log.jsonl'), blobs.map((b, i) => `${JSON.stringify({ id: i, afterBlob: h(b) })}\n`).join(''));
@@ -1379,7 +1379,7 @@ test('sync store: a session cleaned up here while a run puts it back stays clean
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const A = path.join(base, 'a'), B = path.join(base, 'b');
   const S = 'sess-cleaned-meanwhile';
-  const dir = path.join(A, '.claude', 'claude-observatory', S);
+  const dir = path.join(A, '.claude', 'oak', S);
   fs.mkdirSync(path.join(dir, 'blobs'), { recursive: true });
   for (const b of ['one', 'two']) fs.writeFileSync(path.join(dir, 'blobs', require('crypto').createHash('sha256').update(b).digest('hex')), b);
   fs.writeFileSync(path.join(dir, 'log.jsonl'), '{"id":1}\n{"id":2}\n');
@@ -1413,9 +1413,9 @@ test('sync store: a session cleaned up here while a run puts it back stays clean
   assert.ok(fs.existsSync(dir), 'control: the run made the folder again, for what it put back after the cleanup');
   for (let i = 0; i < 2; i++) await as(A, () => core.syncNow(inProcess({ b: B })));
   assert.ok(!fs.existsSync(dir), 'the cleanup stands');
-  const ids = fs.readFileSync(path.join(A, '.claude', 'claude-observatory', 'sync', 'evicted.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  const ids = fs.readFileSync(path.join(A, '.claude', 'oak', 'sync', 'evicted.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
   assert.deepEqual(ids.map((e) => [e.id, !!e.back]), [[S, false]], 'and no line says it came back');
-  assert.ok(filesBelow(path.join(A, '.claude', 'claude-observatory', 'sync', 'trash')).some((f) => f.endsWith(`${S}${path.sep}log.jsonl`)), 'what the run brought is in the trash');
+  assert.ok(filesBelow(path.join(A, '.claude', 'oak', 'sync', 'trash')).some((f) => f.endsWith(`${S}${path.sep}log.jsonl`)), 'what the run brought is in the trash');
   // Control: made again by a capture (a log sync did not write), it is a session again.
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'log.jsonl'), '{"id":1,"captured":"again"}\n');
@@ -1431,7 +1431,7 @@ test('sync folder: comments the backup holds where they were kept before 0.11.0 
   const key = core.newSyncKey();
   await folderBackup(A, share, key);
   const S = 'sess-comments';
-  const store = path.join(A, '.claude', 'claude-observatory');
+  const store = path.join(A, '.claude', 'oak');
   fs.mkdirSync(path.join(store, S), { recursive: true });
   fs.writeFileSync(path.join(store, S, 'log.jsonl'), '{"id":1}\n');
   const c = (id, text) => ({ id, unit: 1, pair: 'p', file: '/f', line: 1, text, createdAt: 1 });
@@ -1481,7 +1481,7 @@ test('sync folder: no part of a record is written larger than a reader takes: th
   const share = path.join(base, 'share');
   await folderBackup(A, share, core.newSyncKey());
   for (let i = 0; i < 40; i++) {
-    const dir = path.join(A, '.claude', 'claude-observatory', `sess-${i}`);
+    const dir = path.join(A, '.claude', 'oak', `sess-${i}`);
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'log.jsonl'), `${JSON.stringify({ id: 1, i })}\n`);
   }
@@ -1509,7 +1509,7 @@ const sha256 = (b) => require('crypto').createHash('sha256').update(b).digest('h
 
 /** An OAK store session `sid` on the machine whose home is `home`: its log of `records`, and the snapshots `blobs`. */
 function oakSession(home, sid, records, blobs = []) {
-  const dir = path.join(home, '.claude', 'claude-observatory', sid);
+  const dir = path.join(home, '.claude', 'oak', sid);
   fs.mkdirSync(path.join(dir, 'blobs'), { recursive: true });
   for (const b of blobs) fs.writeFileSync(path.join(dir, 'blobs', sha256(b)), b);
   fs.writeFileSync(path.join(dir, 'log.jsonl'), records.map((r) => `${JSON.stringify(r)}\n`).join(''));
@@ -1561,7 +1561,7 @@ test('sync folder: a session folder made anew (its store lost with no cleanup, t
   assert.notEqual(gen2, gen, 'the folder made anew has a generation of its own');
   // The next run brings the earlier history back here, whole, as that generation; the listing names it so.
   await as(A, () => core.syncNow(noMachine()));
-  const earlier = path.join(A, '.claude', 'claude-observatory', E);
+  const earlier = path.join(A, '.claude', 'oak', E);
   assert.equal(fs.readFileSync(path.join(earlier, 'log.jsonl'), 'utf8'), cleared);
   assert.equal(fs.readFileSync(path.join(earlier, 'blobs', sha256('two')), 'utf8'), 'two');
   assert.equal(fs.readFileSync(path.join(earlier, 'sync-generation'), 'utf8').trim(), gen, 'it is that generation');
@@ -1580,7 +1580,7 @@ test('sync folder: a session folder made anew (its store lost with no cleanup, t
     });
   }
   assert.equal((await recordOf(A, share, 'oak-log')).find((f) => f.name === `${E}/log.jsonl`).gen, gen, 'the record names it by that generation');
-  const audit = () => fs.readFileSync(path.join(A, '.claude', 'claude-observatory', 'sync', 'audit.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  const audit = () => fs.readFileSync(path.join(A, '.claude', 'oak', 'sync', 'audit.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
   assert.ok(audit().some((l) => l.op === 'earlier' && l.name === E), 'an audit line says where the earlier history went');
   // A run stopped after it put the earlier history back and before it marked it (a SIGKILL): the next marks it as the
   // record names it, not by its log's first line, which the clear changed.
@@ -1605,7 +1605,7 @@ test('sync folder: a session deleted on purpose keeps no earlier history: its ag
   oakSession(A, D, [{ id: 1, file: '/w/purged', status: 'kept', afterBlob: sha256('purged') }], ['purged']);
   await as(A, () => core.syncNow(noMachine()));
   await as(A, () => core.deleteSession(D));
-  assert.ok(!fs.existsSync(path.join(A, '.claude', 'claude-observatory', D)), 'control: its store purged');
+  assert.ok(!fs.existsSync(path.join(A, '.claude', 'oak', D)), 'control: its store purged');
   oakSession(A, D, [{ id: 1, file: '/w/after', status: 'pending' }]);
   const r = await as(A, () => core.syncNow(noMachine()));
   assert.equal(r.status, 'ok', JSON.stringify(r.machines));
@@ -1622,20 +1622,20 @@ test('sync store: a copy of another machine\'s session whose folder that machine
   oakSession(A, D, [{ id: 1, file: '/w/d' }]);
   oakSession(A, T, [{ id: 1, file: '/w/t' }]);
   const hA = await as(A, () => core.machineHostTag());
-  const replicas = path.join(B, '.claude', 'claude-observatory', 'sync', 'replicas', hA);
+  const replicas = path.join(B, '.claude', 'oak', 'sync', 'replicas', hA);
   // b copies a's sessions before a has run sync itself: the copy names the generation a's inventory gives it.
   await as(B, () => core.syncNow(inProcess({ a: A })));
   const was = fs.readFileSync(path.join(replicas, S, 'sync-generation'), 'utf8').trim();
   const before = fs.readFileSync(path.join(replicas, S, 'log.jsonl'), 'utf8');
   await as(A, () => core.syncNow(noMachine()));
-  assert.equal(fs.readFileSync(path.join(A, '.claude', 'claude-observatory', S, 'sync-generation'), 'utf8').trim(), was, 'a marks its folder with the generation the copy names');
+  assert.equal(fs.readFileSync(path.join(A, '.claude', 'oak', S, 'sync-generation'), 'utf8').trim(), was, 'a marks its folder with the generation the copy names');
   // a loses S with no cleanup, and a capture makes it anew; T too, made anew with an agent record and no log yet.
-  fs.rmSync(path.join(A, '.claude', 'claude-observatory', S), { recursive: true });
+  fs.rmSync(path.join(A, '.claude', 'oak', S), { recursive: true });
   oakSession(A, S, [{ id: 1, file: '/w/new' }]);
   const wasT = fs.readFileSync(path.join(replicas, T, 'sync-generation'), 'utf8').trim();
-  fs.rmSync(path.join(A, '.claude', 'claude-observatory', T), { recursive: true });
-  fs.mkdirSync(path.join(A, '.claude', 'claude-observatory', T));
-  fs.writeFileSync(path.join(A, '.claude', 'claude-observatory', T, 'agent.json'), '{"agent":"codex"}');
+  fs.rmSync(path.join(A, '.claude', 'oak', T), { recursive: true });
+  fs.mkdirSync(path.join(A, '.claude', 'oak', T));
+  fs.writeFileSync(path.join(A, '.claude', 'oak', T, 'agent.json'), '{"agent":"codex"}');
   const r = await as(B, () => core.syncNow(inProcess({ a: A })));
   const E = core.earlierGenerationId(S, was);
   assert.equal(fs.readFileSync(path.join(replicas, E, 'log.jsonl'), 'utf8'), before, 'the copy b held is kept, as the earlier history');
@@ -1644,10 +1644,10 @@ test('sync store: a copy of another machine\'s session whose folder that machine
   // T's folder names no generation while it has no log and no mark: b's copy stays as it is, and is set apart once a's
   // folder names one (here its first log line).
   assert.equal(fs.readFileSync(path.join(replicas, T, 'log.jsonl'), 'utf8'), `${JSON.stringify({ id: 1, file: '/w/t' })}\n`, 'a folder with no log yet replaces nothing');
-  fs.writeFileSync(path.join(A, '.claude', 'claude-observatory', T, 'log.jsonl'), `${JSON.stringify({ id: 1, file: '/w/t-new' })}\n`);
+  fs.writeFileSync(path.join(A, '.claude', 'oak', T, 'log.jsonl'), `${JSON.stringify({ id: 1, file: '/w/t-new' })}\n`);
   await as(B, () => core.syncNow(inProcess({ a: A })));
   assert.equal(fs.readFileSync(path.join(replicas, core.earlierGenerationId(T, wasT), 'log.jsonl'), 'utf8'), `${JSON.stringify({ id: 1, file: '/w/t' })}\n`, 'a folder made anew with no log yet is another generation too');
-  const auditB = fs.readFileSync(path.join(B, '.claude', 'claude-observatory', 'sync', 'audit.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  const auditB = fs.readFileSync(path.join(B, '.claude', 'oak', 'sync', 'audit.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
   assert.ok(auditB.some((l) => l.op === 'earlier' && l.name === `sync/replicas/${hA}/${E}`), 'an audit line says where the copy went');
   // a deletes D (`oak sessions --delete`) while its agent goes on capturing: b's copy goes with the delete, and no
   // earlier history of it is kept anywhere.
@@ -1657,7 +1657,7 @@ test('sync store: a copy of another machine\'s session whose folder that machine
   const d = await as(B, () => core.syncNow(inProcess({ a: A })));
   assert.ok(!fs.existsSync(path.join(replicas, D)), JSON.stringify(d.done));
   assert.deepEqual(fs.readdirSync(replicas).filter((n) => n.startsWith(`${D}_earlier-`)), [], 'none of a deleted session');
-  assert.ok(filesBelow(path.join(B, '.claude', 'claude-observatory', 'sync', 'trash')).some((f) => f.endsWith(`${D}${path.sep}log.jsonl`)), 'its copy went to the trash');
+  assert.ok(filesBelow(path.join(B, '.claude', 'oak', 'sync', 'trash')).some((f) => f.endsWith(`${D}${path.sep}log.jsonl`)), 'its copy went to the trash');
 });
 
 test('sync folder: a record written before generations were is the same session where what it holds of the log only grew, and kept apart where the log is another', async (t) => {
@@ -1667,7 +1667,7 @@ test('sync folder: a record written before generations were is the same session 
   const share = path.join(base, 'share');
   const key = core.newSyncKey();
   await folderBackup(A, share, key);
-  const store = path.join(A, '.claude', 'claude-observatory');
+  const store = path.join(A, '.claude', 'oak');
   oakSession(A, 'sess-grows', [{ id: 1, file: '/w/g' }]);
   oakSession(A, 'sess-other', [{ id: 1, file: '/w/o' }]);
   // Pushed as an earlier 0.11.0 build pushed: files that name no generation, and no folder marked.
@@ -1701,7 +1701,7 @@ test('sync folder: a record is written by one machine: one of the same host name
   oakSession(X, 'sess-of-x', [{ id: 1, file: '/x' }]);
   oakSession(Y, 'sess-of-y', [{ id: 1, file: '/y' }]);
   assert.equal((await as(X, () => core.syncNow(noMachine()))).status, 'ok');
-  const writer = (home) => path.join(home, '.claude', 'claude-observatory', 'sync', 'writer');
+  const writer = (home) => path.join(home, '.claude', 'oak', 'sync', 'writer');
   assert.match(fs.readFileSync(writer(X), 'utf8'), /^[0-9a-f]{32}\n$/, 'control: x made its writer id at its first push');
   if (process.platform !== 'win32') assert.equal(fs.statSync(writer(X)).mode & 0o777, 0o600); // no POSIX modes on Windows
   const shareNow = () => filesBelow(share).map((f) => `${path.relative(share, f)}:${fs.statSync(f).size}`);
@@ -1712,20 +1712,20 @@ test('sync folder: a record is written by one machine: one of the same host name
     assert.equal(backupLine(r).status, 'failed');
     assert.match(backupLine(r).detail, /record under this machine's name .* that this machine has not written: last written [^ ]+ by x \(home .*\)\. If this machine is a reinstall of that one, `oak sync setup --restore`.*give it another host name.*Until then nothing is restored from the folder or written to it/);
   }
-  assert.ok(!fs.existsSync(path.join(Y, '.claude', 'claude-observatory', 'sess-of-x')), 'y took nothing of x\'s');
+  assert.ok(!fs.existsSync(path.join(Y, '.claude', 'oak', 'sess-of-x')), 'y took nothing of x\'s');
   assert.deepEqual(shareNow(), quiet, 'and wrote nothing there');
   assert.ok(!fs.existsSync(writer(Y)), 'nor made a writer id');
   // y has a writer id of its own (it wrote a backup before), and even a push state for this record (a store copied from
   // x): the writer the record's parts carry is another, and the record is refused as another machine's.
   fs.writeFileSync(writer(Y), `${'b'.repeat(32)}\n`);
-  const xFolder = path.join(X, '.claude', 'claude-observatory', 'sync', 'folder');
-  fs.cpSync(xFolder, path.join(Y, '.claude', 'claude-observatory', 'sync', 'folder'), { recursive: true });
+  const xFolder = path.join(X, '.claude', 'oak', 'sync', 'folder');
+  fs.cpSync(xFolder, path.join(Y, '.claude', 'oak', 'sync', 'folder'), { recursive: true });
   const other = await as(Y, () => core.syncNow(noMachine()));
   assert.match(backupLine(other).detail, /another machine with this machine's host name and home folder writes the backup folder's record under that name/);
   assert.deepEqual(shareNow(), quiet);
   // x goes on as before, and takes nothing of y's.
   assert.equal((await as(X, () => core.syncNow(noMachine()))).status, 'ok');
-  assert.ok(!fs.existsSync(path.join(X, '.claude', 'claude-observatory', 'sess-of-y')));
+  assert.ok(!fs.existsSync(path.join(X, '.claude', 'oak', 'sess-of-y')));
   // x reinstalled: refused until it takes its record over, then restored.
   fs.rmSync(path.join(X, '.claude'), { recursive: true });
   await folderBackup(X, share, key);
@@ -1733,7 +1733,7 @@ test('sync folder: a record is written by one machine: one of the same host name
   assert.deepEqual(await as(X, () => core.backupRecordOwner(core.openBackupFolder(share).folder, core.machineHostTag())).then((o) => o.state), 'unclaimed');
   await as(X, () => core.claimBackupRecord(core.openBackupFolder(share).folder, core.machineHostTag()));
   assert.equal((await as(X, () => core.syncNow(noMachine()))).status, 'ok');
-  assert.ok(fs.existsSync(path.join(X, '.claude', 'claude-observatory', 'sess-of-x', 'log.jsonl')), 'restored once taken over');
+  assert.ok(fs.existsSync(path.join(X, '.claude', 'oak', 'sess-of-x', 'log.jsonl')), 'restored once taken over');
   // A record whose parts name no writer (written by an earlier 0.11.0 build) is this machine's where its push state says
   // it wrote it, and no machine's otherwise.
   const mdir = path.join(share, 'machines', fs.readdirSync(path.join(share, 'machines'))[0]);
@@ -1745,7 +1745,7 @@ test('sync folder: a record is written by one machine: one of the same host name
     fs.writeFileSync(path.join(mdir, n), core.seal(keys, Buffer.from(JSON.stringify(part)), aad));
   }
   fs.rmSync(writer(X));
-  const pushState = filesBelow(path.join(X, '.claude', 'claude-observatory', 'sync', 'folder')).find((f) => f.endsWith('push.json'));
+  const pushState = filesBelow(path.join(X, '.claude', 'oak', 'sync', 'folder')).find((f) => f.endsWith('push.json'));
   const saved = fs.readFileSync(pushState);
   fs.rmSync(pushState);
   assert.match(backupLine(await as(X, () => core.syncNow(noMachine()))).detail, /this machine has not written/, 'no push state here: no machine\'s');
@@ -1758,14 +1758,14 @@ test('sync: a store move and a sync run each refuse while the other runs, each n
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const A = path.join(base, 'a');
   oakSession(A, 'sess-1', [{ id: 1, file: '/w/1' }]);
-  const store = path.join(A, '.claude', 'claude-observatory');
+  const store = path.join(A, '.claude', 'oak');
   const moved = path.join(base, 'moved-store');
   await as(A, async () => {
     // A run holds its lock: the move refuses, and the store stays where it is.
     assert.ok(core.takeSyncLock(core.SYNC_RUN_STALE_MS), 'control: the run\'s lock');
     try {
       const r = core.moveStore(moved);
-      assert.match(r.error ?? '', /an oak sync run is writing to the store.*try again once it finishes/, JSON.stringify(r));
+      assert.match(r.error ?? '', /an oak sync run is writing to the tracelets folder.*try again once it finishes/, JSON.stringify(r));
       assert.ok(fs.existsSync(path.join(store, 'sess-1')) && !fs.existsSync(moved));
     } finally {
       core.releaseSyncLock();
@@ -1775,13 +1775,13 @@ test('sync: a store move and a sync run each refuse while the other runs, each n
     core.writeIndex('bbbbbbbbbbbb', 'b', { inventory: 1, at: Date.now(), host: 'bbbbbbbbbbbb', user: core.localUserName(), home: '/home/b', platform: 'linux', cleanupPeriodDays: null,
       projects: [], identities: {}, shares: [], codexSqlite: [], families: { 'oak-log': [{ name: 'sess-of-b/log.jsonl', size: 10, mtime: Date.now() }] } });
     fs.writeFileSync(path.join(store, 'hidden-sessions.json'), JSON.stringify(['sess-deleted']));
-    const lock = path.join(A, '.claude', 'claude-observatory-move', 'lock');
+    const lock = path.join(A, '.claude', 'oak-move', 'lock');
     fs.mkdirSync(path.dirname(lock), { recursive: true });
     fs.writeFileSync(lock, `${process.pid}:${require('crypto').randomUUID()}:${Number(process.hrtime.bigint() / 1_000_000n)}`);
     try {
       const before = filesBelow(store);
-      await assert.rejects(core.syncNow(noMachine()), /OAK's store is being moved \(process \d+\).*try again once the move finishes/);
-      await assert.rejects(core.syncFetchSession(noMachine(), 'sess-of-b'), /OAK's store is being moved/);
+      await assert.rejects(core.syncNow(noMachine()), /OAK's tracelets folder is being moved \(process \d+\).*try again once the move finishes/);
+      await assert.rejects(core.syncFetchSession(noMachine(), 'sess-of-b'), /OAK's tracelets folder is being moved/);
       core.recordSessionDeletes();
       assert.deepEqual(filesBelow(store), before, 'nothing written');
     } finally {
@@ -1822,7 +1822,7 @@ test('sync store: a session put back from another machine\'s copy keeps the gene
   assert.equal(await as(A, () => core.clearResolved(R)), 1); // the first line is the id floor now
   await as(B, () => core.syncNow(inProcess({ a: A })));
   const hA = await as(A, () => core.machineHostTag());
-  const replicas = path.join(B, '.claude', 'claude-observatory', 'sync', 'replicas', hA);
+  const replicas = path.join(B, '.claude', 'oak', 'sync', 'replicas', hA);
   assert.equal(fs.readFileSync(path.join(replicas, R, 'sync-generation'), 'utf8').trim(), gen, 'control: b\'s copy names a\'s generation');
   // a loses R with no cleanup; its next run puts it back from b's copy, as that generation.
   fs.rmSync(dir, { recursive: true });
@@ -1846,11 +1846,11 @@ test('sync store: a copy of a session its machine made anew is set apart on the 
   await as(A, () => core.syncNow(noMachine()));
   await as(B, () => core.syncNow(inProcess({ a: A })));
   const hA = await as(A, () => core.machineHostTag());
-  const replicas = path.join(B, '.claude', 'claude-observatory', 'sync', 'replicas', hA);
+  const replicas = path.join(B, '.claude', 'oak', 'sync', 'replicas', hA);
   const was = fs.readFileSync(path.join(replicas, S, 'sync-generation'), 'utf8').trim();
   const before = fs.readFileSync(path.join(replicas, S, 'log.jsonl'), 'utf8');
   // a makes S anew, writes that to the folder, and goes away.
-  fs.rmSync(path.join(A, '.claude', 'claude-observatory', S), { recursive: true });
+  fs.rmSync(path.join(A, '.claude', 'oak', S), { recursive: true });
   oakSession(A, S, [{ id: 1, file: '/w/new' }]);
   await as(A, () => core.syncNow(noMachine()));
   const away = { machines: async () => [{ id: 'm0', label: 'a', target: 'a', session: 'default', enabled: true, selected: false }], inventory: async () => ({ status: 'unreachable', detail: 'down' }), fetch: () => { throw new Error('down'); } };
@@ -1925,7 +1925,7 @@ test('sync: a session cleaned up on purpose and captured into again before a run
   await as(A, () => core.syncNow(noMachine()));
   await as(B, () => core.syncNow(inProcess({ a: A })));
   const hA = await as(A, () => core.machineHostTag());
-  const replicas = path.join(B, '.claude', 'claude-observatory', 'sync', 'replicas', hA);
+  const replicas = path.join(B, '.claude', 'oak', 'sync', 'replicas', hA);
   assert.ok(fs.existsSync(path.join(replicas, S, 'log.jsonl')) && fs.existsSync(path.join(replicas, R, 'log.jsonl')), 'control: b holds copies');
   // `oak clean --drop` while the agents run; their next captures make the sessions' stores again, before any run. b runs
   // first (a's folders are not marked yet), then a, then each once more.
@@ -1941,12 +1941,12 @@ test('sync: a session cleaned up on purpose and captured into again before a run
   for (const sid of [S, R]) {
     const earlier = (dir) => fs.readdirSync(dir).filter((n) => n.startsWith(`${sid}_earlier-`));
     assert.deepEqual(earlier(replicas), [], `b keeps none of ${sid}`);
-    assert.deepEqual(earlier(path.join(A, '.claude', 'claude-observatory')), [], `a gets none of ${sid} back`);
+    assert.deepEqual(earlier(path.join(A, '.claude', 'oak')), [], `a gets none of ${sid} back`);
     assert.deepEqual(names(await recordOf(A, share, 'oak-log')).filter((n) => n.startsWith(sid)), [`${sid}/log.jsonl`], `the record keeps none of ${sid}`);
     const copy = fs.readFileSync(path.join(replicas, sid, 'log.jsonl'), 'utf8');
     assert.ok(copy.includes(`/w/${sid}/third`) && !copy.includes(`/w/${sid}/first`), `b's copy of ${sid} is what came after: ${copy}`);
   }
-  assert.ok(filesBelow(path.join(B, '.claude', 'claude-observatory', 'sync', 'trash')).some((f) => f.endsWith(`${S}${path.sep}log.jsonl`)), 'what b held before went to the trash, as a copy replaced does');
+  assert.ok(filesBelow(path.join(B, '.claude', 'oak', 'sync', 'trash')).some((f) => f.endsWith(`${S}${path.sep}log.jsonl`)), 'what b held before went to the trash, as a copy replaced does');
 });
 
 test('sync store: a session of this machine\'s put back from two copies takes the generation of the copy its log came from, and none while its log is not back', async (t) => {
@@ -1977,7 +1977,7 @@ test('sync store: a session of this machine\'s put back from two copies takes th
     const invs = { stale: inv('1111111111111111'), record: inv('2222222222222222') };
     core.noteLandedGenerations(landed.map(([family, name]) => ({ family, from: family === 'oak-log' ? 'record' : 'stale', name, to: name, action: 'create' })), (label) => invs[label]);
   });
-  const store = path.join(A, '.claude', 'claude-observatory');
+  const store = path.join(A, '.claude', 'oak');
   assert.equal(fs.readFileSync(path.join(store, S, 'sync-generation'), 'utf8').trim(), '2222222222222222', 'the generation of the copy its log came from');
   assert.ok(!fs.existsSync(path.join(store, H, 'sync-generation')), 'none while the log its copy lists is not back');
 });
@@ -1989,7 +1989,7 @@ test('sync folder: a session put back all but its log, then captured into before
   const share = path.join(base, 'share');
   await folderBackup(A, share, core.newSyncKey());
   const S = 'sess-half-restored';
-  const dir = path.join(A, '.claude', 'claude-observatory', S);
+  const dir = path.join(A, '.claude', 'oak', S);
   fs.mkdirSync(path.join(dir, 'blobs'), { recursive: true });
   for (const b of ['b1', 'b2', 'b3']) fs.writeFileSync(path.join(dir, 'blobs', sha256(b)), b);
   fs.writeFileSync(path.join(dir, 'capture-events.jsonl'), `${JSON.stringify({ e: 1 })}\n`);
@@ -2026,15 +2026,15 @@ test('sync store: on a machine that never runs a sync of its own, a clear of a l
   const S = 'sess-cleared-there', T = 'sess-removed-there';
   oakSession(A, S, [{ id: 1, file: '/w/a', status: 'kept' }, { id: 2, file: '/w/b', status: 'pending' }]);
   oakSession(A, T, [{ id: 1, file: '/w/c' }]);
-  fs.mkdirSync(path.join(A, '.claude', 'claude-observatory', 'changemap-cache', T), { recursive: true });
-  fs.writeFileSync(path.join(A, '.claude', 'claude-observatory', 'changemap-cache', T, 'comments.json'), JSON.stringify({ v: 1, comments: [] }));
+  fs.mkdirSync(path.join(A, '.claude', 'oak', 'changemap-cache', T), { recursive: true });
+  fs.writeFileSync(path.join(A, '.claude', 'oak', 'changemap-cache', T, 'comments.json'), JSON.stringify({ v: 1, comments: [] }));
   await as(B, () => core.syncNow(inProcess({ a: A })));
   const hA = await as(A, () => core.machineHostTag());
-  const replicas = path.join(B, '.claude', 'claude-observatory', 'sync', 'replicas', hA);
+  const replicas = path.join(B, '.claude', 'oak', 'sync', 'replicas', hA);
   assert.ok(fs.existsSync(path.join(replicas, S, 'log.jsonl')) && fs.existsSync(path.join(replicas, T, 'log.jsonl')), 'control: b holds both');
   assert.equal(await as(A, () => core.clearResolved(S)), 1, 'control: a cleared one resolved edit');
-  assert.ok(!fs.readFileSync(path.join(A, '.claude', 'claude-observatory', S, 'log.jsonl'), 'utf8').startsWith('{"id":1,'), 'control: the clear put another line first');
-  fs.rmSync(path.join(A, '.claude', 'claude-observatory', T), { recursive: true });
+  assert.ok(!fs.readFileSync(path.join(A, '.claude', 'oak', S, 'log.jsonl'), 'utf8').startsWith('{"id":1,'), 'control: the clear put another line first');
+  fs.rmSync(path.join(A, '.claude', 'oak', T), { recursive: true });
   await as(B, () => core.syncNow(inProcess({ a: A })));
   assert.deepEqual(fs.readdirSync(replicas).filter((n) => n.includes('_earlier-')), [], 'no earlier history kept');
   assert.match(fs.readFileSync(path.join(replicas, S, 'log.jsonl'), 'utf8'), /"pending"/, 'b\'s copy of S is the log as cleared');
@@ -2055,7 +2055,7 @@ test('sync folder: a machine whose sync state another machine copied (a VM made 
   assert.equal((await as(X, () => core.syncNow(noMachine()))).status, 'ok');
   // y is made from x's image: x's sync state, writer id and all, with sessions of its own.
   await folderBackup(Y, share, key);
-  fs.cpSync(path.join(X, '.claude', 'claude-observatory', 'sync'), path.join(Y, '.claude', 'claude-observatory', 'sync'), { recursive: true });
+  fs.cpSync(path.join(X, '.claude', 'oak', 'sync'), path.join(Y, '.claude', 'oak', 'sync'), { recursive: true });
   oakSession(Y, 'sess-of-y', [{ id: 1, file: '/y' }]);
   oakSession(X, 'sess-of-x2', [{ id: 1, file: '/x2' }]);
   assert.equal((await as(X, () => core.syncNow(noMachine()))).status, 'ok', 'x writes its record on');
@@ -2065,7 +2065,7 @@ test('sync folder: a machine whose sync state another machine copied (a VM made 
   const refused = (by) => new RegExp(`holds a part this machine did not write, with this machine's writer id: part \\d+, last written .* by ${by} .*Another machine has a copy of this machine's sync state.*Nothing is restored from the folder or written to it`);
   for (let i = 0; i < 2; i++) assert.match(backupLine(await as(Y, () => core.syncNow(noMachine()))).detail ?? '', refused('x'), 'y is refused, every run');
   assert.deepEqual(shareNow(), quiet, 'and wrote nothing there');
-  assert.ok(!fs.existsSync(path.join(Y, '.claude', 'claude-observatory', 'sess-of-x2')), 'nor took anything of x\'s');
+  assert.ok(!fs.existsSync(path.join(Y, '.claude', 'oak', 'sess-of-x2')), 'nor took anything of x\'s');
   assert.equal(backupLine(await as(X, () => core.syncNow(noMachine()))).status, 'ok', 'x goes on');
   // y taken over all the same (`oak sync setup --restore`): from then on x is the one refused.
   await as(Y, () => core.claimBackupRecord(core.openBackupFolder(share).folder, core.machineHostTag()));
@@ -2197,7 +2197,7 @@ test('sync rollouts: a compressed rollout backed up, then resumed at its machine
   assert.deepEqual(rolloutsDone(r), [['append', ROLL(3), Buffer.byteLength(c2)]], 'a tail onto the content the backup holds, not the whole file again');
   assert.equal(fs.readFileSync(plainOf(w.b, 3), 'utf8'), c1 + c2);
   assert.ok(!fs.existsSync(`${plainOf(w.b, 3)}.zst`), 'no compressed file is left beside the plain one, which would stop Codex compressing it again');
-  const trashed = filesBelow(path.join(w.b, '.claude', 'claude-observatory', 'sync', 'trash')).filter((f) => f.endsWith(`${RID(3)}.jsonl.zst`));
+  const trashed = filesBelow(path.join(w.b, '.claude', 'oak', 'sync', 'trash')).filter((f) => f.endsWith(`${RID(3)}.jsonl.zst`));
   assert.equal(trashed.length, 1, 'the compressed file is in sync\'s trash');
   assert.equal(zlib.zstdDecompressSync(fs.readFileSync(trashed[0])).toString('utf8'), c1);
   // Grown and compressed again at a, and the backup's copy compressed again: two compressed files whose bytes differ, the
@@ -2280,7 +2280,7 @@ test('sync rollouts: an on-demand copy Codex compressed here keeps its machine, 
   assert.ok(!fs.existsSync(zst) && !fs.existsSync(plainOf(w.c, 7)), 'evicted, compressed file and all');
   assert.ok(!fs.existsSync(plainOf(w.c, 12)) && !fs.existsSync(stale), 'both forms evicted: the compressed one left alone would list as this machine\'s own');
   assert.deepEqual(await listedRollouts(w.c), []);
-  assert.ok(fs.readFileSync(path.join(w.c, '.claude', 'claude-observatory', 'sync', 'audit.jsonl'), 'utf8').includes('"evict"'));
+  assert.ok(fs.readFileSync(path.join(w.c, '.claude', 'oak', 'sync', 'audit.jsonl'), 'utf8').includes('"evict"'));
 });
 
 test('sync rollouts: the inventory lists a compressed rollout whose frame states no size by its decompressed size, and leaves out one that is not zstd; the fetch command sends the content, a tail of it, and refuses the broken one alone', async (t) => {

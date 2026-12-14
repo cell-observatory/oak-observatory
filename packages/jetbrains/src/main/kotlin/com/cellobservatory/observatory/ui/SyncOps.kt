@@ -80,7 +80,7 @@ object SyncOps {
      *  so a new day reads again and the run's clock time then carries its date. */
     private fun stampNow(): String {
         val sync = ClaudePaths.rootDir().resolve("sync")
-        return (listOf("status.json", "conflicts.json", "now.lock", "key").map { sync.resolve(it) } + ClaudePaths.configDir().resolve("claude-observatory").resolve("prefs.json"))
+        return (listOf("status.json", "conflicts.json", "now.lock", "key").map { sync.resolve(it) } + ClaudePaths.oakDir().resolve("prefs.json"))
             .joinToString("|") { f -> runCatching { "${Files.getLastModifiedTime(f).toMillis()}:${Files.size(f)}" }.getOrDefault("-") } + "|" + java.time.LocalDate.now()
     }
 

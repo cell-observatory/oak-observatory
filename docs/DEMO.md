@@ -43,7 +43,7 @@ compaction that follows is reported in the Actions timeline and in Stats. Click 
 the Timeline’s Feed tab, which opens on the click, fills with that selection’s activity. Observations streams the reasoning throughout.
 The scenario also fails a tool call, runs a command `risk` flags, deletes a file, writes a report outside
 the workspace, reads a file outside it, fetches a URL and calls an MCP server, so every audit has
-something real to report. The edits are real store records on real files, so Accept / Reject /
+something real to report. The edits are real tracelet records on real files, so Accept / Reject /
 task-scoped review all genuinely work.
 
 Starting the demo again **resets** it: a run clears any previous demo for that folder before replaying,
@@ -51,11 +51,11 @@ so a second run never stacks a stale, half-reviewed session beside the fresh one
 cancellable, and what a stopped run left behind is still real, reviewable and removable. To remove it:
 
 ```bash
-oak demo --clean  # both sessions, their stores, the demo folder, and the scratch dir
+oak demo --clean  # both sessions, their tracelets, the demo folder, and the scratch dir
 ```
 
 or **Exit Demo Mode** in either editor. Reviewing the demo leaves no residue either way — a fully
-reviewed demo session clears its own store. (`--speed 2` paces it faster; `--fast` lands everything at
+reviewed demo session clears its own tracelet. (`--speed 2` paces it faster; `--fast` lands everything at
 once, which is what the test suite uses; `--no-fleet` leaves out the second agent.)
 
 ## The guided tour
@@ -120,7 +120,7 @@ The scenario is three of your asks, six numbered tasks — the last still under 
 | 6 | `docs/USAGE.md` | Write | 2 · tests and docs | written by a **workflow** agent |
 | 7 | `src/legacy_scaler.py` | Bash | 2 · retire the scaler | **deleted** — captured by the tree-diff path |
 | 8 | `src/features.py` | Edit | 3 · profiling | add `profile()`, in a region of its own |
-| 9 | `~/.claude/claude-observatory/.demo-scratch/…/profile-report.md` | Write | 3 · profiling | **outside the workspace** |
+| 9 | `~/.claude/oak/.demo-scratch/…/profile-report.md` | Write | 3 · profiling | **outside the workspace** |
 
 Edits 1 and 3 change the same code, so they collapse into one review unit; edit 8 does not, which is why
 `src/features.py` ends up with two units you can accept independently. A tenth edit belongs to the second
@@ -150,7 +150,7 @@ hook script:     oak (on PATH) [ok]
 oak server:      not running — starts with oak tui
 codex hooks:     not installed (`oak init --codex` to capture codex sessions)
 active session:  demo-ba9da914
-store:           /tmp/obs-demo/home/.claude/claude-observatory/demo-ba9da914
+tracelet:        /tmp/obs-demo/home/.claude/oak/demo-ba9da914
 last capture:    21:43:43
 edits:           9  (9 pending · 0 kept · 0 undone)
 ```
@@ -189,7 +189,7 @@ observatory-demo/docs/USAGE.md
 observatory-demo/src/legacy_scaler.py
   #7  pending  +0 -7  Bash  21:43:43
 
-/tmp/obs-demo/home/.claude/claude-observatory/.demo-scratch/demo-ba9da914/profile-report.md
+/tmp/obs-demo/home/.claude/oak/.demo-scratch/demo-ba9da914/profile-report.md
   #9  pending  +9 -0  Write  21:43:43
 
 diff <id> · keep <id> · undo <id>
@@ -355,7 +355,7 @@ always a click away — open the edit's inline diff from its ✨ star / lens.
 
 ## 7 · The editor observatories — VS Code & PyCharm/JetBrains
 
-Both editor front-ends read the **same store** as the CLI, so a Keep/Undo in any surface shows up
+Both editor front-ends read the **same tracelets** as the CLI, so a Keep/Undo in any surface shows up
 in the others instantly. The layout is deliberately identical; only the host chrome differs:
 
 | Surface | VS Code | PyCharm / JetBrains |
@@ -579,10 +579,10 @@ keep / undo / diff it; the toolbar steps revisions and does **Accept all in this
 ### Actions — every tool call, zero tokens
 
 The whole session as a typed record of **every tool call the agent made**: reads, greps, shell commands,
-web fetches, subagent spawns, to-do updates, not just the file writes the store captures. Like
+web fetches, subagent spawns, to-do updates, not just the file writes the tracelets capture. Like
 everything else here it costs **zero tokens** — mined straight from the Claude Code transcript —
 and each action is correlated with its **result** (`ok` / `error`). File-edit actions **link back to
-their store record**, so you can jump from the trace into the review in one click.
+their tracelet record**, so you can jump from the trace into the review in one click.
 
 Since 0.9.0 **Actions** lives in the **Observatory Timeline** panel alongside Prompts and Observations
 (it used to sit in the bottom panel); since 0.10.0 it is a **tab** of that one window in both editors,
@@ -648,7 +648,7 @@ its edits and reasoning) — both editors render that view-model thin.
 Each edit's own row (a lone edit in the feed, or one of a run's edits once expanded) is a change summary
 with the agent's **actual reasoning** surfaced inline (also pulled from the transcript). Click it for a
 combined report; a warning icon flags possible issues (debug statements, hard-coded secrets, large
-deletions). **Analyze** spends tokens only when you click it; results are cached in the store.
+deletions). **Analyze** spends tokens only when you click it; results are cached in the tracelet.
 
 An edit's row also carries the observatory's **memory of that file**, derived from every past session:
 
@@ -657,7 +657,7 @@ An edit's row also carries the observatory's **memory of that file**, derived fr
 ⚠ history: edits to this file get reverted often (3 of 5 verdicts) — review carefully
 ```
 
-The store *is* the memory — accept/revert verdicts and cached analyses accumulate as you
+The tracelet *is* the memory — accept/revert verdicts and cached analyses accumulate as you
 review, so observations get sharper the longer you use the tool. Zero tokens, zero extra state.
 
 ### Stats — trends and live usage
@@ -925,13 +925,13 @@ $ oak chat-context --task 57e216e743ae --json
 $ oak chat-context --agent demosub1 --json
 ```
 
-Both `tasklog` and `chat-context` are **additive** — mined from the transcript + the local store, they
-add nothing to the store and change no on-disk format.
+Both `tasklog` and `chat-context` are **additive** — mined from the transcript + the local tracelet, they
+add nothing to the tracelets and change no on-disk format.
 
 ### Risk & Egress — two zero-token audits
 
 The Actions timeline already knows every command the agent ran, every file it opened, and every host it
-reached, so these safety audits fall straight out of it — **zero tokens, no new store or format**. Both
+reached, so these safety audits fall straight out of it — **zero tokens, no new tracelet or format**. Both
 ride the **Actions** view in the **Observatory Timeline** panel, and each gets its own CLI verb.
 
 0.8.6 shipped a third surface, a capability *footprint* badge row. 0.8.7 removed it: most of what it
@@ -985,7 +985,7 @@ Risk  1 flagged · 1 high · session demo-ba9da914
        recursive/forced delete (rm -rf)
 
 Outside the workspace  1 edit(s) across 1 file(s)
-  ↗ ~/.claude/claude-observatory/.demo-scratch/demo-ba9da914/profile-report.md
+  ↗ ~/.claude/oak/.demo-scratch/demo-ba9da914/profile-report.md
 
 $ oak egress
 Egress  3 destination(s) · 1 remote · session demo-ba9da914
@@ -1009,7 +1009,7 @@ Risk  1 flagged · 1 high · session demo-ba9da914
 Outside the workspace  5 edit(s) across 3 file(s)
   ↗ /tmp/obs-demo/ws/observatory-demo/src/features.py ×3
   ↗ /tmp/obs-demo/ws/observatory-demo/src/train.py
-  ↗ ~/.claude/claude-observatory/.demo-scratch/demo-ba9da914/profile-report.md
+  ↗ ~/.claude/oak/.demo-scratch/demo-ba9da914/profile-report.md
 ```
 
 Both audits report what was **exercised, never what was approved**. Claude Code writes **nothing** to the
@@ -1018,7 +1018,7 @@ indistinguishable: these verbs count what **ran**, never what was allowed, and e
 them says so. Lists are capped and say how much they hid, because a cap that reads as completeness is
 worse than no list.
 
-Both are **additive** — mined from the transcript's action trace, they add nothing to the store and
+Both are **additive** — mined from the transcript's action trace, they add nothing to the tracelets and
 change no on-disk format.
 
 ### Prompts — the session as the conversation you had
@@ -1178,14 +1178,14 @@ title scan cached in a small on-disk sidecar per session. Each row shows the ses
 
 ```console
 $ oak sessions --json
-{"active":"demo-ba9da914","sessions":[{"id":"demo-ba9da914","workspace":"/tmp/obs-demo/ws","origin":"local","machine":"this machine","title":"Pipeline: scaling, validation, tests","lastActiveMs":1790473423902.68,"lastTurnMs":1790473423907,"liveMs":1790473423902.68,"attention":null,"tab":null,"current":true,"edits":8,"pending":8,"files":7,"added":59,"removed":10,"lastEdit":9,"tokens":9280,"cached":0,"durationMs":207,"storeBytes":7149,"storePath":"/tmp/obs-demo/home/.claude/claude-observatory/demo-ba9da914","model":"Opus 4.8","effort":"high","agent":"claude","phase":"working","phaseConfidence":"high","activeWorkers":[]},{"id":"demo-6841aa10","workspace":"/tmp/obs-demo/ws/observatory-demo","origin":"local","machine":"this machine","title":"Hotfix: clamp scale() so a constant column cannot divide by zer…","lastActiveMs":1790473423787.7693,"lastTurnMs":1790473423789,"liveMs":1790473423787.7693,"attention":null,"tab":null,"current":false,"edits":1,"pending":1,"files":1,"added":2,"removed":0,"lastEdit":1,"tokens":435,"cached":0,"durationMs":5,"storeBytes":1094,"storePath":"/tmp/obs-demo/home/.claude/claude-observatory/demo-6841aa10","model":"Opus 4.8","effort":"high","agent":"claude","phase":"working","phaseConfidence":"high","activeWorkers":[]}]}
+{"active":"demo-ba9da914","sessions":[{"id":"demo-ba9da914","workspace":"/tmp/obs-demo/ws","origin":"local","machine":"this machine","title":"Pipeline: scaling, validation, tests","lastActiveMs":1790473423902.68,"lastTurnMs":1790473423907,"liveMs":1790473423902.68,"attention":null,"tab":null,"current":true,"edits":8,"pending":8,"files":7,"added":59,"removed":10,"lastEdit":9,"tokens":9280,"cached":0,"durationMs":207,"storeBytes":7149,"storePath":"/tmp/obs-demo/home/.claude/oak/demo-ba9da914","model":"Opus 4.8","effort":"high","agent":"claude","phase":"working","phaseConfidence":"high","activeWorkers":[]},{"id":"demo-6841aa10","workspace":"/tmp/obs-demo/ws/observatory-demo","origin":"local","machine":"this machine","title":"Hotfix: clamp scale() so a constant column cannot divide by zer…","lastActiveMs":1790473423787.7693,"lastTurnMs":1790473423789,"liveMs":1790473423787.7693,"attention":null,"tab":null,"current":false,"edits":1,"pending":1,"files":1,"added":2,"removed":0,"lastEdit":1,"tokens":435,"cached":0,"durationMs":5,"storeBytes":1094,"storePath":"/tmp/obs-demo/home/.claude/oak/demo-6841aa10","model":"Opus 4.8","effort":"high","agent":"claude","phase":"working","phaseConfidence":"high","activeWorkers":[]}]}
 ```
 
 `active` is the session that resolves for the current directory. Each row carries its `id`,
 `workspace`, `origin` and `machine`; its `title` (null when the transcript offers none);
 `lastActiveMs`, `lastTurnMs` (when it last took a turn, which a resume does not move) and `liveMs`; what it waits on (`attention`) and its herdr `tab`; `current`; the
 counts `edits`, `pending`, `files`, `added` and `removed`; `lastEdit`, the newest edit id in its
-log; `tokens` and `cached`; `durationMs`; the store's `storeBytes` and `storePath`; `model`, `effort`
+log; `tokens` and `cached`; `durationMs`; the tracelet's `storeBytes` and `storePath`; `model`, `effort`
 and `agent`; its `phase` with `phaseConfidence`; for a Codex session active in the last two hours, `turnOpen`, whether its
 last turn is still running; and `activeWorkers`, its workers still at it (working, or waiting on a
 person), each with its `agentId`, `title`, `phase`, `model`, `tokens`, `lastActiveMs` and its share of the
@@ -1233,7 +1233,7 @@ The editors' Timeline has one conversation surface, the **Feed** tab. For the se
 is the native transcript as it happened — your prompts on grey bands, the agent's replies as prose,
 its thinking folded until opened, every tool call with the diff it produced, and the permissions it
 asked for. Tool output stays in the agent's terminal. Review and Overview use the same captured
-store. Agent terminals and permission prompts live in herdr.
+tracelets. Agent terminals and permission prompts live in herdr.
 
 Comment and quote actions prepare a draft for an explicit send to the session's live pane;
 unavailable panes leave the draft on the clipboard. In the terminal Observatory detail, `c`
@@ -1322,7 +1322,7 @@ read-only, under each machine's label (`machines` in `--json`).
 ### Metrics — the session by the numbers
 
 `oak metrics [--json]` rolls up the session's numbers — all mined from the transcript
-and store, **zero tokens**: per-edit diff stats (**+added / −removed** lines), **action + error**
+and tracelet, **zero tokens**: per-edit diff stats (**+added / −removed** lines), **action + error**
 counts, **per-subagent** duration / tokens, and **tool latency** (median / p95 / max, computed from
 each `tool_use → tool_result` timestamp gap):
 
@@ -1338,7 +1338,7 @@ Metrics  session demo-ba9da914
 ```
 
 `subagents`, `siblings` and `metrics` are all **additive** — like the Actions timeline they're mined from
-the transcript, add nothing to the store, and change no on-disk format. The `actions --json` payload gains four
+the transcript, add nothing to the tracelets, and change no on-disk format. The `actions --json` payload gains four
 fields — **`subagents`**, **`subagentsSummary`**, **`fleet`**, **`fleetSummary`** — alongside its
 unchanged `{ session, summary, actions, groups }`; every existing shape stays as it was.
 
@@ -1394,7 +1394,7 @@ oak machine list --json
 oak doctor
 ```
 
-herdr provisions the target and forwards agent operations. OAK’s files, transcripts and review store
+herdr provisions the target and forwards agent operations. OAK’s files, transcripts and tracelets
 remain on the machine where capture runs; see [Remote development](REMOTE.md). The doctor warns when
 forwarding takes more than eight seconds and suggests SSH connection reuse.
 

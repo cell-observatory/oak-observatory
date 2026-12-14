@@ -18,6 +18,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { createHash } from 'crypto';
 import { claudeConfigDir, claudeJsonPath } from './paths';
+import { OAK_FOLDERS } from './data-dir';
 import { codexHome } from './codex';
 import { isCompressedRollout, isRolloutName, plainRolloutPath, rolloutHead, compressedRolloutSize, existingRollout } from './rollout-file';
 import { mangleCwd, latestCwdLine } from './session';
@@ -271,9 +272,10 @@ export function neverRead(claude = claudeConfigDir(), codex = codexHome(), home 
     ...inDir(home, ['.netrc', '.git-credentials']),
     ...inDir(keyDir, ['key']),
   ]);
-  // The local index (claude-observatory-index) is this machine's own and holds every machine's prompts and answers: a
-  // machine builds its own from what it pulls, never copies another's.
-  const realDirs = [...inDir(claude, ['sessions', 'shell-snapshots', 'claude-observatory-index']), ...inDir(home, ['.ssh', '.gnupg', '.aws'])];
+  // The local index (oak-index, claude-observatory-index before 0.13.0) is this machine's own and holds every machine's
+  // prompts and answers: a machine builds its own from what it pulls, never copies another's. Both names, since a folder
+  // at the old name stays until its rename (data-dir.ts), and the link left there resolves to the new one.
+  const realDirs = [...inDir(claude, ['sessions', 'shell-snapshots', OAK_FOLDERS.index.name, OAK_FOLDERS.index.legacy]), ...inDir(home, ['.ssh', '.gnupg', '.aws'])];
   const roots = [...spell(claude), ...spell(codex)];
   const codexReal = spell(codex);
   return (real: string, from?: string): boolean => {

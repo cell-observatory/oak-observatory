@@ -37,8 +37,8 @@ function build(dir) {
   // TERM_PROGRAM and the editor markers beside it name the editor whose integrated terminal this is, which W opens
   // when nothing names a GUI editor (core.integratedTerminalEditor): a row sets them, the terminal it runs in does not.
   for (const k of ['TERM_PROGRAM', 'CURSOR_TRACE_ID', 'WINDSURF_TRACE_ID', 'VSCODE_GIT_ASKPASS_MAIN', 'VISUAL', 'TMUX', 'NO_COLOR', 'SSH_CONNECTION', 'SSH_TTY', 'WSL_DISTRO_NAME', 'WSLENV', 'HERDR_PANE_ID', 'HERDR_TAB_ID', 'HERDR_WORKSPACE_ID', 'HERDR_ENV', 'HERDR_BIN_PATH', 'HERDR_SESSION']) delete env[k];
-  fs.mkdirSync(path.join(home, '.claude/claude-observatory'), { recursive: true });
-  fs.writeFileSync(path.join(home, '.claude/claude-observatory/agent-setup-suggested'), '1\n');
+  fs.mkdirSync(path.join(home, '.claude/oak'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.claude/oak/agent-setup-suggested'), '1\n');
   const session = 'keysSess';
   const projects = path.join(home, '.claude/projects', ws.replace(/[^a-zA-Z0-9]/g, '-'));
   fs.mkdirSync(projects, { recursive: true });
@@ -116,8 +116,8 @@ async function drive(row) {
   // A 120x36 terminal, or the row's own size.
   const COLS = row.cols ?? 120, ROWS = row.rows ?? 36;
   if (row.prefs) {
-    fs.mkdirSync(path.join(fx.home, '.claude/claude-observatory'), { recursive: true });
-    fs.writeFileSync(path.join(fx.home, '.claude/claude-observatory/prefs.json'), JSON.stringify(row.prefs));
+    fs.mkdirSync(path.join(fx.home, '.claude/oak'), { recursive: true });
+    fs.writeFileSync(path.join(fx.home, '.claude/oak/prefs.json'), JSON.stringify(row.prefs));
   }
   if (row.herdrConfig !== undefined) {
     fs.mkdirSync(path.join(fx.home, '.config/herdr'), { recursive: true });
@@ -235,7 +235,7 @@ const newerSessions = (n) => (fx) => {
 /** oak sync's state in a row's store, as a run leaves it: a run 30 seconds ago that pulled from build-box, and one open
  *  conflict on a plan, with this machine's file and the other machine's copy. Its files, for the row's check. */
 function syncWorld(fx) {
-  const sync = path.join(fx.home, '.claude/claude-observatory/sync');
+  const sync = path.join(fx.home, '.claude/oak/sync');
   const file = path.join(fx.home, '.claude/plans/m.md'), copy = path.join(sync, 'conflicts/build-box/plans/m.md');
   const sha = (t) => require('node:crypto').createHash('sha256').update(t).digest('hex');
   for (const [f, text] of [[file, 'one\nleft\n'], [copy, 'one\nright\n']]) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); }
@@ -501,7 +501,7 @@ const ROWS_TABLE = [
     let fx = null, file = '', moved = '', afterTab = null;
     const oak = (...args) => cp.execFileSync(process.execPath, [CLI, ...args], { cwd: fx.ws, env: fx.env, encoding: 'utf8' });
     return { id: 'Tab and an option keep what prefs.json was given while the app ran', prefs: { machineUsage: false, billDay: 3 }, mentions: 'Tab / shift+Tab',
-      prep: (f) => { fx = f; file = path.join(fx.home, '.claude/claude-observatory/prefs.json'); moved = path.join(fx.dir, 'moved-store'); },
+      prep: (f) => { fx = f; file = path.join(fx.home, '.claude/oak/prefs.json'); moved = path.join(fx.dir, 'moved-store'); },
       keys: [
         () => {
           // "machineUsage": false deleted by hand: on again. A hand edit leaves the rest of the file, its mark among it.
@@ -531,14 +531,14 @@ const ROWS_TABLE = [
     return { id: 'the store row moves the store, and says what the move could not do', mentions: 'options (editor, display, store, sync, keys)', wait: 800, cols: 320,
       prep: (f) => {
         fx = f; dest = path.join(fx.dir, 'moved-by-options');
-        const moveDir = path.join(fx.home, '.claude/claude-observatory-move');
+        const moveDir = path.join(fx.home, '.claude/oak-move');
         fs.mkdirSync(moveDir, { recursive: true });
         fs.writeFileSync(path.join(moveDir, 'missed-33333333-3333-3333-3333-333333333333.json'), JSON.stringify({ session: fx.session, file: '/w/o.ts', reason: 'r — edit not captured', ts: 1 }));
       },
       keys: ['o', K.down, K.enter, (child) => child.write(dest), K.enter],
       check: (r) => {
         assert.match(r.bottom.replace(/\s+/g, ' '), new RegExp(`store moved to ${dest.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} — 1 edit could not wait for the move and was not captured; it is recorded as a capture gap in its session`));
-        assert.equal(JSON.parse(fs.readFileSync(path.join(fx.home, '.claude/claude-observatory/prefs.json'), 'utf8')).storeDir, dest, 'the move recorded where it went');
+        assert.equal(JSON.parse(fs.readFileSync(path.join(fx.home, '.claude/oak/prefs.json'), 'utf8')).storeDir, dest, 'the move recorded where it went');
         assert.ok(fs.existsSync(path.join(dest, fx.session, 'log.jsonl')), 'and the session went with it');
       } };
   })(),
@@ -549,7 +549,7 @@ const ROWS_TABLE = [
     const row = { id: 'the store row says when the move could not be recorded', mentions: 'options (editor, display, store, sync, keys)', wait: 800, cols: 320, prefs: { billDay: 3 },
       prep: (fx) => {
         dest = path.join(fx.dir, 'moved-unrecorded');
-        const home = path.join(fx.home, '.claude/claude-observatory');
+        const home = path.join(fx.home, '.claude/oak');
         const preload = path.join(fx.dir, 'refuse-back.js');
         fs.writeFileSync(preload, `const fs = require('fs'); const rename = fs.renameSync;
 fs.renameSync = function (a, b, ...r) { if (String(b) === ${JSON.stringify(home)} || String(a) === ${JSON.stringify(dest)}) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' }); return rename.call(this, a, b, ...r); };\n`);
@@ -565,7 +565,7 @@ fs.renameSync = function (a, b, ...r) { if (String(b) === ${JSON.stringify(home)
     let file = '', afterTab = '', said = '';
     const half = '{ "prefsFormat": 2, "billDay": 12, "remoteTitles": false,';
     return { id: 'Tab leaves a prefs.json that does not parse as it is', prefs: { machineUsage: false }, mentions: 'Tab / shift+Tab',
-      prep: (fx) => { file = path.join(fx.home, '.claude/claude-observatory/prefs.json'); },
+      prep: (fx) => { file = path.join(fx.home, '.claude/oak/prefs.json'); },
       // The file is read once the app has said it left it: before that, it is as the hand edit left it whatever the
       // tab switch will do, and a loaded runner read the status row before the app had answered the key.
       keys: [() => fs.writeFileSync(file, half), K.btab, async (_child, { lines, until }) => {
@@ -905,7 +905,7 @@ fs.writeFileSync(${JSON.stringify(fx.edLog)}, JSON.stringify([requests.length ? 
       check: (r) => {
         assert.match(r.text, /Terminal editor +/, 'the terminal editor row, renamed');
         assert.match(r.text, /GUI editor +cursor/);
-        const prefs = JSON.parse(fs.readFileSync(path.join(fx.home, '.claude/claude-observatory/prefs.json'), 'utf8'));
+        const prefs = JSON.parse(fs.readFileSync(path.join(fx.home, '.claude/oak/prefs.json'), 'utf8'));
         assert.equal(prefs.guiEditor, 'cursor', 'Auto → code → cursor, written to prefs.json');
         assert.equal(prefs.editor, undefined, 'the terminal editor is its own setting');
       } };
@@ -950,7 +950,7 @@ fs.writeFileSync(${JSON.stringify(fx.edLog)}, JSON.stringify([requests.length ? 
       prep: (f) => { fx = f; syncWorld(f); }, mentions: 'options (editor, display, store, sync, keys)', wait: 800,
       keys: ['o', toOption('Backup'), K.enter, (c, { until }) => until(/Choose 1, 2 or 3/), '1', K.enter, (c, { until }) => until(/Press Enter to go back to OAK/), K.enter],
       check: (r) => {
-        const prefs = JSON.parse(fs.readFileSync(path.join(fx.home, '.claude/claude-observatory/prefs.json'), 'utf8'));
+        const prefs = JSON.parse(fs.readFileSync(path.join(fx.home, '.claude/oak/prefs.json'), 'utf8'));
         assert.equal(typeof prefs.sync?.setupAt, 'number', 'setup ran, and recorded that it did');
         const shown = r.raw.replace(/\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07/g, '');
         assert.match(shown, /oak sync setup: where the agents' sessions are backed up/, shown.slice(-4000));

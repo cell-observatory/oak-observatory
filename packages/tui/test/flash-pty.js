@@ -151,7 +151,7 @@ test('built CLI: transcript titles and search snippets cannot drive the terminal
   env.NO_COLOR = '1';
   delete env.FORCE_COLOR;
   fs.writeFileSync(path.join(dir, 'herdr'), '#!/bin/sh\nprintf "[]\\n"\n', { mode: 0o755 });
-  const store = path.join(env.CLAUDE_CONFIG_DIR, 'claude-observatory');
+  const store = path.join(env.CLAUDE_CONFIG_DIR, 'oak');
   fs.mkdirSync(store, { recursive: true }); fs.writeFileSync(path.join(store, 'agent-setup-suggested'), '1\n');
   fs.writeFileSync(path.join(store, '.update-check'), JSON.stringify({ checkedMs: Date.now(), latestTag: 'v99.0.0', latestDevTag: 'v99.0.0-dev.0' }));
   const projects = path.join(env.CLAUDE_CONFIG_DIR, 'projects', dir.replace(/[^a-zA-Z0-9]/g, '-'));

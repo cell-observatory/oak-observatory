@@ -15093,7 +15093,7 @@ export function activate(context: vscode.ExtensionContext): void {
         // own path to refuse a move into itself, and records it as given.
         target = canonFsPath(chosen[0]);
       } else {
-        target = path.join(core.claudeConfigDir(), 'claude-observatory');
+        target = core.oakFolder('data');
       }
       // The move records the new location in prefs.json itself, over the file as it is then, while captures wait for it.
       const res = core.moveStore(target);

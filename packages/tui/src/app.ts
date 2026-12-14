@@ -5879,7 +5879,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
         // applier. Blank restores the default location, which is also a move.
         if (cap.id === 'storeDir') {
           const want = cap.buf.trim();
-          const target = want || path.join(core.claudeConfigDir(), 'claude-observatory');
+          const target = want || core.oakFolder('data');
           const parsed = want ? core.parseStorePath(want) : { dir: target };
           if ('error' in parsed) {
             state.status = parsed.error;

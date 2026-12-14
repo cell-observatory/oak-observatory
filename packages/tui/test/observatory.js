@@ -3040,7 +3040,7 @@ async function twoStores(t, { link = true } = {}) {
     return runtime;
   };
   const until = async check => { for (const end = Date.now() + 15000; !check() && Date.now() < end;) await new Promise(r => setTimeout(r, 50)); return check(); };
-  const recordOf = dir => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'claude-observatory', 'herdr-tabs.json'), 'utf8')); } catch { return {}; } };
+  const recordOf = dir => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'oak', 'herdr-tabs.json'), 'utf8')); } catch { return {}; } };
   return { server, there, syncThere, retitle, app, until, recordOf, here: process.env.CLAUDE_CONFIG_DIR };
 }
 
@@ -3071,8 +3071,8 @@ test('remote tab titles: a tab an older app named on a saved machine is handed o
   if (!f) return;
   assert.equal(await f.syncThere(), true); // the machine's own sync named the tab once: its claim is 'Parser tidy-up'
   f.server.tabs[0].label = 'Named by an older app';
-  fs.mkdirSync(path.join(f.here, 'claude-observatory'), { recursive: true });
-  fs.writeFileSync(path.join(f.here, 'claude-observatory', 'herdr-tabs.json'), JSON.stringify({ 'build-box': { 'w1:t1': 'Named by an older app' } }));
+  fs.mkdirSync(path.join(f.here, 'oak'), { recursive: true });
+  fs.writeFileSync(path.join(f.here, 'oak', 'herdr-tabs.json'), JSON.stringify({ 'build-box': { 'w1:t1': 'Named by an older app' } }));
   f.retitle('Release blockers');
   // Control: the machine alone takes that name for a person's.
   assert.equal(await f.syncThere(), true);

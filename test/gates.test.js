@@ -1099,7 +1099,7 @@ test('the database explainer is included in generated navigation, search and rel
   assert.match(guide, /<h1>Database &amp; sync<\/h1>/);
   assert.match(guide, /id="the-local-database"/);
   assert.match(guide, /id="database-versions-and-usage-display"/);
-  assert.match(guide, /database: \/tmp\/obs-demo\/laptop\/\.claude\/claude-observatory-index\/index-v1-/);
+  assert.match(guide, /database: \/tmp\/obs-demo\/laptop\/\.claude\/oak-index\/index-v1-/);
   for (const name of Object.keys(titles)) {
     const html = read(`docs/${name}.html`);
     assert.match(html, /rows? · \d+ ms · the database is current/);
@@ -1213,12 +1213,12 @@ test('machine and Feed documentation matches shipped behavior', () => {
 test('the sync and database documentation says what a purge, the status line, a kept draft and the record log do', () => {
   const cli = read('packages/cli/src/index.ts');
   const flat = file => read(file).replace(/\s+/g, ' ');
-  // `oak uninstall --purge-store` keeps sync/evicted.jsonl while sync has other state, so this machine's inventory lists
+  // `oak uninstall --purge-tracelets` keeps sync/evicted.jsonl while sync has other state, so this machine's inventory lists
   // the purged sessions as cleaned up and the other machines let their copies go, as after any cleanup.
   assert.match(cli, /keep \$\{path\.join\(syncState, 'evicted\.jsonl'\)\} while oak sync runs on another of your machines/);
   for (const file of ['docs/_content/database-and-sync.html', 'SECURITY.md', 'docs/ARCHITECTURE.md', 'CHANGELOG.md']) {
-    assert.doesNotMatch(flat(file), /keep oak sync.s copies of (?:those|the) stores/, file);
-    assert.match(flat(file), /lets? (?:its|their) copies of (?:the|those) stores go, as after any cleanup/, file);
+    assert.doesNotMatch(flat(file), /keep oak sync.s copies of (?:those|the) (?:stores|tracelets)/, file);
+    assert.match(flat(file), /lets? (?:its|their) copies of (?:the|those) (?:stores|tracelets) go, as after any cleanup/, file);
   }
   // A purge applied from another machine's record log, or a base without the session, is forgotten as a delete here is:
   // in every index file in the folder, then a checkpoint (ingest.ts noteForgotten).
@@ -1294,7 +1294,7 @@ test('the docs say where a file, a machine, a hand and a phase come from, as the
   assert.match(arch, /none of which has a hand raised in the last day still up, is listed from the local database/);
   assert.match(agents, /as its records and the files the last run saw there say, and no hand raised there in the last day is still up/);
   // The demo cleanup and an uninstall's purge forget their sessions too; the demo's JSON lists its scratch dirs.
-  assert.match(readme, /Only a deliberate delete forgets a session: `oak sessions --delete`, and `oak demo --clean` and `oak uninstall --purge-store`/);
+  assert.match(readme, /Only a deliberate delete forgets a session: `oak sessions --delete`, and `oak demo --clean` and `oak uninstall --purge-tracelets`/);
   assert.match(read('packages/core/src/demo.ts'), /scratch: string\[\];/);
   assert.match(arch, /`--clean` → `\{ sessions\[\], workspaces\[\], scratch\[\] \}`/);
   // A call with no result under an input wait reads awaiting input (actions.ts).

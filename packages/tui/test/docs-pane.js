@@ -1053,7 +1053,10 @@ test('docs pane: after its CLI is updated, a pane starts its new version in plac
 const fs = require('node:fs');
 const { EventEmitter } = require('node:events');
 const net = require('node:net');
-fs.appendFileSync(${JSON.stringify(starts)}, process.pid + ' ' + (process.env.OAK_DOCS_AGENT || '-') + ' ' + process.cwd() + '\\n');
+fs.appendFileSync(${JSON.stringify(starts)}, process.pid + ' ' + (process.env.OAK_DOCS_AGENT || '-') + ' ' + process.cwd() + ' ' + (process.env.OAK_DOCS_FOLDED || '-') + '\\n');
+// The tab: the agent (w1:p1) with this pane (w1:p2) split to its right, at a ratio kept across restarts in a file.
+const ratioFile = ${JSON.stringify(starts)} + '.ratio';
+const ratio = () => fs.existsSync(ratioFile) ? Number(fs.readFileSync(ratioFile, 'utf8')) : 0.6;
 net.createConnection = () => {
   const socket = new EventEmitter();
   socket.setEncoding = () => {};
@@ -1064,6 +1067,11 @@ net.createConnection = () => {
     let result;
     if (q.method === 'pane.get') result = { type: 'pane', pane: { pane_id: q.params.pane_id, tab_id: 'w1:t1', terminal_id: 't-' + q.params.pane_id, agent: 'claude' } };
     if (q.method === 'events.subscribe') result = { type: 'subscription_started' };
+    if (q.method === 'layout.export') result = { type: 'layout_export', layout: { workspace_id: 'w1', tab_id: 'w1:t1', zoomed: false, focused_pane_id: 'w1:p2',
+      root: { type: 'split', direction: 'right', ratio: ratio(), first: { type: 'pane', pane_id: 'w1:p1' }, second: { type: 'pane', pane_id: 'w1:p2' } } } };
+    if (q.method === 'layout.set_split_ratio') { fs.writeFileSync(ratioFile, String(q.params.ratio)); result = { type: 'layout_split_ratio_set', layout: {} }; }
+    if (q.method === 'pane.focus') result = { type: 'pane_info', pane: { pane_id: q.params.pane_id } };
+    if (q.method === 'pane.layout') result = { type: 'pane_layout', layout: { zoomed: false, panes: [], splits: [] } };
     if (!result) throw new Error('unexpected fake herdr request: ' + q.method);
     queueMicrotask(() => socket.emit('data', JSON.stringify({ id: q.id, result }) + '\\n'));
   };
@@ -1108,14 +1116,25 @@ setInterval(() => {
   version(3, 'broken install');
   await until('the failed update was not reported', () => screen().replace(/\s/g, '').includes('itsnewversiondidnotstart(brokeninstall)'));
   assert.equal(lines().length, 1, 'a version that does not start is not started');
-  // A good update: the same process starts again, with the agent it had, in the new CLI's folder.
+  // Folded (its ▸), the pane restarts folded.
+  fs.writeFileSync(input, '\x1b[<0;79;1M\x1b[<0;79;1m');
+  await until('the pane did not fold', () => screen().startsWith('◂ docs') && fs.existsSync(`${starts}.ratio`) && fs.readFileSync(`${starts}.ratio`, 'utf8') === '0.9');
+  // A good update: the same process starts again, with the agent it had, in the new CLI's folder, still folded.
+  const clears = fs.readFileSync(output, 'utf8').split('\x1b[2J').length;
   version(0, 'v3 works');
   await until('the pane did not restart', () => lines().length === 2);
   const [first, second] = lines().map((l) => l.split(' '));
   assert.equal(second[0], first[0], 'the same process: herdr sees the pane go on');
   assert.deepEqual([first[1], second[1]], ['-', 'w1:p1']);
   assert.equal(second[2], fs.realpathSync(dir));
-  await until('the restarted pane did not draw', () => screen().includes('OAK docs'));
+  assert.deepEqual([first[3], second[3]], ['-', '0.6'], 'folded, with the width it opens back to');
+  // A new process's first frame clears the screen; then it settles.
+  await until('the restarted pane did not draw', () => fs.readFileSync(output, 'utf8').split('\x1b[2J').length > clears);
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  assert.ok(screen().startsWith('◂ docs'), `restarted folded:\n${screen()}`);
+  // Enter opens it back, to the width it had before the fold.
+  fs.writeFileSync(input, '\r');
+  await until('the restarted pane did not open back', () => screen().includes('OAK docs') && fs.readFileSync(`${starts}.ratio`, 'utf8') === '0.6');
   fs.writeFileSync(input, '\x11');
   assert.deepEqual(await exited, [0, null]);
 });

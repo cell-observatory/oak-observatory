@@ -19,8 +19,11 @@ if [ -n "$tab" ] && [ -n "${HERDR_PLUGIN_STATE_DIR:-}" ] && [ -r "$lock" ]; then
     if [ -n "$pid" ] && [ "$state" = open ] && kill -0 "$pid" 2>/dev/null; then exit 0; fi
 fi
 
-# Auto-open off: prefs.json holds "docsAutoOpen": false (OAK writes the setting only when it is off).
-prefs=${CLAUDE_CONFIG_DIR:-${HOME:-}/.claude}/claude-observatory/prefs.json
+# Auto-open off: prefs.json holds "docsAutoOpen": false (OAK writes the setting only when it is off). It is in OAK's
+# folder in the Claude config folder: oak/, or claude-observatory/, its name before 0.13.0, until OAK renames it.
+cfg=${CLAUDE_CONFIG_DIR:-${HOME:-}/.claude}
+prefs=$cfg/oak/prefs.json
+[ -d "$cfg/oak" ] || [ ! -d "$cfg/claude-observatory" ] || prefs=$cfg/claude-observatory/prefs.json
 if [ -r "$prefs" ] && grep -q '"docsAutoOpen"[[:space:]]*:[[:space:]]*false' "$prefs" 2>/dev/null; then exit 0; fi
 
 fail() {

@@ -205,7 +205,7 @@ test('parity: oak sessions --json, oak search and oak inbox answer the same from
   const empty = f.claude('fixture-empty', f.work, [{ type: 'user', message: { role: 'user', content: '<command-name>/model</command-name>' } }]);
   fs.utimesSync(empty, 1e6, 1e6);
   // A raised hand, for the inbox.
-  const store = path.join(f.env.CLAUDE_CONFIG_DIR, 'claude-observatory', 'fixture-p2');
+  const store = path.join(f.env.CLAUDE_CONFIG_DIR, 'oak', 'fixture-p2');
   fs.mkdirSync(store, { recursive: true });
   fs.writeFileSync(path.join(store, 'attention.json'), JSON.stringify({ kind: 'input', message: 'Waiting for you', ts: Date.now() - 5000 }));
   const listing = parity(f, ['sessions', '--json']);
@@ -227,7 +227,7 @@ test('archive: oak clean --drop then the transcript gone keeps the session, arch
   const f = fixture(t);
   const file = f.claude('fixture-arch', f.work, [ask('Teach the zebracorn parser'), reply('z1', 'Taught.')]);
   const keep = f.claude('fixture-keep', f.work, [ask('Keep this one'), reply('k1', 'Kept.')]);
-  const store = path.join(f.env.CLAUDE_CONFIG_DIR, 'claude-observatory', 'fixture-arch');
+  const store = path.join(f.env.CLAUDE_CONFIG_DIR, 'oak', 'fixture-arch');
   fs.mkdirSync(store, { recursive: true });
   fs.writeFileSync(path.join(store, 'log.jsonl'), JSON.stringify({ id: 1, uid: 'u', ts: Date.now() - 1000, tool: 'Edit', file: path.join(f.work, 'a.ts'), beforeBlob: null, afterBlob: null, status: 'kept' }) + '\n');
   assert.equal(f.json(['query', 'edits']).out.rowCount, 1);
@@ -251,7 +251,7 @@ test('oak clean removes a superseded index file once its archive was carried; un
   const f = fixture(t);
   f.claude('fixture-c', f.work, [ask('One'), reply('c1', 'x')]);
   assert.equal(f.json(['query', 'sessions']).status, 0);
-  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'claude-observatory-index');
+  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'oak-index');
   const [current] = fs.readdirSync(dir).filter((n) => /^index-v1-[0-9a-f]{16}\.sqlite$/.test(n));
   // An older file another format left, which the current file carried and verified.
   const old = path.join(dir, 'index-v0-0000000000000000.sqlite');
@@ -271,7 +271,7 @@ test('oak clean removes a superseded index file once its archive was carried; un
   assert.equal(fs.existsSync(old), false);
   assert.ok(fs.existsSync(path.join(dir, current)), 'never the current one');
   const un = f.cli(['uninstall', '--all']);
-  assert.match(un.stdout, /Local database: .*claude-observatory-index/);
+  assert.match(un.stdout, /Local database: .*oak-index/);
   const doc = f.json(['doctor', '--json']);
   assert.equal(doc.out.checks.find((c) => c.id === 'index')?.level, 'ok');
   assert.equal(doc.out.checks.find((c) => c.id === 'index')?.label, 'Local database');
@@ -280,11 +280,11 @@ test('oak clean removes a superseded index file once its archive was carried; un
 test('the listings are served from the index when it is current: a difference planted in it shows, and OAK_INDEX=off reads the files', { skip }, (t) => {
   const f = fixture(t);
   f.claude('fixture-served', f.work, [ask('Port the parser'), reply('s1', 'Ported.')]);
-  const store = path.join(f.env.CLAUDE_CONFIG_DIR, 'claude-observatory', 'fixture-served');
+  const store = path.join(f.env.CLAUDE_CONFIG_DIR, 'oak', 'fixture-served');
   fs.mkdirSync(store, { recursive: true });
   fs.writeFileSync(path.join(store, 'attention.json'), JSON.stringify({ kind: 'input', message: 'Waiting', ts: Date.now() - 1000 }));
   assert.equal(f.json(['sessions', '--json']).status, 0); // builds the index
-  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'claude-observatory-index');
+  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'oak-index');
   const [file] = fs.readdirSync(dir).filter((n) => /^index-v1-.*\.sqlite$/.test(n));
   const db = new (require('node:sqlite').DatabaseSync)(path.join(dir, file));
   db.prepare("UPDATE sessions SET facts = json_set(facts, '$.tokens', 424242, '$.titleParts.prompt', 'Planted title') WHERE session_id = 'fixture-served'").run();
@@ -310,11 +310,11 @@ test('oak notify --watch reads its listing from the index: a title planted there
   const announced = async (env) => {
     const f = fixture(t);
     f.claude('fixture-watched', f.work, [ask('Port the parser'), reply('w1', 'Ported.')]);
-    const store = path.join(f.env.CLAUDE_CONFIG_DIR, 'claude-observatory', 'fixture-watched');
+    const store = path.join(f.env.CLAUDE_CONFIG_DIR, 'oak', 'fixture-watched');
     fs.mkdirSync(store, { recursive: true });
     fs.writeFileSync(path.join(store, 'attention.json'), JSON.stringify({ kind: 'input', message: 'Waiting', ts: Date.now() - 1000 }));
     assert.equal(f.json(['sessions', '--json']).status, 0); // builds the index
-    const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'claude-observatory-index');
+    const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'oak-index');
     const [file] = fs.readdirSync(dir).filter((n) => /^index-v1-.*\.sqlite$/.test(n));
     const db = new (require('node:sqlite').DatabaseSync)(path.join(dir, file));
     db.prepare("UPDATE sessions SET facts = json_set(facts, '$.titleParts.prompt', 'Planted title') WHERE session_id = 'fixture-watched'").run();
@@ -342,7 +342,7 @@ test('oak notify --watch reads its listing from the index: a title planted there
 test('oak query edits --status <value> filters by status; oak query --status alone describes the index', { skip }, (t) => {
   const f = fixture(t);
   f.claude('fixture-st', f.work, [ask('Edit three files'), reply('st1', 'Edited.')]);
-  const store = path.join(f.env.CLAUDE_CONFIG_DIR, 'claude-observatory', 'fixture-st');
+  const store = path.join(f.env.CLAUDE_CONFIG_DIR, 'oak', 'fixture-st');
   fs.mkdirSync(store, { recursive: true });
   const rec = (id, status) => JSON.stringify({ id, uid: `u${id}`, ts: Date.now() - 1000 * id, tool: 'Edit', file: path.join(f.work, `f${id}.ts`), beforeBlob: null, afterBlob: null, status });
   fs.writeFileSync(path.join(store, 'log.jsonl'), [rec(1, 'pending'), rec(2, 'kept'), rec(3, 'pending')].join('\n') + '\n');
@@ -366,7 +366,7 @@ test('an index a newer OAK wrote is left alone: the listing reads the files, oak
   const f = fixture(t);
   const transcript = f.claude('fixture-newer', f.work, [ask('One'), reply('n1', 'x')]);
   assert.equal(f.json(['query', 'sessions']).status, 0);
-  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'claude-observatory-index');
+  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'oak-index');
   const [name] = fs.readdirSync(dir).filter((n) => /^index-v\d+-[0-9a-f]{16}\.sqlite$/.test(n));
   const file = path.join(dir, name);
   const sqlite = require('node:sqlite');
@@ -403,7 +403,7 @@ test('a newer format\'s index file is neither carried from nor removed by this O
   const f = fixture(t);
   f.claude('fixture-fmt', f.work, [ask('One'), reply('m1', 'x')]);
   assert.equal(f.json(['query', 'sessions']).status, 0);
-  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'claude-observatory-index');
+  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'oak-index');
   const [name] = fs.readdirSync(dir).filter((n) => /^index-v\d+-[0-9a-f]{16}\.sqlite$/.test(n));
   const current = path.join(dir, name);
   const key = /-([0-9a-f]{16})\.sqlite$/.exec(name)[1];
@@ -438,7 +438,7 @@ test('oak clean --all says what the local index and the record log keep of the s
   const f = fixture(t);
   f.claude('fixture-all', f.work, [ask('One'), reply('a1', 'x')]);
   const seed = () => {
-    const store = path.join(f.env.CLAUDE_CONFIG_DIR, 'claude-observatory', 'fixture-all');
+    const store = path.join(f.env.CLAUDE_CONFIG_DIR, 'oak', 'fixture-all');
     fs.mkdirSync(store, { recursive: true });
     fs.writeFileSync(path.join(store, 'log.jsonl'), JSON.stringify({ id: 1, uid: 'u', ts: Date.now() - 1000, tool: 'Edit', file: path.join(f.work, 'a.ts'), beforeBlob: null, afterBlob: null, status: 'kept' }) + '\n');
   };
@@ -453,7 +453,7 @@ test('oak clean --all says what the local index and the record log keep of the s
   assert.match(r.stdout, /the local database keeps what it recorded of them \(`oak query edits --all`\), and so does this machine's record log \(.*records\), from which a new database reads it back: `oak sessions --delete <id>` forgets a session/);
   assert.deepEqual(f.json(['query', 'edits', '--all']).out.rows.map((x) => x.archived_reason), ['cleaned'], 'as it says');
   // Deleting the index forgets nothing the record log holds: a new index reads it back. A deliberate delete forgets.
-  fs.rmSync(path.join(f.env.CLAUDE_CONFIG_DIR, 'claude-observatory-index'), { recursive: true });
+  fs.rmSync(path.join(f.env.CLAUDE_CONFIG_DIR, 'oak-index'), { recursive: true });
   assert.deepEqual(f.json(['query', 'edits', '--all']).out.rows.map((x) => x.archived_reason), ['cleaned'], 'a new index reads it back');
   assert.equal(f.cli(['sessions', '--delete', 'fixture-all']).status, 0);
   assert.equal(f.json(['query', 'edits', '--all']).out.rowCount, 0, '`oak sessions --delete` forgets it');
@@ -462,7 +462,7 @@ test('oak clean --all says what the local index and the record log keep of the s
 /** The fixture's index file read as it stands, with no catch-up first; and this store's record logs, every segment. (A
  *  test's stand-in for a superseded file is keyed 0000000000000000.) */
 function indexAndLog(f) {
-  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'claude-observatory-index');
+  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'oak-index');
   const file = () => path.join(dir, fs.readdirSync(dir).find((n) => /^index-v1-[0-9a-f]{16}\.sqlite$/.test(n) && !n.includes('-0000000000000000.')));
   const read = (sql, ...args) => {
     const db = new (require('node:sqlite').DatabaseSync)(file(), { readOnly: true });
@@ -481,7 +481,7 @@ function indexAndLog(f) {
     }
   };
   const compactNext = () => write("INSERT INTO meta (key, value) VALUES ('records_compact', '1') ON CONFLICT(key) DO UPDATE SET value = '1'");
-  const records = path.join(f.env.CLAUDE_CONFIG_DIR, 'claude-observatory', 'records');
+  const records = path.join(f.env.CLAUDE_CONFIG_DIR, 'oak', 'records');
   const segments = () => fs.readdirSync(records).filter((h) => /^[0-9a-f]{12}$/.test(h)).flatMap((h) => fs.readdirSync(path.join(records, h)).map((s) => path.join(records, h, s)));
   const log = () => segments().map((s) => fs.readFileSync(s, 'utf8')).join('');
   return { read, write, compactNext, records, segments, log };
@@ -584,7 +584,7 @@ test('oak uninstall --purge-store forgets what it purges in the local index and 
   f.claude('fixture-purged', f.work, [ask('Teach the quokkacorn tokenizer'), reply('q1', 'Taught.')]);
   f.claude('fixture-also', f.work, [ask('Teach the wallabycorn lexer'), reply('w1', 'Taught.')]);
   for (const id of ['fixture-purged', 'fixture-also']) {
-    const store = path.join(f.env.CLAUDE_CONFIG_DIR, 'claude-observatory', id);
+    const store = path.join(f.env.CLAUDE_CONFIG_DIR, 'oak', id);
     fs.mkdirSync(store, { recursive: true });
     fs.writeFileSync(path.join(store, 'log.jsonl'), JSON.stringify({ id: 1, uid: `u-${id}`, ts: Date.now() - 1000, tool: 'Edit', file: path.join(f.work, `${id}.ts`), beforeBlob: null, afterBlob: null, status: 'kept' }) + '\n');
   }
@@ -595,7 +595,7 @@ test('oak uninstall --purge-store forgets what it purges in the local index and 
   assert.ok(x.log().includes('fixture-purged') && x.log().includes('fixture-also'), 'control: and published');
   assert.equal(x.read("SELECT count(*) AS n FROM usage_messages WHERE session_id LIKE 'demo-%'")[0].n, 0, 'the demo\'s usage counts nowhere, even while it runs (0.12.0)');
   // An index file of the store before a move, kept until `oak clean` removes it: the purge reaches it too.
-  const superseded = path.join(f.env.CLAUDE_CONFIG_DIR, 'claude-observatory-index', 'index-v1-0000000000000000.sqlite');
+  const superseded = path.join(f.env.CLAUDE_CONFIG_DIR, 'oak-index', 'index-v1-0000000000000000.sqlite');
   x.write('VACUUM INTO ?', superseded);
   const inSuperseded = () => {
     const db = new (require('node:sqlite').DatabaseSync)(superseded, { readOnly: true });
@@ -608,7 +608,7 @@ test('oak uninstall --purge-store forgets what it purges in the local index and 
   assert.ok(inSuperseded().every((n) => n > 0), 'control: the superseded file holds both');
   const un = f.cli(['uninstall', '--all', '--purge-store']);
   assert.equal(un.status, 0, un.stderr);
-  const purged = Number(/purged the store \((\d+) session\(s\)\)/.exec(un.stdout)?.[1]);
+  const purged = Number(/purged the tracelets \((\d+) session\(s\)\)/.exec(un.stdout)?.[1]);
   assert.ok(purged > 2, un.stdout);
   for (const id of ['fixture-purged', 'fixture-also']) {
     for (const table of ['sessions', 'prompts', 'edits']) assert.equal(x.read(`SELECT count(*) AS n FROM ${table} WHERE session_id = ?`, id)[0].n, 0, `${id} ${table}: forgotten at once`);
@@ -632,13 +632,13 @@ test('oak uninstall --purge-store forgets what it purges in the local index and 
 test('oak uninstall --purge-store forgets in the record log where the index file was removed', { skip }, (t) => {
   const f = fixture(t);
   f.claude('fixture-purged', f.work, [ask('Teach the quokkacorn tokenizer'), reply('q1', 'Taught.')]);
-  const store = path.join(f.env.CLAUDE_CONFIG_DIR, 'claude-observatory', 'fixture-purged');
+  const store = path.join(f.env.CLAUDE_CONFIG_DIR, 'oak', 'fixture-purged');
   fs.mkdirSync(store, { recursive: true });
   fs.writeFileSync(path.join(store, 'log.jsonl'), JSON.stringify({ id: 1, uid: 'u', ts: Date.now() - 1000, tool: 'Edit', file: path.join(f.work, 'a.ts'), beforeBlob: null, afterBlob: null, status: 'kept' }) + '\n');
   const x = indexAndLog(f);
   assert.equal(f.json(['query', 'edits']).out.rowCount, 1, 'control: its edit is indexed');
   assert.ok(x.log().includes('fixture-purged'), 'control: and published');
-  fs.rmSync(path.join(f.env.CLAUDE_CONFIG_DIR, 'claude-observatory-index'), { recursive: true });
+  fs.rmSync(path.join(f.env.CLAUDE_CONFIG_DIR, 'oak-index'), { recursive: true });
   const un = f.cli(['uninstall', '--all', '--purge-store']);
   assert.equal(un.status, 0, un.stderr);
   assert.ok(x.log().includes(JSON.stringify({ t: 'purge', s: 'fixture-purged' })), 'the purge is in this machine\'s record log');
@@ -651,12 +651,12 @@ test('oak uninstall --purge-store forgets in the record log where the index file
 test('oak uninstall --purge-store forgets in the record log where the index cannot be opened, and says so', { skip }, (t) => {
   const f = fixture(t);
   f.claude('fixture-purged', f.work, [ask('Teach the quokkacorn tokenizer'), reply('q1', 'Taught.')]);
-  const store = path.join(f.env.CLAUDE_CONFIG_DIR, 'claude-observatory', 'fixture-purged');
+  const store = path.join(f.env.CLAUDE_CONFIG_DIR, 'oak', 'fixture-purged');
   fs.mkdirSync(store, { recursive: true });
   fs.writeFileSync(path.join(store, 'log.jsonl'), JSON.stringify({ id: 1, uid: 'u', ts: Date.now() - 1000, tool: 'Edit', file: path.join(f.work, 'a.ts'), beforeBlob: null, afterBlob: null, status: 'kept' }) + '\n');
   const x = indexAndLog(f);
   assert.equal(f.json(['query', 'edits']).out.rowCount, 1, 'control: its edit is indexed');
-  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'claude-observatory-index');
+  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'oak-index');
   const file = path.join(dir, fs.readdirSync(dir).find((n) => /^index-v1-[0-9a-f]{16}\.sqlite$/.test(n)));
   for (const ext of ['-wal', '-shm']) fs.rmSync(file + ext, { force: true });
   const fd = fs.openSync(file, 'r+');
@@ -675,14 +675,14 @@ test('oak uninstall --purge-store forgets in the record log where the index cann
 // no record log, to forget what it purges in.
 test('oak uninstall --purge-store makes no local index or record log where there was none', { skip }, (t) => {
   const f = fixture(t);
-  const store = path.join(f.env.CLAUDE_CONFIG_DIR, 'claude-observatory', 'store-only');
+  const store = path.join(f.env.CLAUDE_CONFIG_DIR, 'oak', 'store-only');
   fs.mkdirSync(store, { recursive: true });
   fs.writeFileSync(path.join(store, 'log.jsonl'), JSON.stringify({ id: 1, uid: 'u', ts: Date.now() - 1000, tool: 'Edit', file: path.join(f.work, 'a.ts'), beforeBlob: null, afterBlob: null, status: 'kept' }) + '\n');
   const un = f.cli(['uninstall', '--all', '--purge-store']);
   assert.equal(un.status, 0, un.stderr);
-  assert.match(un.stdout, /purged the store \(1 session\(s\)\)/);
+  assert.match(un.stdout, /purged the tracelets \(1 session\(s\)\)/);
   assert.ok(!fs.existsSync(store), 'control: purged');
-  for (const made of ['claude-observatory-index', path.join('claude-observatory', 'records')]) assert.ok(!fs.existsSync(path.join(f.env.CLAUDE_CONFIG_DIR, made)), `no ${made}`);
+  for (const made of ['oak-index', path.join('oak', 'records')]) assert.ok(!fs.existsSync(path.join(f.env.CLAUDE_CONFIG_DIR, made)), `no ${made}`);
   assert.doesNotMatch(un.stdout, /Local database|Record logs/);
 });
 
@@ -713,7 +713,7 @@ test('a Codex run whose temp folder is gone is left out from the index as from t
   rollout(AFTER, later);
   assert.equal(f.json(['sessions', '--json']).status, 0); // builds the index
   // Positive control that the listings below are the index's: a value planted in it shows.
-  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'claude-observatory-index');
+  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'oak-index');
   const [file] = fs.readdirSync(dir).filter((n) => /^index-v1-.*\.sqlite$/.test(n));
   const db = new (require('node:sqlite').DatabaseSync)(path.join(dir, file));
   db.prepare("UPDATE sessions SET facts = json_set(facts, '$.tokens', 424242) WHERE session_id = 'fixture-control'").run();
@@ -773,7 +773,7 @@ test('oak prompts: a session whose transcript is gone lists its asks and answers
   const turns = [ask('Teach the zebracorn lexer'), reply('g1', 'Taught the lexer.'), ask('Now the parser'), reply('g2', 'Parser done.')];
   const file = f.claude('fixture-gone', f.work, turns);
   f.claude('fixture-newer', f.work, [ask('A newer session ask'), reply('n1', 'Newer answer.')]);
-  const store = path.join(f.env.CLAUDE_CONFIG_DIR, 'claude-observatory', 'fixture-gone');
+  const store = path.join(f.env.CLAUDE_CONFIG_DIR, 'oak', 'fixture-gone');
   fs.mkdirSync(store, { recursive: true });
   fs.writeFileSync(path.join(store, 'log.jsonl'), JSON.stringify({ id: 1, uid: 'u', ts: Date.parse(turns[1].timestamp) + 500, tool: 'Edit', file: path.join(f.work, 'a.ts'), beforeBlob: null, afterBlob: null, status: 'pending' }) + '\n');
   assert.equal(f.json(['query', 'prompts', '--session', 'fixture-gone']).out.rowCount, 2, 'the index read both asks while the transcript was there');
@@ -813,7 +813,7 @@ test('oak prompts: a session whose transcript is not here reads the index withou
   f.claude('fixture-first', f.work, [ask('The first ask'), reply('f1', 'First answer.')]);
   const listed = () => f.json(['query', 'sessions']).out.rows.map((x) => x.id).sort();
   assert.deepEqual(listed(), ['fixture-first']);
-  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'claude-observatory-index');
+  const dir = path.join(f.env.CLAUDE_CONFIG_DIR, 'oak-index');
   const [name] = fs.readdirSync(dir).filter((n) => /^index-v\d+-[0-9a-f]{16}\.sqlite$/.test(n));
   const indexed = () => {
     const db = new (require('node:sqlite').DatabaseSync)(path.join(dir, name), { readOnly: true });

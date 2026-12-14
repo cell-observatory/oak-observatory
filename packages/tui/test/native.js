@@ -578,8 +578,8 @@ async function bottomRowsApp(t, tab, cols, rows, { session = false, tmux = false
     CLAUDE_CONFIG_DIR: path.join(dir, 'claude'), CODEX_HOME: path.join(dir, 'codex'), OAK_NO_SERVER: '1', CLAUDE_OBSERVATORY_NO_UPDATE_CHECK: '1',
     HERDR_SOCKET_PATH: path.join(dir, 'absent.sock'), PATH: dir + path.delimiter + process.env.PATH };
   for (const k of ['HERDR_PANE_ID', 'HERDR_TAB_ID', 'HERDR_WORKSPACE_ID', 'HERDR_ENV', 'HERDR_BIN_PATH', 'TMUX']) delete env[k];
-  fs.mkdirSync(path.join(env.CLAUDE_CONFIG_DIR, 'claude-observatory'), { recursive: true });
-  fs.writeFileSync(path.join(env.CLAUDE_CONFIG_DIR, 'claude-observatory/agent-setup-suggested'), '1\n');
+  fs.mkdirSync(path.join(env.CLAUDE_CONFIG_DIR, 'oak'), { recursive: true });
+  fs.writeFileSync(path.join(env.CLAUDE_CONFIG_DIR, 'oak/agent-setup-suggested'), '1\n');
   if (tmux) env.TMUX = path.join(dir, 'tmux-socket') + ',1,0';
   const term = new Terminal({ cols, rows, allowProposedApi: true });
   t.after(() => term.dispose());

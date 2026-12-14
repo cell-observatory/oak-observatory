@@ -33,6 +33,7 @@ import { handleHookPayload } from './capture';
 import { readLog, clearResolved, removeSession, isSafeSessionId, ensureStore, writeBlob, appendLog, allStoreSessionIds, storeIndexHooks } from './store';
 import { removeUsageCursor } from './metrics';
 import { claudeConfigDir } from './paths';
+import { oakFolder } from './data-dir';
 
 export interface DemoOptions {
   /** Workspace folder the demo edits live in (created if missing). Default: `<cwd>/observatory-demo`. */
@@ -91,7 +92,7 @@ const MARKER = '.observatory-demo';
 const SCRATCH_DIR = '.demo-scratch';
 
 function scratchRoot(): string {
-  return path.join(claudeConfigDir(), 'claude-observatory', SCRATCH_DIR);
+  return path.join(oakFolder('data'), SCRATCH_DIR);
 }
 
 /**

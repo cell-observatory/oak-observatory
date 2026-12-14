@@ -199,5 +199,9 @@ class ObservatoryCliParseTest {
             "The store moved to /x, but prefs.json could not record it, so OAK looks for it where it was: busy",
             ObservatoryCli.storeMoveFailure("oak: the store moved to /x, but prefs.json could not record it, so OAK looks for it where it was: busy"),
         )
+        assertEquals(
+            "The tracelets folder moved to /x, but prefs.json could not record it, so OAK looks for it where it was: busy",
+            ObservatoryCli.storeMoveFailure("oak: the tracelets folder moved to /x, but prefs.json could not record it, so OAK looks for it where it was: busy"),
+        )
     }
 }

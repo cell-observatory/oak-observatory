@@ -364,7 +364,9 @@ title="$rename"
 # session_name is Claude Code's rename-or-ai-title; when it differs from the ai-title it is a rename.
 [ -z "$title" ] && [ -n "$sname" ] && [ -n "$ai" ] && [ "$sname" != "$ai" ] && title="$sname"
 if [ -z "$title" ] && [ -n "$bridge" ]; then
-  obs="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/claude-observatory"; sdir=""; rt_off=""
+  # OAK's folder: oak/, or claude-observatory/, its name before 0.13.0, until OAK renames it.
+  obs="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/oak"; sdir=""; rt_off=""
+  [ -d "$obs" ] || [ ! -d "${obs%/oak}/claude-observatory" ] || obs="${obs%/oak}/claude-observatory"
   if [ -f "$obs/prefs.json" ]; then
     # A relocated store (prefs.storeDir) moves the cache; remoteTitles:false means none is shown.
     { IFS= read -r sdir; IFS= read -r rt_off; } < <(jq -r '(.storeDir // "" | tostring), (if .remoteTitles == false then "off" else "" end)' "$obs/prefs.json" 2>/dev/null)
@@ -865,7 +867,7 @@ def typed_here():
 def ran_here(sid):
     v = _RAN.get(sid)
     if v is None:
-        v = _RAN[sid] = any(os.path.isdir(os.path.join(_CFG, d, sid)) for d in ('session-env', 'file-history', 'claude-observatory')) or sid in typed_here()
+        v = _RAN[sid] = any(os.path.isdir(os.path.join(_CFG, d, sid)) for d in ('session-env', 'file-history', 'oak', 'claude-observatory')) or sid in typed_here()
     return v
 def own(cwd, sid=''):
     r = homeroot(cwd)
@@ -1135,7 +1137,9 @@ if _due or (TOT and _hadfc):
         # billing renews on that day-of-month. Calendar 1st only when neither exists.
         _bd = 0
         try:
-            _prefs = json.load(open(os.path.join(os.path.dirname(proj), 'claude-observatory', 'prefs.json'), encoding='utf-8-sig'))  # a byte order mark first, as OAK reads it
+            _obs = os.path.join(os.path.dirname(proj), 'oak')  # claude-observatory before 0.13.0, until OAK renames it
+            if not os.path.isdir(_obs) and os.path.isdir(os.path.join(os.path.dirname(proj), 'claude-observatory')): _obs = os.path.join(os.path.dirname(proj), 'claude-observatory')
+            _prefs = json.load(open(os.path.join(_obs, 'prefs.json'), encoding='utf-8-sig'))  # a byte order mark first, as OAK reads it
             _bdv = _prefs.get('billDay')
             if isinstance(_bdv, (int, float)) and 1 <= _bdv <= 31: _bd = int(_bdv)
         except Exception: pass

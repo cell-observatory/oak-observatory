@@ -474,7 +474,7 @@ export function refreshDelegated(opts: DelegatedRefreshOptions = {}): DelegatedA
 export function delegatedDefaults(kind: DelegatedKind, cwd = process.cwd()): import('./prefs').AgentStartPrefs {
   const prefs = require('./prefs') as typeof import('./prefs');
   const root = (require('./session') as typeof import('./session')).repoRoot(cwd);
-  const local = root ? prefs.readPrefs(path.join(root, '.claude', 'claude-observatory', 'prefs.json')).agents?.[kind] : undefined;
+  const local = root ? prefs.readPrefs(prefs.projectPrefsPath(root)).agents?.[kind] : undefined;
   return { ...prefs.readPrefs().agents?.[kind], ...local };
 }
 

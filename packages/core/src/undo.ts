@@ -505,8 +505,8 @@ function recordAfterDisk(sessionId: string, parts: StatusPart[]): void {
       else restoreStatuses(sessionId, p.ids, RECORD_BUDGET_MS);
     } catch (e) {
       const reason = e instanceof StoreBusyError
-        ? `the store stayed busy for ${RECORD_BUDGET_MS / 1000} s`
-        : `the store could not be written (${String((e as Error).message)})`;
+        ? `the tracelet stayed busy for ${RECORD_BUDGET_MS / 1000} s`
+        : `the tracelet could not be written (${String((e as Error).message)})`;
       throw new UnrecordedError(todo.slice(i), reason);
     }
   }

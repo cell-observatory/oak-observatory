@@ -105,7 +105,7 @@ function events() {
 }
 function attention(session) {
   try {
-    return JSON.parse(fs.readFileSync(path.join(sandbox, 'claude-observatory', session, 'attention.json'), 'utf8'));
+    return JSON.parse(fs.readFileSync(path.join(sandbox, 'oak', session, 'attention.json'), 'utf8'));
   } catch {
     return null;
   }

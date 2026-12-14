@@ -106,7 +106,7 @@ test('index: first WAL open waits for a writer to release its lock', { skip }, a
 test('index: lives beside the config, outside the movable store, one file per store and format', { skip }, (t) => {
   const f = indexFixture(t, core);
   const file = core.indexFile();
-  assert.equal(path.dirname(file), path.join(process.env.CLAUDE_CONFIG_DIR, 'claude-observatory-index'));
+  assert.equal(path.dirname(file), path.join(process.env.CLAUDE_CONFIG_DIR, 'oak-index'));
   assert.match(path.basename(file), /^index-v1-[0-9a-f]{16}\.sqlite$/);
   assert.ok(!file.startsWith(core.rootDir() + path.sep), 'never inside the store root');
   // A store moved elsewhere keys a file of its own.

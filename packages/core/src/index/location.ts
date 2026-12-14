@@ -1,5 +1,5 @@
 /**
- * Where the local index lives: `claude-observatory-index/index-v<format>-<key>.sqlite` beside the store's config (in
+ * Where the local index lives: `oak-index/index-v<format>-<key>.sqlite` (data-dir.ts) beside the store's config (in
  * the Claude config folder, where a store move is coordinated too), with `<key>` the first 16 hex digits of a sha256 of
  * the store's folder. Never inside the store's own folder, which can move: `oak clean` deletes a store-root folder it
  * does not know, a store moved onto a network share would put SQLite's write-ahead log where it is unsafe, and a move
@@ -13,6 +13,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
 import { claudeConfigDir } from '../paths';
+import { oakFolder, OAK_FOLDERS } from '../data-dir';
 import { rootDir } from '../store';
 import { spawnTool, noBackgroundChildren } from '../spawn';
 import { oakCliEntry } from '../cli-entry';
@@ -21,7 +22,7 @@ import { oakCliEntry } from '../cli-entry';
 export const INDEX_FORMAT = 1;
 
 export function indexDir(): string {
-  return path.join(claudeConfigDir(), 'claude-observatory-index');
+  return oakFolder('index');
 }
 
 /** Whether OAK supports a Node release to run the index, by its version (`v24.1.0` or `24.1.0`; runtime.ts INDEX_NODES):
@@ -104,9 +105,13 @@ export function backOffIndexBuild(): void {
   }
 }
 
-/** The store a file of the index belongs to: 16 hex digits of the sha256 of its folder. */
+/** The store a file of the index belongs to: 16 hex digits of the sha256 of its folder. The default folder is keyed by the
+ *  name it had before 0.13.0 (data-dir.ts), so its rename keeps the index file, which holds sessions kept after their
+ *  files were removed, and an older OAK still running opens the same one. */
 export function storeKey(root: string = rootDir()): string {
-  return createHash('sha256').update(path.resolve(root)).digest('hex').slice(0, 16);
+  const config = claudeConfigDir();
+  const at = path.resolve(root) === path.resolve(config, OAK_FOLDERS.data.name) ? path.join(config, OAK_FOLDERS.data.legacy) : root;
+  return createHash('sha256').update(path.resolve(at)).digest('hex').slice(0, 16);
 }
 
 export function indexFile(format: number = INDEX_FORMAT, root: string = rootDir()): string {

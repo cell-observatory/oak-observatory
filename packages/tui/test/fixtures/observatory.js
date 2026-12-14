@@ -41,7 +41,7 @@ function syncView(over = {}) {
         run(`backup (${backupFolderPath('/mnt/share/oak-backup')})`, 'failed', { detail: refusal, record: 'unclaimed', text: `failed: ${refusal}` })] },
     backup: { kind: 'folder', path: '/mnt/share/oak-backup' }, placements: {}, exclude: { machines: [], projects: [] },
     conflicts: [{ id: 'c0ffee000001', family: 'plans', name: 'm.md', from: 'build-box', host: 'h1', at, peerSha256: null, peerSize: 10,
-      copy: '/home/u/.claude/claude-observatory/sync/conflicts/build-box/plans/m.md', localSha256: null, reason: 'overlap', file: '/home/u/.claude/plans/m.md' }],
+      copy: '/home/u/.claude/oak/sync/conflicts/build-box/plans/m.md', localSha256: null, reason: 'overlap', file: '/home/u/.claude/plans/m.md' }],
     index: [], cache: { files: 0, bytes: 0, capMB: 2048 }, key: { present: true, fingerprint: 'a11b-f2dc-f733-a548' },
     ...over,
   };

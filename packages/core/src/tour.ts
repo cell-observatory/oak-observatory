@@ -665,7 +665,7 @@ function allSteps(): DemoStep[] {
       id: 'review-scoreboard',
       title: 'The number that says whether you are really reviewing',
       body:
-        'Pending, accepted and reverted for this session, live on every store change. The bar is how much of the session you have got through; the figure beside it is the accept rate — the one number that distinguishes reading Claude\u2019s work from rubber-stamping it. Clicking the pending count jumps to the oldest edit still waiting.',
+        'Pending, accepted and reverted for this session, live on every tracelet change. The bar is how much of the session you have got through; the figure beside it is the accept rate — the one number that distinguishes reading Claude\u2019s work from rubber-stamping it. Clicking the pending count jumps to the oldest edit still waiting.',
       view: 'stats',
       anchor: 'stats-review',
       tip: 'Pending / accepted / reverted, and the accept rate.',
@@ -675,7 +675,7 @@ function allSteps(): DemoStep[] {
       essential: true,
       title: 'Stats, and how to leave',
       body:
-        'Tokens in and out with the cache hit rate, the model and effort the session ran at, and the saw-tooth of its context filling and being compacted. Exit Demo removes every trace the demo wrote: both sessions, their stores, the demo folder, and the report it left outside your workspace.',
+        'Tokens in and out with the cache hit rate, the model and effort the session ran at, and the saw-tooth of its context filling and being compacted. Exit Demo removes every trace the demo wrote: both sessions, their tracelets, the demo folder, and the report it left outside your workspace.',
       view: 'stats',
       tip: 'Exit Demo removes every trace — both sessions, the folder, and the outside report.',
       tryIt:

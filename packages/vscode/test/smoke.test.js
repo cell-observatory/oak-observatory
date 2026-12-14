@@ -3227,7 +3227,7 @@ esac\nexit 0\n`, { mode: 0o755 });
 
     // The status bar's 60-second usage poll claims the Remote Control titles refresh, in-host like the
     // account pull (the claim marker is the evidence; with no login in this HOME the refresh reads nothing).
-    assert.ok(fs.existsSync(path.join(home, '.claude', 'claude-observatory', 'remote-cache', 'session-titles.json.kick')),
+    assert.ok(fs.existsSync(path.join(home, '.claude', 'oak', 'remote-cache', 'session-titles.json.kick')),
       'the status-bar poll claims a Remote Control titles refresh');
 
     // --- the usage readout: wk · mo, the PER-MODEL weekly cap in the tooltip only -------------------
@@ -3302,7 +3302,7 @@ esac\nexit 0\n`, { mode: 0o755 });
       {
         const d = new Date(), start = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
         const rolloutFile = path.join(home, '.codex', 'sessions', 'rollout-month-rollover.jsonl');
-        const budget = path.join(home, '.claude', 'claude-observatory', 'gpt-week-budget.json');
+        const budget = path.join(home, '.claude', 'oak', 'gpt-week-budget.json');
         const writeRollout = (weekPct) => fs.writeFileSync(rolloutFile, [
           { type: 'session_meta', payload: { id: 'month-rollover', cwd: path.join(home, 'elsewhere'), model_provider: 'openai' } },
           { type: 'turn_context', payload: { model: 'gpt-5.2' } },
@@ -3343,7 +3343,7 @@ esac\nexit 0\n`, { mode: 0o755 });
       // prices (~): 8M input tokens of gpt-5.2 at $1.75/M.
       {
         const rolloutFile = path.join(home, '.codex', 'sessions', 'rollout-month-usd.jsonl');
-        const budget = path.join(home, '.claude', 'claude-observatory', 'gpt-week-budget.json');
+        const budget = path.join(home, '.claude', 'oak', 'gpt-week-budget.json');
         const gptSlots = () => statusBarItems
           .filter((i) => i.command === 'claudeObservatory.stats.focus' && i.priority < 4.6 && i.priority > 4.3)
           .sort((a, b) => b.priority - a.priority);
@@ -3402,7 +3402,7 @@ esac\nexit 0\n`, { mode: 0o755 });
       // window's. A GPT plan with no 5-hour window has no 5h row.
       {
         const rolloutFile = path.join(home, '.codex', 'sessions', 'rollout-ended-5h.jsonl');
-        const budget = path.join(home, '.claude', 'claude-observatory', 'gpt-week-budget.json');
+        const budget = path.join(home, '.claude', 'oak', 'gpt-week-budget.json');
         const writeRollout = (primary) => fs.writeFileSync(rolloutFile, [
           { type: 'session_meta', payload: { id: 'ended-5h', cwd: path.join(home, 'elsewhere'), model_provider: 'openai' } },
           { type: 'turn_context', payload: { model: 'gpt-5.2' } },
@@ -3487,7 +3487,7 @@ esac\nexit 0\n`, { mode: 0o755 });
       // ago (the cache `oak usage --pull-machines` writes): the bar shows that reading, and nothing names the machine
       // (the shares are the account's).
       {
-        const store = path.join(home, '.claude', 'claude-observatory', 'remote-cache', 'machine-usage.json');
+        const store = path.join(home, '.claude', 'oak', 'remote-cache', 'machine-usage.json');
         const account = path.join(home, '.claude.json');
         const tag = require('crypto').scryptSync('acct-1', 'oak-claude-account', 6).toString('hex');
         const old = sec - 10 * 86400;
@@ -3578,7 +3578,7 @@ esac\nexit 0\n`, { mode: 0o755 });
           const spawnOf = childProcess.spawn;
           const spawned = [];
           childProcess.spawn = function (file, args, opts) { spawned.push({ file, args, opts }); return spawnOf.apply(this, arguments); };
-          const prefs = path.join(home, '.claude', 'claude-observatory', 'prefs.json');
+          const prefs = path.join(home, '.claude', 'oak', 'prefs.json');
           const settle = async (file) => { for (let i = 0; i < 100 && !fs.existsSync(file); i++) await new Promise((r) => setTimeout(r, 50)); };
           try {
             await commands['claudeObservatory.usageRefresh']();

@@ -468,6 +468,8 @@ function cmdUninstall(args: string[]): void {
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
   const project = args.includes('--project');
   const all = args.includes('--all');
+  // `--purge-store`, its name before 0.13.0, is kept as an alias.
+  const purge = args.includes('--purge-tracelets') || args.includes('--purge-store');
   const target = project ? core.projectSettingsPath(process.cwd()) : core.settingsPath();
   const setups = project ? (core.repoRoot(process.cwd()) ? [core.applyAgentSetup(core.agentSetupPlan({ project: process.cwd(), remove: true }))] : []) : core.refreshAgentSetup(process.cwd(), true);
   for (const p of setups) for (const line of new Set(p.items.map((e) => `${e.path}: ${e.state === 'edited' ? 'user-edited; left unchanged' : 'OAK delegation content removed or absent'}`))) process.stdout.write(`${line}\n`);
@@ -515,9 +517,10 @@ function cmdUninstall(args: string[]): void {
     if (unwired) process.stdout.write(c.green('✓ ') + `removed the codex model lines oak init added (${unwired}) from ${core.codexConfigTomlPath()}\n`);
   }
   if (!all) {
-    // `--purge-store` acts only with `--all`: said, never skipped in silence, so a store meant to go is not left unnoticed.
-    if (args.includes('--purge-store'))
-      process.stdout.write(c.yellow('⚠ ') + '`--purge-store` takes effect with `--all`: nothing was purged. Run `oak uninstall --all --purge-store` to delete the stored edits.\n');
+    // `--purge-tracelets` acts only with `--all`: said, never skipped in silence, so tracelets meant to go are not left
+    // unnoticed.
+    if (purge)
+      process.stdout.write(c.yellow('⚠ ') + '`--purge-tracelets` takes effect with `--all`: nothing was purged. Run `oak uninstall --all --purge-tracelets` to delete the tracelets.\n');
     process.stdout.write(
       c.dim('tip: `oak uninstall --all` also reverts the bundled status line + prints full teardown steps.\n')
     );
@@ -553,7 +556,7 @@ function cmdUninstall(args: string[]): void {
     }
   }
   const syncState = core.syncDir();
-  if (args.includes('--purge-store')) {
+  if (purge) {
     // Every session folder, one holding no edit log among them (a session that only asked and read, a Bash snapshot's
     // stub, a demo of the simulator's): the store's own folders (oak sync's state, the record logs) are no session.
     const sessions = core.allStoreSessionIds().map((id) => ({ id }));
@@ -575,10 +578,12 @@ function cmdUninstall(args: string[]): void {
     } catch {
       /* no sync state */
     }
-    process.stdout.write(c.green('✓ ') + `purged the store (${sessions.length} session(s))` + (read.sessions ? `, and the caches of ${read.sessions} session(s) with no stored edits` : '') + '\n');
+    process.stdout.write(c.green('✓ ') + `purged the tracelets (${sessions.length} session(s))` + (read.sessions ? `, and the caches of ${read.sessions} session(s) with no tracelet` : '') + '\n');
   }
   // We can't remove the global CLI or the editor extensions from here — print the exact steps. oak sync's state and the
-  // record logs are no session, so neither `oak clean --all` nor `--purge-store` removes them: name them where they are.
+  // record logs are no session, so neither `oak clean --all` nor `--purge-tracelets` removes them: name them where they
+  // are. Nor the links at OAK's folders' names before 0.13.0 (data-dir.ts), which older OAK versions still read through.
+  const legacy = core.legacyOakPaths();
   const indexFolder = core.indexDir();
   const records = core.recordsRoot();
   const recordHosts = core.recordHosts();
@@ -613,9 +618,12 @@ function cmdUninstall(args: string[]): void {
       c.dim('  • CLI:        ') + 'npm rm -g oak-observatory\n' +
       c.dim('  • VS Code:    ') + 'uninstall the “OAK” extension (Extensions view)\n' +
       c.dim('  • JetBrains:  ') + 'Settings → Plugins → OAK → Uninstall\n' +
-      (args.includes('--purge-store')
+      (purge
         ? ''
-        : c.dim('  • Stored edits: ') + '`oak clean --all`  (or re-run with `--purge-store`)\n') +
+        : c.dim('  • Tracelets: ') + '`oak clean --all`  (or re-run with `--purge-tracelets`)\n') +
+      (legacy.length
+        ? c.dim('  • Old names: ') + `delete ${legacy.join(', ')}  (OAK's folders under their names before 0.13.0: the links left there for an older OAK, or a folder OAK no longer reads)\n`
+        : '') +
       syncStateStep(syncState, (require('fs') as typeof import('fs')).existsSync(core.syncKeyPath())) +
       ((require('fs') as typeof import('fs')).existsSync(indexFolder)
         ? c.dim('  • Local database: ') + `delete ${indexFolder}  (OAK's searchable database of your sessions: it holds your prompts and the answers to them, and sessions kept after their files were removed)\n`
@@ -799,7 +807,7 @@ function cmdStatus(args: string[] = []): void {
   const last = log.length ? core.relTime(core.maxOf(log.map((r) => r.ts))) : 'never';
   process.stdout.write(
     `active session:  ${session}\n` +
-      `store:           ${core.storeDir(session)}\n` +
+      `tracelet:        ${core.storeDir(session)}\n` +
       `last capture:    ${last}\n` +
       `edits:           ${shownLog.length}  ${c.dim(`(${by('pending')} pending · ${by('kept')} kept · ${by('undone')} undone)`)}\n` +
       (log.length > shownLog.length
@@ -1265,32 +1273,33 @@ function cmdWarm(args: string[]): void {
 
 
 /**
- * WHERE THE OBSERVATORY KEEPS ITS DATA — show it, or move it.
+ * WHERE OAK KEEPS THE TRACELETS — show the folder, move it, or show one session's tracelet.
  *
  * "Where does this thing put my files" had no answer anywhere in the product. The move is
  * `core.moveStore`, shared with the terminal's options window and both editors, because a setting
  * that changed where NEW data goes while leaving the old data behind would strand a session's
- * history somewhere the product no longer looks.
+ * history somewhere the product no longer looks. `oak store`, its name before 0.13.0, runs this too.
  */
-function cmdStore(args: string[]): void {
+function cmdTracelet(args: string[]): void {
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
-  const path = require('path') as typeof import('path');
   const flagAt = (f: string): string | undefined => {
     const i = args.indexOf(f);
     return i >= 0 ? args[i + 1] : undefined;
   };
+  if (args.some((a) => a === '--session' || a.startsWith('--session='))) return traceletSessionView(args);
   const to = flagAt('--move');
   const toDefault = args.includes('--default');
+  const defaultDir = core.oakFolder('data');
   if (to !== undefined || toDefault) {
-    const target = toDefault ? path.join(core.claudeConfigDir(), 'claude-observatory') : String(to);
+    const target = toDefault ? defaultDir : String(to);
     const parsed = toDefault ? { dir: target } : core.parseStorePath(target);
     if ('error' in parsed) fail(parsed.error);
     else {
       // The move records the new location in prefs.json itself, while captures wait for it.
       const res = core.moveStore(parsed.dir);
       if ('error' in res) fail(res.error);
-      // The store is already there, and could not be put back: said as the bare refusal, it read as "not moved".
-      else if (res.unrecorded) fail(`the store moved to ${res.to}, but prefs.json could not record it, so OAK looks for it where it was: ${res.unrecorded} — once prefs.json parses, ${toDefault ? 'remove its "storeDir"' : `set its "storeDir" to ${parsed.dir}`}`);
+      // The folder is already there, and could not be put back: said as the bare refusal, it read as "not moved".
+      else if (res.unrecorded) fail(`the tracelets folder moved to ${res.to}, but prefs.json could not record it, so OAK looks for it where it was: ${res.unrecorded} — once prefs.json parses, ${toDefault ? 'remove its "traceletsDir" and "storeDir"' : `set its "traceletsDir" and "storeDir" to ${parsed.dir}`}`);
       else {
         process.stdout.write(`${c.green('moved')} ${res.from}\n   →   ${res.to}\n`);
         if (res.left) process.stderr.write(`${c.yellow('note:')} ${res.left}\n`);
@@ -1300,14 +1309,75 @@ function cmdStore(args: string[]): void {
     return;
   }
   const dir = core.rootDir();
-  const moved = Boolean(core.readPrefs().storeDir);
+  const moved = Boolean(core.readPrefs().traceletsDir);
   if (args.includes('--json')) {
-    emitJson({ dir, moved, default: path.join(core.claudeConfigDir(), 'claude-observatory') });
+    emitJson({ dir, moved, default: defaultDir });
     return;
   }
   process.stdout.write(`${dir}${moved ? c.dim('   (moved)') : c.dim('   (default)')}\n`);
-  process.stdout.write(c.dim('  every session\u2019s edits, snapshots and derived caches live here\n'));
-  process.stdout.write(c.dim('  move it with: oak store --move <dir>   (--default puts it back)\n'));
+  process.stdout.write(c.dim('  the tracelets folder: every session\u2019s edits, file versions and derived caches live here\n'));
+  process.stdout.write(c.dim('  move it with: oak tracelet --move <dir>   (--default puts it back)\n'));
+  process.stdout.write(c.dim('  one session\u2019s tracelet: oak tracelet --session <id>\n'));
+}
+
+/** `oak tracelet --session <id> [--section <name>] [--limit <n>] [--json]`: one session's tracelet in sections
+ *  (core.traceletView), each the newest `--limit` entries in time order. */
+function traceletSessionView(args: string[]): void {
+  const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
+  const section = flagValue(args, '--section');
+  if (args.some((a) => a === '--section' || a.startsWith('--section=')) && !section) fail('`--section` requires a section name: ' + core.TRACELET_SECTIONS.join(', '));
+  if (section !== undefined && !(core.TRACELET_SECTIONS as readonly string[]).includes(section)) fail(`no section "${section}" — the sections are ${core.TRACELET_SECTIONS.join(', ')}`);
+  const limitArg = flagValue(args, '--limit');
+  if (limitArg !== undefined && !/^[1-9]\d*$/.test(limitArg)) fail(`--limit takes a whole number of entries, 1 or more (got "${limitArg}")`);
+  const session = getSessionId(args);
+  if (!core.sessionHere(session)) fail(`no session ${session} on this machine: no tracelet, transcript or copy oak sync fetched — check the id (\`oak sessions\` lists them)`);
+  const view = core.traceletView(session, {
+    cwd: flagValue(args, '--root') ?? process.cwd(),
+    ...(section ? { sections: [section as import('@oak-observatory/core').TraceletSection] } : {}),
+    ...(limitArg ? { limit: Number(limitArg) } : {}),
+  });
+  if (args.includes('--json')) {
+    emitJson(view);
+    return;
+  }
+  const t = (ts: number): string => core.relTime(ts);
+  const head = (name: string, list: { total: number; truncated: number; note?: string }): string =>
+    '\n' + c.bold(name) + c.dim(list.truncated ? `   the newest ${list.total - list.truncated} of ${list.total}` : `   ${list.total}`) + (list.note ? c.dim(`   (${list.note})`) : '') + '\n';
+  let out = `${c.bold('tracelet')} ${view.session}\n` + c.dim(`  ${view.dir ?? 'no tracelet folder on this machine'}\n`);
+  const s = view.sections;
+  if (s.activity) {
+    out += head('activity', s.activity);
+    for (const e of s.activity.entries) {
+      const what = e.kind === 'prompt' ? `${e.label} ${e.promptText ?? ''}` : e.kind === 'reasoning' ? `${e.label}: ${e.reasoning ?? ''}` : `${e.label}${e.target ? ' ' + e.target : ''}${e.ok === false ? c.red(' (failed)') : ''}`;
+      out += `  ${c.dim(t(e.ts))}  ${c.cyan(e.kind.padEnd(9))} ${what}\n`;
+    }
+  }
+  if (s.edits) {
+    out += head('edits', s.edits);
+    for (const e of s.edits.entries) {
+      const st = e.status === 'pending' ? c.yellow(e.status.padEnd(7)) : e.status === 'undone' ? c.red(e.status.padEnd(7)) : c.green(e.status.padEnd(7));
+      out += `  ${c.dim(t(e.ts))}  #${String(e.id).padEnd(5)} ${e.tool.padEnd(12)} ${st} ${e.file}\n`;
+    }
+  }
+  if (s.logs) {
+    out += head('logs', s.logs);
+    for (const e of s.logs.entries) out += `  ${c.dim(t(e.ts))}  ${c.dim(e.source.padEnd(20))} ${e.text}\n`;
+  }
+  if (s.versions) {
+    out += head('versions', s.versions);
+    for (const v of s.versions.entries) {
+      const size = v.size === null ? c.red('missing') : core.compactBytes(v.size);
+      out += `  ${c.dim(t(v.ts))}  ${core.graphemeHead(v.hash, 12)}  ${size.padEnd(8)} ${v.file}${v.staging ? c.dim('  (staging)') : v.edit !== null ? c.dim(`  (edit #${v.edit})`) : ''}\n`;
+    }
+  }
+  if (s.sync) {
+    const y = s.sync;
+    out += '\n' + c.bold('sync') + '\n';
+    out += `  ${y.copy ? `a copy oak sync fetched from ${y.copy.machine}` : 'this machine\u2019s own'}\n`;
+    out += `  generation   ${y.generation ?? '—'}${y.generation ? c.dim(y.generationMarked ? '   (written down)' : '   (not written down by oak sync yet)') : ''}\n`;
+    out += `  last synced  ${y.lastSyncMs ? t(y.lastSyncMs) : 'never'}\n`;
+  }
+  process.stdout.write(out);
 }
 
 /** SSH options every remote step of `machine add`, `--machine` and `update` shares: never prompt (a
@@ -1721,7 +1791,7 @@ function requireSessionHere(rest: string[]): void {
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
   if (!rest.some((a) => a === '--session' || a.startsWith('--session='))) return; // the cwd's own session: as it was
   const session = getSessionId(rest);
-  if (!core.sessionHere(session)) fail(`no session ${session} on this machine: no store, transcript or copy oak sync fetched — check the id (\`oak sessions\` lists them), or read it where it ran (\`--machine <label>\`)`);
+  if (!core.sessionHere(session)) fail(`no session ${session} on this machine: no tracelet, transcript or copy oak sync fetched — check the id (\`oak sessions\` lists them), or read it where it ran (\`--machine <label>\`)`);
 }
 
 /**
@@ -5852,7 +5922,7 @@ function cmdClean(args: string[]): void {
     const id = args[di + 1];
     if (!id) fail('`--drop <session-id>` requires a session id');
     if (!core.isSafeSessionId(id)) fail(`invalid session id "${id}" — refusing to delete.`);
-    if (core.isReservedStoreDir(id)) fail(`"${id}" is no session but a folder the store keeps for itself — refusing to delete.`);
+    if (core.isReservedStoreDir(id)) fail(`"${id}" is no session but a folder OAK keeps for itself in the tracelets folder — refusing to delete.`);
     // Dropped is not forgotten: the local index keeps the session, archived as cleaned (`oak sessions --delete` forgets).
     archiveFirst([id], { archive: true });
     core.removeSession(id);
@@ -9325,11 +9395,11 @@ function usage(): void {
       `  statusline [--force] install/refresh the bundled claude-statusline (usage bars; needs bash+jq,\n` +
       `                       on Windows Git Bash); refuses to replace another tool's statusLine\n` +
       `                       unless --force\n` +
-      `  uninstall [--project] [--all] [--purge-store]\n` +
+      `  uninstall [--project] [--all] [--purge-tracelets]\n` +
       `                       remove the capture hooks from every install-ledger location (--project =\n` +
       `                       only this repo's file; --all also reverts the bundled status line, a\n` +
       `                       setup for the user that --project leaves, + prints teardown steps;\n` +
-      `                       --all --purge-store also deletes the stored edits and forgets their\n` +
+      `                       --all --purge-tracelets also deletes the tracelets and forgets their\n` +
       `                       sessions in the local database and the record log)\n` +
       `  status               show hooks + hook-path health + session + edit counts\n` +
       `  integrity [--session <id>] [--json]  inspect capture gaps and unsafe history; read-only\n` +
@@ -9387,7 +9457,7 @@ function usage(): void {
       `                       may be running (no session active in two hours, as its records and that run's view\n` +
       `                       of its files say; no hand raised in the last day still up) (fromIndex, syncedAt,\n` +
       `                       publishedAt), else over SSH;\n` +
-      `                       delete hides a session and purges stored edits (pending ones only with --force,\n` +
+      `                       delete hides a session and purges its tracelet (pending edits only with --force,\n` +
       `                       or with --force-pending <n> while no more than n are pending); --seen-through\n` +
       `                       <edit> also refuses while an edit newer than that id is pending;\n` +
       `                       undelete restores visibility; a backup folder can restore its saved edits on the next sync\n` +
@@ -9411,7 +9481,7 @@ function usage(): void {
       `                       markdown as Codex's sidebar does (tables, task lists, footnotes, math, Mermaid)\n` +
       `                       and PNG, JPEG, GIF and WebP images; a click opens a local file link in it.\n` +
       `                       Its Store section opens the session's trace as oak open --session shows it (r builds it\n` +
-      `                       again, v raw JSON, x export, o store folder); a listed .json trace file renders alike\n` +
+      `                       again, v raw JSON, x export, o tracelet folder); a listed .json trace file renders alike\n` +
       `                       docs auto-open on|off controls automatic opening\n` +
       `  docs open <path>[:L[-M]]  open a file beside the current agent from inside its herdr pane\n` +
       `  server start|stop|status [--json]  local focus endpoint; herdr owns terminals and agents\n` +
@@ -9611,12 +9681,17 @@ function usage(): void {
       `                       the guided tour: what to look at, panel by panel. --essentials is the\n` +
       `                       short track through the same script; --remainder is its exact complement\n` +
       `  demo --touch [--json]  keep a running demo inside the fleet's active window (mtime only)\n` +
-      `  demo --clean [--json]  remove every trace (both sessions, stores, demo folder, scratch dir)\n` +
+      `  demo --clean [--json]  remove every trace (both sessions, tracelets, demo folder, scratch dir)\n` +
       `  demo --status [--json] whether a demo is recorded for this folder\n` +
       `  resolve [--session <id>]  accept every pending edit in a session, then clear its records; --json\n` +
       `  warm [--root <d>]    pre-build recent sessions so switching to one is instant (--since <dur>); --json\n` +
-      `  store [--move <dir> | --default] [--json]\n` +
-      `                       show or move the observatory store; --default returns it to its default location\n` +
+      `  tracelet [--move <dir> | --default] [--json]\n` +
+      `                       show or move the tracelets folder, where each session's tracelet (its edit\n` +
+      `                       log, file versions, OAK's logs of it and sync state) is kept; --default\n` +
+      `                       returns it to its default location\n` +
+      `  tracelet --session <id> [--section <name>] [--limit <n>] [--json]\n` +
+      `                       one session's tracelet in sections: activity, edits, logs, versions, sync;\n` +
+      `                       each lists its newest <n> entries (default 200) in time order\n` +
       `  clean [opts]         GC orphaned blobs (--session <id> scopes; --json for structured output);\n` +
       `                       --drop <id> | --older-than <Nd> | --all | --resolved [--under <path> | --ids <a,b,c>]\n` +
       `                       --completed [--stale <Nd>] [--dry-run]  drop FINISHED sessions (nothing\n` +
@@ -9629,7 +9704,7 @@ function usage(): void {
       `                       --preview [--json] shows counts, size, omissions and secret flags without saving\n` +
       `  open <file> [--json] read a saved trace\n` +
       `                       --edit N shows its diff, --prompts and --actions list those sections\n` +
-      `  open --session <id> [--json]  the same read-only view of a session's trace, built live from its store\n` +
+      `  open --session <id> [--json]  the same read-only view of a session's trace, built live from its tracelet\n` +
       `                       here (--json source.kind "session-store"); --raw, with a file or --session, prints the\n` +
       `                       trace document itself, its text cleaned of terminal controls\n` +
       `  insights [--json]    Observations view: recap + per-edit reasoning/flags/file-memory + next steps\n` +
@@ -9864,13 +9939,13 @@ function sayKeptPrefsAtExit(cmd: string): void {
  *  to tell a swallowed command apart from a flag's argument at the front door. Derived from
  *  the same switch that runs them, so the two cannot drift. */
 const KNOWN_VERBS = new Set([
-  'actions', 'agent', 'agents', 'analyze', 'assign', 'attach', 'blob', 'capabilities', 'capture', 'changemap', 'chat-context', 'clean', 'comment', 'conversation', 'quote', 'demo', 'diff', 'docs', 'doctor', 'editor-review', 'egress', 'export', 'feed', 'finding', 'fleet', 'footprint', 'focus', 'help', 'ignore', 'inbox', 'init', 'integrity', 'insights', 'install-extensions', 'keep', 'list', 'locate', 'machine', 'metrics', 'models', 'multitask', 'notify', 'observations', 'observe', 'open', 'oplog', 'processes', 'prompt', 'prompts', 'query', 'recap', 'review', 'store', 'redo', 'resolve', 'risk', 'search', 'server', 'sessions', 'siblings', 'stats', 'status', 'statusline', 'subagents', 'sync', 'tui', 'suggest', 'summary', 'task-clear', 'task-keep', 'task-undo', 'tasklog', 'timeline', 'titles', 'trace', 'tree', 'undo', 'uninstall', 'update', 'usage', 'version', 'views', 'warm',
+  'actions', 'agent', 'agents', 'analyze', 'assign', 'attach', 'blob', 'capabilities', 'capture', 'changemap', 'chat-context', 'clean', 'comment', 'conversation', 'quote', 'demo', 'diff', 'docs', 'doctor', 'editor-review', 'egress', 'export', 'feed', 'finding', 'fleet', 'footprint', 'focus', 'help', 'ignore', 'inbox', 'init', 'integrity', 'insights', 'install-extensions', 'keep', 'list', 'locate', 'machine', 'metrics', 'models', 'multitask', 'notify', 'observations', 'observe', 'open', 'oplog', 'processes', 'prompt', 'prompts', 'query', 'recap', 'review', 'store', 'redo', 'resolve', 'risk', 'search', 'server', 'sessions', 'siblings', 'stats', 'status', 'statusline', 'subagents', 'sync', 'tui', 'suggest', 'summary', 'task-clear', 'task-keep', 'task-undo', 'tasklog', 'timeline', 'titles', 'trace', 'tracelet', 'tree', 'undo', 'uninstall', 'update', 'usage', 'version', 'views', 'warm',
 ]);
 // NOTE: this is the SECOND list of value-taking flags in this file (see `VALUE_FLAGS` above). They
 // serve different parsers — that one strips flag/value pairs, this one decides whether a bare token
 // is a verb — and a flag missing from EITHER fails in its own way. `--tab review` needs both: the
 // first so the pair is consumed, this one so `review` is not mistaken for the review command.
-const FLAGS_WITH_VALUES = new Set(['--offset', '--preview-lines', '--files', '--root', '--session', '--tick', '--cols', '--rows', '--out', '--under', '--ids', '--file', '--since', '--stale', '--drop', '--older-than', '--check', '--views', '--channel', '--prompt', '--agent', '--cwd', '--resume', '--tab', '--delete', '--undelete', '--after', '--kind', '--ts', '--title', '--message', '--interval', '--query', '--days', '--limit', '--text', '--edit', '--line', '--id', '--machine', '--comment-ids', '--pane', '--brief', '--name', '--report', '--model', '--effort', '--sandbox', '--permission-mode', '--until', '--timeout', '--workspace', '--parent', '--writable-root', '--worktree']);
+const FLAGS_WITH_VALUES = new Set(['--offset', '--preview-lines', '--files', '--root', '--session', '--tick', '--cols', '--rows', '--out', '--under', '--ids', '--file', '--since', '--stale', '--drop', '--older-than', '--check', '--views', '--channel', '--prompt', '--agent', '--cwd', '--resume', '--tab', '--delete', '--undelete', '--after', '--kind', '--ts', '--title', '--message', '--interval', '--query', '--days', '--limit', '--text', '--edit', '--line', '--id', '--machine', '--comment-ids', '--pane', '--brief', '--name', '--report', '--model', '--effort', '--sandbox', '--permission-mode', '--until', '--timeout', '--workspace', '--parent', '--writable-root', '--worktree', '--section']);
 
 /** Set while the terminal app runs interactive: a write that fails on its closed terminal (EIO) ends it as a hangup. */
 let terminalApp = false;
@@ -10174,8 +10249,9 @@ function main(): void {
       // the one-shot forms finish on their own.
       void cmdNotify(rest).catch(fail);
       break;
-    case 'store':
-      cmdStore(rest);
+    case 'tracelet':
+    case 'store': // its name before 0.13.0, kept as an alias that `oak help` no longer lists
+      cmdTracelet(rest);
       break;
     // Deliberately NOT a `views` member: it WRITES caches, and that batch is read-only by contract.
     case 'resolve':

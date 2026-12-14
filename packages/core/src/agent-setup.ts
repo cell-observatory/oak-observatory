@@ -5,7 +5,8 @@ import * as path from 'path';
 import * as os from 'os';
 import { claudeConfigDir } from './paths';
 import { codexHome } from './codex';
-import { prefsPath, readPrefs, type Prefs } from './prefs';
+import { prefsPath, projectPrefsPath, readPrefs, type Prefs } from './prefs';
+import { OAK_FOLDERS } from './data-dir';
 import { repoRoot } from './session';
 import type { Check } from './diagnose';
 
@@ -102,7 +103,7 @@ function location(project?: string): { config: string; codex: string; prefs: str
   if (project && !root) throw new Error('agent setup --project needs a Git repository');
   const config = root ? path.join(root, '.claude') : claudeConfigDir();
   return { config, codex: root ? path.join(root, 'AGENTS.md') : path.join(codexHome(), 'AGENTS.md'),
-    prefs: root ? path.join(config, 'claude-observatory', 'prefs.json') : prefsPath(),
+    prefs: root ? projectPrefsPath(root) : prefsPath(),
     manifest: path.join(config, 'oak-agent-setup.json'), ...(root ? { project: root } : {}) };
 }
 function owned(file: string): Owned[] {
@@ -117,10 +118,14 @@ function owned(file: string): Owned[] {
     if (e.part === 'file') return same(path.join(config, 'skills/oak-delegate/SKILL.md')) || same(path.join(config, 'agents/oak-builder.md'));
     if (e.part === 'block') return same(user ? path.join(codexHome(), 'AGENTS.md') : path.join(path.dirname(config), 'AGENTS.md'));
     if (e.part === 'permission') return same(path.join(config, 'settings.json'));
-    return /^(claude|codex)\.(model|effort|agentType|sandbox|permissionMode|args|writableRoots)$/.test(e.part) && same(user ? prefsPath() : path.join(config, 'claude-observatory/prefs.json'));
+    return /^(claude|codex)\.(model|effort|agentType|sandbox|permissionMode|args|writableRoots)$/.test(e.part) && prefsAt(e);
   };
+  // OAK's settings file at either of its names (data-dir.ts, projectPrefsPath): a manifest written before 0.13.0 names the
+  // old one, which is read as the one OAK uses now.
+  const prefsAt = (e: Owned): boolean => [OAK_FOLDERS.data.name, OAK_FOLDERS.data.legacy].some((n) => path.resolve(e.path) === path.resolve(config, n, 'prefs.json')) || path.resolve(e.path) === path.resolve(prefsPath());
   if (m.entries.some((e: Owned) => !allowed(e))) throw new Error(`${file} names content outside its setup scope; left unchanged`);
-  return m.entries;
+  const prefs = user ? prefsPath() : projectPrefsPath(path.dirname(config));
+  return m.entries.map((e: Owned) => (e.part.includes('.') && prefsAt(e) ? { ...e, path: prefs } : e));
 }
 function block(text: string): string | null {
   const start = text.indexOf(DELEGATE_BEGIN), end = text.indexOf(DELEGATE_END);

@@ -246,7 +246,7 @@ test('oak uninstall --all --purge-store removes every session\'s derived caches,
   const before = { t: fs.readFileSync(t), r: fs.readFileSync(r) };
 
   const said = oak(work, 'uninstall', '--all', '--purge-store');
-  assert.match(said, /purged the store \(1 session\(s\)\)/);
+  assert.match(said, /purged the tracelets \(1 session\(s\)\)/);
   assert.ok(!fs.existsSync(path.join(root, S)), 'the store session is removed');
   for (const id of [CLAUDE_A, CODEX_Z, S, GONE]) assert.ok(noCaches(root, id), `no derived cache of ${id} is left: ${ls(cacheDir(root, id))}`);
   assert.deepEqual(ls(cacheDir(root, GONE)), ['comments.json'], 'the comments a person wrote stay');

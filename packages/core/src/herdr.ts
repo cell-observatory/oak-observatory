@@ -315,7 +315,7 @@ function writeSshShim(dir: string): string | undefined {
       try { fs.renameSync(tmp, file); } catch (error) { fs.rmSync(tmp, { force: true }); throw error; }
     }
   } catch (error) { return `${file} could not be written (${(error as Error).message})`; }
-  try { fs.accessSync(file, fs.constants.X_OK); } catch { return `${file} cannot be run there; the store may be on a noexec mount`; }
+  try { fs.accessSync(file, fs.constants.X_OK); } catch { return `${file} cannot be run there; the tracelets folder may be on a noexec mount`; }
   return undefined;
 }
 
@@ -363,7 +363,7 @@ async function machineSsh(label: string, env: NodeJS.ProcessEnv, opts: HerdrOnMa
   const extra = known && Date.now() - known.at < SSH_DECIDED_MS ? known.extra : await lookUpSsh(label, real, env, opts, key);
   // A store path with the PATH separator in it cannot be one entry of PATH.
   const problem = !extra.length ? undefined
-    : dir.includes(path.delimiter) ? `the store's path has a "${path.delimiter}" in it, which PATH cannot hold (${dir})` : writeSshShim(dir);
+    : dir.includes(path.delimiter) ? `the tracelets folder's path has a "${path.delimiter}" in it, which PATH cannot hold (${dir})` : writeSshShim(dir);
   if (problem) sshShimProblems.set(label, problem); else sshShimProblems.delete(label);
   if (!extra.length || problem) return env;
   return { ...env, PATH: `${dir}${path.delimiter}${env.PATH}`, OAK_REAL_SSH: real, OAK_SSH_EXTRA: extra.join(' ') };

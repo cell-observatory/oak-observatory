@@ -39,7 +39,7 @@ const NAV = [
     { slug: 'tasks', title: 'Tasks', deck: 'Tasks are the to-dos an agent set itself, with the edits captured under each one.' },
     { slug: 'actions', title: 'Actions', deck: 'Actions record every tool call an agent made, in order, with its result.' },
     { slug: 'edits', title: 'Edits & the change map', deck: 'Edits are the reviewable unit; the change map summarizes them all.' },
-    { slug: 'capture', title: 'Transcript, store & hook', deck: 'The transcript and the hook-fed store are the two token-free sources everything derives from.' },
+    { slug: 'capture', title: 'Transcript, tracelets & hook', deck: 'The transcript and the hook-fed tracelets are the two token-free sources everything derives from.' },
     { slug: 'database-across-machines', title: 'The database across machines', deck: 'Each machine builds its own database from local sources and shared record logs, while a shared storage server holds an encrypted backup.' },
     { slug: 'database-and-sync', title: 'Database & sync', deck: 'Each machine keeps a local database of its sessions, and oak sync shares what each database derives, and the agents’ files, with your other machines.' },
     { slug: 'agents-across-machines', title: 'Multi-agent work across machines', deck: 'Start agents on several machines, watch and review them from one, and let each agent read what the others did.' },

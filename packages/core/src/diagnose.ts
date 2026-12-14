@@ -9,6 +9,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { claudeConfigDir } from './paths';
+import { strandedOakFolders } from './data-dir';
 import { settingsPath, hooksInstalled, installedHookCommand, missingHookEvents, HOOK_MARKER, statuslineInstalled } from './install';
 import { resolveSessionId, hasAssistantRecord } from './session';
 import { findTranscript } from './observe';
@@ -231,10 +232,22 @@ export function diagnose(input: DiagnoseInput): Check[] {
           id: 'config-dir',
           label: 'config dir writable',
           level: 'fail',
-          detail: `${cfg} is not writable — the edit store can't be updated.`,
+          detail: `${cfg} is not writable — the tracelets can't be updated.`,
           fix: 'Check permissions on the config dir (or CLAUDE_CONFIG_DIR, if set).',
         }
   );
+
+  // A folder of OAK's under its name before 0.13.0, beside the one OAK uses (data-dir.ts): nothing is merged, so whatever
+  // an older OAK wrote there after the rename is not read. Named, and left to the reader.
+  for (const s of strandedOakFolders(cfg)) {
+    checks.push({
+      id: `old-folder-${s.kind}`,
+      label: 'no folder of OAK’s under its old name',
+      level: 'warn',
+      detail: `${s.path} is a folder beside ${s.current}, which OAK uses: OAK does not read it. An OAK older than 0.13.0 may have made it again after the rename.`,
+      fix: `Look through ${s.path} (an older OAK still running writes there), move anything you want to keep into ${s.current}, then delete it. While an older OAK runs, quit it first.`,
+    });
+  }
 
   // "The directory is writable" and "a setting persists" are different claims, and only the second
   // one is what a channel switch depends on. A bind-mounted overlay or a network filesystem can
@@ -474,7 +487,7 @@ function channelRoundTrips(dir: string): Check {
         label: 'update channel persists',
         level: 'fail',
         detail: `${file} accepted a write but did not keep it — \`update --channel\` will report success and change nothing.`,
-        fix: 'That filesystem is not keeping writes (common on a bind-mounted or network directory). Keep the store on a real local path: `oak store --move <dir>`, or point CLAUDE_CONFIG_DIR there.',
+        fix: 'That filesystem is not keeping writes (common on a bind-mounted or network directory). Keep the tracelets folder on a real local path: `oak tracelet --move <dir>`, or point CLAUDE_CONFIG_DIR there.',
       };
     }
     return { id: 'channel-persist', label: 'update channel persists', level: 'ok', detail: `${file} round-trips` };
@@ -484,7 +497,7 @@ function channelRoundTrips(dir: string): Check {
       label: 'update channel persists',
       level: 'fail',
       detail: `cannot write ${file} (${(e as NodeJS.ErrnoException).code ?? 'error'}) — switching channels will fail.`,
-      fix: 'Make that directory writable by this user, or keep the store elsewhere: `oak store --move <dir>`, or set CLAUDE_CONFIG_DIR to a writable path. In a devcontainer the config dir is often bind-mounted read-only or owned by another uid.',
+      fix: 'Make that directory writable by this user, or keep the tracelets folder elsewhere: `oak tracelet --move <dir>`, or set CLAUDE_CONFIG_DIR to a writable path. In a devcontainer the config dir is often bind-mounted read-only or owned by another uid.',
     };
   }
 }

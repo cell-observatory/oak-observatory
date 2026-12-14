@@ -769,7 +769,10 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
     try {
       // The old install's folder is gone; the new process starts in the new one's.
       try { process.chdir(path.dirname(fs.realpathSync(o.cli!))); } catch { process.chdir(os.homedir()); }
-      execve.call(process, process.execPath, [process.execPath, ...process.execArgv, ...process.argv.slice(1)], { ...env, OAK_DOCS_AGENT: agent.pane });
+      const next: NodeJS.ProcessEnv = { ...env, OAK_DOCS_AGENT: agent.pane };
+      if (state.folded) next.OAK_DOCS_FOLDED = String(unfoldRatio);
+      else delete next.OAK_DOCS_FOLDED;
+      execve.call(process, process.execPath, [process.execPath, ...process.execArgv, ...process.argv.slice(1)], next);
     } catch (e) {
       enter();
       refuseUpdate(`OAK was updated, but this pane could not start its new version (${firstLine(String((e as Error).message || e))}): close it (ctrl+q) and open it again.`);
@@ -894,6 +897,16 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
   lock('open');
   enter();
   state = emptyDocsView(agent.kind ?? 'agent', agent.cwd);
+  // A pane that restarted folded (after `oak update`, below) comes back folded, and opens to the width it had; unless the
+  // split was opened meanwhile.
+  const restartedFolded = Number(env.OAK_DOCS_FOLDED);
+  if (restartedFolded > 0 && restartedFolded < 1) {
+    state = { ...state, folded: true };
+    unfoldRatio = restartedFolded;
+    void ownSplit().then((split) => {
+      if ((!split || split.ratio < FOLDED_RATIO - 0.02) && state.folded) { state = { ...state, folded: false }; painted = false; paint(); }
+    }, () => undefined);
+  }
   state.message = 'Reading the session\'s files…';
   paint();
   refreshList(true);

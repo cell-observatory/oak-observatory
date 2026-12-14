@@ -8,7 +8,7 @@
 </div>
 
 <h2>How it works</h2>
-<p>OAK derives everything from two sources that cost no tokens and are invisible to the agent. The <a href="capture.html#transcript">transcript</a> the agent already writes — prompts, tool calls, results, reasoning — is read as evidence, never modified. And a local capture <a href="capture.html#hook">hook</a> snapshots each file before and after a change and appends a record to the observatory's own <a href="capture.html#store">store</a>. From those two, OAK reconstructs what you actually review. Each machine keeps what it derives from them in a <a href="database-and-sync.html">local database</a>, and <code>oak sync</code> carries those records to your other machines.</p>
+<p>OAK derives everything from two sources that cost no tokens and are invisible to the agent. The <a href="capture.html#transcript">transcript</a> the agent already writes — prompts, tool calls, results, reasoning — is read as evidence, never modified. And a local capture <a href="capture.html#hook">hook</a> snapshots each file before and after a change and appends a record to the observatory's own <a href="capture.html#tracelets">tracelet</a> of the session. From those two, OAK reconstructs what you actually review. Each machine keeps what it derives from them in a <a href="database-and-sync.html">local database</a>, and <code>oak sync</code> carries those records to your other machines.</p>
 
 <div class="callout info">
   <span class="ico">ℹ</span>

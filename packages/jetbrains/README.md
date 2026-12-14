@@ -3,8 +3,8 @@
 Per-edit **Keep / Undo** for [Claude Code](https://claude.com/claude-code) and Codex on established and
 mission-critical codebases, in PyCharm, IntelliJ, WebStorm, GoLand, and every other JetBrains IDE
 (platform-only APIs — no language plugin required).
-The same store, engine, and review model as the CLI and the VS Code extension: all three front-ends
-stay in sync because they read and write the same `~/.claude/claude-observatory` store.
+The same tracelets, engine, and review model as the CLI and the VS Code extension: all three front-ends
+stay in sync because they read and write the same tracelets folder, `~/.claude/oak`.
 
 ![OAK in PyCharm](../../docs/media/pyc-layout.png)
 
@@ -14,7 +14,7 @@ JetBrains-specific.
 ## Requirements
 
 - A JetBrains IDE **2025.2+**
-- The `oak` CLI on this machine (the plugin drives it for every store mutation —
+- The `oak` CLI on this machine (the plugin drives it for every tracelet change —
   undo/redo correctness lives there, deliberately). Install it via the [one-command bootstrap](https://github.com/cell-observatory/oak-observatory#install), or from a release tarball: `npm i -g --allow-scripts=node-pty ./oak-observatory-<ver>.tgz`, then `oak doctor --fix`
 - Capture hooks installed: `oak init --with-statusline` (with Claude Code closed;
   `--with-statusline` also enables the 5h/week Usage bars)
@@ -77,10 +77,10 @@ minutes until a read succeeds. The full channel story: [Releases & channels](htt
 ## Remote development (Gateway / Toolbox over SSH)
 
 The plugin runs **on the host** — platform-only APIs, no JCEF — which is exactly where `~/.claude`,
-the store, and Claude Code live; the tool windows and status bar are remoted to the JetBrains
+the tracelets folder, and Claude Code live; the tool windows and status bar are remoted to the JetBrains
 Client. Install it on the host with the script above (in the remote terminal), and install the
 CLI + hooks + status line on the remote too. One caveat: the backend isn't a login shell, so
-`CLAUDE_CONFIG_DIR`/PATH exports in shell profiles don't reach it — if the CLI or store isn't
+`CLAUDE_CONFIG_DIR`/PATH exports in shell profiles don't reach it — if the CLI or tracelets folder isn't
 found, set both explicitly in **Settings → Tools → OAK**. Full walkthrough:
 [main README → Remote development](../../README.md#remote-development-ssh--devcontainers).
 
@@ -181,7 +181,7 @@ estimates count each message of the account once, across this machine and every 
 local database holds, and the tooltip and the Stats panel say when they include the account's usage on other machines. To read it, OAK runs
 `oak __usage-records --json` on each enabled saved machine over SSH, in the background, at most every five
 minutes while the plugin runs (not on a machine whose record log `oak sync` keeps current here);
-`"machineUsage": false` in `~/.claude/claude-observatory/prefs.json` turns that off. `oak server` is only the local TUI focus endpoint.
+`"machineUsage": false` in `~/.claude/oak/prefs.json` turns that off. `oak server` is only the local TUI focus endpoint.
 
 The Timeline’s **Feed** tab reads prompts, replies, reasoning, tool calls and captured
 edits from the selected native transcript.

@@ -914,10 +914,12 @@ object ObservatoryCli {
     }
 
     /** What the IDE says when `store --move` fails: the CLI's reason, as a refusal. Except a move that stood but
-     *  `prefs.json` could not record: said as "Store not moved — the store moved to …", it contradicted itself. */
+     *  `prefs.json` could not record: said as "Store not moved — the store moved to …", it contradicted itself. The CLI
+     *  says "the tracelets folder moved to …" since 0.13.0, and "the store moved to …" before. */
     internal fun storeMoveFailure(error: String): String {
         val why = error.removePrefix("oak: ")
-        return if (why.startsWith("the store moved to ")) why.replaceFirstChar { it.uppercase() } else "Store not moved — $why"
+        val stood = why.startsWith("the tracelets folder moved to ") || why.startsWith("the store moved to ")
+        return if (stood) why.replaceFirstChar { it.uppercase() } else "Store not moved — $why"
     }
 
     /** The `note:` lines a move that stood prints on stderr: what the removal of the original left behind, and the

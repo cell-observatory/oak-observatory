@@ -16,7 +16,7 @@ the release notes.
 
 - The terminal app's herdr tab names OAK docs' key on its key row (`ctrl+b f OAK docs`) and in the status after herdr's
   prefix (`f OAK docs`), as herdr's config binds it; before, only OAK's tab keys were named there.
-- `oak open <file>` reads a session trace someone exported, without OAK's store or the files it names. It shows the
+- `oak open <file>` reads a session trace someone exported, without OAK's tracelets or the files it names. It shows the
   session, its files with their line counts and any likely secrets; `--edit N` prints an edit's diff, `--prompts` and
   `--actions` list those, and `--json` gives the whole view. Terminal control sequences in the file are removed.
 - `oak export --preview [--json]` shows what an export would hold before it is written: each section's count, the
@@ -32,7 +32,7 @@ the release notes.
 - The session docs pane (OAK docs, in OAK's herdr plugin on Linux and macOS) lists the session's trace last, under
   **Store**, and shows it read-only as `oak open` shows an exported trace: the files with each edit's diff, the
   prompts, the actions and the likely secrets. `oak open --session <id> [--json]` builds that view live from the
-  store, and the pane runs it in a separate process, so a large session no longer holds up its keys while it builds;
+  session's tracelet, and the pane runs it in a separate process, so a large session no longer holds up its keys while it builds;
   `r` builds it again. `v` switches to the trace document's JSON (`oak open --raw`), `x` exports it with the preview
   and confirm of the terminal palette's `export`, and `o` shows the store folder. A `.json` file in the list that is
   an exported trace, or one opened with `oak docs open <path>`, renders the same way instead of as plain text, beyond
@@ -117,6 +117,15 @@ the release notes.
   shown as one record per row. A web link shows its address after its label and a local file link its label; links
   are OSC 8 hyperlinks, and a click on a local file link, or on a cited range such as `src/parse.ts:10-20` in prose,
   opens it in the pane at those lines. With colour off, emphasis, code spans and fences keep their markers.
+- `oak tracelet --session <id> [--section <name>] [--limit <n>] [--json]` shows one session's tracelet in sections, each
+  in time order: **activity** (the prompts, replies and tool calls, as the Feed shows them), **edits** (the edit log:
+  file, time, tool, and whether it is pending, kept or undone), **logs** (OAK's own records of the session, each
+  labelled with the file it came from: `capture-events.jsonl`, `attention-log.jsonl`, `attention.json`,
+  `capture-skips` and the capture failures in `log.jsonl`, and `ignore-sweep.json`), **versions** (the file versions in
+  `blobs/` and `staging/` that the edits refer to: file, time, size and hash) and **sync** (whether it is a copy
+  `oak sync` fetched from another machine and from which, its sync generation, and when it last synced). Each list
+  holds its newest 200 entries, or `--limit`, and says how many older ones it left out. It changes nothing in the tracelet, and a
+  copy fetched from another machine shows what the copy holds.
 
 ### Changed
 
@@ -131,6 +140,34 @@ the release notes.
   incomplete for them.
 - The Docs pane hides heading marks, draws dim quote bars on every wrapped line and formats basic inline HTML.
   Web links show just their labels. Ctrl+click a label in herdr to open the address.
+
+- **OAK's store is now called the tracelets.** A session's whole record (its edit log, the file versions in `blobs/`,
+  OAK's logs of it and its sync state) is its *tracelet*, and the folder that holds them is the *tracelets folder*.
+  `oak tracelet` replaces `oak store`: `oak tracelet` shows the folder, `--move <dir>` moves it, `--default` puts it
+  back and `--json` prints it, as `oak store` did. `oak store` still works and is no longer listed in `oak help`, and
+  `oak uninstall --all --purge-tracelets` replaces `--purge-store`, which still works. Messages, help and errors say
+  tracelet or tracelets folder where they said store; `--json` field names are unchanged.
+- OAK's folders in the Claude config folder are renamed: `claude-observatory/` (prefs.json, the caches, sync state, the
+  record logs and one folder per session) is now `oak/`, with the same layout inside; `claude-observatory-index/` is
+  `oak-index/` and `claude-observatory-move/` is `oak-move/`. The first OAK 0.13.0 process that finds a folder at its old
+  name and none at the new one renames it, and leaves a link at the old name (a symlink on Linux and macOS, a junction
+  on Windows), so an older OAK still running (an editor not yet updated, the focus server, another machine's copy over
+  ssh) keeps working through it. The rename is one step, so no process sees half a folder, and when several start at
+  once one renames and the others use the result. Open files keep working across it on Linux and macOS. On Windows,
+  where a folder with files open in it cannot be renamed, OAK keeps using the old folder and renames it at a later
+  start. The local index keeps its file, so nothing is rebuilt. A tracelets folder moved elsewhere with
+  `oak tracelet --move` keeps its place and name; only the default folder, which holds prefs.json, is renamed. If both
+  names hold a real folder, OAK uses `oak/`, merges nothing, and `oak doctor` names the old one. `CLAUDE_CONFIG_DIR`,
+  and a devcontainer's config folder, work the same way.
+- The preference for where the tracelets folder is, `storeDir` in prefs.json, is now `traceletsDir`. OAK writes both
+  with the same value, and keeps `storeDir` as a mirror for older versions: an OAK before 0.13.0 reads only `storeDir`,
+  and one that found none would write to the default folder. Where the two disagree, an older OAK moved the folder
+  (it rewrites `storeDir` and leaves `traceletsDir` as it was), so OAK follows `storeDir`.
+- A repository's own OAK settings move from `.claude/claude-observatory/prefs.json` to `.claude/oak/prefs.json`. OAK
+  reads the new file first and the old one while it is the only one, and writes to the file it reads, so a repository
+  with only the old file keeps it: OAK never moves or rewrites a file in your repository on its own, and never leaves
+  two files that disagree. Move it yourself when no one on the project runs an older OAK.
+
 - A Codex agent from `oak agent start` now runs on the shared Codex server that `codex remote-control start` runs,
   so Codex remote control on your phone can follow and drive it; before, the agent's own Codex held its thread, and
   the phone was refused with "already has an active writer". OAK makes the agent's thread on that server with the
