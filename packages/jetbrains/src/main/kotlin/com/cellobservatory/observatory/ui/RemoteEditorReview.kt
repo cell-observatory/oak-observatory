@@ -232,13 +232,11 @@ object RemoteEditorReview {
     }
 
     internal fun revealWorkspace(project: Project,
-        activate: (String, Runnable?) -> Unit = { id, after -> com.intellij.openapi.wm.ToolWindowManager.getInstance(project).getToolWindow(id)?.activate(after) },
-        terminal: () -> Unit = { project.getService(WorkspaceTerminal::class.java)?.open() }) {
+        activate: (String, Runnable?) -> Unit = { id, after -> com.intellij.openapi.wm.ToolWindowManager.getInstance(project).getToolWindow(id)?.activate(after) }) {
         activate("Observatory Traces", Runnable {
             val window = com.intellij.openapi.wm.ToolWindowManager.getInstance(project).getToolWindow("Observatory Traces")
             window?.contentManager?.contents?.firstOrNull { it.displayName == "Review" }?.let { window.contentManager.setSelectedContent(it) }
         })
-        terminal()
         activate("Observatory Timeline", null)
         activate("Observatory Dashboards", Runnable { ChangeMapPanel.of(project)?.showWorkspaceDashboards() })
     }

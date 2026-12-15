@@ -135,8 +135,8 @@ Three more arrived in 0.10.0:
   It crosses into another file when that is where the next edit is. Bulk operations, task operations
   and redo never move you, and neither does a resolve that did not happen (a refusal, an unsaved
   buffer, a cancelled conflict). Turning it off also stops the floating review bar from following.
-- **Group all tabs side by side (Sessions · Workers · Processes · Tasks · Workflows)** — off by
-  default; it trades change-map width for seeing all five of the Overview's nav tabs at once. The
+- **Group all tabs side by side (Sessions · Workers · Processes · Tasks · Workflows)** — on by
+  default, with Tasks and Workflows folded to rails; off gives the change map the width back. The
   Timeline's own four-column mode is a separate toggle, **Group Tabs**, beside that window's tab strip.
 
 **Sync across machines (oak sync)**, on the same page, shows sync's state from `oak sync status` (the backup, the last
@@ -209,7 +209,7 @@ The Review keyboard loop opens remote display units through the same mount-first
 
 Use **Open workspace window** on a session in Observatory’s Sessions list or a session picker (right-click its row) to open that workspace locally or on its saved machine. Missing folders and sessions with no workspace are refused; JetBrains uses Gateway or shows SSH connection instructions.
 
-The window pins the session and opens its pending changes stacked (ten per page), or says nothing is pending without opening an empty tab. Review, File History, Timeline and the Overview are revealed in their saved locations; the Overview shows Sessions, Workers, Processes, Tasks and Workflows side by side with the change map. One terminal named **OAK** runs `oak`; an existing OAK terminal is reused. JetBrains requires its Terminal plugin for the terminal. Already-open windows pick up the request too. Each request is consumed once and expires after ten minutes.
+The window pins the session and opens its pending changes stacked (ten per page), or says nothing is pending without opening an empty tab. Review, Timeline and the Overview are revealed in their saved locations; the Overview shows Sessions, Workers and Processes side by side, Tasks and Workflows folded to rails, with the change map. No terminal is opened. Already-open windows pick up the request too. Each request is consumed once and expires after ten minutes.
 
 
 Prefer one editor window per machine and workspace over a multi-root workspace of mounted folders. OAK, git and file watching then run on the owning machine, and a slow network share or stalled extension host does not hold up every workspace.

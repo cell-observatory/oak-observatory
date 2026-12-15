@@ -5186,10 +5186,11 @@ const TIMELINE_SCRIPT = `
   var TABS=[['feed','Feed'],['prompts','Prompts'],['observations','Observations'],['actions','Actions']];
   function isTab(t){ for(var i=0;i<TABS.length;i++) if(TABS[i][0]===t) return true; return false; }
   var TAB=isTab(WVSTATE.tab)? WVSTATE.tab : 'feed';
-  var GROUPED=!!WVSTATE.groupedTabs;
+  // A first open shows the tabs side by side, the Feed widest, with Observations and Actions folded to rails.
+  var GROUPED=(WVSTATE.groupedTabs!==undefined)?!!WVSTATE.groupedTabs:true;
   var OPEN=(WVSTATE.open&&typeof WVSTATE.open==='object')?WVSTATE.open:{};
-  var COLW=(Array.isArray(WVSTATE.colW) && WVSTATE.colW.length===TABS.length)?WVSTATE.colW.slice():[1,1,1,1];
-  var COLC=(WVSTATE.colC&&typeof WVSTATE.colC==='object')?WVSTATE.colC:{};
+  var COLW=(Array.isArray(WVSTATE.colW) && WVSTATE.colW.length===TABS.length)?WVSTATE.colW.slice():[1.38,0.62,1,1];
+  var COLC=(WVSTATE.colC&&typeof WVSTATE.colC==='object')?WVSTATE.colC:{observations:1,actions:1};
   var COL_MIN=190; // the floor a column drag clamps against — below it these rows would have to clip
   function saveState(){ try{ vscode.setState({ tab:TAB, groupedTabs:GROUPED, open:OPEN, colW:COLW, colC:COLC }); }catch(e){} }
   var TAB_TIP={
@@ -6464,14 +6465,7 @@ async function consumeRemoteEditorReview(review: { openRequestedAll(session: str
     await vscode.commands.executeCommand('claudeObservatory.pinSession', request.session);
     if (request.action === 'workspace') {
       await review.openRequestedAll(request.session, null);
-      await vscode.commands.executeCommand('claudeObservatory.fileHistory.focus');
       await vscode.commands.executeCommand('claudeObservatory.reviewList.focus');
-      let terminal = vscode.window.terminals.find(t => t.name === 'OAK');
-      if (!terminal) {
-        terminal = vscode.window.createTerminal({ name: 'OAK', cwd: workspace });
-        terminal.sendText('oak');
-      }
-      terminal.show();
       await vscode.commands.executeCommand('claudeObservatory.timeline.focus');
       await overview.showWorkspaceDashboards();
     } else if (request.action === 'all') await review.openRequestedAll(request.session, request.prompt ?? null);
@@ -10805,14 +10799,16 @@ const OVERVIEW_SCRIPT = `
   // Grouped mode is a LAYOUT preference of this panel, not a workspace setting — the same call navW/navH
   // made. It needs its own remembered split, because two or three columns want more of the panel than one
   // list does; both modes drive the SAME custom properties, so the reader's drag still works either way.
-  var GROUPNAV=!!WVSTATE.groupedNav;
-  var NAV_WG=(typeof WVSTATE.navWG==='number')?WVSTATE.navWG:45, NAV_HG=(typeof WVSTATE.navHG==='number')?WVSTATE.navHG:60;
+  // A first open groups the lists into columns, with Tasks and Workflows folded to rails.
+  var GROUPNAV=(WVSTATE.groupedNav!==undefined)?!!WVSTATE.groupedNav:true;
+  var NAV_WG=(typeof WVSTATE.navWG==='number')?WVSTATE.navWG:73, NAV_HG=(typeof WVSTATE.navHG==='number')?WVSTATE.navHG:60;
   // Grouped-mode column layout: one flex-grow weight per column per group (COLW), and the set of columns
   // folded to a rail (COLC). Both are the reader's, and NOTHING recomputes them from a payload — the
   // Processes column is always present and its BADGE arrives on a later tick, so re-deriving either on
   // data arrival would throw away a drag or a fold made seconds earlier.
   var COLW=(WVSTATE.colW&&typeof WVSTATE.colW==='object')?WVSTATE.colW:{};
-  var COLC=(WVSTATE.colC&&typeof WVSTATE.colC==='object')?WVSTATE.colC:{};
+  function defaultFolds(){ return {tasks:1, workflows:1}; }
+  var COLC=(WVSTATE.colC&&typeof WVSTATE.colC==='object')?WVSTATE.colC:defaultFolds();
   var COL_MIN=150; // the floor a drag clamps against — the same 150px below which a name cannot be read
   function saveState(){ try{ vscode.setState({ activeOnly:ACTIVE_ONLY, navW:NAV_W, navH:NAV_H, groupedNav:GROUPNAV, navWG:NAV_WG, navHG:NAV_HG, colW:COLW, colC:COLC }); }catch(e){} }
   // --- the pane splitter -----------------------------------------------------------------------
@@ -10852,7 +10848,7 @@ const OVERVIEW_SCRIPT = `
       g.addEventListener('pointermove', move); g.addEventListener('pointerup', up); g.addEventListener('pointercancel', up);
     });
     g.addEventListener('dblclick', function(){
-      if(stacked()){ if(GROUPNAV) NAV_HG=60; else NAV_H=45; } else { if(GROUPNAV) NAV_WG=45; else NAV_W=25; }
+      if(stacked()){ if(GROUPNAV) NAV_HG=60; else NAV_H=45; } else { if(GROUPNAV) NAV_WG=73; else NAV_W=25; }
       applySplit(); saveState(); });
   })();
   var tip=document.getElementById('cm-tip');
@@ -12283,7 +12279,7 @@ const OVERVIEW_SCRIPT = `
     // describing, and ring the named control. An anchor this build does not know simply does not ring —
     // the step still reads, which is what lets core add a step an older editor has never heard of.
     else if(m.type==='workspaceDashboards'){
-      GROUPNAV=true; NAV='sessions'; COLC={}; GROUP_BUILT=null;
+      GROUPNAV=true; NAV='sessions'; COLC=defaultFolds(); GROUP_BUILT=null;
       saveState(); applySplit(); paint();
     }
     else if(m.type==='tour'){ applyTour(m.tab||null, m.anchor||null); }

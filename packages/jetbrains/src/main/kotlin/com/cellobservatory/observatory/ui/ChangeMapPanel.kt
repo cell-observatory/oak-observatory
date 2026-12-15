@@ -765,7 +765,10 @@ class ChangeMapPanel(private val project: Project) : SimpleToolWindowPanel(true,
 
     fun showWorkspaceDashboards() {
         applyGroupedNav(true)
-        for ((group, pane) in groupPanes) com.cellobservatory.observatory.model.NavGrouping.GROUPS[group]?.forEach { pane.ensureShown(it) }
+        val folded = com.cellobservatory.observatory.settings.ObservatorySettings.DEFAULT_COLLAPSED_COLUMNS
+        for ((group, pane) in groupPanes) com.cellobservatory.observatory.model.NavGrouping.GROUPS[group]?.forEach {
+            if (it in folded) pane.foldColumn(it) else pane.ensureShown(it)
+        }
         selectNavTab(MEMBER_SESSIONS)
     }
 

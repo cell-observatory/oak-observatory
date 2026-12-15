@@ -149,6 +149,14 @@ the release notes.
 
 ### Changed
 
+- VS Code, Cursor and JetBrains open in a new default layout. **File History** starts folded under Review (in
+  JetBrains, Review is the selected tab), and **Stats** starts folded in the dashboards panel. The Overview groups
+  Sessions, Workers and Processes side by side, with Tasks and Workflows folded to rails and the lists given 73% of
+  the width. The Timeline shows its tabs side by side, with the Feed widest and Observations and Actions folded. What
+  you changed yourself is kept; what you left at the old default opens the new way. The Timeline stays in the bottom
+  panel in VS Code, because Cursor refuses view containers in its secondary sidebar.
+- **Open workspace window** no longer opens a terminal running `oak`. It also leaves File History folded and folds the
+  Overview's Tasks and Workflows columns, matching the new default layout.
 - The session docs pane lists **Tracelet** first, with the files after it under **Files**. Last in the list, the
   session's trace was off screen in a session with more files than the pane has rows. The cursor still starts on the
   newest file.

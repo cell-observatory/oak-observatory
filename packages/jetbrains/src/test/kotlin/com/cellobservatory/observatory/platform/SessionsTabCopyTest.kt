@@ -21,6 +21,7 @@ class SessionsTabCopyTest : ObservatoryPlatformTestCase() {
     private lateinit var cfg: Path
     private var savedPin: String? = null
     private var savedBin: String? = null
+    private var savedGrouped = true
 
     override fun setUp() {
         super.setUp()
@@ -29,7 +30,9 @@ class SessionsTabCopyTest : ObservatoryPlatformTestCase() {
         val st = ObservatorySettings.instance.state
         savedPin = st.session
         savedBin = st.observatoryBin
+        savedGrouped = st.overviewGroupedNav
         st.observatoryBin = "/bin/false" // no panel refresh reads a real listing
+        st.overviewGroupedNav = false // the copy under test is the Sessions tab's, which grouping replaces
     }
 
     override fun tearDown() {
@@ -37,6 +40,7 @@ class SessionsTabCopyTest : ObservatoryPlatformTestCase() {
             val st = ObservatorySettings.instance.state
             st.session = savedPin
             st.observatoryBin = savedBin
+            st.overviewGroupedNav = savedGrouped
             ClaudePaths.configDirOverride = null
             cfg.toFile().deleteRecursively()
         } finally {

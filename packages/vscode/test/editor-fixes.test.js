@@ -74,7 +74,8 @@ test('remote worker log uses its saved machine without local paths or rapid poll
   assert.match(posts[0].followed, /build-box/);
 });
 
-function timeline(src = script) {
+// The tests below drive the tabbed Feed, so the saved state says so; `state: null` is a first open.
+function timeline(src = script, state = { tab: 'feed', groupedTabs: false }) {
   const nodes = new Map(), posted = [];
   let listener, bodyWrites = 0;
   const scrolls = [];
@@ -99,7 +100,7 @@ function timeline(src = script) {
     window: { addEventListener(type, cb) { if (type === 'message') listener = cb; } },
     document: { getElementById: el, querySelector: (s) => s[0] === '#' ? el(s.slice(1)) : null,
       querySelectorAll: () => [], addEventListener() {}, body: el('body'), documentElement: el('html') },
-    acquireVsCodeApi: () => ({ postMessage: (m) => posted.push(m), getState: () => ({ tab: 'feed' }), setState() {} }),
+    acquireVsCodeApi: () => ({ postMessage: (m) => posted.push(m), getState: () => state, setState() {} }),
     setTimeout() {}, clearTimeout() {}, getComputedStyle: () => ({ getPropertyValue: () => '' }),
   };
   vm.runInNewContext(src.replace(/\}\)\(\);\s*$/, 'globalThis.evalSession = code => eval(code);})();'), sandbox);
@@ -1132,4 +1133,16 @@ test('a timed-out local VS Code read releases refresh, writes its cache, and cap
   assert.equal(children[2].killed, false);
   fire(600000);
   assert.equal(children[2].signal, 'SIGKILL', 'a wedged child is killed at the hard cap');
+});
+
+test('A first open shows the Timeline grouped, the Feed widest, with Observations and Actions folded', () => {
+  const first = timeline(script, null);
+  assert.equal(first.run('GROUPED'), true);
+  assert.deepEqual(JSON.parse(first.run('JSON.stringify(COLW)')), [1.38, 0.62, 1, 1]);
+  assert.deepEqual(JSON.parse(first.run('JSON.stringify(COLC)')), { observations: 1, actions: 1 });
+  // A layout the reader saved is theirs: no grouping, no folds, even widths stay so.
+  const saved = timeline(script, { tab: 'prompts', groupedTabs: false, colW: [1, 1, 1, 1], colC: {} });
+  assert.equal(saved.run('GROUPED'), false);
+  assert.deepEqual(JSON.parse(saved.run('JSON.stringify(COLW)')), [1, 1, 1, 1]);
+  assert.deepEqual(JSON.parse(saved.run('JSON.stringify(COLC)')), {});
 });

@@ -40,20 +40,21 @@ globalThis.start = context => { if (typeof watchEditorReview === 'function') wat
 }
 function layout(h, count) {
   assert.equal(h.events.filter(e => e[0] === 'claudeObservatory.pinSession').length, count, 'each request is served once: consumeEditorReviewRequest claims (renames away) the file it returns');
-  for (const name of ['fileHistory', 'reviewList', 'timeline']) assert.equal(h.events.filter(e => e[0] === `claudeObservatory.${name}.focus`).length, count, name);
+  for (const name of ['reviewList', 'timeline']) assert.equal(h.events.filter(e => e[0] === `claudeObservatory.${name}.focus`).length, count, name);
+  // File History starts folded under Review, and focusing it would unfold it.
+  assert.equal(h.events.filter(e => e[0] === 'claudeObservatory.fileHistory.focus').length, 0, 'fileHistory');
   assert.equal(h.events.filter(e => e[0] === 'grouped').length, count);
-  assert.equal(h.events.filter(e => e[0] === 'terminal').length, count);
-  assert.equal(h.terminals.length, 1); assert.equal(h.terminals[0].name, 'OAK'); assert.equal(h.terminals[0].cwd, h.dir);
-  assert.deepEqual(h.events.filter(e => e[0] === 'send'), [['send', 'oak']]);
+  // No terminal: the window opens the views only.
+  assert.equal(h.terminals.length, 0); assert.deepEqual(h.events.filter(e => e[0] === 'terminal' || e[0] === 'send'), []);
   assert.deepEqual(h.errors, []);
 }
-test('workspace activation pins, opens pending stacked, reveals every view and one OAK terminal', { timeout: 10_000 }, async t => {
+test('workspace activation pins, opens pending stacked, reveals Review, the Timeline and the grouped Overview, and starts no terminal', { timeout: 10_000 }, async t => {
   const h = harness(t); h.write(); h.start({ subscriptions: h.subscriptions });
   await until(() => h.events.some(e => e[0] === 'grouped')); layout(h, 1);
   assert.equal(h.events.find(e => e[0] === 'stacked')[2], '1,2');
   await h.consume(); layout(h, 1);
 });
-test('workspace watcher serves an already-open window and reuses its OAK terminal', { timeout: 10_000 }, async t => {
+test('workspace watcher serves an already-open window each time it is asked', { timeout: 10_000 }, async t => {
   const h = harness(t); h.start({ subscriptions: h.subscriptions }); await delay(30);
   h.write(); await until(() => h.events.filter(e => e[0] === 'grouped').length === 1);
   h.write(); await until(() => h.events.filter(e => e[0] === 'grouped').length === 2); layout(h, 2);
@@ -81,6 +82,7 @@ test('workspace dashboards focus the placed Overview and deliver grouping after 
   const block = source.match(/else if\(m.type==='workspaceDashboards'\)\{([\s\S]*?)\n    \}/);
   assert.ok(block, 'webview receives grouping');
   const ui = { GROUPNAV: false, NAV: 'tasks', COLC: { all: ['fleet'] }, GROUP_BUILT: 'on', saveState() {}, applySplit() {}, paint() {} };
-  vm.runInNewContext(block[1], ui);
-  assert.equal(ui.GROUPNAV, true); assert.equal(ui.NAV, 'sessions'); assert.equal(Object.keys(ui.COLC).length, 0);
+  // The window puts the Overview's columns back to the default layout: every one shown but Tasks and Workflows.
+  vm.runInNewContext(source.match(/function defaultFolds\(\)\{.*\}/)[0] + '\n' + block[1], ui);
+  assert.equal(ui.GROUPNAV, true); assert.equal(ui.NAV, 'sessions'); assert.deepEqual({ ...ui.COLC }, { tasks: 1, workflows: 1 });
 });

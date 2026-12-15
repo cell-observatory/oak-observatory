@@ -88,10 +88,10 @@ class TimelinePanel(private val project: Project) : JPanel(BorderLayout()) {
         members = NavGrouping.TIMELINE_MEMBERS,
         title = { NavGrouping.TIMELINE_TITLES[it] ?: it },
         tip = { tips[it] },
-        // The Feed leads and takes the biggest share: it carries the whole conversation. Prompts
-        // takes most of the remainder (its rows carry the whole ask); Observations · Actions split
-        // what is left.
-        defaultProportion = { i -> when (i) { 0 -> 0.4f; 1 -> 0.45f; else -> 0.5f } },
+        // The Feed leads and takes the biggest share: it carries the whole conversation. With
+        // Observations · Actions folded (the default), Prompts has the rest; opened, they split what
+        // Prompts leaves.
+        defaultProportion = { i -> when (i) { 0 -> 0.69f; 1 -> 0.45f; else -> 0.5f } },
     )
 
     /** Where the tabs or the columns are mounted — swapped by [rebuild]. */
