@@ -19,15 +19,27 @@ class ColumnStateSerializationTest {
         val state = ObservatorySettings.State().apply {
             columnSplits = linkedMapOf("sessions-fleet:0" to 0.31f, "workflows-tasks-processes:1" to 0.72f)
             collapsedColumns = mutableListOf("processes", "observations")
-            timelineGroupedNav = true
+            timelineGroupedNav = false
         }
         val xml = XmlSerializer.serialize(state)
         val back = XmlSerializer.deserialize(xml, ObservatorySettings.State::class.java)
         assertEquals("the remembered divider widths", state.columnSplits, back.columnSplits)
         assertEquals("the folded columns", state.collapsedColumns, back.collapsedColumns)
-        assertEquals("the Timeline's own grouping flag", true, back.timelineGroupedNav)
+        assertEquals("the Timeline's own grouping flag", false, back.timelineGroupedNav)
         // The Overview's flag is a SEPARATE field: one window's grouping must never answer for the other's.
-        assertEquals("the Overview's grouping is untouched by the Timeline's", false, back.overviewGroupedNav)
+        assertEquals("the Overview's grouping is untouched by the Timeline's", true, back.overviewGroupedNav)
+    }
+
+    @Test
+    fun `a reader who unfolds every column keeps them unfolded`() {
+        // The shipped default folds four columns, so an empty list is a choice of its own: it must be written and read
+        // back as empty, not replaced by the default on the next start.
+        val state = ObservatorySettings.State().apply { collapsedColumns = mutableListOf() }
+        val back = XmlSerializer.deserialize(XmlSerializer.serialize(state), ObservatorySettings.State::class.java)
+        assertEquals("nothing folded", emptyList<String>(), back.collapsedColumns)
+        val one = ObservatorySettings.State().apply { collapsedColumns = mutableListOf("fleet") }
+        assertEquals("only what the reader folded", listOf("fleet"),
+            XmlSerializer.deserialize(XmlSerializer.serialize(one), ObservatorySettings.State::class.java).collapsedColumns)
     }
 
     @Test
@@ -53,7 +65,7 @@ class ColumnStateSerializationTest {
         }
         val back = XmlSerializer.deserialize(old, ObservatorySettings.State::class.java)
         assertEquals("an absent map reads as no remembered widths", 0, back.columnSplits.size)
-        assertEquals("an absent list reads as nothing folded", 0, back.collapsedColumns.size)
+        assertEquals("an absent list reads as the shipped folds", ObservatorySettings.DEFAULT_COLLAPSED_COLUMNS, back.collapsedColumns)
         assertEquals("and the value it DID carry still lands", false, back.inlineReview)
     }
 

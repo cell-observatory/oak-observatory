@@ -65,7 +65,8 @@ class ObservatorySettings : PersistentStateComponent<ObservatorySettings.State> 
         // Unused since 0.9.0 (Prompts moved to the Observatory Timeline tool window) — kept so old
         // settings XML carrying it still round-trips; remove after a deprecation release.
         var dashShowPrompts: Boolean = true
-        var dashShowStats: Boolean = true
+        // Folded on a first open: the Overview takes the dock.
+        var dashShowStats: Boolean = false
         // Where the Overview's master/detail divider sits, as the master's share of the panel — one value
         // per layout, because a good nav WIDTH side by side is not a good nav HEIGHT stacked. Persisted for
         // the same reason the toggle above is: a divider that resets is one the reader re-drags every time.
@@ -76,10 +77,10 @@ class ObservatorySettings : PersistentStateComponent<ObservatorySettings.State> 
          * Show the Overview's five nav members as side-by-side columns in one tab:
          * Sessions · Workers · Processes · Tasks · Workflows.
          *
-         * Off by default — it trades width for seeing all five at once, and the change map on the right is
-         * what most readers are here for. Persisted, like every other layout choice on that panel.
+         * On by default, with Tasks and Workflows folded to rails ([DEFAULT_COLLAPSED_COLUMNS]). Persisted, like
+         * every other layout choice on that panel.
          */
-        var overviewGroupedNav: Boolean = false
+        var overviewGroupedNav: Boolean = true
 
         /** How the change map and Review tree are ordered — one of `time` (newest first, the default),
          *  `time-asc` (oldest first), `name` (path A→Z), `name-desc` (Z→A). Persisted, like the other
@@ -89,7 +90,7 @@ class ObservatorySettings : PersistentStateComponent<ObservatorySettings.State> 
         // The master/detail divider again, for GROUPED mode. Grouped columns need a wider nav than five
         // stacked tabs do, so reusing one value per orientation would leave the reader re-dragging the
         // divider on every toggle. Same two-orientation pairing as the plain fields above.
-        var overviewSplitWideGrouped: Float = 0.45f
+        var overviewSplitWideGrouped: Float = 0.73f
         var overviewSplitNarrowGrouped: Float = 0.55f
 
         /**
@@ -98,9 +99,9 @@ class ObservatorySettings : PersistentStateComponent<ObservatorySettings.State> 
          *
          * A SEPARATE flag from [overviewGroupedNav] on purpose: they are different windows of different
          * widths, and a reader who wants the Timeline's four surfaces at once has said nothing about the
-         * Overview's five nav tabs.
+         * Overview's five nav tabs. On by default, with Observations and Actions folded to rails.
          */
-        var timelineGroupedNav: Boolean = false
+        var timelineGroupedNav: Boolean = true
 
         /**
          * Grouped mode's column widths: `"<group>:<divider index>"` → that divider's proportion, counted
@@ -113,7 +114,7 @@ class ObservatorySettings : PersistentStateComponent<ObservatorySettings.State> 
 
         /** Grouped mode's folded columns, by member name — the reader's own choice about their screen, so
          *  it survives a restart like every other layout state here. */
-        var collapsedColumns: MutableList<String> = ArrayList()
+        var collapsedColumns: MutableList<String> = DEFAULT_COLLAPSED_COLUMNS.toMutableList()
 
         // Read-only derivations of [editorReviewSurface], so its four spellings are interpreted in ONE
         // place. Get-only, therefore never serialized into claude-observatory.xml.
@@ -140,6 +141,12 @@ class ObservatorySettings : PersistentStateComponent<ObservatorySettings.State> 
     }
 
     companion object {
+        /** The columns a first open folds to rails: the Overview's Tasks and Workflows, the Timeline's Observations and
+         *  Actions. The workspace window puts the Overview's back this way too. */
+        val DEFAULT_COLLAPSED_COLUMNS: List<String> = listOf(
+            com.cellobservatory.observatory.model.NavGrouping.TASKS, com.cellobservatory.observatory.model.NavGrouping.WORKFLOWS,
+            com.cellobservatory.observatory.model.NavGrouping.OBSERVATIONS, com.cellobservatory.observatory.model.NavGrouping.ACTIONS,
+        )
         val instance: ObservatorySettings
             get() = ApplicationManager.getApplication().getService(ObservatorySettings::class.java)
 

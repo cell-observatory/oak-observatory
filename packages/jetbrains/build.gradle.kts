@@ -22,7 +22,6 @@ dependencies {
         // com.intellij.modules.platform so it loads in PyCharm CE/Pro and every other JetBrains IDE.
         intellijIdeaCommunity("2025.2")
         testFramework(org.jetbrains.intellij.platform.gradle.TestFrameworkType.Platform)
-        bundledPlugin("org.jetbrains.plugins.terminal")
     }
     testImplementation("junit:junit:4.13.2")
 }

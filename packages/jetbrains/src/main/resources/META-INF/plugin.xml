@@ -12,7 +12,6 @@
 
   <!-- Platform-only: loads in PyCharm CE/Pro, IntelliJ, WebStorm, … no Python APIs used. -->
   <depends>com.intellij.modules.platform</depends>
-  <depends optional="true" config-file="oak-terminal.xml">org.jetbrains.plugins.terminal</depends>
   <extensions defaultExtensionNs="com.intellij">
     <!-- Stripe icons need explicit 13x13 size + palette hex colors (the IDE recolors known hex
          values per theme; `currentColor` is not supported by the platform SVG icon loader). -->

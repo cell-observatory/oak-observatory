@@ -50,7 +50,8 @@
         {
           "id": "claudeObservatory.fileHistory",
           "name": "File History",
-          "icon": "media/history.svg"
+          "icon": "media/history.svg",
+          "visibility": "collapsed"
         }
       ],
       "claudeObservatoryDock": [
@@ -64,7 +65,8 @@
           "id": "claudeObservatory.stats",
           "name": "Stats",
           "type": "webview",
-          "initialSize": 2
+          "initialSize": 2,
+          "visibility": "collapsed"
         }
       ],
       "claudeObservatoryPrompts": [

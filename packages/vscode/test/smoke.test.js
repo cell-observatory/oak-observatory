@@ -455,6 +455,10 @@ test('extension: three views, click commands, inline annotations, chat, status s
       ['claudeObservatory.reviewList', 'claudeObservatory.fileHistory'],
       'the Traces sidebar is exactly Review (first — the ONE review surface) and File History');
     assert.equal(sidebar[0].type, 'webview', 'Review is a webview — an actionable list, not a tree');
+    // The default layout: File History folded under Review, Stats folded under the Overview, the rest open.
+    assert.deepEqual([...sidebar, ...dock, ...timeline].map((v) => [v.id, v.visibility ?? 'visible']), [
+      ['claudeObservatory.reviewList', 'visible'], ['claudeObservatory.fileHistory', 'collapsed'],
+      ['claudeObservatory.changemap', 'visible'], ['claudeObservatory.stats', 'collapsed'], ['claudeObservatory.timeline', 'visible']]);
     // Per-diff actions inside the "Open all in editor" rows ride as COMMENT-THREAD review bars on
     // the after documents (DiffBars) — the multi-diff row-toolbar menu is proposed API stable
     // builds ignore, and code lenses hid inside the hidden-unchanged folds. The bar's buttons are
@@ -2292,7 +2296,8 @@ test('extension: three views, click commands, inline annotations, chat, status s
       };
       // The Workers lane paints independently of the review payload. Finished children stay hidden
       // under Active only, then fold into one clickable count when the filter is off.
-      const workersView = runOverview(null);
+      // The tabbed runs below say so in their state: a first open groups the lists (checked further down).
+      const workersView = runOverview({ groupedNav: false });
       assert.equal(workersView.posts.filter(m => m.type === 'workersVisible').at(-1).visible, false, 'Sessions is initially the only visible tab');
       workersView.post({ type: 'tour', tab: 'fleet', anchor: 'nav-tabs' });
       assert.equal(workersView.posts.filter(m => m.type === 'workersVisible').at(-1).visible, true);
@@ -2320,7 +2325,7 @@ test('extension: three views, click commands, inline annotations, chat, status s
       workersView.post({ type: 'workers', workers: [{ key: 'test-lab:delegated:tri1', session: '', title: 'Triage the widgets', machine: 'test-lab', kind: 'codex', state: 'blocked',
         phase: 'awaiting-input', lastActiveMs: Date.now(), subagents: [], error: 'Waiting for you: answer Codex\'s folder-trust prompt in herdr tab "tri1: Triage the widgets". OAK never answers it.' }] });
       assert.match(workerHtml(), /Triage the widgets.*>blocked<.*Waiting for you: answer Codex's folder-trust prompt in herdr tab &quot;tri1: Triage the widgets&quot;\. OAK never answers it\./s);
-      const solo = runOverview(null);
+      const solo = runOverview({ groupedNav: false });
       const elFor = solo.elFor;
       solo.post({ type: 'version', v: { current: '9.9.9', channel: 'stable', stableLatest: '9.9.10', devLatest: '9.10.0-dev.3', updateAvailable: true } });
       assert.match(elFor('ov-version').innerHTML, /9\.9\.9/, 'the chip RENDERS the version the host delivered');
@@ -2650,14 +2655,14 @@ esac\nexit 0\n`, { mode: 0o755 });
       for (const attr of ['data-sess-switch', 'data-conversation', 'data-sess-del'])
         assert.match(workspaceHtml, new RegExp(attr+'="other-local"'), 'row actions survive grouping');
       assert.match(elFor('ov-navtabs').innerHTML, /3\/4/);
-      const allSessions = runOverview({ activeOnly: false });
+      const allSessions = runOverview({ activeOnly: false, groupedNav: false });
       allSessions.post({ type: 'sessions', sessions: workspacePayload });
       assert.match(allSessions.elFor('ov-sessions').innerHTML, /data-sess-switch="quiet-local"/);
       assert.doesNotMatch(allSessions.elFor('ov-sessions').innerHTML, /hidden by Active only/);
       // Every saved machine's sessions after this machine's, each under its label with when it was read, or why it could
       // not be; the list asks for them as it draws, and a row reviews (or resolves) that session there.
       {
-        const ov = runOverview({ activeOnly: false });
+        const ov = runOverview({ activeOnly: false, groupedNav: false });
         ov.post({ type: 'sessions', sessions: workspacePayload });
         assert.ok(ov.posts.some((m) => m.type === 'wantSaved'), 'asked for as the list draws');
         const now = Date.now(), hms = (t) => new Date(t).toTimeString().slice(0, 8);
@@ -2853,14 +2858,20 @@ esac\nexit 0\n`, { mode: 0o755 });
       assert.ok(cmView.webview.html.includes('id="ov-group-all"'), 'the page ships the one-group container the script renders into');
       assert.ok(!cmView.webview.html.includes('id="ov-group-sf"') && !cmView.webview.html.includes('id="ov-group-wtp"'),
         'and the two-group era containers are gone');
-      const visibilityGroup = runOverview({ groupedNav: true });
+      // A first open groups the lists, Tasks and Workflows folded to rails.
+      const firstOpen = runOverview(null);
+      firstOpen.post(ovPayload(null));
+      const firstCols = firstOpen.elFor('ov-group-all').innerHTML;
+      for (const k of ['tasks', 'workflows']) assert.match(firstCols, new RegExp(`class="ov-groupcol rail" id="ov-gc-${k}"`), `${k} starts folded`);
+      for (const k of ['sessions', 'fleet', 'processes']) assert.ok(firstCols.includes(`id="ov-g-${k}"`), `${k} starts open`);
+      const visibilityGroup = runOverview({ groupedNav: true, colC: {} });
       visibilityGroup.post({ type: 'overview', mt: { agents: [] } });
       assert.equal(visibilityGroup.posts.filter(m => m.type === 'workersVisible').at(-1).visible, true, 'a grouped Workers column is visible');
       visibilityGroup.fire(visibilityGroup.elFor('ov-cc-fleet'), 'click');
       assert.equal(visibilityGroup.posts.filter(m => m.type === 'workersVisible').at(-1).visible, false, 'a folded Workers column stops requesting Workers');
       visibilityGroup.fire(visibilityGroup.elFor('ov-cc-fleet'), 'click');
       assert.equal(visibilityGroup.posts.filter(m => m.type === 'workersVisible').at(-1).visible, true);
-      const grouped = runOverview({ groupedNav: true });
+      const grouped = runOverview({ groupedNav: true, colC: {} });
       // pr:null on the FIRST payload — an older CLI, or the answer not back yet. The Processes column must
       // still be there (a tab that vanishes when the CLI cannot answer hides the failure), badge blank.
       grouped.post(ovPayload(null));
@@ -4983,7 +4994,7 @@ esac\nexit 0\n`, { mode: 0o755 });
       assert.equal(migrated.saved.at(-1).tab, 'feed', 'a persisted Agent/Conversation pick lands on the Feed');
       assert.ok(!('agent' in migrated.saved.at(-1).colC) && !('conversation' in migrated.saved.at(-1).colC), 'new state drops the retired column ids');
       assert.ok(!migrated.saved.at(-1).colC.feed, '…without transferring their fold to the Feed column');
-      const solo = runTimeline(null);
+      const solo = runTimeline({ groupedTabs: false });
       const el = solo.el;
       const posted = solo.posted;
       const listener = (m) => solo.post(m.data);
@@ -5167,7 +5178,7 @@ esac\nexit 0\n`, { mode: 0o755 });
       assert.match(el('tl-prompts').innerHTML, /the transcript is gone; these asks and answers are what the local database kept of it/, '…under the note that says where it came from');
 
       // ---- grouped mode: four columns, resizable and foldable --------------------------------------
-      const grouped = runTimeline({ groupedTabs: true });
+      const grouped = runTimeline({ groupedTabs: true, colC: {}, colW: [1, 1, 1, 1] });
       const gEl = grouped.el;
       assert.equal(gEl('tl-group').style.display, 'flex', 'grouped: the one pane is on screen');
       assert.equal((gEl('tl-tabs').innerHTML.match(/class="tl-tab/g) || []).length, 1, 'and the strip carries a single tab');
@@ -5268,7 +5279,7 @@ esac\nexit 0\n`, { mode: 0o755 });
       assert.match(reload.el('tl-group').innerHTML, /class="tl-groupcol rail" id="tl-gc-actions"/, 'a reload restores the folded column');
       assert.equal(reload.el('tl-gc-prompts').style['--tl-cw'], '1.4', '…and the widths that went with it');
       // The persisted TAB is restored too.
-      const onActions = runTimeline({ tab: 'actions' });
+      const onActions = runTimeline({ tab: 'actions', groupedTabs: false });
       assert.equal(onActions.el('tl-pane-actions').style.display, 'flex', 'a reload comes back on the tab it left on');
     }
 

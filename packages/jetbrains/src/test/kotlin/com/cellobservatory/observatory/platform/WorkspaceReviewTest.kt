@@ -92,7 +92,7 @@ class WorkspaceReviewTest : ObservatoryPlatformTestCase() {
         val editor = provider.createEditor(project, file)
         try { assertTrue(editor is ReviewAllEditor) } finally { Disposer.dispose(editor) }
         assertFalse(ObservatorySettings.instance.state.collapsedColumns.contains("fleet"))
-        assertFalse(ObservatorySettings.instance.state.collapsedColumns.contains("tasks"))
+        assertTrue(ObservatorySettings.instance.state.collapsedColumns.containsAll(listOf("tasks", "workflows")))
     }
     fun testRunningWindowWatchesAndConsumesOnce() {
         start(); request()
@@ -131,28 +131,13 @@ class WorkspaceReviewTest : ObservatoryPlatformTestCase() {
         review.contentManager.setSelectedContent(review.contentManager.contents.last())
         val anchors = listOf("Observatory Traces", "Observatory Timeline", "Observatory Dashboards").map { windows.getToolWindow(it)!!.anchor }
         val activate: (String, Runnable?) -> Unit = { id, after -> calls.add(id); after?.run() }
-        val terminal: () -> Unit = { calls.add("Terminal") }
-        val method = RemoteEditorReview::class.java.methods.first { it.name.startsWith("revealWorkspace") && it.parameterCount == 3 }
-        method.invoke(RemoteEditorReview, project, activate, terminal)
-        assertEquals(listOf("Observatory Traces", "Terminal", "Observatory Timeline", "Observatory Dashboards"), calls)
+        val method = RemoteEditorReview::class.java.methods.first { it.name.startsWith("revealWorkspace") && it.parameterCount == 2 }
+        method.invoke(RemoteEditorReview, project, activate)
+        assertEquals(listOf("Observatory Traces", "Observatory Timeline", "Observatory Dashboards"), calls)
         assertEquals("Review", review.contentManager.selectedContent?.displayName)
         assertEquals(anchors, listOf("Observatory Traces", "Observatory Timeline", "Observatory Dashboards").map { windows.getToolWindow(it)!!.anchor })
         assertTrue(ObservatorySettings.instance.state.overviewGroupedNav)
         assertFalse(ObservatorySettings.instance.state.collapsedColumns.contains("fleet"))
-    }
-    fun testTerminalReusesNamedTab() {
-        val windows = ToolWindowManager.getInstance(project)
-        val window = windows.registerToolWindow("Terminal") {}
-        val cls = Class.forName("com.cellobservatory.observatory.ui.WorkspaceTerminal")
-        val instance = cls.getConstructor(com.intellij.openapi.project.Project::class.java).newInstance(project)
-        val open = cls.methods.single { it.name == "open" && it.parameterCount == 1 }
-        var created = 0
-        val create: (String, String?, String) -> Unit = { name, cwd, command ->
-            assertEquals("OAK", name); assertEquals(project.basePath, cwd); assertEquals("oak", command)
-            created++
-            window.contentManager.addContent(com.intellij.ui.content.ContentFactory.getInstance().createContent(javax.swing.JPanel(), "OAK", false))
-        }
-        open.invoke(instance, create); open.invoke(instance, create)
-        assertEquals(1, created); assertEquals("OAK", window.contentManager.selectedContent?.displayName)
+        assertTrue(ObservatorySettings.instance.state.collapsedColumns.containsAll(listOf("tasks", "workflows")))
     }
 }
