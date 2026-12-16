@@ -1176,7 +1176,9 @@ setInterval(() => {
   await first.until('b.txt is shown', () => first.screen()[0]?.includes('b.txt ×') && first.screen().includes('b only'));
   await first.type('\x1b[<0;3;1M\x1b[<0;3;1m');
   await first.type('jjjjj');
-  await first.until('a.txt is scrolled', () => first.screen()[2] === 'line 5');
+  // The first line of the body, below a header that a long path may wrap.
+  const top = (screen) => screen.find((row) => /^line \d+$/.test(row));
+  await first.until('a.txt is scrolled', () => top(first.screen()) === 'line 5');
   // The frame is 80 columns (output is a file): › is in column 79.
   await first.type('\x1b[<0;79;1M\x1b[<0;79;1m');
   assert.deepEqual(await first.exited, [0, null], 'the pane ends: herdr closes it');
@@ -1185,7 +1187,7 @@ setInterval(() => {
   assert.ok(fs.existsSync(saved), 'its tabs are kept');
   // The next pane for the session ("Show session docs") opens them again, a.txt active where it was read.
   const second = start('frames-2');
-  await second.until('the tabs are back', () => /a\.txt ×.*b\.txt ×/.test(second.screen()[0] ?? '') && second.screen()[2] === 'line 5');
+  await second.until('the tabs are back', () => /a\.txt ×.*b\.txt ×/.test(second.screen()[0] ?? '') && top(second.screen()) === 'line 5');
   assert.match(second.screen()[1], /a\.txt {2}1\/|a\.txt$/);
   assert.ok(!fs.existsSync(saved), 'once: the saved tabs are used up');
   await second.type('\x1b[<0;3;1M\x1b[<0;3;1m');
