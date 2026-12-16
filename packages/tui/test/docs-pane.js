@@ -1188,7 +1188,7 @@ setInterval(() => {
   // The next pane for the session ("Show session docs") opens them again, a.txt active where it was read.
   const second = start('frames-2');
   await second.until('the tabs are back', () => /a\.txt ×.*b\.txt ×/.test(second.screen()[0] ?? '') && top(second.screen()) === 'line 5');
-  assert.match(second.screen()[1], /a\.txt {2}1\/|a\.txt$/);
+  assert.match(second.screen()[1], /a\.txt(?: {2}1\/| *$)/, 'a.txt is the active tab, its header on the row below the tabs (a long path wraps it)');
   assert.ok(!fs.existsSync(saved), 'once: the saved tabs are used up');
   await second.type('\x1b[<0;3;1M\x1b[<0;3;1m');
   await second.type('\x11');
