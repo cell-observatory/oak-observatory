@@ -139,8 +139,8 @@ export async function openDocs(args: string[], cli: OpenCli, explicitPath?: stri
     }
     if (reason === 'demand') {
       const live = await livePane();
-      // A folded pane opens back (docs-pane.ts).
-      if (live) { await tell({ kind: 'open' }); await req('plugin.pane.focus', { pane_id: live }); return; }
+      // An open pane takes focus; a hidden one is no longer there, and opens again below with its tabs (docs-pane.ts).
+      if (live) { await req('plugin.pane.focus', { pane_id: live }); return; }
     }
     const suppliedFile = cli.flag(args, '--file');
     const file = suppliedFile && isDocFile(suppliedFile) ? suppliedFile : undefined;

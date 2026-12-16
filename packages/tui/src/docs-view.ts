@@ -58,13 +58,11 @@ export interface DocsView {
   hover: string;
   message: string;
   notice: string;
-  /** Folded to a strip at the right of its split: the strip's ◂ opens it back (docs-pane.ts sets the split's ratio). */
-  folded: boolean;
 }
 
 export function emptyDocsView(title = '', cwd: string | null = null, home = os.homedir()): DocsView {
   return { title, cwd, home, entries: [], transcripts: [], store: null, save: null, tabs: [{ id: 'files', view: { kind: 'chooser', title: 'Files' }, scroll: 0 }],
-    active: 0, lastTab: 0, filter: '', cursor: 0, top: null, picker: null, hover: '', message: '', notice: '', folded: false };
+    active: 0, lastTab: 0, filter: '', cursor: 0, top: null, picker: null, hover: '', message: '', notice: '' };
 }
 
 export const activeDocsTab = (v: DocsView): DocsTab => v.tabs[v.active];
@@ -150,13 +148,12 @@ export function followDocsTail(v: DocsView, id: string, before: number, after: n
 const pickerChoices = (v: DocsView): DocsLocation[] =>
   !v.picker ? [] : v.picker.filter ? v.picker.choices.filter((c) => fuzzyMatch(docsDisplayPath(c.file, v.cwd, v.home), v.picker!.filter) !== null) : v.picker.choices;
 
-export type DocsEffect = ({ t: 'show'; byHand?: boolean } & DocsLocation) | { t: 'edit' } | { t: 'quit' }
+/** `hide` closes the pane; its tabs come back the next time it opens for the same session (docs-pane.ts). */
+export type DocsEffect = ({ t: 'show'; byHand?: boolean } & DocsLocation) | { t: 'edit' } | { t: 'hide' }
   | { t: 'copy'; file: string } | { t: 'diff'; file?: string } | { t: 'transcript'; id: string }
   /** Open the session's tracelet; open the session's trace (and build it again); build the shown trace again; export
    *  it; reveal its tracelet's folder; save the export to `file` once its preview was read. */
-  | { t: 'tracelet' } | { t: 'trace' } | { t: 'trace-rebuild' } | { t: 'export' } | { t: 'reveal' } | { t: 'export-save'; file: string }
-  /** Fold the pane to a strip at the right of its split, or open it back. */
-  | { t: 'fold' } | null;
+  | { t: 'tracelet' } | { t: 'trace' } | { t: 'trace-rebuild' } | { t: 'export' } | { t: 'reveal' } | { t: 'export-save'; file: string } | null;
 
 interface DocsAction { v: DocsView; effect: DocsEffect }
 interface MatchSpan { from: number; to: number; match: number }
@@ -222,9 +219,7 @@ function docMatches(doc: RenderedDoc | null, query: string): typeof matchCache {
 export function docsKey(v0: DocsView, k: KeyEvent, page: number, doc: RenderedDoc | null): DocsAction {
   let v = { ...v0, message: '', hover: '' };
   const ret = (effect: DocsEffect = null): DocsAction => ({ v, effect });
-  if (k.ctrl && (k.key === 'c' || k.key === 'q')) return ret({ t: 'quit' });
-  // The folded strip shows no list to act on: Enter opens it back.
-  if (v.folded) return ret(k.key === 'enter' ? { t: 'fold' } : null);
+  if (k.ctrl && (k.key === 'c' || k.key === 'q')) return ret({ t: 'hide' });
   if (v.picker) {
     const p = v.picker = { ...v.picker };
     const list = pickerChoices(v);
@@ -408,8 +403,17 @@ const bold = (s: string, depth: string): string => depth === 'none' ? s : `\x1b[
 const inverse = (s: string): string => `\x1b[7m${s}\x1b[27m`;
 const hover = (s: string): string => `\x1b[4m${s}\x1b[24m`;
 const clip = (s: string, cols: number): string => displayWidth(s) <= cols ? s : sliceVisible(s, 0, cols - 1) + '…';
+/** The active tab's grey, as Codex's sidebar draws it. */
+const shade = (s: string, depth: string): string => depth === 'none' ? inverse(s) : `\x1b[${depth === '16' ? '100' : '48;5;238'}m${s}\x1b[49m`;
+/** Codex's accent, black on blue: the `+` while the list is shown, and the list's selected row. A reset inside `s` (a
+ *  wrapped row closes its styles) turns the colours back on, so the bar runs to its end. */
+const accent = (s: string, depth: string): string => {
+  if (depth === 'none') return inverse(s);
+  const on = `\x1b[30;${depth === '16' ? '46' : '48;5;39'}m`;
+  return on + s.replace(/\x1b\[0m/g, `\x1b[0m${on}`) + '\x1b[39;49m';
+};
 
-interface DocsHit { row: number; from: number; to: number; kind: 'tab' | 'close' | 'item' | 'link' | 'fold'; index: number; url?: string }
+interface DocsHit { row: number; from: number; to: number; kind: 'tab' | 'close' | 'item' | 'link' | 'hide'; index: number; url?: string }
 export interface DocsLayout { lines: string[]; hits: DocsHit[]; page: number; top: number }
 
 const hitId = (hit: DocsHit): string => `${hit.kind}:${hit.index}`;
@@ -418,43 +422,43 @@ const paintHit = (s: string, v: DocsView, hit: DocsHit): string => v.hover === h
 /** Layout and hit boxes are built together, using display cells for wrapped paths and wide tab titles. */
 export function docsLayout(v: DocsView, cols: number, rows: number, doc: RenderedDoc | null, depth: string): DocsLayout {
   const hits: DocsHit[] = [];
-  if (v.folded) return foldedLayout(v, cols, rows, depth);
   const tab = activeDocsTab(v);
-  // The fold button sits one cell in from the tab row's end, with a space before it, when the pane has room: a row's
-  // erase-to-end after a character in the last column clears that character (the cursor waits on it to wrap).
-  const fold = cols >= 12;
-  const width = fold ? cols - 3 : cols;
+  // The tab bar, as Codex's sidebar draws it: the open tabs from the left, the active one on grey; at the right end `+`,
+  // the list of what can be opened (on blue while it is shown), then `›`, which hides the pane, when there is room. The
+  // last column stays empty: a row's erase-to-end after a character in the last column clears that character (the
+  // cursor waits on it to wrap).
+  const hide = cols >= 12;
+  const plusAt = Math.max(0, cols - (hide ? 6 : 4));
+  const width = Math.max(0, plusAt - 1);
   let strip = '', col = 0;
   const addTab = (index: number, space: number): void => {
-    const label = clip(sanitizeCell(v.tabs[index].view.title), space - (index ? 3 : 1));
-    const end = col + displayWidth(label);
-    const hit: DocsHit = { row: 0, from: col, to: end, kind: 'tab', index };
-    hits.push(hit);
-    let piece = paintHit(label, v, hit);
-    col = end;
-    if (index) {
-      const close: DocsHit = { row: 0, from: end + 1, to: end + 2, kind: 'close', index };
-      hits.push(close);
-      piece += ' ' + paintHit('×', v, close);
-      col += 2;
-    }
-    strip += (index === v.active ? inverse(piece) : piece) + ' ';
-    col++;
+    const label = clip(sanitizeCell(v.tabs[index].view.title), Math.max(1, space - 4));
+    const hit: DocsHit = { row: 0, from: col, to: col + displayWidth(label) + 2, kind: 'tab', index };
+    const close: DocsHit = { row: 0, from: hit.to, to: hit.to + 2, kind: 'close', index };
+    hits.push(hit, close);
+    const piece = ` ${paintHit(label, v, hit)} ${paintHit('×', v, close)} `;
+    strip += index === v.active ? shade(piece, depth) : piece;
+    col = close.to;
   };
-  if (width > 0) addTab(0, width);
-  const labels = v.tabs.slice(1).map((t) => (displayWidth(sanitizeCell(t.view.title)) || 1) + 3);
-  // Keep the active tab visible when the strip is full, with the permanent chooser at the left.
+  const widths = v.tabs.map((t) => (displayWidth(sanitizeCell(t.view.title)) || 1) + 4);
+  // Keep the active tab in view when the bar is full.
   let start = 1;
-  let need = labels.slice(0, v.active).reduce((sum, w) => sum + w, 0);
-  while (start < v.active && col + need > width) need -= labels[start++ - 1];
-  for (let i = start; i < v.tabs.length && width - col >= 4; i++) {
-    if (i > start && col + labels[i - 1] > width) break;
-    addTab(i, Math.min(width - col, labels[i - 1]));
+  let need = widths.slice(1, v.active + 1).reduce((sum, w) => sum + w, 0);
+  while (start < v.active && need > width) need -= widths[start++];
+  for (let i = start; i < v.tabs.length && width - col >= 5; i++) {
+    if (i > start && col + widths[i] > width) break;
+    addTab(i, Math.min(width - col, widths[i]));
   }
-  if (fold) {
-    const button: DocsHit = { row: 0, from: cols - 2, to: cols, kind: 'fold', index: 0 };
-    hits.push(button);
-    strip += ' '.repeat(Math.max(0, cols - 2 - col)) + paintHit('▸', v, button);
+  if (cols >= 4) {
+    const plus: DocsHit = { row: 0, from: plusAt, to: plusAt + 3, kind: 'tab', index: 0 };
+    hits.push(plus);
+    const button = ` ${paintHit('+', v, plus)} `;
+    strip += ' '.repeat(Math.max(0, plusAt - col)) + (v.active === 0 ? accent(button, depth) : button);
+    if (hide) {
+      const away: DocsHit = { row: 0, from: cols - 3, to: cols, kind: 'hide', index: 0 };
+      hits.push(away);
+      strip += ' ' + paintHit('›', v, away);
+    }
   }
 
   const list = visibleEntries(v);
@@ -465,15 +469,28 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
   const at = location ? list.findIndex((e) => e.file === location.file) : -1;
   const id = tab.view.kind === 'transcript' ? tab.view.id : '';
   const transcript = v.transcripts.find((t) => t.id === id);
-  const sub = v.save ? 'Export preview · enter saves · esc cancels'
-    : v.picker ? `open: ${v.picker.filter}▏  ${choices.length} paths · enter open · esc cancel`
-    : tab.view.kind === 'chooser' ? `filter: ${v.filter}▏  ${listed.length} of ${v.entries.length + v.transcripts.length + (v.store ? 1 : 0)}`
-    : tab.view.kind === 'transcript' ? (transcript ? `${transcript.kind === 'side-chat' ? 'Side chat' : 'Subagent'} · ${transcript.status}` : 'No longer listed')
-    : tab.view.kind === 'trace' ? (tab.view.mode === 'diff' ? `Diff · edit #${tab.view.edit} · read-only` : doc?.status ?? (tab.view.file ? 'Trace file' : 'Session trace'))
-    : tab.view.kind === 'tracelet' ? doc?.status ?? 'Tracelet'
-    : file ? `${file}${at >= 0 ? `  ${at + 1}/${list.length}` : ''}` : 'Working tree';
-  const out = [strip, ...fit(bold(sanitizeCell(`OAK docs · ${v.title}`), depth), cols).slice(0, 2),
-    ...fit(dim(sanitizeCell(sub), depth), cols).slice(0, 2)];
+  const total = v.entries.length + v.transcripts.length + (v.store ? 1 : 0);
+  const out = [strip];
+  if (!v.save && (v.picker || tab.view.kind === 'chooser')) {
+    // The list's heading, as Codex's "Open in sidebar", with the session the pane follows on its right when it fits.
+    const heading = v.picker ? 'Open a path' : 'Open in sidebar';
+    const title = v.picker ? '' : sanitizeCell(v.title);
+    const gap = cols - 1 - displayWidth(heading) - displayWidth(title);
+    out.push('');
+    if (title && gap >= 2) out.push(bold(heading, depth) + ' '.repeat(gap) + dim(title, depth));
+    else out.push(...fit(bold(heading, depth), cols).slice(0, 1), ...(title ? fit(dim(title, depth), cols).slice(0, 2) : []));
+    const filter = v.picker ? `Filter: ${v.picker.filter}▏  ${choices.length} paths · enter open · esc cancel`
+      : v.filter ? `Filter: ${v.filter}▏  ${listed.length} of ${total}` : '';
+    if (filter) out.push(...fit(dim(sanitizeCell(filter), depth), cols).slice(0, 2));
+    out.push('');
+  } else {
+    const sub = v.save ? 'Export preview · enter saves · esc cancels'
+      : tab.view.kind === 'transcript' ? (transcript ? `${transcript.kind === 'side-chat' ? 'Side chat' : 'Subagent'} · ${transcript.status}` : 'No longer listed')
+      : tab.view.kind === 'trace' ? (tab.view.mode === 'diff' ? `Diff · edit #${tab.view.edit} · read-only` : doc?.status ?? (tab.view.file ? 'Trace file' : 'Session trace'))
+      : tab.view.kind === 'tracelet' ? doc?.status ?? 'Tracelet'
+      : file ? `${file}${at >= 0 ? `  ${at + 1}/${list.length}` : ''}` : 'Working tree';
+    out.push(...fit(dim(sanitizeCell(sub), depth), cols).slice(0, 2));
+  }
   if (v.save) out.push(...fit(sanitizeCell(`Save to ${v.save.file}▏${v.save.overwrites ? ' · overwrites existing file' : ''}`), cols).slice(0, 2));
   const search = tab.search && !v.picker ? docMatches(doc, tab.search.query) : undefined;
   const count = search?.matches.length ?? 0;
@@ -488,7 +505,7 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
     : tab.view.kind === 'diff' ? 'j/k scroll · ctrl+f find · q list'
     : tab.view.kind === 'transcript' ? 'j/k scroll · G follow · n/p next/prev · ctrl+f find · q list'
     : 'type to filter · ↑/↓ · enter read · ctrl+e edit · ctrl+d diff';
-  const footer = fit(v.message ? sanitizeCell(v.message) : dim(`${keys}${keys ? ' · ' : ''}ctrl+pgup/pgdn tabs · ctrl+w close tab · ctrl+q close`, depth), cols);
+  const footer = fit(v.message ? sanitizeCell(v.message) : dim(`${keys}${keys ? ' · ' : ''}ctrl+pgup/pgdn tabs · ctrl+w close tab · ctrl+q hide`, depth), cols);
   const page = Math.max(0, rows - out.length - footer.length);
   const body: string[] = [];
   let top = 0;
@@ -523,30 +540,41 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
       body.push(links ? hyperlinks(s, links) : s);
     }
   } else {
-    const items = v.picker ? choices.map((c) => {
-      const loc = c.line ? `:${c.line}${c.endLine ? `-${c.endLine}` : c.col ? `:${c.col}` : ''}` : '';
-      return docsDisplayPath(c.file, v.cwd, v.home) + loc;
-    }) : listed.map((item) => item.kind === 'file'
-      ? docsDisplayPath(item.entry.file, v.cwd, v.home) + (item.entry.byHand ? ' (opened)' : item.entry.access === 'read' ? ' (read)' : '')
-      : item.kind === 'store' ? item.label
-      : `${STATUS_MARK[item.transcript.status]} ${item.transcript.title} · ${item.transcript.status}`);
+    // The rows as Codex's sidebar lists them: a file's name with its folder dimmed after it; a subagent's or side chat's
+    // mark, title and status; the Tracelet first, with what it is on its right. A row leaves the last column empty. A
+    // mark is joined to its name by a no-break space, so a long name wraps beside its mark, not under it.
+    const fileRow = (file: string, at = '', note = ''): { text: string; hint?: string } => {
+      const shown = docsDisplayPath(file, v.cwd, v.home);
+      const dir = path.dirname(shown);
+      return { text: `·\u00a0${sanitizeCell(path.basename(shown) + at)}${dir === '.' ? '' : `  ${dim(sanitizeCell(dir), depth)}`}${note ? ` ${dim(note, depth)}` : ''}` };
+    };
+    const items = v.picker ? choices.map((c) => fileRow(c.file, c.line ? `:${c.line}${c.endLine ? `-${c.endLine}` : c.col ? `:${c.col}` : ''}` : ''))
+      : listed.map((item) => item.kind === 'file' ? fileRow(item.entry.file, '', item.entry.byHand ? '(opened)' : item.entry.access === 'read' ? '(read)' : '')
+        : item.kind === 'store' ? { text: '≡ Tracelet', hint: sanitizeCell(v.store?.copy ? `Copy from ${v.store.copy}` : 'This session\'s activity') }
+        : { text: `${STATUS_MARK[item.transcript.status]}\u00a0${sanitizeCell(item.transcript.title)}  ${dim(item.transcript.status, depth)}` });
     const cursor = v.picker?.cursor ?? v.cursor;
-    // A section's heading rides on its first row's block, so scrolling and the cursor still count items. The Tracelet
-    // row has none: it is a section of its own.
+    // A section's heading, with its count, rides on its first row's block, so scrolling and the cursor still count items.
+    const counted = (kind: string): number => listed.filter((item) => (item.kind === 'transcript' ? item.transcript.kind : item.kind) === kind).length;
+    const section = (name: string, kind: string): string[] => fit(`${bold(name, depth)}  ${counted(kind)}`, cols);
     const heads = (v.picker ? [] : listed).map((item, i): string[] => {
       const before = listed[i - 1];
+      const gap = i ? [''] : [];
       if (item.kind === 'store') return [];
-      if (item.kind === 'file') return before?.kind === 'store' ? fit(bold('Files', depth), cols) : [];
-      if (item.kind === 'transcript' && before?.kind === 'transcript' && before.transcript.kind === item.transcript.kind) return [];
-      return fit(bold(item.transcript.kind === 'side-chat' ? 'Side chats' : 'Subagents', depth), cols);
+      if (item.kind === 'file') return before?.kind === 'file' ? [] : [...gap, ...section('Files', 'file'), ''];
+      if (before?.kind === 'transcript' && before.transcript.kind === item.transcript.kind) return [];
+      return [...gap, ...section(item.transcript.kind === 'side-chat' ? 'Side chats' : 'Subagents', item.transcript.kind), ''];
     });
     // The Tracelet row alone: the session has no files, as an empty list said before it was there.
-    if (!v.picker && !v.filter && listed.length === 1 && listed[0].kind === 'store') heads[0] = [...fit('No files from this session yet.', cols), '', ...heads[0]];
+    const tail = !v.picker && !v.filter && listed.length === 1 && listed[0].kind === 'store'
+      ? ['', ...section('Files', 'file'), '', ...fit('No files from this session yet.', cols)] : [];
     // A subagent's own subagents are indented under it (wrapping starts each row bare, so the indent is added after).
-    const blocks = items.map((label, i) => {
+    const blocks = items.map(({ text, hint }, i) => {
       const item = v.picker ? undefined : listed[i];
       const indent = item?.kind === 'transcript' ? '  '.repeat(clamp(item.transcript.depth - 1, 0, Math.max(0, Math.floor((cols - 8) / 2)))) : '';
-      return [...(heads[i] ?? []), ...fit(sanitizeCell(label), cols - 2 - indent.length).map((line) => indent + line)];
+      const room = Math.max(1, cols - 3 - indent.length);
+      const used = displayWidth(stripSgr(text));
+      const row = !hint ? text : used + 2 + displayWidth(hint) <= room ? text + ' '.repeat(room - used - displayWidth(hint)) + dim(hint, depth) : `${text}  ${dim(hint, depth)}`;
+      return [...(heads[i] ?? []), ...fit(row, room).map((line, j) => indent + (j ? line : line.replace('\u00a0', ' ')))];
     });
     const manualTop = v.picker ? v.picker.top : v.top;
     if (manualTop !== null) top = clamp(manualTop, 0, items.length - 1);
@@ -563,9 +591,11 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
         const text = (j === head && i === cursor ? '› ' : '  ') + line;
         const hit: DocsHit = { row: out.length + body.length, from: 0, to: cols, kind: 'item', index: i };
         hits.push(hit);
-        body.push(paintHit(i === cursor ? inverse(text) : text, v, hit));
+        // The selected item is a bar across the pane, as in Codex's sidebar.
+        body.push(paintHit(i === cursor ? accent(text + ' '.repeat(Math.max(0, cols - 1 - displayWidth(stripSgr(text)))), depth) : text, v, hit));
       });
     }
+    if (body.length < page) body.push(...tail.slice(0, page - body.length));
     if (!items.length) {
       const empty = v.picker ? "No file paths on the agent's screen or in this session." : v.filter ? 'Nothing matches the filter.' : 'No files from this session yet.';
       body.push(...fit(empty, cols).slice(0, page));
@@ -604,15 +634,6 @@ export function hyperlinks(s: string, links: { from: number; to: number; url: st
   return out;
 }
 
-/** The folded strip: ◂ to open the pane back, then the list's names, as many as fit. */
-function foldedLayout(v: DocsView, cols: number, rows: number, depth: string): DocsLayout {
-  const button: DocsHit = { row: 0, from: 0, to: Math.max(1, cols), kind: 'fold', index: 0 };
-  const names = chooserItems(v).map((item) => item.kind === 'file' ? path.basename(item.entry.file) : item.kind === 'store' ? item.label : item.transcript.title);
-  const lines = [paintHit(clip(cols >= 6 ? '◂ docs' : '◂', cols), v, button), ...names.map((name) => dim(clip(sanitizeCell(name), cols), depth))];
-  while (lines.length < rows) lines.push('');
-  return { lines: lines.slice(0, rows), hits: [button], page: 0, top: 0 };
-}
-
 export function docsFrame(v: DocsView, cols: number, rows: number, doc: RenderedDoc | null, depth: string): string[] {
   return docsLayout(v, cols, rows, doc, depth).lines;
 }
@@ -620,8 +641,6 @@ export function docsFrame(v: DocsView, cols: number, rows: number, doc: Rendered
 export function docsMouse(v0: DocsView, m: MouseEvent, layout: DocsLayout, doc: RenderedDoc | null): DocsAction {
   let v = v0;
   const hit = layout.hits.find((h) => h.row === m.row && h.from <= m.col && m.col < h.to);
-  // The folded strip answers only its ◂ (and shows it hovered).
-  if (v.folded && m.kind !== 'move' && !(m.kind === 'down' && m.button === 0 && hit?.kind === 'fold')) return { v, effect: null };
   if (m.kind === 'move') {
     const hovered = hit && hit.kind !== 'link' ? hitId(hit) : '';
     if (hovered !== v.hover) v = { ...v, hover: hovered };
@@ -641,7 +660,7 @@ export function docsMouse(v0: DocsView, m: MouseEvent, layout: DocsLayout, doc: 
     const location = linkLocation(hit.url!);
     if (location) return { v, effect: { t: 'show', ...location, byHand: true } };
   } else if (m.kind === 'down' && m.button === 0 && !m.ctrl && !m.alt && !m.shift && hit) {
-    if (hit.kind === 'fold') return { v: { ...v, hover: '' }, effect: { t: 'fold' } };
+    if (hit.kind === 'hide') return { v: { ...v, hover: '' }, effect: { t: 'hide' } };
     if (hit.kind === 'tab') v = selectTab(v, hit.index);
     else if (hit.kind === 'close') v = closeTab(v, hit.index);
     else if (v.picker) {

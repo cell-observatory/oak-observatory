@@ -65,7 +65,7 @@ Inspect failures with `herdr plugin log list`.
 
 ## Session docs pane
 
-Linux and macOS. The **Files** tab lists files the session wrote on this machine, including
+Linux and macOS. The list (`+` at the right end of the tab bar) holds the files the session wrote on this machine, including
 Markdown generated through shell commands and scripts in Claude and Codex. OAK checks write targets, then searches each
 command’s working folder, the latest command’s first. In a git repository, git names the changed, new and ignored files
 under it at any depth, and OAK searches the ignored folders, where generated output often goes; elsewhere it searches six
@@ -104,21 +104,26 @@ closes it, except while its editor runs: the decision waits for the editor to ex
 one focused pane per server, so with several clients attached, focus changes from any of them
 count.
 
-**Closing.** Ctrl+Q, or herdr's own close-pane key. A docs pane that closes any way other than
-following focus counts as closed by hand: it does not open again beside that agent pane until
-**Show session docs** runs.
+**Hiding and closing.** The `›` at the right end of the tab bar, or Ctrl+Q, hides the pane: it
+closes, the agent takes the whole width again, and the next docs pane for that session opens the
+tabs it had, once. herdr's own close-pane key closes it without keeping them. A docs pane that
+closes any way other than following focus counts as closed by hand: it does not open again beside
+that agent pane until **Show session docs**, a file link or `oak docs open` opens it.
 
 **Updates.** A docs pane runs the OAK it started with. When `oak update` (or a rebuild) replaces
 OAK's files, the pane starts the new version in its place, beside the same agent, within a few
 seconds of the files settling: once the new version answers `--version`, and not while its editor,
-a save prompt, the file picker or a trace build is open. Open tabs start over. A new version that
+a save prompt, the file picker or a trace build is open, and opens the tabs it had. A new version that
 does not start is named in the pane, which keeps running the version it has.
 
-**Tabs and keys.** Files and diffs open in tabs. Opening the same file again selects its
-existing tab. Ctrl+Page Up and Ctrl+Page Down switch tabs, and Right advances. Ctrl+W or
-the tab’s × closes it.
-The **Files** tab is permanent. Type to filter, Up and Down to choose, Enter to open, Esc to
-clear the filter, Tab back to the last preview, and Ctrl+E to edit.
+**Tabs and keys.** The tab bar is laid out as Codex's sidebar's: files and diffs open in tabs
+from its left, the active one shaded, and `+` and `›` sit at its right end. Opening the same file
+again selects its existing tab. Ctrl+Page Up and Ctrl+Page Down switch tabs, and Right advances.
+Ctrl+W or the tab’s × closes it.
+The list, which `+` shows, cannot be closed. It is headed *Open in sidebar*, with the session the
+pane follows; each file shows its name and then its folder, dimmed, each section's heading gives
+its count, and the selected row is a bar across the pane. Type to filter, Up and Down to choose,
+Enter to open, Esc to clear the filter, Tab back to the last preview, and Ctrl+E to edit.
 
 - In a file, `j`/`k`, Space/`b` and `g`/`G` scroll. `n`/`p` or `]`/`[` open the next or
   previous file in the chooser. `e` edits and `q` returns to the chooser.
@@ -128,14 +133,10 @@ clear the filter, Tab back to the last preview, and Ctrl+E to edit.
 - Ctrl+D opens the working tree diff, including staged, unstaged and untracked files. From a
   file tab, `d` opens the diff for that file. The active preview refreshes when its contents
   change.
-- Click a tab, its × or a chooser row. The wheel switches tabs over the tab bar and scrolls
+- Click a tab, its ×, `+`, `›` or a row in the list. The wheel switches tabs over the tab bar and scrolls
   over the content. Pointer motion highlights controls in clients that forward motion reports.
-- Use herdr’s split divider or `prefix+r` to resize. The `▸` at the right end of the tab bar folds
-  the pane to a strip at the right of its split and gives focus back to the agent; the strip lists
-  the files' names, and its `◂` or Enter opens the pane back to its width. herdr keeps a split's
-  side at a tenth of its width at least, so the strip is that wide. Opening a file or path in the
-  pane, or *Show session docs*, opens it too, and so does dragging the divider. Focus the agent and
-  use herdr’s `prefix+z` to hide the docs pane behind the zoomed agent; press it again to restore
+- Use herdr’s split divider or `prefix+r` to resize. To hide the docs pane without closing it,
+  focus the agent and use herdr’s `prefix+z` to zoom the agent over it; press it again to restore
   the split.
 - Codex’s list keys work in the chooser where typing does not take them: Ctrl+K and Ctrl+P up,
   Ctrl+N down, Ctrl+F a page down, Home and End. In a preview, Ctrl+U scrolls half a page up and
