@@ -768,8 +768,8 @@ export function resolveSessionContinuation(session: string, requestedAgent?: str
 export function nativeSessionCommand(session: string): { command: string; args: string[]; cwd?: string; error?: string; remote?: string } {
   const d = describeSession(session);
   if (/^codex(?:-acp)?$/.test(d.runtime)) {
-    // Through the shared Codex server when one runs, so the phone can drive the thread too (`remote`: its socket).
-    const remote = (require('./codex-server') as typeof import('./codex-server')).codexSharedServer();
+    // Through the shared Codex server (started when none runs), so the phone can drive it too (`remote`: its socket).
+    const remote = (require('./codex-server') as typeof import('./codex-server')).ensureCodexSharedServer().socket;
     return { command: 'codex', args: [...(remote ? ['--remote', `unix://${remote}`] : []), 'resume', d.nativeSessionId], ...(d.cwd ? { cwd: d.cwd } : {}), ...(remote ? { remote } : {}) };
   }
   if (/^claude(?:-acp)?$/.test(d.runtime)) return { command: 'claude', args: ['--resume', d.nativeSessionId], ...(d.cwd ? { cwd: d.cwd } : {}) };

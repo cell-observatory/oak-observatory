@@ -98,18 +98,28 @@ async function fakeCodexServer(t, handlers = {}) {
     t.skip(`SKIP: Unix socket binding unavailable (${error.code}); nothing was verified.`);
     return null;
   }
-  // `codex app-server daemon version`, as Codex 0.174 prints it: the running server's socket, or exit 1 with none.
+  // `codex app-server daemon version`, as Codex 0.174 prints it: the running server's socket, or exit 1 with none. And
+  // `codex remote-control start`, which exits 1 either way: having started the server (`startable`; its remote
+  // connection is not up yet), or not.
   const binary = path.join(dir, 'codex');
   const state = path.join(dir, 'state.json');
   fs.writeFileSync(binary, `#!${process.execPath}
 const fs = require('fs');
 fs.appendFileSync(${JSON.stringify(path.join(dir, 'argv.log'))}, JSON.stringify(process.argv.slice(2)) + '\\n');
-if (process.argv.slice(2).join(' ') !== 'app-server daemon version') { process.stderr.write('fake codex: unsupported'); process.exit(2); }
-const { down } = JSON.parse(fs.readFileSync(${JSON.stringify(state)}, 'utf8'));
+const command = process.argv.slice(2).join(' ');
+const st = JSON.parse(fs.readFileSync(${JSON.stringify(state)}, 'utf8'));
+if (command === 'remote-control start') {
+  process.stderr.write('WARNING: proceeding, even though we could not create PATH aliases\\n');
+  if (st.startable) fs.writeFileSync(${JSON.stringify(state)}, JSON.stringify({ ...st, down: false }));
+  process.stderr.write(st.startable ? 'Error: Remote control is enabled on this machine but the connection is errored.\\n' : 'Error: failed to install the daemon\\n');
+  process.exit(1);
+}
+if (command !== 'app-server daemon version') { process.stderr.write('fake codex: unsupported'); process.exit(2); }
+const { down } = st;
 if (down) { process.stderr.write('Error: failed to connect to the app-server control socket\\n'); process.exit(1); }
 process.stdout.write(JSON.stringify({ status: 'running', socketPath: ${JSON.stringify(socketPath)}, cliVersion: '0.174.0', appServerVersion: '0.174.0' }) + '\\n');
 `, { mode: 0o755 });
-  const setDown = (down) => fs.writeFileSync(state, JSON.stringify({ down }));
+  const setDown = (down, startable = false) => fs.writeFileSync(state, JSON.stringify({ down, startable }));
   setDown(false);
   const saved = process.env.CODEX_PATH;
   process.env.CODEX_PATH = binary;

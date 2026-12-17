@@ -682,14 +682,16 @@ export async function tellDelegatedAgent(id: string, text: string, from: string,
 }
 
 /** The Codex agent's thread, made on the shared Codex server with every permission the embedded launch's flags give, or
- *  null for the embedded launch, with one line saying why: no shared server runs, Codex does not trust the folder yet
- *  (thread/start would record it trusted without asking), or the server did not save the thread. Never on Windows. */
+ *  null for the embedded launch, with one line saying why: no shared server runs or starts, Codex does not trust the
+ *  folder yet (thread/start would record it trusted without asking), or the server did not save the thread. Never on
+ *  Windows. */
 async function codexServerThread(rec: DelegatedAgent, o: DelegatedStartOptions, log: (line: string) => void): Promise<{ socket: string; thread: string } | null> {
   if (process.platform === 'win32') return null;
   const server = require('./codex-server') as typeof import('./codex-server');
-  const socket = server.codexSharedServer();
+  const { socket, started, error } = server.ensureCodexSharedServer();
   const embedded = 'Codex runs embedded in its tab, out of the phone\'s reach';
-  if (!socket) { log(`${rec.id}: ${embedded}: phone access needs the shared Codex server (codex remote-control start)`); return null; }
+  if (!socket) { log(`${rec.id}: ${embedded}: the shared Codex server did not start (codex remote-control start: ${error})`); return null; }
+  if (started) log(`${rec.id}: started the shared Codex server, with remote control`);
   if (!server.codexFolderTrusted(rec.cwd)) { log(`${rec.id}: Codex does not trust ${rec.cwd} yet: answer its folder-trust prompt in the tab; ${embedded}`); return null; }
   const roots = codexWritableRoots({ ...o, out: rec.out, cwd: rec.cwd });
   try {

@@ -1,7 +1,8 @@
 // Codex agents on the shared Codex server (core src/codex-server.ts, delegated.ts): OAK finds the server the phone's
-// remote control reaches (never starts one), makes each Codex agent's thread there with every permission the embedded
-// launch's flags give, and runs `codex --remote … resume <id>` in the herdr tab; it falls back to the embedded launch
-// where no server runs or Codex does not trust the folder yet. Against a fake server and a fake herdr; synthetic data.
+// remote control reaches (starting it, with remote control, when none runs), makes each Codex agent's thread there with
+// every permission the embedded launch's flags give, and runs `codex --remote … resume <id>` in the herdr tab; it falls
+// back to the embedded launch where no server runs or starts, or Codex does not trust the folder yet. Against a fake
+// server and a fake herdr; synthetic data.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -39,17 +40,38 @@ const start = (f, herdr, o = {}) => core.startDelegatedAgent({ kind: 'codex', cw
 /** The embedded launch's arguments OAK gave Codex before this change, for this start. */
 const embedded = (o) => core.delegatedArgs('codex', o);
 
-test('codex server: found through `codex app-server daemon version`, never started; none when it says none runs, when there is no codex, or on Windows', { skip: POSIX }, async (t) => {
+test('codex server: found through `codex app-server daemon version`, which starts nothing; none when it says none runs, when there is no codex, or on Windows', { skip: POSIX }, async (t) => {
   const codex = await fakeCodexServer(t);
   if (!codex) return;
   assert.equal(core.codexSharedServer(), codex.socketPath);
-  assert.deepEqual(codex.ran(), [['app-server', 'daemon', 'version']], 'only asked, never `start`');
+  assert.deepEqual(codex.ran(), [['app-server', 'daemon', 'version']], 'only asked');
   codex.setDown(true);
   assert.equal(core.codexSharedServer(), null, 'no server running');
   assert.equal(core.codexSharedServer('win32'), null, 'Windows keeps the embedded launch');
   assert.equal(codex.ran().length, 2, 'Windows does not even ask');
   process.env.CODEX_PATH = path.join(os.tmpdir(), 'no-such-codex');
   assert.equal(core.codexSharedServer(), null, 'no codex at all');
+});
+
+test('codex server: started with remote control (`codex remote-control start`) when none runs, its exit status aside; a running one is left alone; none where it does not start, where there is no codex, or on Windows', { skip: POSIX }, async (t) => {
+  const codex = await fakeCodexServer(t);
+  if (!codex) return;
+  const version = ['app-server', 'daemon', 'version'], startCmd = ['remote-control', 'start'];
+  assert.deepEqual(core.ensureCodexSharedServer(), { socket: codex.socketPath, started: false }, 'running: used as it is');
+  assert.deepEqual(codex.ran(), [version], 'and not started again');
+  codex.setDown(true, true);
+  assert.deepEqual(core.ensureCodexSharedServer(), { socket: codex.socketPath, started: true }, 'none ran: started, though its start exits 1');
+  assert.deepEqual(codex.ran().slice(1), [version, startCmd, version], 'asked, started, asked again');
+  assert.equal(core.codexSharedServer(), codex.socketPath, 'it runs now');
+  codex.setDown(true, false);
+  assert.deepEqual(core.ensureCodexSharedServer(), { socket: null, started: false, error: 'Error: failed to install the daemon' }, 'did not start: its own last line says why');
+  const ran = codex.ran().length;
+  assert.deepEqual(core.ensureCodexSharedServer('win32'), { socket: null, started: false }, 'Windows keeps the embedded launch');
+  assert.equal(codex.ran().length, ran, 'Windows does not even ask');
+  process.env.CODEX_PATH = path.join(os.tmpdir(), 'no-such-codex');
+  const none = core.ensureCodexSharedServer();
+  assert.deepEqual([none.socket, none.started], [null, false], 'no codex at all');
+  assert.match(none.error, /ENOENT/);
 });
 
 test('codex server: JSON-RPC over the control socket\'s WebSocket — initialize, initialized, then each call in order; an error answer rejects with its text', { skip: POSIX }, async (t) => {
@@ -174,12 +196,12 @@ test('codex remote start: a thread with no turn yet reads as starting, or blocke
   assert.equal(state(), 'waiting');
 });
 
-test('codex remote start: falls back to the embedded launch, saying so once, where no shared server runs, where Codex does not trust the folder yet (thread/start would trust it without asking), or where the server did not save the thread', { skip: POSIX, timeout: 30_000 }, async (t) => {
+test('codex remote start: falls back to the embedded launch, saying so once, where no shared server runs or starts, where Codex does not trust the folder yet (thread/start would trust it without asking), or where the server did not save the thread', { skip: POSIX, timeout: 30_000 }, async (t) => {
   const f = indexFixture(t, core);
   const codex = await fakeCodexServer(t);
   if (!codex) return;
   const cases = [
-    ['no server', () => { codex.setDown(true); trust({ [f.work]: 'trusted' }); }, /phone access needs the shared Codex server \(codex remote-control start\)/],
+    ['no server', () => { codex.setDown(true); trust({ [f.work]: 'trusted' }); }, /the shared Codex server did not start \(codex remote-control start: Error: failed to install the daemon\)/],
     ['untrusted', () => { codex.setDown(false); trust({}); }, /Codex does not trust .* yet: answer its folder-trust prompt/],
     ['not saved', () => { codex.materialize = false; trust({ [f.work]: 'trusted' }); }, /the shared Codex server did not save the new thread/],
   ];
@@ -198,6 +220,25 @@ test('codex remote start: falls back to the embedded launch, saying so once, whe
     assert.equal(rec.codexServer, undefined);
     assert.equal(codex.calls('thread/start').length - before, name === 'not saved' ? 1 : 0, `${name}: thread/start ${name === 'not saved' ? 'tried' : 'never called'}`);
   }
+});
+
+test('codex remote start: where no shared server runs, OAK starts it with remote control, says so once, and makes the thread there', { skip: POSIX, timeout: 30_000 }, async (t) => {
+  const f = indexFixture(t, core);
+  const herdr = await codexHerdr(t);
+  const codex = herdr && await fakeCodexServer(t);
+  if (!codex) return;
+  herdr.snapshot = {};
+  trust({ [f.work]: 'trusted' });
+  codex.setDown(true, true);
+  const brief = path.join(f.dir, 'cx-up-brief.md');
+  fs.writeFileSync(brief, '# Start it\n');
+  const logs = [];
+  const rec = await start(f, herdr, { brief, name: 'cxup', sandbox: 'workspace-write', log: (l) => logs.push(l) });
+  assert.deepEqual(logs.filter((l) => /shared Codex server|embedded|phone/.test(l)), ['cxup: started the shared Codex server, with remote control']);
+  assert.equal(codex.ran().filter((a) => a.join(' ') === 'remote-control start').length, 1, 'started once');
+  assert.equal(codex.calls('thread/start').length, 1, 'the thread is made on it');
+  assert.deepEqual(herdr.calls('agent.start')[0].args.slice(0, 2), ['--remote', `unix://${codex.socketPath}`], 'and the tab resumes it through the server');
+  assert.equal(rec.codexServer.socket, codex.socketPath);
 });
 
 test('codex remote start: in an agent worktree of a trusted repository, the thread works in the worktree', { skip: POSIX, timeout: 30_000 }, async (t) => {
@@ -402,15 +443,17 @@ test('codex remote hooks: a session on the shared server opens the session docs 
   assert.equal(opened.length, 1);
 });
 
-test('codex remote resume: the terminal app resumes a Codex session through the shared server when one runs, else as before; Claude is unchanged', { skip: POSIX }, async (t) => {
+test('codex remote resume: the terminal app resumes a Codex session through the shared server, started when none runs, else as before; Claude is unchanged', { skip: POSIX }, async (t) => {
   const f = indexFixture(t, core);
   const codex = await fakeCodexServer(t);
   if (!codex) return;
   const id = '01fake00-0000-7000-8000-0000000000cc';
   f.rollout(id, f.work, [{ type: 'event_msg', timestamp: '2026-10-01T10:00:01Z', payload: { type: 'user_message', message: 'Port the exporter' } }], { source: 'vscode', originator: 'oak_agent' });
   assert.deepEqual(core.nativeSessionCommand(id), { command: 'codex', args: ['--remote', `unix://${codex.socketPath}`, 'resume', id], cwd: f.work, remote: codex.socketPath });
+  codex.setDown(true, true);
+  assert.deepEqual(core.nativeSessionCommand(id), { command: 'codex', args: ['--remote', `unix://${codex.socketPath}`, 'resume', id], cwd: f.work, remote: codex.socketPath }, 'none ran: started');
   codex.setDown(true);
-  assert.deepEqual(core.nativeSessionCommand(id), { command: 'codex', args: ['resume', id], cwd: f.work });
+  assert.deepEqual(core.nativeSessionCommand(id), { command: 'codex', args: ['resume', id], cwd: f.work }, 'none starts: as before');
 });
 
 test('codex remote resume: the terminal app records the pane it runs in for a remote resume, and tells herdr the session and how to resume it', { skip: POSIX }, async (t) => {

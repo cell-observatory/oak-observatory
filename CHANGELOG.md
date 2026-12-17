@@ -210,11 +210,11 @@ the release notes.
   the phone was refused with "already has an active writer". OAK makes the agent's thread on that server with the
   model, effort, sandbox and writable folders (the output folder among them) the agent was given, and its tab runs
   `codex --remote … resume <id>` with the same flags. `oak agent close` stops the agent's turn on the server before it
-  closes the tab; the thread stays. The terminal app resumes a Codex session through the shared server as well, when
-  one runs. OAK never starts the server. When none runs, when Codex does not trust the agent's folder yet, or when the
-  server does not save the new thread, the agent starts as before, in its tab's own Codex, and `oak agent start` says
-  why in one line (for a missing server: phone access needs the shared Codex server, `codex remote-control start`).
-  On Windows Codex agents and resumes keep their own Codex, as before.
+  closes the tab; the thread stays. The terminal app resumes a Codex session through the shared server as well. When
+  no shared server runs, OAK starts one with remote control (`codex remote-control start`) and says so in one line.
+  When it does not start, when Codex does not trust the agent's folder yet, or when the server does not save the new
+  thread, the agent starts as before, in its tab's own Codex, and `oak agent start` says why in one line (for a server
+  that did not start, with Codex's own reason). On Windows Codex agents and resumes keep their own Codex, as before.
 
 ### Performance
 
