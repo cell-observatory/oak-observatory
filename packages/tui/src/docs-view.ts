@@ -4,6 +4,7 @@ import type { DocsLocation, SessionDoc, SessionTranscript } from '@oak-observato
 import type { RenderedDoc } from './docs-pane';
 import { linkLocation } from './doc-markdown';
 import type { KeyEvent, MouseEvent } from './input';
+import { hueParams, surfaceParams } from './glyphs';
 import { displayWidth, fuzzyMatch, reverseVisibleSpan, sanitizeCell, sliceVisible, stripSgr, wrapVisible } from './textwidth';
 
 export interface DocsEntry extends Pick<SessionDoc, 'file' | 'ts'> {
@@ -58,11 +59,13 @@ export interface DocsView {
   hover: string;
   message: string;
   notice: string;
+  /** Hidden: herdr holds the pane at its narrowest, and it shows the rail, ‹ and its tabs' names, which bring it back. */
+  collapsed: boolean;
 }
 
 export function emptyDocsView(title = '', cwd: string | null = null, home = os.homedir()): DocsView {
   return { title, cwd, home, entries: [], transcripts: [], store: null, save: null, tabs: [{ id: 'files', view: { kind: 'chooser', title: 'Files' }, scroll: 0 }],
-    active: 0, lastTab: 0, filter: '', cursor: 0, top: null, picker: null, hover: '', message: '', notice: '' };
+    active: 0, lastTab: 0, filter: '', cursor: 0, top: null, picker: null, hover: '', message: '', notice: '', collapsed: false };
 }
 
 export const activeDocsTab = (v: DocsView): DocsTab => v.tabs[v.active];
@@ -148,8 +151,9 @@ export function followDocsTail(v: DocsView, id: string, before: number, after: n
 const pickerChoices = (v: DocsView): DocsLocation[] =>
   !v.picker ? [] : v.picker.filter ? v.picker.choices.filter((c) => fuzzyMatch(docsDisplayPath(c.file, v.cwd, v.home), v.picker!.filter) !== null) : v.picker.choices;
 
-/** `hide` closes the pane; its tabs come back the next time it opens for the same session (docs-pane.ts). */
-export type DocsEffect = ({ t: 'show'; byHand?: boolean } & DocsLocation) | { t: 'edit' } | { t: 'hide' }
+/** `hide` narrows the pane to the rail; `expand` brings it back (docs-pane.ts). Where herdr cannot narrow it, `hide` closes
+ *  it, and its tabs come back the next time it opens for the same session. */
+export type DocsEffect = ({ t: 'show'; byHand?: boolean } & DocsLocation) | { t: 'edit' } | { t: 'hide' } | { t: 'expand' }
   | { t: 'copy'; file: string } | { t: 'diff'; file?: string } | { t: 'transcript'; id: string }
   /** Open the session's tracelet; open the session's trace (and build it again); build the shown trace again; export
    *  it; reveal its tracelet's folder; save the export to `file` once its preview was read. */
@@ -219,6 +223,8 @@ function docMatches(doc: RenderedDoc | null, query: string): typeof matchCache {
 export function docsKey(v0: DocsView, k: KeyEvent, page: number, doc: RenderedDoc | null): DocsAction {
   let v = { ...v0, message: '', hover: '' };
   const ret = (effect: DocsEffect = null): DocsAction => ({ v, effect });
+  // The rail: ctrl+q (which hid it), enter, space, ‹ or ← bring the pane back; nothing else is read.
+  if (v.collapsed) return ret((k.ctrl && k.key === 'q') || (!k.ctrl && !k.alt && ['enter', ' ', '<', '‹', 'left'].includes(k.key)) ? { t: 'expand' } : null);
   if (k.ctrl && (k.key === 'c' || k.key === 'q')) return ret({ t: 'hide' });
   if (v.picker) {
     const p = v.picker = { ...v.picker };
@@ -403,24 +409,49 @@ const bold = (s: string, depth: string): string => depth === 'none' ? s : `\x1b[
 const inverse = (s: string): string => `\x1b[7m${s}\x1b[27m`;
 const hover = (s: string): string => `\x1b[4m${s}\x1b[24m`;
 const clip = (s: string, cols: number): string => displayWidth(s) <= cols ? s : sliceVisible(s, 0, cols - 1) + '…';
-/** The active tab's grey, as Codex's sidebar draws it. */
-const shade = (s: string, depth: string): string => depth === 'none' ? inverse(s) : `\x1b[${depth === '16' ? '100' : '48;5;238'}m${s}\x1b[49m`;
-/** Codex's accent, black on blue: the `+` while the list is shown, and the list's selected row. A reset inside `s` (a
- *  wrapped row closes its styles) turns the colours back on, so the bar runs to its end. */
+/** The theme's selection ground (OAK's, glyphs.ts), bright black with 16 colours: the active tab, a cited range. */
+const ground = (depth: string): string => `\x1b[${depth === '16' ? '100' : surfaceParams('selection', depth)}m`;
+const shade = (s: string, depth: string): string => depth === 'none' ? inverse(s) : `${ground(depth)}${s}\x1b[49m`;
+/** OAK's accent, as its own active tab: the panel's ink on the coral (black on yellow with 16 colours). The `+` while the
+ *  list is shown, and the list's selected row. A reset inside `s` (a wrapped row closes its styles) turns the colours
+ *  back on, so the bar runs to its end. */
 const accent = (s: string, depth: string): string => {
   if (depth === 'none') return inverse(s);
-  const on = `\x1b[30;${depth === '16' ? '46' : '48;5;39'}m`;
+  const on = depth === '16' ? '\x1b[30;43m' : `\x1b[${hueParams('accent', depth, true)};${surfaceParams('panel', depth, true)}m`;
   return on + s.replace(/\x1b\[0m/g, `\x1b[0m${on}`) + '\x1b[39;49m';
 };
 
-interface DocsHit { row: number; from: number; to: number; kind: 'tab' | 'close' | 'item' | 'link' | 'hide'; index: number; url?: string }
+interface DocsHit { row: number; from: number; to: number; kind: 'tab' | 'close' | 'item' | 'link' | 'hide' | 'expand'; index: number; url?: string }
 export interface DocsLayout { lines: string[]; hits: DocsHit[]; page: number; top: number }
 
 const hitId = (hit: DocsHit): string => `${hit.kind}:${hit.index}`;
 const paintHit = (s: string, v: DocsView, hit: DocsHit): string => v.hover === hitId(hit) ? hover(s) : s;
 
+/**
+ * The rail, the pane hidden: ‹ at the top, which brings it back, then its open tabs' names, wrapped, the active one shaded;
+ * a name brings it back on that tab. The last column stays empty, as everywhere in the pane.
+ */
+function railLayout(v: DocsView, cols: number, rows: number, depth: string): DocsLayout {
+  const width = Math.max(1, cols - 1);
+  const hits: DocsHit[] = [{ row: 0, from: 0, to: Math.max(1, Math.min(cols, 3)), kind: 'expand', index: 0 }];
+  const lines = [(width >= 2 ? ' ' : '') + paintHit('‹', v, hits[0]), ''];
+  const footer = fit(dim('ctrl+q show', depth), width);
+  for (let i = 1; i < v.tabs.length; i++) {
+    const hit: DocsHit = { row: 0, from: 0, to: cols, kind: 'tab', index: i };
+    for (const line of fit(sanitizeCell(v.tabs[i].view.title), Math.max(1, width - 1))) {
+      if (lines.length >= rows - footer.length) break;
+      hits.push({ ...hit, row: lines.length });
+      const cell = ' ' + line + ' '.repeat(Math.max(0, width - 1 - displayWidth(line)));
+      lines.push(i === v.active ? shade(paintHit(cell, v, hit), depth) : paintHit(cell, v, hit));
+    }
+  }
+  while (lines.length < rows - footer.length) lines.push('');
+  return { lines: [...lines, ...footer].slice(0, rows), hits, page: 0, top: 0 };
+}
+
 /** Layout and hit boxes are built together, using display cells for wrapped paths and wide tab titles. */
 export function docsLayout(v: DocsView, cols: number, rows: number, doc: RenderedDoc | null, depth: string): DocsLayout {
+  if (v.collapsed) return railLayout(v, cols, rows, depth);
   const hits: DocsHit[] = [];
   const tab = activeDocsTab(v);
   // The tab bar, as Codex's sidebar draws it: the open tabs from the left, the active one on grey; at the right end `+`,
@@ -531,7 +562,7 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
         } else s = reverseVisibleSpan(s, left, displayWidth(plain.slice(0, to)) - 1);
       }
       if (first !== undefined && last !== undefined && i >= first && i < last) {
-        s = depth === 'none' ? hover(s) : `\x1b[44m${s.replace(/\x1b\[0m/g, '\x1b[0m\x1b[44m')}${' '.repeat(Math.max(0, cols - displayWidth(plain)))}\x1b[49m`;
+        s = depth === 'none' ? hover(s) : `${ground(depth)}${s.replace(/\x1b\[0m/g, `\x1b[0m${ground(depth)}`)}${' '.repeat(Math.max(0, cols - displayWidth(plain)))}\x1b[49m`;
       }
       if (picked && i >= picked[0] && i < picked[1]) s = inverse(s + ' '.repeat(Math.max(0, cols - displayWidth(plain))));
       const links = doc.links?.get(i);
@@ -645,7 +676,12 @@ export function docsMouse(v0: DocsView, m: MouseEvent, layout: DocsLayout, doc: 
     const hovered = hit && hit.kind !== 'link' ? hitId(hit) : '';
     if (hovered !== v.hover) v = { ...v, hover: hovered };
   }
-  else if (m.kind === 'wheel-up' || m.kind === 'wheel-down') {
+  else if (v.collapsed) {
+    // The rail: ‹ brings the pane back, a tab's name brings it back on that tab; the wheel and the rest do nothing.
+    if (m.kind === 'down' && m.button === 0 && !m.ctrl && !m.alt && !m.shift && (hit?.kind === 'expand' || hit?.kind === 'tab')) {
+      return { v: hit.kind === 'tab' ? selectTab(v, hit.index) : { ...v, hover: '' }, effect: { t: 'expand' } };
+    }
+  } else if (m.kind === 'wheel-up' || m.kind === 'wheel-down') {
     const d = m.kind === 'wheel-up' ? -3 : 3;
     if (m.row === 0) return { v: selectTab(v, (v.active + Math.sign(d) + v.tabs.length) % v.tabs.length), effect: null };
     const tab = activeDocsTab(v);

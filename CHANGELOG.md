@@ -17,10 +17,15 @@ the release notes.
 - The session docs pane is laid out as Codex's sidebar: its open tabs from the left of the tab bar, the active one
   shaded, and at the right end `+`, which shows the list, and `›`, which hides the pane. The list is headed *Open in
   sidebar*, with the session the pane follows; each file shows its name and then its folder, dimmed, each section's
-  heading gives its count, and the selected row is a bar across the pane.
-- `›` or Ctrl+Q hides the docs pane: it closes, the agent takes the whole width again, and the next docs pane for the
-  session (*Show session docs*, a file link, `oak docs open`) opens the tabs it had. A pane that starts a new version
-  of OAK after `oak update` opens its tabs again too; before, they started over.
+  heading gives its count, and the selected row is a bar across the pane. It is drawn in OAK's colours, in the theme
+  chosen in OAK's options: the selected row and the list's `+` on OAK's coral, the active tab on the theme's grey, code
+  in amber, and links and list numbers in coral, where they were blue and cyan.
+- `›` or Ctrl+Q hides the docs pane to a rail: herdr narrows it as far as it allows (a tenth of the width it shares
+  with the agent), and the rail shows `‹` and the open tabs' names. `‹`, a tab's name, Ctrl+Q, or a file opened from a
+  link or `oak docs open` widens it back to its width. Where herdr cannot narrow it (the agent zoomed over it), it
+  closes instead, and the next docs pane for the session (*Show session docs*, a file link, `oak docs open`) opens the
+  tabs it had. A pane that starts a new version of OAK after `oak update` opens its tabs again too, on the rail if it
+  was hidden; before, they started over.
 
 - The terminal app's herdr tab names OAK docs' key on its key row (`ctrl+b f OAK docs`) and in the status after herdr's
   prefix (`f OAK docs`), as herdr's config binds it; before, only OAK's tab keys were named there.

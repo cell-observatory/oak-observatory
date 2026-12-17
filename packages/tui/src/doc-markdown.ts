@@ -16,7 +16,7 @@ import { fileURLToPath, pathToFileURL } from 'url';
 import MarkdownIt = require('markdown-it');
 import { displayWidth } from './textwidth';
 import { blockStateAfter, highlightShell, highlightSource } from './syntax';
-import type { ColorDepth } from './glyphs';
+import { hueParams, type ColorDepth, type InkKey } from './glyphs';
 import { displayMath, displayOpener, inlineMath, type MathSpan } from './doc-math';
 import { mermaidLayout, type MermaidFailure } from './doc-mermaid';
 import { IMAGE_MAX_ROWS, imageBlock, type DocImage, type ImageCaps } from './doc-images';
@@ -46,21 +46,24 @@ interface Run { text: string; style: Style; link?: string; image?: number }
 
 const patch = (a: Style, b: Style | undefined): Style => (b ? { ...a, ...b } : a);
 const HEADING: Style[] = [{ bold: true, underline: true }, { bold: true }, { bold: true, italic: true }, { italic: true }, { italic: true }, { italic: true }];
-const CODE: Style = { fg: '36' };
-const LINK: Style = { fg: '36', underline: true };
-const ORDERED: Style = { fg: '94' };
+const CODE: Style = { fg: 'code' };
+const LINK: Style = { fg: 'link', underline: true };
+const ORDERED: Style = { fg: 'ordered' };
+/** The roles' hues, from OAK's palette in the theme in force (glyphs.ts): code amber, links and list numbers coral. A
+ *  style's other `fg` is an SGR parameter as written (the syntax highlighter's). */
+const ROLE: Record<string, InkKey> = { code: 'pending', link: 'accent', ordered: 'accent' };
 const HEADER: Style = { bold: true };
 const DIM: Style = { dim: true };
 const PLAIN: Style = {};
 
-function sgr(s: Style): string {
+function sgr(s: Style, depth: ColorDepth | string): string {
   const c: string[] = [];
   if (s.bold) c.push('1');
   if (s.dim) c.push('2');
   if (s.italic) c.push('3');
   if (s.underline) c.push('4');
   if (s.strike) c.push('9');
-  if (s.fg) c.push(s.fg);
+  if (s.fg) c.push(ROLE[s.fg] ? hueParams(ROLE[s.fg], depth) : s.fg);
   return c.length ? `\x1b[${c.join(';')}m` : '';
 }
 
@@ -472,7 +475,7 @@ class Writer {
         if (last && last.url === r.link && last.to === col) last.to += w;
         else links.push({ from: col, to: col + w, url: r.link });
       }
-      const code = this.none ? '' : sgr(patch(base, r.style));
+      const code = this.none ? '' : sgr(patch(base, r.style), this.o.depth);
       if (code !== open) {
         if (open) s += '\x1b[0m';
         s += code;

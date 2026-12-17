@@ -10,6 +10,7 @@
  * and the block stays a code block: never a partial diagram.
  */
 import { displayWidth } from './textwidth';
+import { hueParams } from './glyphs';
 
 const MAX_SOURCE = 16 * 1024;
 const MAX_NODES = 16;
@@ -307,9 +308,9 @@ export function renderMermaid(source: string, maxWidth: number): { text: string;
   return 'rows' in r ? r.rows : null;
 }
 
-/** The diagram's rows, plain or tinted: edges in cyan, boxes and text as written. */
+/** The diagram's rows, plain or tinted: edges in code's hue (OAK's amber), boxes and text as written. */
 export function mermaidRows(source: string, maxWidth: number, depth: string): string[] | null {
   const rows = renderMermaid(source, maxWidth);
   if (!rows) return null;
-  return rows.map((spans) => spans.map((s) => (depth !== 'none' && s.role === 'edge' && s.text.trim() ? `\x1b[36m${s.text}\x1b[39m` : s.text)).join(''));
+  return rows.map((spans) => spans.map((s) => (depth !== 'none' && s.role === 'edge' && s.text.trim() ? `\x1b[${hueParams('pending', depth)}m${s.text}\x1b[39m` : s.text)).join(''));
 }

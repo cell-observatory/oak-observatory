@@ -67,7 +67,7 @@ test('docs markdown: lists number, nest, hang and space as Codex does', () => {
     '3. High-confidence churn reduction: consolidate table-driven filter tests.'].join('\n'));
   // Ordered markers are blue; a quote is dim.
   const r = tui.renderDoc('1. one\n\n> said', 80, { markdown: true, depth: '256' });
-  assert.equal(r.rows[0], '\x1b[94m1. \x1b[0mone');
+  assert.equal(r.rows[0], '\x1b[38;5;173m1. \x1b[0mone', 'a list number in OAK\'s coral');
   assert.equal(r.rows[2], '\x1b[2m│ said\x1b[0m');
 });
 
@@ -95,7 +95,7 @@ test('docs markdown: headings, quotes, rules, code, HTML, entities and escapes',
   const r = tui.renderDoc('# H1\n## H2\n### H3\n#### H4\n> quote\n>> nested\n\n---\n\n    indented code\n\n```python\ndef f(x): return x\n```', 80, { markdown: true, depth: '256' });
   assert.deepEqual(r.rows.slice(0, 7), ['\x1b[1;4mH1\x1b[0m', '', '\x1b[1mH2\x1b[0m', '', '\x1b[1;3mH3\x1b[0m', '', '\x1b[3mH4\x1b[0m']);
   assert.deepEqual(r.rows.slice(8, 13).map(stripSgr), ['│ quote', '│ ', '│ │ nested', '', '———']);
-  assert.equal(r.rows[14], '    \x1b[36mindented code\x1b[0m');
+  assert.equal(r.rows[14], '    \x1b[38;5;179mindented code\x1b[0m', 'code in OAK\'s amber');
   assert.match(r.rows[16], /^\x1b\[38;5;\d+mdef\x1b\[0m /, 'the existing highlighter colours the fence');
   assert.equal(plain('<div>raw *html*</div>\n\nInline <b>bold</b> &amp; &copy; \\*lit\\* and a\\\nbreak', 80),
     '<div>raw *html*</div>\n\nInline bold & © *lit* and a\nbreak');
@@ -193,7 +193,7 @@ test('docs markdown: nested quote bars repeat on wrapped lines and leave room fo
 });
 
 test('docs markdown: inline HTML styles nest, break lines and preserve source positions', () => {
-  for (const [tag, code] of Object.entries({ b: 1, strong: 1, i: 3, em: 3, u: 4, s: 9, del: 9, code: 36, kbd: 36 })) {
+  for (const [tag, code] of Object.entries({ b: 1, strong: 1, i: 3, em: 3, u: 4, s: 9, del: 9, code: '38;5;179', kbd: '38;5;179' })) {
     const r = tui.renderDoc('a <' + tag + '>word</' + tag + '> z', 8, { markdown: true, depth: '256' });
     assert.deepEqual(r.rows, ['a \x1b[' + code + 'mword\x1b[0m z'], tag);
   }
@@ -214,7 +214,7 @@ test('docs markdown: wrapped web labels carry OSC 8 destinations on every row', 
   const url = 'https://example.org/path?a=1&b=2';
   for (const md of ['[one two three](' + url + ')', '<a href="https://example.org/path?a=1&amp;b=2">one two three</a>']) {
     const r = tui.renderDoc(md, 8, { markdown: true, depth: '256' });
-    assert.deepEqual(r.rows, ['\x1b[4;36mone two\x1b[0m', '\x1b[4;36mthree\x1b[0m']);
+    assert.deepEqual(r.rows, ['\x1b[4;38;5;173mone two\x1b[0m', '\x1b[4;38;5;173mthree\x1b[0m']);
     assert.deepEqual([...r.links.values()], [7, 5].map((to) => [{ from: 0, to, url }]));
   }
   assert.equal(plain('[](' + url + ')', 80), url);
