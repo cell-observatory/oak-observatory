@@ -2,11 +2,13 @@
  * The shared Codex server: the app-server daemon `codex remote-control start` runs, which the user's phone reaches. A
  * thread a Codex process holds in its own embedded server cannot be driven from there ("already has an active writer"),
  * so OAK makes its Codex agents' threads on the shared server and runs `codex --remote … resume <id>` in their tabs.
- * OAK only looks for the server; it never starts one. Not on Windows, where OAK keeps the embedded launch.
+ * When none runs, OAK starts it, with remote control (ensureCodexSharedServer). Not on Windows, where OAK keeps the
+ * embedded launch.
  *
  * Verified against Codex 0.174 with a private server: the control socket speaks JSON-RPC in WebSocket text frames (an
  * HTTP/1.1 upgrade on the Unix socket); `codex app-server daemon version` names the running server's socket, and exits 1
- * having started nothing when none runs.
+ * having started nothing when none runs. `codex remote-control start` starts the server with remote control in a few
+ * seconds, leaves a running one alone, and exits 1 while the server's remote connection is not up yet.
  */
 import * as fs from 'fs';
 import * as net from 'net';
@@ -27,6 +29,25 @@ export function codexSharedServer(platform: NodeJS.Platform = process.platform):
   } catch {
     return null;
   }
+}
+
+/**
+ * The shared server's control socket, the server started with remote control when none runs, so the phone reaches what
+ * OAK runs on it: `started` when this call started it, else `error` says why none runs. Null on Windows.
+ */
+export function ensureCodexSharedServer(platform: NodeJS.Platform = process.platform): { socket: string | null; started: boolean; error?: string } {
+  const running = codexSharedServer(platform);
+  if (running || platform === 'win32') return { socket: running, started: false };
+  let error = '';
+  try {
+    const r = spawnToolSync(process.env.CODEX_PATH || 'codex', ['remote-control', 'start'], { encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'ignore', 'pipe'] });
+    error = r.error ? String(r.error.message) : String(r.stderr ?? '').trim().split('\n').filter((l) => !/^WARNING:/.test(l)).pop() ?? '';
+  } catch (e) {
+    error = String((e as Error).message || e);
+  }
+  // Its exit status is not the answer (1 while the remote connection comes up): the running server is.
+  const socket = codexSharedServer(platform);
+  return socket ? { socket, started: true } : { socket: null, started: false, error: error || 'it did not start' };
 }
 
 /** One frame from the client: final, text, masked (RFC 6455 requires a client to mask). */
