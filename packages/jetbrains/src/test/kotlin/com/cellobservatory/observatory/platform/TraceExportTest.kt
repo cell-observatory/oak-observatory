@@ -114,7 +114,7 @@ esac
             "export --preview --json --session same-id | deadline=",
             "summary --markdown --session same-id --machine lab-a | deadline=120000",
             "open --json -- -starts-with-a-dash.json | deadline=",
-        ), calls())
+        ), calls().filter { it.substringBefore(' ') in setOf("export", "summary", "open") }) // not the project's own polls (views, multitask), which may run meanwhile
         assertNotNull(com.cellobservatory.observatory.model.TraceParser.preview(ok[0].stdout))
         assertNotNull(com.cellobservatory.observatory.model.TraceParser.file(ok[4].stdout))
         val failed = offEdt { ObservatoryCli.runCancellable(ObservatoryCli.exportArgs("missing", "lab-a"), null, EmptyProgressIndicator()) }
