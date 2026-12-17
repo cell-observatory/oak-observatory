@@ -930,10 +930,15 @@ setInterval(() => {
     for (let i = 0; i < 250 && fs.existsSync(input); i++) await new Promise((resolve) => setTimeout(resolve, 20));
   };
   const calls = () => fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
-  /** The stub's last call, once it has started: the pane draws before its child process is up. */
+  /** The stub's next call matching `want`, after the one the last check found, once it has started: the pane draws
+   *  before its child process is up, and a tracelet read the pane's timer started just before may log after it. */
+  let checked = 0;
   const called = async (want) => {
-    for (let i = 0; i < 250 && JSON.stringify(calls().at(-1)) !== JSON.stringify(want); i++) await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.deepEqual(calls().at(-1), want);
+    const found = () => calls().findIndex((c, i) => i >= checked && JSON.stringify(c) === JSON.stringify(want));
+    for (let i = 0; i < 250 && found() < 0; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+    const at = found();
+    assert.ok(at >= 0, `${JSON.stringify(want)} after call ${checked}: ${JSON.stringify(calls().slice(checked))}`);
+    checked = at + 1;
   };
 
   // The list: the Tracelet row first, then the files newest first, the cursor on the newest file.
