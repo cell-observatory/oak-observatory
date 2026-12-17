@@ -399,7 +399,7 @@ test('docs render: Mermaid flowcharts draw as Codex draws them, multiline edge l
   assert.match(shapes, /^╭─+╮\n│ Start +│/);
   assert.match(shapes, /│ ◇ Ready\? │/);
   assert.equal(shapes.match(/yes/g).length, 2, 'one edge to each of an & group');
-  assert.ok(mermaidRows('graph LR\nA-->B', 100, 'truecolor').some((r) => r.includes('\x1b[36m')), 'edges tinted');
+  assert.ok(mermaidRows('graph LR\nA-->B', 100, 'truecolor').some((r) => r.includes('\x1b[38;2;217;164;65m')), 'edges tinted, in OAK\'s amber');
   // Outside the subset: no diagram.
   for (const s of ['sequenceDiagram\nA->>B: hi', 'flowchart TD\nsubgraph one\nA-->B\nend', 'flowchart TD\nA((round))-->B', 'flowchart TD\nA==>B', 'flowchart TD\nA-->B\nstyle A fill:#f9f',
     'flowchart XY\nA-->B', 'flowchart TD\nA["#quot;"]-->B', `flowchart TD\n${Array.from({ length: 17 }, (_, i) => `N${i}-->N${i + 1}`).join('\n')}`]) {
@@ -452,7 +452,7 @@ test('docs render: inline math draws Greek letters, scripts and symbols; prices 
     [String.raw`$x$y and $\unknown{x}$`, String.raw`$x$y and $\unknown{x}$`],
   ]) assert.equal(md(source), want, source);
   // Code spans are not math; math is not emphasis.
-  assert.equal(tui.renderDoc('`$\\alpha$` and $a_1 * b_2 * c$', 80, { markdown: true, depth: '256' }).rows[0], '\x1b[36m$\\alpha$\x1b[0m and a₁ * b₂ * c');
+  assert.equal(tui.renderDoc('`$\\alpha$` and $a_1 * b_2 * c$', 80, { markdown: true, depth: '256' }).rows[0], '\x1b[38;5;179m$\\alpha$\x1b[0m and a₁ * b₂ * c');
   assert.equal(md('# Energy $E=mc^2$'), 'Energy E=mc²');
   assert.equal(tui.renderDoc('$\\text{a_b_c}$ and $\\text{x*y*z}$ and *em*', 80, { markdown: true, depth: '256' }).rows[0], 'a_b_c and x*y*z and \x1b[3mem\x1b[0m');
   assert.deepEqual(math.inlineMath('$a$ and `$b$`', [[7, 12]]).map((s) => s.text), ['a']);

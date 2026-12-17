@@ -17,7 +17,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as core from '@oak-observatory/core';
 import { createDecoder } from './input';
-import { colorDepth as detectColorDepth } from './glyphs';
+import { colorDepth as detectColorDepth, setTheme } from './glyphs';
 import { sanitizeCell, stripSgr, wrapVisible } from './textwidth';
 import { activeDocsTab, chooserItems, clamp, docsKey, docsLayout, docsMouse, docsPathCopy, emptyDocsView, followDocsTail,
   homeCursor, scrollToDocsCitation, setDocsTab, showDocsTab, type DocsEntry, type DocsItem, type DocsTabView, type DocsView } from './docs-view';
@@ -314,6 +314,8 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
   const tab = selfInfo.tab_id;
   const depth = detectColorDepth(env, !!out.isTTY);
   const prefs = core.readPrefs();
+  // OAK's palette, in the theme chosen in its options.
+  setTheme(prefs.theme);
   let agent: AgentInfo = { pane: firstAgent, terminal: '-', session: null, kind: null, cwd: null, tab };
   let state = emptyDocsView('', null);
   const docs = new Map<string, { content: DocContent; rendered: RenderedDoc | null; width: number }>();
@@ -436,11 +438,13 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
     return d.rendered;
   };
 
-  const layout = () => docsLayout(state, cols(), rows(), rendered(), depth);
+  // The rail draws no document: none is rendered for its width.
+  const shown = (): RenderedDoc | null => state.collapsed ? null : rendered();
+  const layout = () => docsLayout(state, cols(), rows(), shown(), depth);
   let painted = false;
   const paint = (): void => {
     if (ended || editing) return;
-    const r = rendered();
+    const r = shown();
     const { lines } = docsLayout(state, cols(), rows(), r, depth);
     // Each row placed by address: nothing relies on a newline, so a frame can never scroll the screen. Images the rows
     // draw are uploaded first (doc-images.ts), once each.
@@ -793,9 +797,61 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
     out.write(MOUSE_OFF + CURSOR_SHOW + ALT_OFF);
   };
 
+  // --- the rail. Hidden, the pane stays, held by herdr at its narrowest (a tenth of the split it shares with the agent):
+  // the agent's pane grows right over it, and it grows left again by as much. `split` is that split, `ratio` where it was.
+  let rail: { split: string; ratio: number } | null = null;
+  try {
+    const r = JSON.parse(env.OAK_DOCS_RAIL || 'null') as { split?: unknown; ratio?: unknown } | null;
+    if (r && typeof r.split === 'string' && typeof r.ratio === 'number') rail = { split: r.split, ratio: r.ratio };
+  } catch { /* none */ }
+  const herdrLayout = () => core.herdrRequest('pane.layout', { pane_id: self }, { timeoutMs: 3000 }).then((r) => r.layout, () => null);
+  const resize = (pane: string, direction: 'left' | 'right', amount: number) =>
+    core.herdrRequest('pane.resize', { pane_id: pane, direction, amount }, { timeoutMs: 3000 }).then((r) => r.resize, () => null);
+  /** A resize under way: a second ctrl+q meanwhile would find the split already moved and close the pane. */
+  let moving = false;
+  /** Narrow to the rail; where herdr does not narrow the pane (zoomed, or no split to move), close it as before, keeping
+   *  its tabs for the next pane. */
+  const collapse = async (): Promise<void> => {
+    if (moving || state.collapsed) return;
+    moving = true;
+    try { await narrow(); } finally { moving = false; }
+  };
+  const narrow = async (): Promise<void> => {
+    const before = await herdrLayout();
+    const after = before && !before.zoomed ? await resize(agent.pane, 'right', 1) : null;
+    const width = (l: core.HerdrApi.PaneLayoutSnapshot | null | undefined) => l?.panes.find((p) => p.pane_id === self)?.rect.width ?? 0;
+    const moved = after?.changed ? after.layout.splits.find((s) => before!.splits.some((b) => b.id === s.id && s.ratio > b.ratio)) : undefined;
+    const was = moved && before!.splits.find((b) => b.id === moved.id)!.ratio;
+    if (ended) return;
+    if (!moved || was === undefined || width(after!.layout) >= width(before)) {
+      if (moved && was !== undefined) await resize(self, 'left', moved.ratio - was);
+      saveTabs();
+      return finish({ handClosed: true });
+    }
+    rail = { split: moved.id, ratio: was };
+    state = { ...state, collapsed: true, hover: '', picker: null };
+    paint();
+  };
+  /** Back from the rail, to where the split was (as far as herdr allows, if it moved since). */
+  const expand = async (): Promise<void> => {
+    if (moving) return;
+    const r = rail;
+    rail = null;
+    state = { ...state, collapsed: false, hover: '' };
+    if (!r) return paint();
+    moving = true;
+    try {
+      const now = (await herdrLayout())?.splits.find((s) => s.id === r.split);
+      if (now && now.ratio - r.ratio > 0.001) await resize(self, 'left', now.ratio - r.ratio);
+    } finally { moving = false; }
+    if (!ended) paint();
+  };
+
   const finish = (opts: { handClosed?: boolean; handoff?: string } = {}): void => {
     if (ended) return;
     ended = true;
+    // A pane that ends on the rail was hidden by hand: its tabs are kept, and the agent's next focus does not open it.
+    if (state.collapsed && !opts.handClosed) { saveTabs(); opts = { ...opts, handClosed: true }; }
     // Recorded before the process exits: a pane that disappears without it was closed by hand.
     if (opts.handClosed && agent.terminal !== '-') { try { core.markDocsHandClosed(stateDir, agent.pane, agent.terminal); } catch { /* unusable id */ } }
     lock('ended');
@@ -838,6 +894,8 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
       // The old install's folder is gone; the new process starts in the new one's.
       try { process.chdir(path.dirname(fs.realpathSync(o.cli!))); } catch { process.chdir(os.homedir()); }
       const next: NodeJS.ProcessEnv = { ...env, OAK_DOCS_AGENT: agent.pane };
+      // On the rail, the new version starts on it.
+      if (rail) next.OAK_DOCS_RAIL = JSON.stringify(rail); else delete next.OAK_DOCS_RAIL;
       // The new version opens the tabs this one had.
       saveTabs();
       execve.call(process, process.execPath, [process.execPath, ...process.execArgv, ...process.argv.slice(1)], next);
@@ -913,6 +971,8 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
         try { r = JSON.parse(fs.readFileSync(request, 'utf8')); } catch { continue; }
         finally { try { fs.unlinkSync(request); } catch { /* gone */ } }
         if (r?.kind === 'yield' && r.terminal === selfInfo.terminal_id && r.agent === agent.pane) return finish();
+        // A file or the picker asked for brings the pane back from the rail.
+        if (state.collapsed && ((r?.kind === 'show' && r.file) || r?.kind === 'picker')) await expand();
         if (r?.kind === 'message' && r.text) state = { ...state, message: r.text };
         else if (r?.kind === 'show' && r.file) show({ file: r.file, line: r.line, endLine: r.endLine }, true);
         else if (r?.kind === 'picker') await openPicker();
@@ -940,7 +1000,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
       void (async () => {
         agent = await describe(pane);
         lock('open');
-        state = { ...emptyDocsView(state.title, agent.cwd), entries: state.entries.filter((e) => e.byHand) };
+        state = { ...emptyDocsView(state.title, agent.cwd), entries: state.entries.filter((e) => e.byHand), collapsed: state.collapsed };
         docs.clear();
         diffs.clear();
         transcripts.clear();
@@ -969,6 +1029,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
   refreshList(true);
   state.message = '';
   restoreTabs();
+  if (rail) state = { ...state, collapsed: true };
   if (env.OAK_DOCS_FILE) show({ file: env.OAK_DOCS_FILE, line: Number(env.OAK_DOCS_LINE) || undefined,
     endLine: Number(env.OAK_DOCS_END_LINE) || undefined }, true);
   if (env.OAK_DOCS_PICKER) await openPicker();
@@ -1021,10 +1082,11 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
       if (ev.t !== 'key' && ev.t !== 'mouse') continue;
       const screen = layout();
       const active = activeDocsTab(state);
-      const r = ev.t === 'key' ? docsKey(state, ev, Math.max(1, screen.page), rendered()) : docsMouse(state, ev, screen, rendered());
+      const r = ev.t === 'key' ? docsKey(state, ev, Math.max(1, screen.page), shown()) : docsMouse(state, ev, screen, shown());
       state = r.v;
       const e = r.effect;
-      if (e?.t === 'hide') { saveTabs(); return finish({ handClosed: true }); }
+      if (e?.t === 'hide') void collapse();
+      if (e?.t === 'expand') void expand();
       if (e?.t === 'show') show(e, e.byHand);
       if (e?.t === 'edit') {
         const { view } = activeDocsTab(state);

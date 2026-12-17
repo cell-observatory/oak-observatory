@@ -261,7 +261,8 @@ test('docs pane: a citation selects the whole source range including wrapped row
   v = tui.scrollToDocsCitation(v, doc, 1);
   assert.equal(tui.activeDocsTab(v).scroll, doc.src[1]);
   const lines = tui.docsFrame(v, 42, 20, doc, '256');
-  const cited = lines.filter((s) => s.includes('\x1b[44m')).map((line) => stripSgr(line).trimEnd());
+  // On the theme's selection ground, as the active tab above it is.
+  const cited = lines.slice(1).filter((s) => s.includes('\x1b[48;5;238m')).map((line) => stripSgr(line).trimEnd());
   assert.deepEqual(cited, doc.rows.slice(doc.src[1], doc.src[3]));
 });
 
@@ -1092,16 +1093,20 @@ test('docs pane: the tab bar is Codex\'s: the tabs from the left, the active one
   assert.deepEqual(click(layout, 0, 38).effect, { t: 'hide' });
   assert.equal(click(layout, 0, 35).v.active, 0, '+ shows the list');
   assert.deepEqual(tui.docsKey(v, key('q', { ctrl: true }), 10, null).effect, { t: 'hide' }, 'ctrl+q hides it too');
-  // The active tab on grey, the list's + on blue while the list is shown; inverse video where there is no colour.
+  // OAK's colours (glyphs.ts): the active tab on the theme's selection grey, the list's + on the coral, in the panel's ink,
+  // while the list is shown, as OAK's own active tab; inverse video where there is no colour.
   const colour = tui.docsFrame(v, 40, 12, null, '256')[0];
   assert.match(colour, /\x1b\[48;5;238m todo\.md × \x1b\[49m/);
-  assert.doesNotMatch(colour, /\x1b\[30;48;5;39m/);
-  assert.match(tui.docsFrame({ ...v, active: 0 }, 40, 12, null, '256')[0], /\x1b\[30;48;5;39m \+ \x1b\[39;49m/);
+  assert.doesNotMatch(colour, /\x1b\[48;5;173;38;5;234m/);
+  assert.match(tui.docsFrame({ ...v, active: 0 }, 40, 12, null, '256')[0], /\x1b\[48;5;173;38;5;234m \+ \x1b\[39;49m/);
+  assert.match(tui.docsFrame({ ...v, active: 0 }, 40, 12, null, 'truecolor')[0], /\x1b\[48;2;204;120;92;38;2;26;29;36m \+ /);
+  assert.match(tui.docsFrame({ ...v, active: 0 }, 40, 12, null, '16')[0], /\x1b\[30;43m \+ /);
+  for (const depth of ['16', '256', 'truecolor']) assert.doesNotMatch(tui.docsFrame({ ...v, active: 0 }, 40, 12, null, depth).join('\n'), /\x1b\[[0-9;]*(?:4[46]|48;5;39)m/, `${depth}: no blue`);
   assert.match(tui.docsFrame({ ...v, active: 0 }, 40, 12, null, 'none')[0], /\x1b\[7m \+ \x1b\[27m/);
   // The list's selected row is a bar across the pane but its last column.
   const list = tui.docsFrame({ ...v, active: 0 }, 40, 12, null, '256');
   const selected = list.find((l) => stripSgr(l).startsWith('› '));
-  assert.ok(selected.startsWith('\x1b[30;48;5;39m') && displayWidth(stripSgr(selected)) === 39, JSON.stringify(selected));
+  assert.ok(selected.startsWith('\x1b[48;5;173;38;5;234m') && displayWidth(stripSgr(selected)) === 39, JSON.stringify(selected));
   // A pane too narrow for › keeps + and its tabs.
   const narrow = tui.docsLayout(v, 11, 12, null, 'none');
   assert.equal(narrow.hits.some((h) => h.kind === 'hide'), false);
@@ -1109,7 +1114,43 @@ test('docs pane: the tab bar is Codex\'s: the tabs from the left, the active one
   for (const cols of [3, 4, 11, 12, 40]) for (const l of tui.docsFrame(v, cols, 6, null, '256')) assert.ok(displayWidth(l) <= cols, `${cols}: ${JSON.stringify(l)}`);
 });
 
-test('docs pane: › hides the pane: it ends, closed by hand, and the next pane for the session opens its tabs again', {
+test('docs pane: hidden, the pane is a rail: ‹ and its tabs\' names bring it back, the active one shaded; nothing else is read there', () => {
+  const long = '/w/notes/todo-with-a-long-name.md';
+  const v = { ...fileView(fileView(view(['/w/docs/plan.md', long]), '/w/docs/plan.md'), long), collapsed: true };
+  const layout = tui.docsLayout(v, 13, 10, null, 'none');
+  const rows = layout.lines.map(stripSgr);
+  assert.equal(rows[0], ' ‹');
+  assert.equal(rows[2].trim(), 'plan.md');
+  const name = rows.slice(3).filter((r) => r.trim() && r.trim() !== 'ctrl+q show');
+  assert.ok(name.length > 1, 'a long name wraps');
+  assert.equal(name.map((r) => r.trim()).join(''), path.basename(long), 'whole, never cut');
+  assert.equal(rows.at(-1).trim(), 'ctrl+q show');
+  for (const cols of [4, 7, 13, 25]) for (const depth of ['none', '256']) for (const l of tui.docsFrame(v, cols, 10, null, depth)) {
+    assert.ok(displayWidth(stripSgr(l)) <= cols - 1, `${cols}/${depth}: the last column stays empty: ${JSON.stringify(l)}`);
+  }
+  // The active tab's name on the theme's selection grey.
+  const colour = tui.docsFrame(v, 13, 10, null, '256');
+  assert.ok(colour.slice(3).some((l) => l.includes('\x1b[48;5;238m') && stripSgr(l).includes(name[0].trim())));
+  assert.ok(!colour[2].includes('\x1b[48;5;238m'), 'the other tab is not shaded');
+  const at = (kind, row) => layout.hits.find((h) => h.kind === kind && (row === undefined || h.row === row));
+  const click = (row, col) => tui.docsMouse(v, { t: 'mouse', kind: 'down', button: 0, row, col, ctrl: false, alt: false, shift: false }, layout, null);
+  assert.ok(at('expand', 0));
+  assert.deepEqual(click(0, 1).effect, { t: 'expand' }, '‹ brings it back');
+  assert.equal(click(0, 1).v.active, v.active, 'on the tab it had');
+  assert.deepEqual([click(2, 5).effect, click(2, 5).v.active], [{ t: 'expand' }, 1], 'a name brings it back on that tab');
+  assert.deepEqual([click(4, 2).effect, click(4, 2).v.active], [{ t: 'expand' }, 2], 'a wrapped name\'s next row too');
+  const wheel = tui.docsMouse(v, { t: 'mouse', kind: 'wheel-down', button: 0, row: 0, col: 1, ctrl: false, alt: false, shift: false }, layout, null);
+  assert.deepEqual([wheel.effect, wheel.v.active], [null, v.active], 'the wheel does nothing there');
+  for (const k of [key('q', { ctrl: true }), key('enter'), key(' '), key('<'), key('left')]) assert.deepEqual(tui.docsKey(v, k, 10, null).effect, { t: 'expand' }, JSON.stringify(k));
+  for (const k of [key('j'), key('x'), key('escape'), key('c', { ctrl: true }), key('w', { ctrl: true }), key('pgdn', { ctrl: true })]) {
+    const r = tui.docsKey(v, k, 10, null);
+    assert.deepEqual([r.effect, r.v.tabs.length, r.v.active], [null, v.tabs.length, v.active], `${JSON.stringify(k)} is not read on the rail`);
+  }
+  // Shown, ctrl+q hides it as before.
+  assert.deepEqual(tui.docsKey({ ...v, collapsed: false }, key('q', { ctrl: true }), 10, null).effect, { t: 'hide' });
+});
+
+test('docs pane: where herdr does not narrow it (no split to move), › closes the pane: it ends, closed by hand, and the next pane for the session opens its tabs again', {
   skip: process.platform === 'win32' && 'the session docs pane is Linux and macOS only', timeout: 30000,
 }, async (t) => {
   const core = require('../../core/dist');
@@ -1136,6 +1177,8 @@ net.createConnection = () => {
       ...(q.params.pane_id === 'w1:p1' ? { agent: 'claude', agent_session: { kind: 'id', value: ${JSON.stringify(SID)} } } : {}) } };
     if (q.method === 'events.subscribe') result = { type: 'subscription_started' };
     if (q.method === 'pane.layout') result = { type: 'pane_layout', layout: { zoomed: false, panes: [], splits: [] } };
+    if (q.method === 'pane.resize') result = { type: 'pane_resize', resize: { changed: false, reason: 'unchanged', focused_pane_id: 'w1:p1', pane_id: q.params.pane_id,
+      layout: { zoomed: false, panes: [], splits: [] } } };
     if (!result) throw new Error('unexpected fake herdr request: ' + q.method);
     queueMicrotask(() => socket.emit('data', JSON.stringify({ id: q.id, result }) + '\\n'));
   };
@@ -1193,6 +1236,144 @@ setInterval(() => {
   await second.type('\x1b[<0;3;1M\x1b[<0;3;1m');
   await second.type('\x11');
   assert.deepEqual(await second.exited, [0, null]);
+});
+
+test('docs pane: › narrows the pane to the rail; ‹, a tab\'s name, ctrl+q or a file asked for widen it back to where its split was; a pane ended there keeps its tabs, and starts on the rail after an update', {
+  skip: process.platform === 'win32' && 'the session docs pane is Linux and macOS only', timeout: 60000,
+}, async (t) => {
+  const core = require('../../core/dist');
+  const SID = '0d0c0000-0000-4000-8000-0000000041df';
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-docs-rail-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const work = path.join(dir, 'work');
+  fs.mkdirSync(work);
+  fs.writeFileSync(path.join(work, 'a.txt'), 'a only\n');
+  fs.writeFileSync(path.join(work, 'b.txt'), 'b only\n');
+  const fake = path.join(dir, 'fake-herdr.cjs');
+  const split = path.join(dir, 'split.json');
+  const resizes = path.join(dir, 'resizes.log');
+  fs.writeFileSync(split, JSON.stringify({ ratio: 0.5 }));
+  // A herdr whose tab is the agent (w1:p1) and the docs pane (w1:p2) on one split, 160 columns, which moves as herdr's
+  // does: a pane grows toward the side named, a tenth of the split each side at least. Every resize is logged.
+  fs.writeFileSync(fake, `
+const fs = require('node:fs');
+const { EventEmitter } = require('node:events');
+const net = require('node:net');
+const SPLIT = ${JSON.stringify(split)};
+const layout = () => {
+  const { ratio } = JSON.parse(fs.readFileSync(SPLIT, 'utf8'));
+  const left = Math.round(160 * ratio);
+  return { zoomed: false, area: { x: 0, y: 0, width: 160, height: 40 }, focused_pane_id: 'w1:p1', tab_id: 'w1:t1', workspace_id: 'w1',
+    panes: [{ pane_id: 'w1:p1', focused: true, rect: { x: 0, y: 0, width: left, height: 40 } }, { pane_id: 'w1:p2', focused: false, rect: { x: left, y: 0, width: 160 - left, height: 40 } }],
+    splits: [{ id: 'split_0_root', direction: 'right', ratio, rect: { x: 0, y: 0, width: 160, height: 40 } }] };
+};
+net.createConnection = () => {
+  const socket = new EventEmitter();
+  socket.setEncoding = () => {}; socket.destroy = () => {}; socket.end = () => {};
+  socket.write = (bytes) => {
+    const q = JSON.parse(bytes);
+    let result;
+    if (q.method === 'pane.get') result = { type: 'pane_info', pane: { pane_id: q.params.pane_id, tab_id: 'w1:t1', terminal_id: 't-' + q.params.pane_id, cwd: ${JSON.stringify(work)},
+      ...(q.params.pane_id === 'w1:p1' ? { agent: 'claude', agent_session: { kind: 'id', value: ${JSON.stringify(SID)} } } : {}) } };
+    if (q.method === 'events.subscribe') result = { type: 'subscription_started' };
+    if (q.method === 'pane.layout') result = { type: 'pane_layout', layout: layout() };
+    if (q.method === 'pane.resize') {
+      fs.appendFileSync(${JSON.stringify(resizes)}, JSON.stringify(q.params) + '\\n');
+      const { ratio } = JSON.parse(fs.readFileSync(SPLIT, 'utf8'));
+      const { pane_id: pane, direction, amount } = q.params;
+      const next = pane === 'w1:p1' && direction === 'right' ? Math.min(0.9, ratio + amount) : pane === 'w1:p2' && direction === 'left' ? Math.max(0.1, ratio - amount) : ratio;
+      fs.writeFileSync(SPLIT, JSON.stringify({ ratio: next }));
+      result = { type: 'pane_resize', resize: { changed: next !== ratio, focused_pane_id: 'w1:p1', pane_id: pane, layout: layout() } };
+    }
+    if (!result) throw new Error('unexpected fake herdr request: ' + q.method);
+    queueMicrotask(() => socket.emit('data', JSON.stringify({ id: q.id, result }) + '\\n'));
+  };
+  queueMicrotask(() => socket.emit('connect'));
+  return socket;
+};
+setInterval(() => {
+  const file = process.env.FIXTURE_INPUT;
+  if (!fs.existsSync(file)) return;
+  const input = fs.readFileSync(file);
+  fs.unlinkSync(file);
+  process.stdin.emit('data', input);
+}, 40);
+`);
+  const state = path.join(dir, 'plugin-state');
+  const input = path.join(dir, 'input');
+  const env = { ...process.env, HERDR_PANE_ID: 'w1:p2', OAK_DOCS_AGENT: 'w1:p1', HERDR_PLUGIN_STATE_DIR: state, HERDR_SOCKET_PATH: path.join(dir, 'no-socket'),
+    HERDR_BIN: path.join(dir, 'absent-herdr'), XDG_CONFIG_HOME: path.join(dir, 'xdg'), HOME: dir, OAK_NO_BACKGROUND: '1', FIXTURE_INPUT: input };
+  for (const name of Object.keys(env)) if (name.startsWith('HERDR_') && !['HERDR_PANE_ID', 'HERDR_PLUGIN_STATE_DIR', 'HERDR_SOCKET_PATH', 'HERDR_BIN'].includes(name)) delete env[name];
+  delete env.OAK_INDEX;
+  delete env.OAK_DOCS_RAIL;
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const ratio = () => JSON.parse(fs.readFileSync(split, 'utf8')).ratio;
+  const logged = () => fs.existsSync(resizes) ? fs.readFileSync(resizes, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+  const request = (r) => fs.writeFileSync(`${core.docsLockFile(state, 'w1:t1').replace(/\.lock$/, '.request')}.${Date.now()}-${process.pid}`, JSON.stringify(r));
+  const start = (name, extra = {}) => {
+    const output = path.join(dir, name);
+    const fd = fs.openSync(output, 'w');
+    const pane = require('node:child_process').spawn(process.execPath, ['--require', fake, '-e', `require(${JSON.stringify(path.join(__dirname, '../dist'))}).runDocsPane()`],
+      { env: { ...env, ...extra }, stdio: ['ignore', fd, fd] });
+    fs.closeSync(fd);
+    t.after(() => { if (pane.exitCode === null) pane.kill(); });
+    const screen = () => (fs.readFileSync(output, 'utf8').split('\x1b[1;1H').at(-1) ?? '').split(/\x1b\[\d+;1H/).map((row) => stripSgr(row.replace(/\x1b\[K/g, '')));
+    const until = async (what, ok) => { for (let i = 0; i < 250 && !ok(); i++) await wait(40); assert.ok(ok(), `${what}. Screen:\n${screen().join('\n')}`); };
+    const type = async (bytes) => { fs.writeFileSync(input, bytes); await until('the pane read the input', () => !fs.existsSync(input)); };
+    return { pane, exited: require('node:events').once(pane, 'exit'), screen, until, type };
+  };
+  const rail = (s) => s[0] === ' ‹';
+  const bar = (s) => /a\.txt ×.*b\.txt ×/.test(s[0] ?? '');
+  const first = start('frames-1', { OAK_DOCS_FILE: path.join(work, 'a.txt') });
+  await first.until('a.txt is shown', () => first.screen()[0]?.includes('a.txt ×'));
+  request({ kind: 'show', file: path.join(work, 'b.txt') });
+  await first.until('b.txt is shown', () => bar(first.screen()) && first.screen().includes('b only'));
+  // › (column 79 of the 80 a file's frame has): the agent's pane grows right over it, as far as herdr lets it.
+  await first.type('\x1b[<0;79;1M\x1b[<0;79;1m');
+  await first.until('the rail is shown', () => rail(first.screen()));
+  assert.deepEqual(logged(), [{ pane_id: 'w1:p1', direction: 'right', amount: 1 }]);
+  assert.equal(ratio(), 0.9);
+  assert.equal(first.pane.exitCode, null, 'the pane stays');
+  assert.deepEqual(first.screen().slice(2, 4).map((r) => r.trim()), ['a.txt', 'b.txt'], 'its tabs\' names');
+  await first.type('jx\x03');
+  await wait(200);
+  assert.ok(rail(first.screen()) && logged().length === 1, 'other keys, ctrl+c among them, are not read on the rail');
+  // A tab's name (row 3, 1-based 4): back to where the split was, on that tab.
+  await first.type('\x1b[<0;3;4M\x1b[<0;3;4m');
+  await first.until('the pane is back on b.txt', () => bar(first.screen()) && first.screen().includes('b only'));
+  assert.deepEqual(logged()[1].pane_id + ' ' + logged()[1].direction, 'w1:p2 left');
+  assert.ok(Math.abs(logged()[1].amount - 0.4) < 1e-9 && Math.abs(ratio() - 0.5) < 1e-9, `back to 0.5: ${JSON.stringify(logged())} ${ratio()}`);
+  // ctrl+q hides it and shows it again; pressed twice at once, the second waits on the first rather than closing the pane.
+  await first.type('\x11\x11');
+  await first.until('the rail again', () => rail(first.screen()));
+  await wait(200);
+  assert.equal(first.pane.exitCode, null, 'a second ctrl+q while the first narrows does not close the pane');
+  await first.type('\x11');
+  await first.until('back again', () => bar(first.screen()));
+  assert.ok(Math.abs(ratio() - 0.5) < 1e-9);
+  // A file asked for (a link, `oak docs open`) brings it back from the rail.
+  await first.type('\x11');
+  await first.until('the rail a third time', () => rail(first.screen()));
+  request({ kind: 'show', file: path.join(work, 'a.txt') });
+  await first.until('back on a.txt', () => bar(first.screen()) && first.screen().includes('a only'));
+  assert.ok(Math.abs(ratio() - 0.5) < 1e-9);
+  // Ended on the rail (here a newer pane took over): hidden by hand, its tabs kept.
+  await first.type('\x11');
+  await first.until('the rail a fourth time', () => rail(first.screen()));
+  request({ kind: 'yield', terminal: 't-w1:p2', agent: 'w1:p1' });
+  assert.deepEqual(await first.exited, [0, null]);
+  assert.ok(core.docsHandClosed(state, 'w1:p1', 't-w1:p1'), 'the agent\'s next focus does not open it again');
+  assert.ok(fs.existsSync(tui.savedTabsFile(state, SID)), 'its tabs are kept');
+  // A pane started on the rail (as a new version of OAK starts after `oak update`) shows it with its tabs, and widens
+  // back to where the split was before it was hidden.
+  const second = start('frames-2', { OAK_DOCS_RAIL: JSON.stringify({ split: 'split_0_root', ratio: 0.5 }) });
+  await second.until('the rail, with the tabs back', () => rail(second.screen()) && second.screen().slice(2, 4).map((r) => r.trim()).join(' ') === 'a.txt b.txt');
+  await second.type('\x1b[<0;2;1M\x1b[<0;2;1m');
+  await second.until('the pane is back', () => bar(second.screen()));
+  assert.ok(Math.abs(ratio() - 0.5) < 1e-9, `back to 0.5: ${ratio()}`);
+  await second.type('\x11');
+  await second.until('the rail', () => rail(second.screen()));
+  second.pane.kill();
 });
 
 // A pane runs the code it started with until it ends: after `oak update` it started a new pane only by hand.
