@@ -373,10 +373,10 @@ setInterval(() => {
     for (let i = 0; i < 250 && fs.existsSync(input); i++) await new Promise((resolve) => setTimeout(resolve, 20));
   };
 
-  await seen('Subagents', '› ● Euclid [explorer] · running', '    ○ euclid/tests · done', '  ! [fixer] · failed', '  ○ Noether · stopped',
-    'Side chats', '  ○ What does the tokenizer return? · done', '  ● Retry question · running');
+  await seen('Subagents  5', '› ● Euclid [explorer]  running', '    ○ euclid/tests  done', '  ! [fixer]  failed', '  ○ Noether  stopped',
+    'Side chats  3', '  ○ What does the tokenizer return?  done', '  ● Retry question  running');
   const list = screen().split('\n');
-  assert.ok(list.indexOf('Subagents') < list.indexOf('Side chats'));
+  assert.ok(list.indexOf('Subagents  5') < list.indexOf('Side chats  3'));
   await type('\r');
   await seen('Euclid [explorer] ×', 'Subagent · running', '┌─ From codex', 'Map the modules', 'Working on it');
   // An append shows on a later tick, and the tab, which was at its end, follows it past the page.
@@ -388,16 +388,16 @@ setInterval(() => {
   fs.appendFileSync(files.euclid, lines([{ timestamp: at(32), ordinal: 11, type: 'event_msg', payload: { type: 'task_complete', turn_id: 'turn-3' } }]));
   await seen('Subagent · done');
   await type('q');
-  await seen('› ○ Euclid [explorer] · done');
+  await seen('› ○ Euclid [explorer]  done');
   // The cursor stays on its row when a new listing moves it: Noether starts a turn and goes to the top, running.
   await type('\x1b[B\x1b[B\x1b[B');
-  await seen('› ○ Noether · stopped');
+  await seen('› ○ Noether  stopped');
   fs.appendFileSync(files.aborted, lines([{ timestamp: at(50), ordinal: 20, type: 'event_msg', payload: { type: 'task_started', turn_id: 'turn-50' } }]));
-  await seen('› ● Noether · running');
-  assert.match(screen(), /Subagents\n› ● Noether · running\n {2}○ Euclid/);
+  await seen('› ● Noether  running');
+  assert.match(screen(), /Subagents {2}5\n\n› ● Noether {2}running *\n {2}○ Euclid/);
   // A read that starts after the spawn prompt (the turn window) does not say the first prompt it shows came from the parent.
   await type('Gauss');
-  await seen('filter: Gauss');
+  await seen('Filter: Gauss');
   await type('\r');
   await seen('Answer 50');
   await type('g');
@@ -405,9 +405,9 @@ setInterval(() => {
   assert.doesNotMatch(screen(), /From codex|Ask number 0 /);
   // A side chat with nothing of its own yet says so.
   await type('q');
-  await seen('filter: Gauss');
+  await seen('Filter: Gauss');
   await type('\x7f'.repeat(5) + 'Side chat');
-  await seen('filter: Side chat');
+  await seen('Filter: Side chat');
   await type('\r');
   await seen('Side chat ×', 'Side chat · done', 'Nothing in this transcript yet.');
   // No row of any frame ran past the pane's width (80 columns when stdout is not a terminal).

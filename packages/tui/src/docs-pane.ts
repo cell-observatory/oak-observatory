@@ -20,7 +20,7 @@ import { createDecoder } from './input';
 import { colorDepth as detectColorDepth } from './glyphs';
 import { sanitizeCell, stripSgr, wrapVisible } from './textwidth';
 import { activeDocsTab, chooserItems, clamp, docsKey, docsLayout, docsMouse, docsPathCopy, emptyDocsView, followDocsTail,
-  homeCursor, scrollToDocsCitation, setDocsTab, showDocsTab, type DocsEntry, type DocsItem, type DocsView } from './docs-view';
+  homeCursor, scrollToDocsCitation, setDocsTab, showDocsTab, type DocsEntry, type DocsItem, type DocsTabView, type DocsView } from './docs-view';
 import { readDocsDiff, renderDocsDiff } from './docs-diff';
 import { transcriptRows } from './docs-transcript';
 export * from './docs-view';
@@ -262,25 +262,21 @@ export interface DocsPaneOptions {
 
 interface AgentInfo { pane: string; terminal: string; session: string | null; kind: string | null; cwd: string | null; tab: string }
 
-/** herdr keeps a split's ratio between 0.1 and 0.9 (measured on 0.9.5), so a pane folded to the right of its split
- *  keeps a tenth of the split's width. */
-export const FOLDED_RATIO = 0.9;
-/** The ratio a fold opens back to when the pane was already about as narrow as folded (herdr's own split is 0.5). */
-const UNFOLDED_RATIO = 0.5;
+/** The tabs a pane had when it was hidden (or restarted on a new version of OAK), and the files opened in it by hand: the
+ *  next pane that opens for the same session opens them again, once. */
+interface SavedTabs { tabs: { view: Exclude<DocsTabView, { kind: 'chooser' }>; scroll: number }[]; active: number; byHand: string[] }
 
-/** The innermost side-by-side split with `pane` on its right, as layout.set_split_ratio addresses it (from the tab's
- *  root, false for the first side, true for the second), and its ratio: null when the pane is on no split's right. */
-export function rightSplitOf(root: core.HerdrApi.LayoutNode, pane: string): { path: boolean[]; ratio: number } | null {
-  let found: { path: boolean[]; ratio: number } | null = null;
-  const holds = (node: core.HerdrApi.LayoutNode, at: boolean[]): boolean => {
-    if (node.type === 'pane') return node.pane_id === pane;
-    if (holds(node.first, [...at, false])) return true;
-    if (!holds(node.second, [...at, true])) return false;
-    if (!found && node.direction === 'right') found = { path: at, ratio: node.ratio };
-    return true;
-  };
-  holds(root, []);
-  return found;
+export const savedTabsFile = (stateDir: string, session: string): string => path.join(stateDir, 'docs', `tabs.${session.replace(/[^A-Za-z0-9._-]/g, '_')}.json`);
+
+/** Read and remove a session's saved tabs: null when there are none, or they cannot be read. */
+export function takeSavedTabs(stateDir: string, session: string): SavedTabs | null {
+  const file = savedTabsFile(stateDir, session);
+  let saved: unknown;
+  try { saved = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } finally { try { fs.rmSync(file, { force: true }); } catch { /* gone */ } }
+  const s = saved as Partial<SavedTabs> | null;
+  if (!s || !Array.isArray(s.tabs)) return null;
+  return { tabs: s.tabs.filter((t) => t && typeof t === 'object' && t.view && typeof t.view === 'object'),
+    active: Number.isSafeInteger(s.active) ? s.active! : 0, byHand: Array.isArray(s.byHand) ? s.byHand.filter((f) => typeof f === 'string') : [] };
 }
 
 /** How often a pane looks whether OAK's files changed under it (`oak update`, a rebuild). */
@@ -450,28 +446,6 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
     // draw are uploaded first (doc-images.ts), once each.
     out.write(kitty.flush(r?.images) + (painted ? '' : '\x1b[2J') + lines.map((l, i) => `\x1b[${i + 1};1H${l}\x1b[0m\x1b[K`).join(''));
     painted = true;
-  };
-
-  // --- fold: the split's ratio is set by herdr, so a drag on its border while folded is the user opening it.
-  let unfoldRatio = UNFOLDED_RATIO, folding = false;
-  const ownSplit = async () => rightSplitOf((await core.herdrRequest('layout.export', { pane_id: self }, { timeoutMs: 3000 })).layout.root, self);
-  const setFold = async (fold: boolean): Promise<void> => {
-    if (folding || fold === state.folded) return;
-    folding = true;
-    try {
-      const split = await ownSplit();
-      if (!split) { state = { ...state, message: 'This pane folds only from the right side of a split.' }; return; }
-      if (fold) unfoldRatio = split.ratio < FOLDED_RATIO - 0.05 ? split.ratio : UNFOLDED_RATIO;
-      await core.herdrRequest('layout.set_split_ratio', { pane_id: self, path: split.path, ratio: fold ? FOLDED_RATIO : unfoldRatio }, { timeoutMs: 3000 });
-      state = { ...state, folded: fold, hover: '', message: '' };
-      // Folded away, the pane gives the agent its keys back.
-      if (fold) await core.herdrRequest('pane.focus', { pane_id: agent.pane }, { timeoutMs: 3000 }).catch(() => undefined);
-    } catch (e) {
-      state = { ...state, message: `Could not ${fold ? 'fold' : 'open'} the pane: ${String((e as Error).message || e)}` };
-    } finally {
-      folding = false;
-      paint();
-    }
   };
 
   const constrainScroll = (): void => {
@@ -683,7 +657,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
 
   // --- the tracelet: read by the CLI in a child process, never on the input path (its activity is the Feed's, which reads
   // the transcript), at most every TRACELET_REFRESH_MS and only while its tab is shown.
-  const traceletShown = (): boolean => !state.folded && !state.picker && !state.save && activeDocsTab(state).view.kind === 'tracelet';
+  const traceletShown = (): boolean => !state.picker && !state.save && activeDocsTab(state).view.kind === 'tracelet';
   const readTracelet = (): void => {
     const tl = tracelet;
     if (!agent.session || tl.child || Date.now() - tl.started < TRACELET_REFRESH_MS) return;
@@ -767,6 +741,42 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
     state = { ...state, message: copy ? `This is ${copy}'s session: its tracelet is on ${copy}, and this machine holds the copy oak sync fetched.` : revealStore(session) };
   };
 
+  // --- hidden and opened again
+  const saveTabs = (): void => {
+    if (!agent.session) return;
+    const file = savedTabsFile(stateDir, agent.session);
+    const tabs = state.tabs.slice(1).map((t) => ({ view: t.view as SavedTabs['tabs'][number]['view'], scroll: t.scroll }));
+    const byHand = state.entries.filter((e) => e.byHand).map((e) => e.file);
+    try {
+      if (!tabs.length && !byHand.length) { fs.rmSync(file, { force: true }); return; }
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(`${file}.tmp`, JSON.stringify({ tabs, active: state.active, byHand } satisfies SavedTabs), { mode: 0o600 });
+      fs.renameSync(`${file}.tmp`, file);
+    } catch { /* the next pane opens on the list */ }
+  };
+  /** Open the tabs the session's last pane had, in their order, the active one active again. */
+  const restoreTabs = (): void => {
+    const saved = agent.session ? takeSavedTabs(stateDir, agent.session) : null;
+    if (!saved) return;
+    for (const file of saved.byHand) if (!state.entries.some((e) => e.file === file)) state = { ...state, entries: [...state.entries, { file, ts: Date.now(), byHand: true }] };
+    const opened: number[] = [];
+    for (const { view, scroll } of saved.tabs) {
+      const before = state.tabs.length;
+      if (view.kind === 'file' && typeof view.file === 'string') show({ file: view.file });
+      else if (view.kind === 'diff') { state = showDocsTab(state, { kind: 'diff', title: view.title, file: view.file }); refreshDiff(view.file, true); }
+      else if (view.kind === 'transcript') openTranscript(view.id);
+      else if (view.kind === 'tracelet') openTracelet();
+      else if (view.kind === 'trace') openTrace(view.file);
+      opened.push(state.tabs.length > before ? state.active : -1);
+      // A transcript opens at its end, as it always does; the others where they were read.
+      const tab = activeDocsTab(state);
+      if (state.tabs.length > before && view.kind !== 'transcript' && Number.isSafeInteger(scroll) && scroll > 0) state = setDocsTab(state, { ...tab, scroll });
+    }
+    const active = saved.active > 0 ? opened[saved.active - 1] ?? -1 : 0;
+    if (active >= 0 && active < state.tabs.length) state = { ...state, active, lastTab: active || state.lastTab };
+    constrainScroll();
+  };
+
   // --- the terminal
   const enter = (): void => {
     out.write(ALT_ON + CURSOR_HIDE + MOUSE_ON);
@@ -828,8 +838,8 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
       // The old install's folder is gone; the new process starts in the new one's.
       try { process.chdir(path.dirname(fs.realpathSync(o.cli!))); } catch { process.chdir(os.homedir()); }
       const next: NodeJS.ProcessEnv = { ...env, OAK_DOCS_AGENT: agent.pane };
-      if (state.folded) next.OAK_DOCS_FOLDED = String(unfoldRatio);
-      else delete next.OAK_DOCS_FOLDED;
+      // The new version opens the tabs this one had.
+      saveTabs();
       execve.call(process, process.execPath, [process.execPath, ...process.execArgv, ...process.argv.slice(1)], next);
     } catch (e) {
       enter();
@@ -903,8 +913,6 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
         try { r = JSON.parse(fs.readFileSync(request, 'utf8')); } catch { continue; }
         finally { try { fs.unlinkSync(request); } catch { /* gone */ } }
         if (r?.kind === 'yield' && r.terminal === selfInfo.terminal_id && r.agent === agent.pane) return finish();
-        // A file, the picker or "Show session docs" asked of a folded pane opens it back.
-        if (state.folded && (r?.kind === 'open' || r?.kind === 'show' || r?.kind === 'picker')) await setFold(false);
         if (r?.kind === 'message' && r.text) state = { ...state, message: r.text };
         else if (r?.kind === 'show' && r.file) show({ file: r.file, line: r.line, endLine: r.endLine }, true);
         else if (r?.kind === 'picker') await openPicker();
@@ -956,20 +964,11 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
   lock('open');
   enter();
   state = emptyDocsView(agent.kind ?? 'agent', agent.cwd);
-  // A pane that restarted folded (after `oak update`, below) comes back folded, and opens to the width it had; unless the
-  // split was opened meanwhile.
-  const restartedFolded = Number(env.OAK_DOCS_FOLDED);
-  if (restartedFolded > 0 && restartedFolded < 1) {
-    state = { ...state, folded: true };
-    unfoldRatio = restartedFolded;
-    void ownSplit().then((split) => {
-      if ((!split || split.ratio < FOLDED_RATIO - 0.02) && state.folded) { state = { ...state, folded: false }; painted = false; paint(); }
-    }, () => undefined);
-  }
   state.message = 'Reading the session\'s files…';
   paint();
   refreshList(true);
   state.message = '';
+  restoreTabs();
   if (env.OAK_DOCS_FILE) show({ file: env.OAK_DOCS_FILE, line: Number(env.OAK_DOCS_LINE) || undefined,
     endLine: Number(env.OAK_DOCS_END_LINE) || undefined }, true);
   if (env.OAK_DOCS_PICKER) await openPicker();
@@ -1025,7 +1024,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
       const r = ev.t === 'key' ? docsKey(state, ev, Math.max(1, screen.page), rendered()) : docsMouse(state, ev, screen, rendered());
       state = r.v;
       const e = r.effect;
-      if (e?.t === 'quit') return finish({ handClosed: true });
+      if (e?.t === 'hide') { saveTabs(); return finish({ handClosed: true }); }
       if (e?.t === 'show') show(e, e.byHand);
       if (e?.t === 'edit') {
         const { view } = activeDocsTab(state);
@@ -1048,7 +1047,6 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
       if (e?.t === 'export') exportTrace();
       if (e?.t === 'export-save') saveExport(e.file);
       if (e?.t === 'reveal') reveal();
-      if (e?.t === 'fold') void setFold(!state.folded);
       if (!state.save) preview = null;
       else {
         const file = state.save.file.trim();
@@ -1081,9 +1079,5 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
   out.on('resize', () => {
     for (const d of docs.values()) if (d.content.kind === 'image') d.rendered = null;
     painted = false; constrainScroll(); paint();
-    // Folded, and its border dragged open by hand: the pane is open again.
-    if (state.folded && !folding) void ownSplit().then((split) => {
-      if (split && split.ratio < FOLDED_RATIO - 0.02 && state.folded) { state = { ...state, folded: false }; painted = false; paint(); }
-    }, () => undefined);
   });
 }

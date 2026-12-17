@@ -14,10 +14,13 @@ the release notes.
   The old **Clean store** and **Store location** commands now appear as **Clean tracelets…** and **Tracelets folder**.
   Existing keybindings still work. **Export Trace** replaces **Export full session trace**.
 
-- The session docs pane folds away to the right: the `▸` at the right end of its tab bar narrows it to a strip at the
-  right of its split, a tenth of the split's width (the least herdr gives a side), lists the files' names there, and
-  gives focus back to the agent. The strip's `◂` or Enter opens the pane back to the width it had, as opening a file
-  in it, *Show session docs* or dragging the divider does.
+- The session docs pane is laid out as Codex's sidebar: its open tabs from the left of the tab bar, the active one
+  shaded, and at the right end `+`, which shows the list, and `›`, which hides the pane. The list is headed *Open in
+  sidebar*, with the session the pane follows; each file shows its name and then its folder, dimmed, each section's
+  heading gives its count, and the selected row is a bar across the pane.
+- `›` or Ctrl+Q hides the docs pane: it closes, the agent takes the whole width again, and the next docs pane for the
+  session (*Show session docs*, a file link, `oak docs open`) opens the tabs it had. A pane that starts a new version
+  of OAK after `oak update` opens its tabs again too; before, they started over.
 
 - The terminal app's herdr tab names OAK docs' key on its key row (`ctrl+b f OAK docs`) and in the status after herdr's
   prefix (`f OAK docs`), as herdr's config binds it; before, only OAK's tab keys were named there.

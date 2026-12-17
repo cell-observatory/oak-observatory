@@ -531,11 +531,11 @@ test('docs render: the pane asks the terminal, then uploads before the frame tha
   await until(() => out.slice(from).includes('\u{10EEEE}'), 'the image');
   const after = out.slice(from);
   assert.ok(after.indexOf('\x1b_Ga=t,f=32,') < after.indexOf('\u{10EEEE}'));
-  // 100×30: 25 body rows, one for the label, so 24 rows of 16 pixels: 384×384 in 48×24 cells.
-  assert.match(after, /a=p,U=1,i=\d+,c=48,r=24,q=1/);
-  // Shorter: deleted, fitted again (14 rows, 224 pixels: 28×14 cells) and sent again.
+  // 100×30: 26 body rows, one for the label, so 25 rows of 16 pixels: 400×400, its own size, in 50×25 cells.
+  assert.match(after, /a=p,U=1,i=\d+,c=50,r=25,q=1/);
+  // Shorter: deleted, fitted again (15 rows, 240 pixels: 30×15 cells) and sent again.
   const before = out.length;
   child.resize(100, 20);
-  await until(() => /a=p,U=1,i=\d+,c=28,r=14,q=1/.test(out.slice(before)), 'the image fitted to the new height');
+  await until(() => /a=p,U=1,i=\d+,c=30,r=15,q=1/.test(out.slice(before)), 'the image fitted to the new height');
   assert.match(out.slice(before), /\x1b_Ga=d,d=I,i=\d+,q=2\x1b\\/);
 });
