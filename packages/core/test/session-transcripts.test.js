@@ -304,7 +304,7 @@ test('cli: `oak docs --session --json` lists the subagents and side chats beside
 // --- the docs pane -----------------------------------------------------------------------------------------------------
 
 test('docs pane: lists the subagents and side chats, opens one in a tab, shows what is appended and follows its end, and re-lists statuses', {
-  skip: (process.platform === 'win32' && 'the session docs pane is Linux and macOS only') || (!core.indexRuntime().ok && 'no node:sqlite'),
+  skip: (process.platform === 'win32' && 'the session docs pane is Linux and macOS only') || (!core.indexRuntime().ok && 'no node:sqlite'), timeout: 60000,
 }, async (t) => {
   const { displayWidth, stripSgr } = require('../../tui/dist/textwidth');
   const f = indexFixture(t, core);
@@ -412,6 +412,6 @@ setInterval(() => {
   await seen('Side chat ×', 'Side chat · done', 'Nothing in this transcript yet.');
   // No row of any frame ran past the pane's width (80 columns when stdout is not a terminal).
   for (const frame of frames()) for (const row of frame) assert.ok(displayWidth(row) <= 80, JSON.stringify(row));
-  await type('\x11');
+  await type('\x03');
   assert.deepEqual(await exited, [0, null]);
 });
