@@ -2437,8 +2437,9 @@ for (const check of ['views', 'fallback', 'launch-failed', 'launch-refused', 'ti
 
 // F1 to F3 raise herdr, the Observatory and Review from every tab, in every form a terminal sends them, over every overlay
 // and before herdr sees them, unless herdr's config binds them; herdr's prefix then V opens Review on the focused pane's
-// session, read on the machine that runs it (2026-10-23).
-for (const check of ['tab-keys', 'tab-keys-overlays', 'tab-keys-herdr-config', 'tab-keys-nested', 'review-key']) test(`terminal app tab keys: ${check}`, () => {
+// session, read on the machine that runs it (2026-10-23); from the herdr tab F2 and F3 open the focused pane's session
+// the same way (2026-12-18).
+for (const check of ['tab-keys', 'tab-keys-overlays', 'tab-keys-herdr-config', 'tab-keys-nested', 'review-key', 'tab-keys-follow']) test(`terminal app tab keys: ${check}`, () => {
   const result = require('child_process').spawnSync(process.execPath, [path.join(__dirname, 'fixtures/observatory-app-probe.cjs')], {
     encoding: 'utf8', timeout: 30000, env: { ...process.env, NODE_TEST_CONTEXT: '', OAK_APP_FIX_CHECK: check },
   });
