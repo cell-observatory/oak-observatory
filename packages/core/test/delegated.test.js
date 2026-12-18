@@ -168,6 +168,25 @@ test('delegated: a Codex agent by its rollout; one whose process ended without a
   assert.equal(stateOf('c1').state, 'gone', 'gone is final');
 });
 
+test('delegated: a Codex agent the shared server has loaded takes the server\'s word — busy is working, idle is waiting, a hand it raised is blocked — over its rollout and over a hook\'s hand; without it, the rollout as before', (t) => {
+  const f = indexFixture(t, core);
+  const agent = liveAgent(t, 'codex');
+  const id = '0199aaaa-0000-7000-8000-0000000000c5';
+  record(f, { id: 'c5', kind: 'codex', pid: agent.pid, session: id });
+  const ev = (type) => ({ timestamp: new Date().toISOString(), type: 'event_msg', payload: { type, turn_id: 'turn-1' } });
+  f.rollout(id, f.work, [ev('task_started')]);
+  const codex = (status, hand = null) => ({ codex: new Map([[id, { status, hand }]]) });
+  assert.equal(stateOf('c5').state, 'working', 'no server word: the open turn in the rollout');
+  assert.equal(stateOf('c5', codex('idle')).state, 'waiting', 'the server says idle: the turn is over, whatever the rollout\'s tail shows');
+  assert.equal(stateOf('c5', codex('busy', 'permission')).state, 'blocked', 'waiting on an approval');
+  assert.equal(stateOf('c5', codex('busy', 'question')).state, 'blocked', 'waiting on an answer');
+  assert.equal(stateOf('c5', codex('busy')).state, 'working');
+  core.writeAttention(id, { kind: 'permission', message: 'Bash', ts: Date.now() - 60_000 });
+  assert.equal(stateOf('c5').state, 'blocked', 'without the server: the hook\'s hand');
+  assert.equal(stateOf('c5', codex('busy')).state, 'working', 'the server says no hand is up: the hook\'s is stale');
+  assert.equal(stateOf('c5', { codex: new Map() }).state, 'blocked', 'a thread the server has not loaded: the hook\'s hand still');
+});
+
 test('delegated: a zombie agent is gone on macOS before its parent reaps it', (t) => {
   const f = indexFixture(t, core);
   record(f, { kind: 'codex', pid: 424242, state: 'waiting' });

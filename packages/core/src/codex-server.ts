@@ -50,6 +50,42 @@ export function ensureCodexSharedServer(platform: NodeJS.Platform = process.plat
   return socket ? { socket, started: true } : { socket: null, started: false, error: error || 'it did not start' };
 }
 
+/** A thread's state on the shared server, as OAK's states read it: a turn running (`busy`) or not (`idle`), and while one
+ *  runs the hand it raised: an approval (`permission`), or a question for the user (`question`). */
+export interface CodexThreadStatus { status: 'busy' | 'idle'; hand: 'permission' | 'question' | null }
+
+/**
+ * The shared server's state of each thread it has loaded: the ones a Codex window (`codex --remote`) or the phone has
+ * open; a thread whose window quit is unloaded. Two requests: `thread/loaded/list`, then `thread/list` restricted to those
+ * ids, which reads the server's index with each thread's live status (Codex 0.179: four threads in 8 ms; a turn held on an
+ * approval read `active` with `waitingOnApproval`). An ephemeral thread is never indexed, so never listed: it has no
+ * rollout, so no session of OAK's. Empty when no server runs, on Windows, or when it does not answer; a thread it has not
+ * loaded is not in the map.
+ */
+export async function codexThreadStatuses(socket: string | null = codexSharedServer(), timeoutMs = 3000): Promise<Map<string, CodexThreadStatus>> {
+  const out = new Map<string, CodexThreadStatus>();
+  if (!socket) return out;
+  try {
+    const [loaded] = await codexServerCall(socket, [{ method: 'thread/loaded/list', params: {} }], timeoutMs) as [{ data?: unknown } | undefined];
+    const ids = (Array.isArray(loaded?.data) ? loaded.data : []).filter((id): id is string => typeof id === 'string');
+    // thread/list takes at most 100 ids.
+    for (let i = 0; i < ids.length; i += 100) {
+      const chunk = ids.slice(i, i + 100);
+      const [list] = await codexServerCall(socket, [{ method: 'thread/list', params: { includedThreadIds: chunk, limit: chunk.length } }], timeoutMs) as [{ data?: unknown } | undefined];
+      for (const t of Array.isArray(list?.data) ? list.data : []) {
+        const { id, status } = (t ?? {}) as { id?: unknown; status?: { type?: unknown; activeFlags?: unknown } };
+        if (typeof id !== 'string') continue;
+        if (status?.type === 'idle') out.set(id, { status: 'idle', hand: null });
+        else if (status?.type === 'active') {
+          const flags = Array.isArray(status.activeFlags) ? status.activeFlags : [];
+          out.set(id, { status: 'busy', hand: flags.includes('waitingOnApproval') ? 'permission' : flags.includes('waitingOnUserInput') ? 'question' : null });
+        }
+      }
+    }
+  } catch { /* no answer: nothing is known */ }
+  return out;
+}
+
 /** One frame from the client: final, text, masked (RFC 6455 requires a client to mask). */
 function clientFrame(text: string): Buffer {
   const body = Buffer.from(text);

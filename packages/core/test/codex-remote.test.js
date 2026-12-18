@@ -91,6 +91,48 @@ test('codex server: JSON-RPC over the control socket\'s WebSocket — initialize
   assert.equal(read.big.length, big.length);
 });
 
+test('codex status: the shared server\'s state of each thread it has loaded — busy, idle, and the hand a busy one raised (an approval, a question); a thread not loaded, or in error, is absent; the list is read from the server\'s index, 100 ids at a time; none without a server or on Windows', { skip: POSIX }, async (t) => {
+  const many = Array.from({ length: 103 }, (_, i) => `0199bbbb-0000-7000-8000-${String(i).padStart(12, '0')}`);
+  const states = {
+    [many[0]]: { type: 'idle' },
+    [many[1]]: { type: 'active', activeFlags: [] },
+    [many[2]]: { type: 'active', activeFlags: ['waitingOnApproval'] },
+    [many[3]]: { type: 'active', activeFlags: ['waitingOnUserInput'] },
+    [many[4]]: { type: 'active', activeFlags: ['waitingOnUserInput', 'waitingOnApproval'] },
+    [many[5]]: { type: 'notLoaded' },
+    [many[6]]: { type: 'systemError' },
+  };
+  const codex = await fakeCodexServer(t, {
+    'thread/loaded/list': () => ({ data: many, nextCursor: null }),
+    'thread/list': (p) => ({ data: p.includedThreadIds.map((id) => ({ id, status: states[id] ?? { type: 'idle' } })), nextCursor: null }),
+  });
+  if (!codex) return;
+  const got = await core.codexThreadStatuses();
+  assert.deepEqual([0, 1, 2, 3, 4].map((i) => got.get(many[i])), [
+    { status: 'idle', hand: null }, { status: 'busy', hand: null }, { status: 'busy', hand: 'permission' },
+    { status: 'busy', hand: 'question' }, { status: 'busy', hand: 'permission' }]);
+  assert.ok(!got.has(many[5]) && !got.has(many[6]), 'not loaded, or in error: nothing known');
+  assert.equal(got.size, many.length - 2);
+  const lists = codex.calls('thread/list');
+  assert.deepEqual(lists.map((p) => [p.includedThreadIds.length, p.limit]), [[100, 100], [3, 3]], '100 ids at a time');
+  assert.deepEqual(lists.flatMap((p) => p.includedThreadIds), many);
+  assert.ok(!codex.methods().includes('thread/read'), 'nothing but the list is read');
+  codex.setDown(true);
+  assert.equal((await core.codexThreadStatuses()).size, 0, 'no server running');
+  assert.equal((await core.codexThreadStatuses(null)).size, 0, 'none named (Windows)');
+});
+
+test('codex status: a server that refuses or does not answer leaves nothing known, without throwing', { skip: POSIX }, async (t) => {
+  const codex = await fakeCodexServer(t, { 'thread/loaded/list': () => { throw new Error('busy'); } });
+  if (!codex) return;
+  assert.equal((await core.codexThreadStatuses()).size, 0);
+  const silent = await fakeCodexServer(t, { 'thread/loaded/list': () => new Promise(() => {}) });
+  if (!silent) return;
+  const t0 = Date.now();
+  assert.equal((await core.codexThreadStatuses(silent.socketPath, 200)).size, 0);
+  assert.ok(Date.now() - t0 < 2000, 'bounded by its timeout');
+});
+
 test('codex trust: the folder\'s own entry decides; else its repository\'s main checkout, as Codex resolves a worktree or a subfolder; nothing else is trusted', { skip: POSIX }, (t) => {
   const f = indexFixture(t, core);
   const repo = path.join(f.dir, 'repo');
