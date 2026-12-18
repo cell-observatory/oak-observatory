@@ -15,6 +15,18 @@ const plain = (md, width, o = {}) => tui.renderDoc(md, width, { markdown: true, 
 const key = (k, mods = {}) => ({ t: 'key', key: k, ctrl: false, alt: false, shift: false, ...mods });
 const trimmed = (s) => s.split('\n').map((l) => l.replace(/\s+$/, '')).join('\n');
 
+test('markdown: a diff or patch fence is coloured line by line as the diff tab colours a patch, and keeps its fences without colour', () => {
+  const md = ['```diff', 'diff --git a/x.ts b/x.ts', '--- a/x.ts', '+++ b/x.ts', '@@ -1,2 +1,2 @@', ' same', '-old', '+new', '```'].join('\n');
+  for (const fence of ['diff', 'patch']) {
+    const rows = tui.renderDoc(md.replace('```diff', '```' + fence), 60, { markdown: true, depth: '256' }).rows;
+    assert.deepEqual(rows.slice(0, 4), ['\x1b[1mdiff --git a/x.ts b/x.ts\x1b[0m', '\x1b[1m--- a/x.ts\x1b[0m', '\x1b[1m+++ b/x.ts\x1b[0m', '\x1b[36m@@ -1,2 +1,2 @@\x1b[0m'], fence);
+    assert.deepEqual(rows.slice(5), ['\x1b[31m-old\x1b[0m', '\x1b[32m+new\x1b[0m'], fence);
+    assert.equal(rows[4], '\x1b[38;5;179m same\x1b[0m', 'context stays in the code colour');
+  }
+  assert.ok(tui.renderDoc(md.replace('```diff', '```text'), 60, { markdown: true, depth: '256' }).rows.includes('\x1b[38;5;179m+new\x1b[0m'), 'control: a text fence is not');
+  assert.deepEqual(tui.renderDoc(md, 60, { markdown: true, depth: 'none' }).rows, md.split('\n'));
+});
+
 test('docs markdown: Codex\'s complex document with pane headings, bars, inline HTML and links', () => {
   // The pane names a remote image and its URL (it never fetches one); Codex shows the alt text alone.
   const want = codex.complex.want.replace(/^# /, '').replace(/^> >|^>/gm, (bars) => bars.replaceAll('>', '│'))

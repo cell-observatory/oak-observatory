@@ -4327,6 +4327,27 @@ test('session docs: embedded trace keeps raw JSON reachable with V while v belon
   assert.equal(tui.docsFrameKey({ ...key, key: 'v' }), true);
 });
 
+test('session docs: a .patch or .diff file reads as a coloured patch; other text files stay plain', t => {
+  const { root } = isolated(t);
+  const patch = ['diff --git a/x.ts b/x.ts', '--- a/x.ts', '+++ b/x.ts', '@@ -1,2 +1,2 @@', ' same', '-old', '+new', ''].join('\n');
+  const files = ['fix.patch', 'fix.DIFF', 'fix.txt'].map((name) => { const file = path.join(root, name); fs.writeFileSync(file, patch); return file; });
+  for (const [i, file] of files.entries()) {
+    const controller = tui.createDocsController({ depth: '256', embedded: true, editor: () => 'vim',
+      core: { ...core, sessionHere: () => true, sessionReplica: () => null,
+        listSessionDocs: () => ({ ok: true, files: [{ file, ts: 1 }], cwd: root, sources: [file] }),
+        listSessionTranscripts: () => ({ subagents: [], sideChats: [] }) } });
+    t.after(() => controller.close());
+    controller.retarget({ session: `synthetic-patch-${i}`, cwd: root });
+    controller.handle({ t: 'key', key: 'enter', ctrl: false, alt: false, shift: false });
+    const rows = controller.snapshot().doc.rows;
+    const coloured = path.extname(file).toLowerCase() !== '.txt';
+    assert.equal(rows.includes('\x1b[32m+new\x1b[0m'), coloured, `${path.basename(file)}: additions green`);
+    assert.equal(rows.includes('\x1b[31m-old\x1b[0m'), coloured, `${path.basename(file)}: removals red`);
+    assert.equal(rows.includes('\x1b[36m@@ -1,2 +1,2 @@\x1b[0m'), coloured, `${path.basename(file)}: hunk headers cyan`);
+    if (!coloured) assert.ok(rows.includes('+new'), 'control: a .txt file with the same text is drawn plain');
+  }
+});
+
 test('session docs: terminal editor uses the shared launcher and reloads the edited file on return', t => {
   const { EventEmitter } = require('node:events');
   const { root } = isolated(t);

@@ -9,6 +9,8 @@ the release notes.
 ## [Unreleased]
 
 ### Added
+- The session docs pane draws a `.patch` or `.diff` file, and a `diff` or `patch` code block in markdown, in its diff
+  tab's colours: file headers bold, hunk headers cyan, additions green and removals red. Both were plain text.
 - On the herdr tab, F2 opens the Observatory on the session in herdr's focused pane and F3 opens Review on it, as herdr's
   prefix then `M` or `V` does. The tab is raised at once and shows the session when herdr answers. A pane with no session
   (a shell) leaves the tab as it was, and from the other tabs F2 and F3 switch as before.

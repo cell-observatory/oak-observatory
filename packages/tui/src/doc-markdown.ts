@@ -16,6 +16,7 @@ import { fileURLToPath, pathToFileURL } from 'url';
 import MarkdownIt = require('markdown-it');
 import { displayWidth } from './textwidth';
 import { blockStateAfter, highlightShell, highlightSource } from './syntax';
+import { diffLineSgr } from './docs-diff';
 import { hueParams, type ColorDepth, type InkKey } from './glyphs';
 import { displayMath, displayOpener, inlineMath, type MathSpan } from './doc-math';
 import { mermaidLayout, type MermaidFailure } from './doc-mermaid';
@@ -418,7 +419,9 @@ export interface MarkdownOptions { depth: ColorDepth | string; file?: string; im
 const TABLE_GAP = 2;
 const TABLE_PAD = 1;
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'shell', 'console', 'shellsession', 'fish', 'ksh']);
-const UNHIGHLIGHTED = new Set(['', 'text', 'txt', 'plain', 'plaintext', 'md', 'markdown', 'diff', 'patch', 'log', 'output', 'mermaid']);
+const UNHIGHLIGHTED = new Set(['', 'text', 'txt', 'plain', 'plaintext', 'md', 'markdown', 'log', 'output', 'mermaid']);
+/** Fences drawn as a patch, line by line in the diff tab's colours (docs-diff.ts). */
+const DIFFS = new Set(['diff', 'patch']);
 const MERMAID_NOTICE: Record<MermaidFailure, string> = {
   unsupported: 'This Mermaid diagram uses features the pane does not draw.',
   wide: 'This Mermaid diagram does not fit the pane’s width.',
@@ -946,6 +949,10 @@ class Writer {
   private highlight(src: string, lang: string, fenced: boolean, block: boolean): Run[] {
     if (this.none || !src) return [{ text: src, style: PLAIN }];
     if (SHELLS.has(lang)) return sgrRuns(highlightShell(src, this.o.depth as ColorDepth));
+    if (fenced && DIFFS.has(lang)) {
+      const sgr = diffLineSgr(src);
+      return [{ text: src, style: sgr === '1' ? { bold: true } : sgr ? { fg: sgr } : CODE }];
+    }
     if (!fenced || UNHIGHLIGHTED.has(lang)) return [{ text: src, style: CODE }];
     return sgrRuns(highlightSource(src, this.o.depth as ColorDepth, block));
   }
