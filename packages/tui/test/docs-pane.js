@@ -148,10 +148,13 @@ test('docs pane: the list\'s heading names the agent and session, fills the pane
   const scrolled = tui.setDocsTab(preview, { ...tui.activeDocsTab(preview), scroll: 1 });
   const file = tui.docsFrame(scrolled, 40, 10, shownDoc(['r0', 'r1', 'r2']), 'none');
   assert.ok(file.includes('r1') && !file.includes('r0'), 'scrolled');
-  // The way out is on screen in both views: the list takes letters as its filter, so `q` cannot close it.
-  for (const [mode, w] of [[tui.docsFrame(v, 120, 12, null, 'none'), 'list'], [tui.docsFrame(fileView(v, '/w/docs/x.md'), 120, 8, { rows: ['r0'], src: [0] }, 'none'), 'file']]) {
-    assert.match(stripSgr(mode.slice(-2).join(' ')), /ctrl\+q hide/, w);
-  }
+  // The way out is on screen in both views: › in the tab bar, and on a file > too. The list takes letters (and >) as its
+  // filter, so neither `q` nor > leaves it.
+  const listFrame = tui.docsFrame(v, 120, 12, null, 'none');
+  const fileFrame = tui.docsFrame(fileView(v, '/w/docs/x.md'), 120, 8, { rows: ['r0'], src: [0] }, 'none');
+  for (const [mode, w] of [[listFrame, 'list'], [fileFrame, 'file']]) assert.match(stripSgr(mode[0]), /›\s*$/, w);
+  assert.match(stripSgr(fileFrame.slice(-2).join(' ')), /> hide/);
+  assert.doesNotMatch(stripSgr(listFrame.slice(-2).join(' ')), /hide|ctrl\+q/);
 });
 
 test('docs pane: tabs are reused, switch with keys, keep their scroll and close individually', () => {
@@ -1077,7 +1080,7 @@ setInterval(() => {
   await type('q');
   await type('\x7f'.repeat(5));
   await seen('· trace from a colleague.json', '(opened)');
-  await type('\x11');
+  await type('\x03');
   assert.deepEqual(await exited, [0, null]);
 });
 
@@ -1097,7 +1100,8 @@ test('docs pane: the tab bar is Codex\'s: the tabs from the left, the active one
   assert.deepEqual(click(layout, 0, 39).effect, { t: 'hide' });
   assert.deepEqual(click(layout, 0, 38).effect, { t: 'hide' });
   assert.equal(click(layout, 0, 35).v.active, 0, '+ shows the list');
-  assert.deepEqual(tui.docsKey(v, key('q', { ctrl: true }), 10, null).effect, { t: 'hide' }, 'ctrl+q hides it too');
+  assert.deepEqual(tui.docsKey(v, key('>'), 10, null).effect, { t: 'hide' }, '> hides it too');
+  assert.deepEqual(tui.docsKey(v, key('q', { ctrl: true }), 10, null).effect, null, 'not ctrl+q: OAK takes it to quit');
   // OAK's colours (glyphs.ts): the active tab on the theme's selection grey, the list's + on the coral, in the panel's ink,
   // while the list is shown, as OAK's own active tab; inverse video where there is no colour.
   const colour = tui.docsFrame(v, 40, 12, null, '256')[0];
@@ -1126,10 +1130,10 @@ test('docs pane: hidden, the pane is a rail: ‹ and its tabs\' names bring it b
   const rows = layout.lines.map(stripSgr);
   assert.equal(rows[0], ' ‹');
   assert.equal(rows[2].trim(), 'plan.md');
-  const name = rows.slice(3).filter((r) => r.trim() && r.trim() !== 'ctrl+q show');
+  const name = rows.slice(3).filter((r) => r.trim() && r.trim() !== '< show');
   assert.ok(name.length > 1, 'a long name wraps');
   assert.equal(name.map((r) => r.trim()).join(''), path.basename(long), 'whole, never cut');
-  assert.equal(rows.at(-1).trim(), 'ctrl+q show');
+  assert.equal(rows.at(-1).trim(), '< show');
   for (const cols of [4, 7, 13, 25]) for (const depth of ['none', '256']) for (const l of tui.docsFrame(v, cols, 10, null, depth)) {
     assert.ok(displayWidth(stripSgr(l)) <= cols - 1, `${cols}/${depth}: the last column stays empty: ${JSON.stringify(l)}`);
   }
@@ -1146,13 +1150,25 @@ test('docs pane: hidden, the pane is a rail: ‹ and its tabs\' names bring it b
   assert.deepEqual([click(4, 2).effect, click(4, 2).v.active], [{ t: 'expand' }, 2], 'a wrapped name\'s next row too');
   const wheel = tui.docsMouse(v, { t: 'mouse', kind: 'wheel-down', button: 0, row: 0, col: 1, ctrl: false, alt: false, shift: false }, layout, null);
   assert.deepEqual([wheel.effect, wheel.v.active], [null, v.active], 'the wheel does nothing there');
-  for (const k of [key('q', { ctrl: true }), key('enter'), key(' '), key('<'), key('left')]) assert.deepEqual(tui.docsKey(v, k, 10, null).effect, { t: 'expand' }, JSON.stringify(k));
-  for (const k of [key('j'), key('x'), key('escape'), key('c', { ctrl: true }), key('w', { ctrl: true }), key('pgdn', { ctrl: true })]) {
+  for (const k of [key('enter'), key(' '), key('<'), key('left')]) assert.deepEqual(tui.docsKey(v, k, 10, null).effect, { t: 'expand' }, JSON.stringify(k));
+  for (const k of [key('j'), key('x'), key('escape'), key('>'), key('q', { ctrl: true }), key('c', { ctrl: true }), key('w', { ctrl: true }), key('pgdn', { ctrl: true })]) {
     const r = tui.docsKey(v, k, 10, null);
     assert.deepEqual([r.effect, r.v.tabs.length, r.v.active], [null, v.tabs.length, v.active], `${JSON.stringify(k)} is not read on the rail`);
   }
-  // Shown, ctrl+q hides it as before.
-  assert.deepEqual(tui.docsKey({ ...v, collapsed: false }, key('q', { ctrl: true }), 10, null).effect, { t: 'hide' });
+  // Shown, > hides it, from a document only: the list's filter and find take it as text. ctrl+q is OAK's.
+  const shown = { ...v, collapsed: false };
+  assert.deepEqual(tui.docsKey(shown, key('>'), 10, null).effect, { t: 'hide' });
+  assert.deepEqual(tui.docsKey(shown, key('q', { ctrl: true }), 10, null).effect, null);
+  const list = tui.docsKey(shown, key('q'), 10, null).v;
+  const typed = tui.docsKey(list, key('>'), 10, null);
+  assert.deepEqual([typed.effect, typed.v.filter], [null, '>'], 'typed in the list\'s filter');
+  const finding = tui.docsKey(shown, key('f', { ctrl: true }), 10, null).v;
+  const found = tui.docsKey(finding, key('>'), 10, null);
+  assert.deepEqual([found.effect, tui.activeDocsTab(found.v).search.query], [null, '>'], 'typed in find');
+  // The footer names > only where it hides.
+  const foot = (view) => stripSgr(tui.docsFrame(view, 200, 12, null, 'none').at(-1));
+  assert.match(foot(shown), / · > hide$/);
+  assert.ok(!foot(list).includes('hide') && !foot(finding).includes('hide') && !foot(shown).includes('ctrl+q'), `${foot(list)} | ${foot(finding)}`);
 });
 
 test('docs pane: where herdr does not narrow it (no split to move), › closes the pane: it ends, closed by hand, and the next pane for the session opens its tabs again', {
@@ -1239,11 +1255,11 @@ setInterval(() => {
   assert.match(second.screen()[1], /a\.txt(?: {2}1\/| *$)/, 'a.txt is the active tab, its header on the row below the tabs (a long path wraps it)');
   assert.ok(!fs.existsSync(saved), 'once: the saved tabs are used up');
   await second.type('\x1b[<0;3;1M\x1b[<0;3;1m');
-  await second.type('\x11');
+  await second.type('\x03');
   assert.deepEqual(await second.exited, [0, null]);
 });
 
-test('docs pane: › narrows the pane to the rail; ‹, a tab\'s name, ctrl+q or a file asked for widen it back to where its split was; a pane ended there keeps its tabs, and starts on the rail after an update', {
+test('docs pane: › and > narrow the pane to the rail; ‹, a tab\'s name, < or a file asked for widen it back to where its split was; a pane ended there keeps its tabs, and starts on the rail after an update', {
   skip: process.platform === 'win32' && 'the session docs pane is Linux and macOS only', timeout: 60000,
 }, async (t) => {
   const core = require('../../core/dist');
@@ -1348,22 +1364,25 @@ setInterval(() => {
   await first.until('the pane is back on b.txt', () => bar(first.screen()) && first.screen().includes('b only'));
   assert.deepEqual(logged()[1].pane_id + ' ' + logged()[1].direction, 'w1:p2 left');
   assert.ok(Math.abs(logged()[1].amount - 0.4) < 1e-9 && Math.abs(ratio() - 0.5) < 1e-9, `back to 0.5: ${JSON.stringify(logged())} ${ratio()}`);
-  // ctrl+q hides it and shows it again; pressed twice at once, the second waits on the first rather than closing the pane.
-  await first.type('\x11\x11');
+  // > hides it and < shows it again; > pressed twice at once, the second waits on the first rather than closing the pane.
+  await first.type('>>');
   await first.until('the rail again', () => rail(first.screen()));
   await wait(200);
-  assert.equal(first.pane.exitCode, null, 'a second ctrl+q while the first narrows does not close the pane');
+  assert.equal(first.pane.exitCode, null, 'a second > while the first narrows does not close the pane');
   await first.type('\x11');
+  await wait(200);
+  assert.ok(rail(first.screen()), 'ctrl+q is not read on the rail: OAK takes it to quit');
+  await first.type('<');
   await first.until('back again', () => bar(first.screen()));
   assert.ok(Math.abs(ratio() - 0.5) < 1e-9);
   // A file asked for (a link, `oak docs open`) brings it back from the rail.
-  await first.type('\x11');
+  await first.type('>');
   await first.until('the rail a third time', () => rail(first.screen()));
   request({ kind: 'show', file: path.join(work, 'a.txt') });
   await first.until('back on a.txt', () => bar(first.screen()) && first.screen().includes('a only'));
   assert.ok(Math.abs(ratio() - 0.5) < 1e-9);
   // Ended on the rail (here a newer pane took over): hidden by hand, its tabs kept.
-  await first.type('\x11');
+  await first.type('>');
   await first.until('the rail a fourth time', () => rail(first.screen()));
   request({ kind: 'yield', terminal: 't-w1:p2', agent: 'w1:p1' });
   assert.deepEqual(await first.exited, [0, null]);
@@ -1376,7 +1395,7 @@ setInterval(() => {
   await second.type('\x1b[<0;2;1M\x1b[<0;2;1m');
   await second.until('the pane is back', () => bar(second.screen()));
   assert.ok(Math.abs(ratio() - 0.5) < 1e-9, `back to 0.5: ${ratio()}`);
-  await second.type('\x11');
+  await second.type('>');
   await second.until('the rail', () => rail(second.screen()));
   second.pane.kill();
 });
@@ -1473,6 +1492,6 @@ setInterval(() => {
   await until('the restarted pane did not draw', () => fs.readFileSync(output, 'utf8').split('\x1b[2J').length > clears);
   // It opens the tab once it has listed the session's files.
   await until('the restarted pane did not open its tab again', () => screen().includes('kept.txt ×') && screen().includes('kept line'));
-  fs.writeFileSync(input, '\x11');
+  fs.writeFileSync(input, '\x03');
   assert.deepEqual(await exited, [0, null]);
 });
