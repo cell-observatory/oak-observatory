@@ -818,7 +818,8 @@ test('Observatory detail: a prompt is a box like its calls, who and when on its 
   // In the real frame the box fills the detail pane's text area, from the gutter to the pane's border.
   tui.setTheme('default');
   const frame = tui.renderTreeBody(promptState(), tui.OBSERVATORY_TREE, 120, 30, 'obs-detail', g, 'truecolor').map(l => tui.stripSgr(l));
-  const edge = frame.find(l => l.includes('+- You'));
+  const rect = tui.resolveTree(tui.OBSERVATORY_TREE, { x: 0, y: 0, w: 120, h: 30 }, 'obs-detail').placements.find(p => p.id === 'obs-detail').rect;
+  const edge = frame.find(l => l.includes('+- You'))?.slice(rect.x, rect.x + rect.w);
   assert.match(edge ?? '', /\| \+- You +14:00:30 \+\|$/, `the box spans the pane:\n${frame.join('\n')}`);
 });
 
@@ -4171,4 +4172,172 @@ test('app Workers demand follows the visible pane, including the Observatory tre
     context.tabs = [{}];
     assert.equal(visible(), false, 'another tab has no Workers consumer');
   }
+});
+
+// Session docs use synthetic files and an injected listing; no live session or herdr server is read.
+function docsFixture(t) {
+  const { root } = isolated(t);
+  const source = path.join(root, 'source.jsonl'); fs.writeFileSync(source, '\n');
+  const files = Array.from({ length: 50 }, (_, i) => ({ file: path.join(root, `file-${String(i).padStart(2, '0')}.md`), ts: 100 - i }));
+  for (const { file } of files) fs.writeFileSync(file, '# Synthetic document\n\n' + 'A searchable paragraph.\n'.repeat(90) + '\n![local](missing.png)\n');
+  const state = tui.selectAndPin(fixture(), 'claude-conversation', 'obs-detail', 'local');
+  state.scopeWorker.root = root;
+  state.activeTab = 1; state.tabs[1].root = tui.OBSERVATORY_TREE; state.tabs[1].treeFocus = 'obs-docs'; state.panes = state.tabs[1].panes;
+  const calls = [];
+  let forbidden = false;
+  const injected = { ...core, sessionHere: () => true, sessionReplica: () => null,
+    listSessionDocs: (session, opts) => { assert.equal(forbidden, false, 'session listing on paint path'); calls.push([session, opts]);
+      return { ok: true, files: session === 'working' ? files.slice(0, 1) : files, cwd: root, agent: 'claude', title: session, sources: [source] }; },
+    listSessionTranscripts: () => ({ subagents: [], sideChats: [] }) };
+  const host = tui.createObservatoryDocs(injected, state, { depth: 'none' });
+  t.after(() => host.close());
+  const visible = [{ id: 'obs-docs', cols: 48, rows: 37 }], ids = new Set(['obs-docs']);
+  const sync = () => host.sync(visible, ids);
+  const key = (key, ctrl = false) => host.handle('obs-docs', { t: 'key', key, ctrl, alt: false, shift: false });
+  return { state, host, calls, files, source, root, sync, key, ids, forbid: () => { forbidden = true; } };
+}
+
+test('session docs: default layout places Docs to the right of the conversation', () => {
+  const places = tui.resolveTree(tui.OBSERVATORY_TREE, { x: 0, y: 0, w: 160, h: 40 }, 'obs-detail').placements;
+  const detail = places.find(p => p.view === 'session-detail'), docs = places.find(p => p.view === 'docs');
+  assert.ok(docs, 'the default has a docs leaf');
+  assert.ok(docs.rect.x > detail.rect.x + detail.rect.w);
+  assert.equal(docs.rect.y, detail.rect.y);
+  assert.equal(docs.rect.h, detail.rect.h);
+  assert.equal(tui.parseTree(tui.OBSERVATORY_TREE).second.second.view, 'docs', 'saved docs is a known view');
+});
+
+test('session docs: saved layout migration is once, including after closing and prefs round-trip', () => {
+  const old = { kind: 'split', dir: 'h', ratio: .25, first: { kind: 'pane', id: 'master', view: 'sessions-nav' },
+    second: { kind: 'pane', id: 'detail', view: 'session-detail' } };
+  const migrated = tui.addDocsPane(old);
+  assert.equal(tui.leafViews(migrated).filter(v => v === 'docs').length, 1);
+  assert.equal(migrated.ratio, .25);
+  assert.equal(tui.addDocsPane(migrated), migrated, 'an existing Docs view is not duplicated');
+  const saved = core.parsePrefs({ layout: { version: core.LAYOUT_VERSION, tabs: { observatory: { docsAdded: true,
+    root: tui.closePane(migrated, 'obs-docs'), treeMinimized: ['detail'] } } } }).layout.tabs.observatory;
+  assert.equal(saved.docsAdded, true);
+  assert.deepEqual(saved.treeMinimized, ['detail']);
+  assert.ok(!tui.leafViews(tui.addDocsPane(tui.parseTree(saved.root), saved.docsAdded)).includes('docs'));
+  assert.equal(tui.addDocsPane(old.first), old.first, 'a custom layout without a detail stays as chosen');
+});
+
+test('session docs: pin retargets the files and cwd, clearing old tabs and find', t => {
+  const d = docsFixture(t); d.sync();
+  assert.equal(d.state.docs['obs-docs'].view.entries.length, 50);
+  d.key('enter'); d.key('f', true); for (const ch of 'searchable') d.key(ch);
+  assert.equal(tui.activeDocsTab(d.state.docs['obs-docs'].view).search.query, 'searchable');
+  assert.equal(d.state.docs['obs-docs'].view.tabs.length, 2);
+  Object.assign(d.state, tui.selectAndPin(d.state, 'working', 'obs-detail', 'local'));
+  d.sync();
+  const snap = d.state.docs['obs-docs'];
+  assert.match(snap.view.title, /working/);
+  assert.equal(snap.view.cwd, d.root);
+  assert.equal(snap.view.tabs.length, 1);
+  assert.equal(snap.view.entries.length, 1);
+  assert.equal(d.calls.at(-1)[0], 'working');
+});
+
+test('session docs: remote pin names the machine and attach command without reading local paths', t => {
+  const d = docsFixture(t); d.sync();
+  const before = d.calls.length;
+  Object.assign(d.state, tui.selectAndPin(d.state, 'remote-done', 'obs-detail', 'build'));
+  d.sync();
+  assert.match(tui.docsPaneLines(d.state.docs['obs-docs'], 120, 12, 'none').join('\n'), /Session docs are on build-box\. Run oak attach build-box\./);
+  assert.equal(d.calls.length, before, 'remote file listing is never attempted');
+  d.key('enter'); assert.equal(d.calls.length, before);
+  d.state.scopeWorker = null; d.sync();
+  assert.match(d.state.docs['obs-docs'].message, /No session is pinned/);
+});
+
+test('session docs: only visible panes refresh, with a 400ms file and 2s listing cadence', t => {
+  const d = docsFixture(t); d.sync(); d.key('enter');
+  const before = d.calls.length;
+  const file = tui.activeDocsTab(d.state.docs['obs-docs'].view).view.file;
+  fs.writeFileSync(file, 'Changed outside the app.\n');
+  d.host.sync([], d.ids);
+  assert.match(d.state.docs['obs-docs'].doc.rows.join('\n'), /Synthetic document/);
+  d.sync();
+  assert.match(d.state.docs['obs-docs'].doc.rows.join('\n'), /Changed outside the app/);
+  assert.equal(d.calls.length, before);
+  fs.appendFileSync(d.source, 'another event\n');
+  d.sync(); assert.equal(d.calls.length, before, 'a source check is throttled');
+  const now = Date.now;
+  try { Date.now = () => now() + 2100; d.sync(); } finally { Date.now = now; }
+  assert.equal(d.calls.length, before + 1);
+  assert.equal(tui.DOCS_REFRESH_MS, 400);
+});
+
+test('session docs: every paint uses cached content, including a resize and markdown image', t => {
+  const d = docsFixture(t); d.sync(); d.key('enter'); d.forbid();
+  const names = ['statSync', 'lstatSync', 'readFileSync', 'openSync', 'readdirSync', 'existsSync', 'realpathSync'];
+  const saved = new Map(names.map(n => [n, fs[n]]));
+  const io = [];
+  try {
+    for (const name of names) fs[name] = () => { io.push(name); throw Error(`${name} on paint path`); };
+    for (const cols of [80, 100, 120, 160, 200]) {
+      const lines = tui.renderDashFrame(d.state, { cols, rows: 45, glyphs: tui.glyphs('unicode'), color: false });
+      assert.equal(lines.length, 45);
+      for (const line of lines) assert.ok(tui.displayWidth(line) <= cols);
+    }
+    assert.deepEqual(io, [], 'even failed/caught reads must not happen during paint');
+  } finally { for (const [name, value] of saved) fs[name] = value; }
+});
+
+test('session docs: frame and pointer layout stay within the pane at narrow and wide sizes', t => {
+  const d = docsFixture(t); d.sync(); d.key('enter');
+  for (const width of [1, 4, 12, 24, 39, 64, 120]) for (const height of [1, 4, 12, 37]) {
+    const lines = tui.docsPaneLines(d.state.docs['obs-docs'], width, height, 'none');
+    assert.equal(lines.length, height);
+    for (const line of lines) assert.ok(tui.displayWidth(line) <= width, `${width}×${height}: ${line}`);
+    const layout = tui.docsLayout(d.state.docs['obs-docs'].view, width, height, d.state.docs['obs-docs'].doc, 'none', true);
+    assert.ok(!layout.hits.some(hit => hit.kind === 'hide' || hit.kind === 'expand'));
+    assert.doesNotMatch(lines.join('\n'), /ctrl\+q hide/);
+  }
+});
+
+for (const check of ['session-docs', 'docs-migration', 'docs-migration-closed']) test(`session docs: app ${check}`, () => {
+  const result = require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, 'fixtures/observatory-app-probe.cjs')], {
+    encoding: 'utf8', timeout: 20000, env: { ...process.env, NODE_TEST_CONTEXT: '', OAK_APP_FIX_CHECK: check },
+  });
+  assert.equal(result.status, 0, result.stderr || result.error?.message);
+  assert.match(result.stderr, new RegExp(`PASS: ${check}`));
+});
+
+test('session docs: embedded trace keeps raw JSON reachable with V while v belongs to the view picker', () => {
+  const view = tui.showDocsTab(tui.emptyDocsView('Synthetic trace', '/workspace'), { kind: 'trace', title: 'Session trace', mode: 'view', cursor: 0 });
+  const key = { t: 'key', key: 'V', ctrl: false, alt: false, shift: true };
+  assert.equal(tui.activeDocsTab(tui.docsKey(view, key, 20, null, true).v).view.mode, 'raw');
+  assert.equal(tui.activeDocsTab(tui.docsKey(view, key, 20, null).v).view.mode, 'view', 'herdr keys stay as before');
+  assert.equal(tui.docsFrameKey({ ...key, key: 'v' }), true);
+});
+
+test('session docs: terminal editor uses the shared launcher and reloads the edited file on return', t => {
+  const { EventEmitter } = require('node:events');
+  const { root } = isolated(t);
+  const file = path.join(root, 'notes.md'); fs.writeFileSync(file, 'Before editor.\n');
+  const events = [], calls = [];
+  const child = new EventEmitter();
+  const controller = tui.createDocsController({ depth: 'none', embedded: true, editor: () => 'vim',
+    core: { ...core, docsEditor: () => 'vim', editorKind: () => 'terminal',
+      spawnTool: (...args) => { calls.push(args); return child; },
+      sessionHere: () => true, sessionReplica: () => null,
+      listSessionDocs: () => ({ ok: true, files: [{ file, ts: 1 }], cwd: root, sources: [file] }),
+      listSessionTranscripts: () => ({ subagents: [], sideChats: [] }) },
+    suspend: () => events.push('suspend'), resume: () => events.push('resume'), editorDone: () => events.push('exited'),
+  });
+  t.after(() => controller.close());
+  controller.retarget({ session: 'synthetic-editor', cwd: root });
+  const key = key => controller.handle({ t: 'key', key, ctrl: false, alt: false, shift: false });
+  key('enter'); key('e');
+  assert.equal(controller.editing, true);
+  assert.deepEqual(events, ['suspend']);
+  assert.equal(calls[0][0], 'vim');
+  assert.ok(calls[0][1].includes(file));
+  assert.equal(calls[0][2].cwd, root);
+  assert.equal(calls[0][2].stdio, 'inherit');
+  fs.writeFileSync(file, 'After editor.\n'); child.emit('close', 0, null);
+  assert.equal(controller.editing, false);
+  assert.deepEqual(events, ['suspend', 'resume', 'exited']);
+  assert.match(controller.snapshot().doc.rows.join('\n'), /After editor/);
 });

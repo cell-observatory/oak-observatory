@@ -630,7 +630,7 @@ fs.renameSync = function (a, b, ...r) { if (String(b) === ${JSON.stringify(home)
     check: (r) => assert.match(r.text, /Tracelet · ws · read \d\d:\d\d:\d\d · t trace[\s\S]*Activity · \d[\s\S]*Edits · [1-9][\s\S]*Logs · \d[\s\S]*File versions · [1-9]/) },
   { id: 'Observatory B shows archived sessions', tab: 'observatory', keys: ['B'], help: 'B', check: status(/show archived sessions/) },
   { id: 'Observatory F5 twice zooms the detail', tab: 'observatory', keys: [K.f5, K.f5], help: 'F4, F5, …', check: (r) => assert.doesNotMatch(r.text, /Sessions ─/) },
-  { id: 'Observatory F6 says there is no third pane', tab: 'observatory', keys: [K.f6], mentions: 'F4, F5, …', check: status(/no pane F6 here — F4–F5 focus the 2 panes/) },
+  { id: 'Observatory F7 says there is no fourth pane (Docs is the third)', tab: 'observatory', keys: [K.f7], mentions: 'F4, F5, …', check: status(/no pane F7 here — F4–F6 focus the 3 panes/) },
   { id: 'Observatory → focuses the detail', tab: 'observatory', keys: [K.right], help: '←/→', ...focusMoves('Session ', 'Sessions ─', 'Sessions ─') },
   { id: 'Observatory ← focuses the list again', tab: 'observatory', keys: [K.right, K.left], mentions: 'focus master / detail', ...focusMoves('Sessions ─', 'Session ', 'Sessions ─') },
   { id: 'Observatory End follows the newest message', tab: 'observatory', keys: [K.down, K.enter, K.right, K.end], help: 'End / ↓ newest', check: status(/pinned ws/) },

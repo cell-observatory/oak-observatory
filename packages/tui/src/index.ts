@@ -34,3 +34,5 @@ export * from './server';
 export * from './observatory';
 export * from './observatory-rows';
 export * from './observatory-runtime';
+
+export * from './observatory-docs';

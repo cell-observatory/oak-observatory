@@ -4,7 +4,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-phase2-app-'));
 process.env.HOME = home; process.env.CLAUDE_CONFIG_DIR = path.join(home, '.claude'); process.env.CODEX_HOME = path.join(home, '.codex');
 // herdr too: every call this probe makes is faked, and anything that slips past a fake meets a socket that
 // does not exist — never the person's live server, which a probe run from a herdr pane otherwise names.
-for (const key of ['HERDR_PANE_ID', 'HERDR_TAB_ID', 'HERDR_WORKSPACE_ID', 'HERDR_ENV', 'HERDR_BIN_PATH', 'HERDR_SESSION']) delete process.env[key];
+for (const key of Object.keys(process.env).filter(k => k.startsWith('HERDR_'))) delete process.env[key];
 process.env.HERDR_SOCKET_PATH = path.join(home, 'no-herdr.sock'); process.env.XDG_CONFIG_HOME = path.join(home, '.config');
 const realCore = require(repo + '/packages/core/dist');
 const tui = require(repo + '/packages/tui/dist');
@@ -215,7 +215,19 @@ const intervals = [];
 // A Claude Code session's identity in the app's own environment: the herdr tab's client must not carry it.
 if (check === 'identity') Object.assign(process.env, { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'fixture-session', CLAUDE_CODE_USE_BEDROCK: '1' });
 if (check?.startsWith('tick-')) { const every = global.setInterval; global.setInterval = (fn, ms, ...rest) => { intervals.push(ms); return every(fn, ms, ...rest); }; }
-const core = { ...realCore, takeAgentSetupNotice: () => null, readPrefs: () => ({ color: 'none', glyphs: 'ascii', layout: { active: 'observatory' }, ...(check === 'tick-pref' ? { refreshSeconds: 5 } : {}) }), writePrefs: p => saves.push(p),
+const docsFile = path.join(home, 'session-notes.md');
+if (check === 'session-docs') fs.writeFileSync(docsFile, '# Synthetic session notes\n\n' + 'Search this paragraph.\n'.repeat(100));
+const docsReads = [];
+let docsPrefix = 'ctrl+b';
+const docsLayout = { kind: 'split', dir: 'h', ratio: .3, first: { kind: 'pane', id: 'obs-sessions', view: 'sessions-nav' },
+  second: { kind: 'pane', id: 'obs-detail', view: 'session-detail' } };
+const core = { ...realCore, takeAgentSetupNotice: () => null, readPrefs: () => ({ color: 'none', glyphs: 'ascii', layout: { active: 'observatory', ...(check?.startsWith('docs-migration') ? { version: realCore.LAYOUT_VERSION, tabs: { observatory: { root: docsLayout, docsAdded: check.endsWith('closed') } } } : {}) }, ...(check === 'tick-pref' ? { refreshSeconds: 5 } : {}) }), writePrefs: p => saves.push(p),
+  ...(check === 'session-docs' ? {
+    herdrPrefix: () => realCore.herdrPrefixFrom(`[keys]\nprefix = ${JSON.stringify(docsPrefix)}`),
+    listSessionDocs(session) { docsReads.push(session); return { ok: true, title: session, agent: 'claude', cwd: home,
+      files: [{ file: docsFile, ts: 1 }], sources: [docsFile] }; },
+    listSessionTranscripts: () => ({ subagents: [], sideChats: [] }), sessionHere: () => true, sessionReplica: () => null,
+  } : {}),
   findHerdrBin: () => check === 'fallback' ? null : '/fake/herdr',
   herdrInstallPath: (userHome, platform) => { assert.equal(userHome, os.homedir()); assert.equal(platform, process.platform); return '/fixture/herdr.exe'; },
   startAgentSession: (kind, cwd) => { starts.push({ kind, cwd }); throw Error('outer tabs must not start agents'); },
@@ -307,15 +319,21 @@ const bands = () => {
     if (open < 0) continue;
     const text = plain(line.slice(open + 4, line.indexOf('\x1b[27m', open)));
     const from = textwidth.displayWidth(plain(line.slice(0, open))) + 1;
+    // Docs' selected tab/list row uses inverse video too; it is not a drag-selection band.
+    const tab = state?.tabs[state.activeTab];
+    const docs = tab?.root && tui.resolveZoomedTree(tab.root, { x: 0, y: 0, w: process.stdout.columns, h: process.stdout.rows - 4 },
+      tab.treeFocus, tab.treeZoom).placements.filter(p => p.view === 'docs');
+    if (docs && docs.some(p => from - 1 >= p.rect.x && from - 1 < p.rect.x + p.rect.w)) continue;
     out[Number(row)] = { from, to: from + textwidth.displayWidth(text) - 1, text: text.trimEnd() };
   }
   return out;
 };
 /** Where `text` is painted, 1-based as the mouse reports it, on the first row where it starts at a 0-based column `where` accepts. */
 const at = (text, where = () => true) => {
-  const row = lastFrame.findIndex(line => { const c = line.indexOf(text); return c >= 0 && where(c); });
-  assert.ok(row >= 0, `"${text}" is painted:\n${lastFrame.join('\n')}`);
-  return { row: row + 1, col: lastFrame[row].indexOf(text) + 1 };
+  const lines = lastFrame.map(line => tui.stripSgr(line));
+  const row = lines.findIndex(line => { const c = line.indexOf(text); return c >= 0 && where(textwidth.displayWidth(line.slice(0, c))); });
+  assert.ok(row >= 0, `"${text}" is painted:\n${lines.join('\n')}`);
+  return { row: row + 1, col: textwidth.displayWidth(lines[row].slice(0, lines[row].indexOf(text))) + 1 };
 };
 const masterCols = Math.floor(140 * 0.3); // the Observatory master's width at 140 columns; the conversation starts past it
 (async () => {
@@ -324,7 +342,71 @@ const masterCols = Math.floor(140 * 0.3); // the Observatory master's width at 1
   await wait();
   assert.equal(active(), 'observatory'); assert.equal(spawns.length, 0, 'lazy native startup');
   if (check) {
-    if (check === 'shared-traces' || check === 'shared-traces-open') {
+    if (check === 'session-docs') {
+      const doc = () => state.docs['obs-docs'];
+      assert.match(doc().message, /No session is pinned/);
+      await key('d');
+      assert.equal(docsReads.at(-1), 'claude-conversation');
+      await key('\x1b[17~'); // F6 focuses Docs.
+      assert.equal(state.tabs[state.activeTab].treeFocus, 'obs-docs');
+      await key('\r');
+      assert.equal(tui.activeDocsTab(doc().view).view.kind, 'file');
+      await key('j'); assert.ok(tui.activeDocsTab(doc().view).scroll > 0);
+      docsPrefix = 'ctrl+f'; await key('\x06');
+      assert.equal(tui.activeDocsTab(doc().view).search, undefined, 'configured herdr prefix wins over find');
+      assert.match(state.status, /herdr prefix/); docsPrefix = 'ctrl+b';
+      await key('\x06'); await key('paragraph'); // ctrl+f find
+      assert.equal(tui.activeDocsTab(doc().view).search.query, 'paragraph');
+      const tree = JSON.stringify(state.tabs[state.activeTab].root);
+      await key('.m[');
+      assert.equal(tui.activeDocsTab(doc().view).search.query, 'paragraph.m[', 'typing in find: printable keys are its text');
+      assert.equal(JSON.stringify(state.tabs[state.activeTab].root), tree, 'no pane command ran');
+      assert.ok(!state.tabs[state.activeTab].treeMinimized?.has('obs-docs'));
+      await key('\x1bOQ'); assert.equal(active(), 'observatory', 'F2 still OAK\'s while typing');
+      await key('\x1b'); await key('c');
+      assert.equal(copied().at(-1), docsFile, 'copy path reaches the shared controller');
+      const plus = at(' + ', c => c > 100);
+      await mouse(0, plus); await mouse(0, plus, true);
+      assert.equal(tui.activeDocsTab(doc().view).view.kind, 'chooser', 'the mouse reaches the pane-local tab strip');
+      // The list filters as you type: `m`, `v`, `.` and `-` are its text once typing starts, not OAK's pane commands.
+      await key('notes.m-v');
+      assert.equal(doc().view.filter, 'notes.m-v');
+      assert.ok(!state.overlay && !state.tabs[state.activeTab].treeMinimized?.has('obs-docs'), 'no view picker, no minimize');
+      await key('\x7f'.repeat(4));
+      assert.equal(doc().view.filter, 'notes');
+      await key('\x1b'); assert.equal(doc().view.filter, '');
+      await key(':'); assert.ok(state.overlay, 'with no filter typed, : is still the palette'); await key('\x1b');
+      await key('\r');
+      const root = state.tabs[state.activeTab].root;
+      await key('>'); assert.notDeepEqual(state.tabs[state.activeTab].root, root, 'OAK resizes instead of hiding Docs');
+      await key(':'); assert.ok(state.overlay, 'the palette wins'); await key('\x1b');
+      await key('v'); assert.match(state.overlay.title, /what should this pane show/); await key('\x1b');
+      await key('m'); assert.ok(state.tabs[state.activeTab].treeMinimized.has('obs-docs'));
+      await key('m'); assert.ok(!state.tabs[state.activeTab].treeMinimized.has('obs-docs'));
+      docsPrefix = 'f3'; await key('\x1bOR'); assert.equal(active(), 'review', 'F3 wins even when herdr uses it as its prefix'); docsPrefix = 'ctrl+b';
+      await key('\x1bOQ'); await key('\t'); assert.equal(active(), 'review', 'Tab changes the OAK tab');
+      await key('\x1bOQ'); await key('\x1bOS'); // master
+      await key('\x1b[B');
+      const first = doc().view.title;
+      await new Promise(r => setTimeout(r, 500));
+      assert.equal(doc().view.title, first, 'moving the master cursor does not move the pinned docs');
+      await key('d'); assert.equal(docsReads.at(-1), state.scopeWorker.session, 'a new pin retargets docs');
+      await key('\x1b[17~'); await key('\x11');
+      assert.match(state.status, /press ctrl\+q again to exit/);
+      assert.ok(!doc().view.collapsed, 'quit is not a docs hide');
+    } else if (check === 'docs-migration' || check === 'docs-migration-closed') {
+      const tab = state.tabs[state.activeTab];
+      const saved = () => saves.at(-1).layout.tabs.observatory;
+      assert.equal(tui.leafViews(tab.root).includes('docs'), check === 'docs-migration');
+      if (check === 'docs-migration') {
+        assert.equal(saved().docsAdded, true, 'migration marker is saved before the first close');
+        await key('\x1b[17~'); await key(':close pane'); await key('\r');
+        assert.ok(!tui.leafViews(tab.root).includes('docs'));
+        const parsed = realCore.parsePrefs(saves.at(-1)).layout.tabs.observatory;
+        assert.equal(parsed.docsAdded, true);
+        assert.ok(!tui.leafViews(tui.addDocsPane(tui.parseTree(parsed.root), parsed.docsAdded)).includes('docs'));
+      }
+    } else if (check === 'shared-traces' || check === 'shared-traces-open') {
       const file = path.join(home, 'edited trace.json');
       await key('\x1bOR');
       if (check === 'shared-traces') {

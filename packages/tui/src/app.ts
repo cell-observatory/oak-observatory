@@ -11,6 +11,12 @@
  * screen active, the cursor hidden, or stdin in raw mode leaves the user with a shell that echoes
  * nothing and looks broken, with no hint that this program did it.
  */
+
+import { createObservatoryDocs, docsFrameKey, DOCS_REFRESH_MS } from './observatory-docs';
+import { docsKeyIsText } from './docs-view';
+import { createKittyImages } from './doc-images';
+import { addDocsPane } from './tree';
+import { docsPaneBody } from './frame';
 import { openTraceArgs, previewRows, revealStoreFolder, runTraceFile, TraceViewer, traceText, type ExportPreview } from './shared-trace';
 import { TRACELET_REFRESH_MS, traceletCopy, traceletLines, type TraceletJson } from './tracelet-view';
 import { chromeBottom } from './layout';
@@ -450,7 +456,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
           sizes: { ...(t.panes.sizes ?? {}) } as Record<string, number>,
           // A tree tab persists its arrangement (reader splits and dragged ratios survive a restart),
           // plus its focus and zoom. Validated on the way back in by `restoredTree`/`parseTree`.
-          ...(t.root ? { root: t.root as unknown, treeFocus: t.treeFocus, treeZoom: t.treeZoom } : {}),
+          ...(t.root ? { root: t.root as unknown, treeFocus: t.treeFocus, treeZoom: t.treeZoom, treeMinimized: [...(t.treeMinimized ?? [])], ...(t.id === 'observatory' ? { docsAdded: true } : {}) } : {}),
         };
       }
       prefs = { ...prefs, layout: { version: core.LAYOUT_VERSION, active: tabs[active].id, tabs: out } };
@@ -1176,16 +1182,17 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   /** Restore a tree tab's saved arrangement, VALIDATED — a bad tree (unknown view, ratio outside
    *  (0,1), duplicate id, malformed split) falls back to the default, and a focus/zoom naming a pane
    *  the tree no longer has is dropped. It can never restore a blank or broken frame. */
-  const restoredTree = (id: string, dflt: PaneNode, dfltFocus: string): { root: PaneNode; treeFocus: string; treeZoom: string | null } => {
+  const restoredTree = (id: string, dflt: PaneNode, dfltFocus: string): { root: PaneNode; treeFocus: string; treeZoom: string | null; treeMinimized: Set<string> } => {
     const saved = prefs.layout?.tabs?.[id];
     let root: PaneNode = (saved?.root ? parseTree(saved.root) : null) ?? dflt;
     for (const leaf of leafPanes(root)) {
       if (leaf.view === 'feed' || leaf.view === 'agent') root = setPaneView(root, leaf.id, 'session-detail');
     }
+    if (id === 'observatory') root = addDocsPane(root, saved?.docsAdded);
     const ids = new Set(leafIds(root));
     const treeFocus = saved?.treeFocus && ids.has(saved.treeFocus) ? saved.treeFocus : ids.has(dfltFocus) ? dfltFocus : firstLeafId(root);
     const treeZoom = saved?.treeZoom && ids.has(saved.treeZoom) ? saved.treeZoom : null;
-    return { root, treeFocus, treeZoom };
+    return { root, treeFocus, treeZoom, treeMinimized: new Set((saved?.treeMinimized ?? []).filter(id => ids.has(id))) };
   };
   const obsTree = restoredTree('observatory', OBSERVATORY_TREE, 'obs-sessions');
 
@@ -1209,6 +1216,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       root: obsTree.root,
       treeFocus: obsTree.treeFocus,
       treeZoom: obsTree.treeZoom,
+      treeMinimized: obsTree.treeMinimized,
     },
     {
       // Prompts, Traces, Diff and Map — the review surface. Dashboards and the Agent strip fold, so
@@ -1514,9 +1522,19 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       } finally { observatory.close(); }
       state.now = Date.now();
       state.status = state.error || (views ? `${target.slice(0, 8)} · one frame (--once)` : target ? 'no view data for this session' : noSessionStatus());
+      const onceDocs = createObservatoryDocs(core, state, { depth: colorDepth });
+      const root = tabs[active]?.root;
+      if (root) {
+        const empty = emptyLeaves(state, root, cols, glyphs, colorDepth);
+        const places = resolveZoomedTree(root, { x: 0, y: 0, w: cols, h: rows - chromeBottom(rows) }, tabs[active].treeFocus, tabs[active].treeZoom, empty).placements;
+        onceDocs.sync(places.filter(p => p.view === 'docs' && !tabs[active].treeMinimized?.has(p.id)).map(p => {
+          const r = docsPaneBody(p, glyphs); return { id: p.id, cols: r.w, rows: r.h };
+        }), new Set(leafIds(root)));
+      }
       for (const line of renderDashFrame(state, { cols, rows, color: colorDepth, glyphs })) {
         out.write(line + '\n');
       }
+      onceDocs.close();
     })();
     return;
   }
@@ -1730,6 +1748,9 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   let optionsShown = false;
   let backend: Backend | null = null;
   let observatory: ReturnType<typeof createObservatory> | undefined;
+  let sessionDocs: ReturnType<typeof createObservatoryDocs> | undefined;
+  let docsTick: NodeJS.Timeout | undefined;
+  const docsImages = createKittyImages();
   let tick: NodeJS.Timeout | null = null;
   let animTick: NodeJS.Timeout | null = null; // the session master's blob animation (observatory only)
   let repaintTimer: NodeJS.Timeout | null = null;
@@ -1748,6 +1769,8 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     if (repaintTimer) clearTimeout(repaintTimer);
     backend?.close();
     observatory?.close();
+    clearInterval(docsTick);
+    sessionDocs?.close();
     // A saved machine's herdr command (an Observatory read, a tab name) runs apart from the terminal, so
     // neither a hangup nor this exit reaches it: stopped here, or it ran on after the app. A reply being sent
     // there is the exception (keepOnExit): it finishes after the app has gone, as a send from VS Code does.
@@ -1989,6 +2012,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     updateNativeGrid();
     syncWindowTitle();
     lastBottom = null;
+    if (sessionDocs) out.write(docsImages.flush(state.overlay || tabs[active]?.kind === 'native' ? [] : sessionDocs.images()));
     const lines = renderDashFrame(state, { cols: frameCols, rows: frameRows, color: colorDepth, glyphs, bottom: (first, status) => { lastBottom = { first, status }; } });
     // The frame after the hold ends puts the standing row back.
     if (state.statusUntil && state.statusUntil > state.now && !holdTimer) {
@@ -2101,6 +2125,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   process.stdout.on('resize', () => {
     onScreen = null; // the terminal reflows or clears its screen to the new size, whatever size that is
     refreshSize();
+    syncSessionDocs();
     schedulePaint();
   });
 
@@ -3317,11 +3342,12 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     state.scopeWorker = next.scopeWorker && (within?.agentId || within?.workers)
       ? { ...next.scopeWorker, agentId: within.agentId, workers: within.workers } : next.scopeWorker;
     state.observatory = next.observatory;
+    pinLeaf = paneId;
+    syncSessionDocs();
     state.treeScroll = next.treeScroll;
     // Review follows the pin: switching to it — its tab, its key, `r` — shows this session, read on
     // the machine the pinned row names.
     targetReview(sessionId, next.scopeWorker ?? undefined);
-    pinLeaf = paneId;
     observatory?.load(paneId);
     state.status = within?.agentId ? `worker ${within.agentId} · live log · Tab to Review` : `pinned ${state.scopeWorker?.label} · t herdr · Tab to Review`;
     schedulePaint();
@@ -3948,6 +3974,17 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   }
 
   // --- terminal setup ---------------------------------------------------------------------------
+  sessionDocs = createObservatoryDocs(core, state, { cli: process.argv[1], depth: colorDepth,
+    editor: () => prefs.editor, images: () => docsImages.caps,
+    changed: () => schedulePaint(), write: text => { out.write(text); },
+    suspend: suspendTerminal, resume: () => { resumeTerminal(); docsImages.reset(); out.write(docsImages.probe()); } });
+  // Persist the migration immediately, including a layout already containing Docs. A later close keeps the marker.
+  if (!prefs.layout?.tabs?.observatory?.docsAdded) saveLayout();
+  syncSessionDocs();
+  out.write(docsImages.probe());
+  docsTick = setInterval(syncSessionDocs, DOCS_REFRESH_MS);
+  docsTick.unref?.();
+
   observatory = createObservatory(core, state, { cwd, changed: () => { machinesChanged(); schedulePaint(); },
     status(message) { state.status = message; schedulePaint(); },
     // The poll lists this machine's sessions every tick unless Review is reading another machine's, or there is no
@@ -4111,6 +4148,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       }
     }
     if (ev.t === 'reply') {
+      if (docsImages.reply(ev.raw ?? '')) { sessionDocs?.imagesChanged(); return; }
       if (takeClipboardReply(ev.raw ?? '')) return;
       // The background-colour answer (OSC 11), asked for at startup: it derives the SELECTION
       // colour (mix the real ground 28% toward black/white by relative luminance — theme-proof on
@@ -4161,6 +4199,12 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     // leader of its own, and on the herdr tab it listens on herdr's prefix instead.
     const ownKey = key?.t === 'key' && key.ctrl && !key.alt && !key.shift &&
       !('super' in key && (key.super || key.hyper || key.meta)) && key.key === 'q';
+    // A configured herdr prefix is never text or a find command in Docs. On OAK's own tabs it names
+    // the route to herdr; the native tab continues to own the prefix's command sequence below.
+    if (!ownKey && !(key?.t === 'key' && tabKeyOf(key)) && focusedDocs() && pressedPrefix(part)) {
+      state.status = 'herdr prefix · F1 opens herdr';
+      schedulePaint(); return;
+    }
     // On the herdr tab OAK's tab keys go first, as a click on its tab bar does; then a held ctrl+q (its second press
     // quits; anything else sends it on), then herdr's prefix, then a first ctrl+q, which arms the quit and is held. The
     // program's own motion and release reach it wherever they are let go (holder).
@@ -4285,6 +4329,21 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     const empty = emptyLeaves(state, root, lay.cols, glyphs, colorDepth);
     const tl = resolveZoomedTree(root, { x: 0, y: 0, w: lay.cols, h: bodyH }, tabs[active]?.treeFocus, tabs[active]?.treeZoom, empty);
     return { tl, topRows, cols: lay.cols, bodyH };
+  }
+
+  function syncSessionDocs(): void {
+    if (!sessionDocs || out.suspended()) return;
+    const tab = tabs[active];
+    const visible = !state.overlay && tab?.root ? treeGeom(tab.root).tl.placements
+      .filter(p => p.view === 'docs' && !tab.treeMinimized?.has(p.id) && p.rect.h > 2)
+      .map(p => { const body = docsPaneBody(p, glyphs); return { id: p.id, cols: body.w, rows: body.h }; }) : [];
+    const ids = new Set(tabs.flatMap(t => t.root ? leafPanes(t.root).filter(p => p.view === 'docs').map(p => p.id) : []));
+    sessionDocs.sync(visible, ids, pinLeaf ? state.observatory?.details[pinLeaf]?.selection ?? null : null);
+  }
+  function focusedDocs(): string | undefined {
+    const tab = tabs[active];
+    return !state.overlay && !state.confirm && tab?.root
+      ? leafPanes(tab.root).find(p => p.id === tab.treeFocus && p.view === 'docs')?.id : undefined;
   }
 
   /** Advance a tree tab's focus to the next VISIBLE pane (fold/zoom-aware, via treeGeom). Run by the
@@ -5021,6 +5080,23 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
         return dragTo(at);
       }
       return;
+    }
+    const docsRoot = tabs[active]?.root;
+    if (docsRoot && !state.overlay && !state.confirm) {
+      const { tl, topRows } = treeGeom(docsRoot);
+      const pane = tl.placements.find(p => p.view === 'docs' && ev.col >= p.rect.x && ev.col < p.rect.x + p.rect.w
+        && ev.row >= topRows + p.rect.y && ev.row < topRows + p.rect.y + p.rect.h);
+      if (pane && !tabs[active].treeMinimized?.has(pane.id)) {
+        const body = docsPaneBody(pane, glyphs);
+        const row = ev.row - topRows - pane.rect.y - body.y, col = ev.col - pane.rect.x - body.x;
+        if (row >= 0 && row < body.h && col >= 0 && col < body.w) {
+          if (ev.kind !== 'move' && ev.kind !== 'up') tabs[active].treeFocus = pane.id;
+          syncSessionDocs();
+          sessionDocs?.handle(pane.id, { t: 'mouse', kind: ev.kind as import('./input').MouseEvent['kind'], row, col,
+            button: ev.button ?? 0, ctrl: false, alt: false, shift: false });
+          return;
+        }
+      }
     }
     // FREE MOTION — the pointer moving with nothing held (SGR button 3). Reached only when no drag
     // and no selection is armed, because both own the mouse while they are live.
@@ -7412,6 +7488,7 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
       tab.treeFocus = firstLeafId(tab.root);
       tab.treeZoom = null;
       state.status = 'pane closed';
+      saveLayout(); syncSessionDocs();
       ask();
       return schedulePaint();
     }
@@ -7925,6 +8002,49 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
       state.toast = undefined;
       return openClaude();
     }
+    const docsPane = focusedDocs();
+    const docsView = docsPane ? state.docs?.[docsPane]?.view : undefined;
+    const docsAction = ev.action ?? (!ev.ctrl && !ev.alt ? keys().get(ch) : undefined);
+    // Text typed in Docs (its list filter, find, the picker, the export prompt) is its own, `m`, `.` and `[` included;
+    // otherwise OAK's pane commands come first.
+    if (docsPane && ((!!docsView && docsKeyIsText(docsView, ev)) || !docsFrameKey(ev) && !['minimize', 'zoom', 'reset'].includes(docsAction ?? ''))) {
+      syncSessionDocs();
+      sessionDocs?.handle(docsPane, { ...ev, shift: !!ev.shift, t: 'key' });
+      return;
+    }
+    // Window commands belong to the tree too, including while docs prompts are typing.
+    if (!state.overlay && !state.confirm && tabs[active]?.root && !ev.ctrl && !ev.alt) {
+      const tab = tabs[active], focus = tab.treeFocus ?? firstLeafId(tab.root!);
+      if (docsAction === 'minimize') {
+        const minimized = new Set(tab.treeMinimized);
+        if (minimized.has(focus)) minimized.delete(focus); else minimized.add(focus);
+        tab.treeMinimized = minimized; tab.treeZoom = null;
+        saveLayout(); syncSessionDocs(); return schedulePaint();
+      }
+      if (docsAction === 'zoom') return paneOp('zoom');
+      if (['<', '>', ',', '.'].includes(ev.key)) {
+        const { tl } = treeGeom(tab.root!);
+        const pane = tl.placements.find(p => p.id === focus);
+        const seam = pane && [...tl.seams].reverse().find(s => s.axis === 'v'
+          ? s.y0 < pane.rect.y + pane.rect.h && s.y1 > pane.rect.y && (s.x0 === pane.rect.x + pane.rect.w || s.x1 === pane.rect.x)
+          : s.x0 < pane.rect.x + pane.rect.w && s.x1 > pane.rect.x && (s.y0 === pane.rect.y + pane.rect.h || s.y1 === pane.rect.y));
+        if (seam && pane) {
+          const extent = seam.axis === 'v' ? seam.region.w : seam.region.h;
+          const start = seam.axis === 'v' ? seam.region.x : seam.region.y;
+          const edge = seam.axis === 'v' ? seam.x0 : seam.y0;
+          const first = seam.axis === 'v' ? pane.rect.x < seam.x0 : pane.rect.y < seam.y0;
+          const delta = (['>', '.'].includes(ev.key) ? 2 : -2) * (first ? 1 : -1);
+          tab.root = setRatioAt(tab.root!, seam.path, Math.max(0.05, Math.min(0.95, (edge - start + delta) / (extent - 1))));
+          saveLayout(); syncSessionDocs();
+        }
+        return schedulePaint();
+      }
+      if (ev.key === '_' || docsAction === 'reset') {
+        tab.root = OBSERVATORY_TREE; tab.treeFocus = 'obs-sessions'; tab.treeZoom = null; tab.treeMinimized = new Set();
+        saveLayout(); syncSessionDocs(); return schedulePaint();
+      }
+      if (ev.key === '[' || ev.key === ']') { state.status = 'Use v to choose this pane’s view'; return schedulePaint(); }
+    }
     // OBSERVATORY NAV: the arrow keys drive the whole tab. ↑/↓ move the session
     // SELECTION through the master (which drives the detail); when the detail holds focus they scroll it.
     // ←/→ move focus between the two panes; the letters are `observatoryKey`'s. Gated to the observatory
@@ -7942,6 +8062,7 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
         const pane = panes[Number(fkey[1]) - 4];
         if (pane) {
           const tab = tabs[active];
+          tab.treeMinimized = new Set([...(tab.treeMinimized ?? [])].filter(id => id !== pane.id));
           if (tab.treeFocus === pane.id) tab.treeZoom = tab.treeZoom === pane.id ? null : pane.id;
           else { tab.treeFocus = pane.id; tab.treeZoom = null; }
           saveLayout(); schedulePaint();

@@ -1,7 +1,7 @@
 import * as os from 'os';
 import * as path from 'path';
 import type { DocsLocation, SessionDoc, SessionTranscript } from '@oak-observatory/core';
-import type { RenderedDoc } from './docs-pane';
+import type { RenderedDoc } from './docs-content';
 import { linkLocation } from './doc-markdown';
 import type { KeyEvent, MouseEvent } from './input';
 import { hueParams, surfaceParams } from './glyphs';
@@ -220,7 +220,17 @@ function docMatches(doc: RenderedDoc | null, query: string): typeof matchCache {
   return (matchCache = { doc, query, matches, byRow });
 }
 
-export function docsKey(v0: DocsView, k: KeyEvent, page: number, doc: RenderedDoc | null): DocsAction {
+/** Whether the view reads this key as text, so that inside OAK it is the view's and not one of OAK's pane commands: any
+ *  printable key in the picker's filter, the export prompt or find; in the list, a letter, digit or space, which starts or
+ *  extends its filter, and once the filter has text any printable key. */
+export function docsKeyIsText(v: DocsView, k: Pick<KeyEvent, 'key' | 'ctrl' | 'alt'>): boolean {
+  if (v.collapsed || k.ctrl || k.alt || [...k.key].length !== 1 || k.key < ' ') return false;
+  const tab = activeDocsTab(v);
+  if (v.picker || v.save || tab.search) return true;
+  return tab.view.kind === 'chooser' && (!!v.filter || /[\p{L}\p{N} ]/u.test(k.key));
+}
+
+export function docsKey(v0: DocsView, k: KeyEvent, page: number, doc: RenderedDoc | null, embedded = false): DocsAction {
   let v = { ...v0, message: '', hover: '' };
   const ret = (effect: DocsEffect = null): DocsAction => ({ v, effect });
   // The rail: <, enter, space, ‹ or ← bring the pane back; nothing else is read. Never ctrl+q: OAK takes it to quit.
@@ -309,7 +319,7 @@ export function docsKey(v0: DocsView, k: KeyEvent, page: number, doc: RenderedDo
     return ret();
   }
   // > hides the pane to its rail, as › does; the list's filter, find and the save prompt take it as text instead.
-  if (k.key === '>' && !k.ctrl && !k.alt) return ret({ t: 'hide' });
+  if (k.key === '>' && !k.ctrl && !k.alt && !embedded) return ret({ t: 'hide' });
   // The tracelet's keys: its session's trace, the trace's export, and its folder. The rest scroll it as a file's do.
   if (tab.view.kind === 'tracelet' && !k.ctrl && !k.alt) {
     if (k.key === 't') return ret({ t: 'trace' });
@@ -324,7 +334,7 @@ export function docsKey(v0: DocsView, k: KeyEvent, page: number, doc: RenderedDo
         v = setDocsTab(v, { ...tab, view: { ...t, mode: 'view', edit: undefined }, scroll: t.viewScroll ?? 0, search: undefined });
         return ret();
       }
-    } else if (plain && k.key === 'v') {
+    } else if (plain && (k.key === 'v' || (embedded && k.key === 'V'))) {
       v = setDocsTab(v, t.mode === 'raw' ? { ...tab, view: { ...t, mode: 'view' }, scroll: t.viewScroll ?? 0, search: undefined }
         : { ...tab, view: { ...t, mode: 'raw', viewScroll: tab.scroll }, scroll: 0, search: undefined });
       return ret();
@@ -452,15 +462,15 @@ function railLayout(v: DocsView, cols: number, rows: number, depth: string): Doc
 }
 
 /** Layout and hit boxes are built together, using display cells for wrapped paths and wide tab titles. */
-export function docsLayout(v: DocsView, cols: number, rows: number, doc: RenderedDoc | null, depth: string): DocsLayout {
-  if (v.collapsed) return railLayout(v, cols, rows, depth);
+export function docsLayout(v: DocsView, cols: number, rows: number, doc: RenderedDoc | null, depth: string, embedded = false): DocsLayout {
+  if (!embedded && v.collapsed) return railLayout(v, cols, rows, depth);
   const hits: DocsHit[] = [];
   const tab = activeDocsTab(v);
   // The tab bar, as Codex's sidebar draws it: the open tabs from the left, the active one on grey; at the right end `+`,
   // the list of what can be opened (on blue while it is shown), then `›`, which hides the pane, when there is room. The
   // last column stays empty: a row's erase-to-end after a character in the last column clears that character (the
   // cursor waits on it to wrap).
-  const hide = cols >= 12;
+  const hide = !embedded && cols >= 12;
   const plusAt = Math.max(0, cols - (hide ? 6 : 4));
   const width = Math.max(0, plusAt - 1);
   let strip = '', col = 0;
@@ -532,14 +542,14 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
     out.push(clip(`Find: ${sanitizeCell(tab.search.query)}▏  ${count ? `${selected + 1}/${count}` : '0 matches'}`, cols));
   }
   const keys = v.picker || v.save ? '' : tab.search ? '↑/↓ next/prev · esc close find'
-    : tab.view.kind === 'trace' ? traceKeys(tab.view)
+    : tab.view.kind === 'trace' ? traceKeys(tab.view).replace(/\bv /g, embedded ? 'V ' : 'v ')
     : tab.view.kind === 'tracelet' ? 'j/k scroll · t trace · x export trace · o folder · ctrl+f find · q list'
     : tab.view.kind === 'file' ? 'j/k scroll · n/p next/prev · e edit · c copy path · d file diff · ctrl+f find · q list'
     : tab.view.kind === 'diff' ? 'j/k scroll · ctrl+f find · q list'
     : tab.view.kind === 'transcript' ? 'j/k scroll · G follow · n/p next/prev · ctrl+f find · q list'
     : 'type to filter · ↑/↓ · enter read · ctrl+e edit · ctrl+d diff';
   const typing = !!(v.picker || v.save || tab.search) || tab.view.kind === 'chooser';
-  const footer = fit(v.message ? sanitizeCell(v.message) : dim(`${keys}${keys ? ' · ' : ''}ctrl+pgup/pgdn tabs · ctrl+w close tab${typing ? '' : ' · > hide'}`, depth), cols);
+  const footer = fit(v.message ? sanitizeCell(v.message) : dim(`${keys}${keys ? ' · ' : ''}ctrl+pgup/pgdn tabs · ctrl+w close tab${typing || embedded ? '' : ' · > hide'}`, depth), cols);
   const page = Math.max(0, rows - out.length - footer.length);
   const body: string[] = [];
   let top = 0;

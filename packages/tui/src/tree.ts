@@ -35,6 +35,7 @@ export type ViewId =
   // `session-detail` is the right detail — a pinned session's conversation, its Workers and Tasks.
   | 'sessions-nav'
   | 'session-detail'
+  | 'docs'
   | 'tasks'
   | 'workflows'
   | 'processes'
@@ -66,6 +67,7 @@ export const VIEW: Record<ViewId, ViewSpec> = {
   'agents-mini': { title: 'Agents', minRows: 3, minCols: 14 },
   'sessions-nav': { title: 'Sessions', minRows: 3, minCols: 22 },
   'session-detail': { title: 'Session', minRows: 4, minCols: 34 },
+  docs: { title: 'Docs', minRows: 5, minCols: 24 },
   tasks: { title: 'Tasks', minRows: 3, minCols: 20 },
   workflows: { title: 'Workflows', minRows: 3, minCols: 20 },
   processes: { title: 'Processes', minRows: 2, minCols: 20 },
@@ -419,5 +421,18 @@ export const OBSERVATORY_TREE: PaneNode = {
   dir: 'h',
   ratio: 0.30,
   first: { kind: 'pane', id: 'obs-sessions', view: 'sessions-nav' },
-  second: { kind: 'pane', id: 'obs-detail', view: 'session-detail' },
+  second: { kind: 'split', dir: 'h', ratio: 0.55,
+    first: { kind: 'pane', id: 'obs-detail', view: 'session-detail' },
+    second: { kind: 'pane', id: 'obs-docs', view: 'docs' } },
 };
+
+/** A saved layout gets Docs once. The host persists docsAdded even if the reader later closes it. */
+export function addDocsPane(root: PaneNode, docsAdded = false): PaneNode {
+  const leaves = leafPanes(root);
+  if (docsAdded || leaves.some(p => p.view === 'docs')) return root;
+  const detail = leaves.find(p => p.view === 'session-detail');
+  if (!detail) return root;
+  let id = 'obs-docs';
+  for (let n = 2; leaves.some(p => p.id === id); n++) id = `obs-docs-${n}`;
+  return splitPane(root, detail.id, 'h', id, 'docs');
+}

@@ -12,6 +12,10 @@ the release notes.
 - On the herdr tab, F2 opens the Observatory on the session in herdr's focused pane and F3 opens Review on it, as herdr's
   prefix then `M` or `V` does. The tab is raised at once and shows the session when herdr answers. A pane with no session
   (a shell) leaves the tab as it was, and from the other tabs F2 and F3 switch as before.
+- The Observatory now opens a Docs view to the right of the pinned conversation, sharing the herdr docs pane’s
+  file list, previews, tabs, diffs, terminal editor, Tracelet and trace. It follows each new pin, gives an attach
+  command for another machine, and refreshes only while visible. Existing saved layouts gain it once, and closing
+  it keeps it closed on later starts. OAK’s pane, tab, palette and quit keys take precedence while it has focus, except over text typed into it.
 - In VS Code, **Show Tracelet** opens a session’s activity, edits, logs, file versions and sync details together.
   It refreshes while you read, labels fetched copies and lets you open the trace, export it or open the folder.
   The old **Clean store** and **Store location** commands now appear as **Clean tracelets…** and **Tracelets folder**.

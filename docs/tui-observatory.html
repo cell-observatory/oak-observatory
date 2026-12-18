@@ -279,6 +279,21 @@ kbd{font-family:var(--font-mono);font-size:10.5px;background:var(--bg-2);border:
 
 <p>Remote herdr tabs also take their session titles from the owning machine. Names refresh when its session catalog arrives; a local sync copy cannot rename a remote tab.</p>
 
+
+<h2 id="session-docs"><a class="anchor" href="#session-docs" aria-label="Link to this section"></a>Session docs</h2>
+<p>The <strong>Docs</strong> view opens to the right of the conversation and follows the last session you pin. Moving the session-list cursor alone leaves the pinned docs in place. It uses that session’s working folder for relative paths. With no pin it says so. For a session on another machine it names the machine and gives <code>oak attach &lt;machine&gt;</code>; it does not read that machine’s paths locally.</p>
+<p>The list contains Tracelet, Files, Subagents and Side chats. Open files in tabs, read Markdown, images, Mermaid, math, JSON and exported traces, inspect working-tree diffs, and search with <kbd>Ctrl+F</kbd>. Press <kbd>e</kbd> in a file, or <kbd>Ctrl+E</kbd> on its list row, to use your terminal editor. Press <kbd>c</kbd> in a file to copy its path. The Tracelet tab opens the session trace with <kbd>t</kbd>, exports it with <kbd>x</kbd>, and reveals its folder with <kbd>o</kbd>. In a trace tab, <kbd>V</kbd> switches between rendered content and raw JSON.</p>
+<p>Docs is an ordinary pane: drag its title to move or swap it, drag a divider or press <kbd>&lt;</kbd>/<kbd>&gt;</kbd> (also <kbd>,</kbd>/<kbd>.</kbd>) to resize it, use <kbd>m</kbd> to minimize or restore it, and <kbd>z</kbd> to zoom. <kbd>v</kbd> or the palette’s view picker puts Docs in any pane. The palette can close it. Existing saved Observatory layouts with a conversation gain Docs once; closing it then keeps it closed on later starts.</p>
+<p>While Docs has focus, its keys control its list and tabs. Text you type is its own: in the list, a letter, digit or space starts or extends the filter, and once the filter has text every character joins it; in find, the file picker and the export path every character is text, <kbd>m</kbd>, <kbd>.</kbd> and <kbd>[</kbd> included. Otherwise these OAK commands take precedence:</p>
+<ul>
+<li><kbd>F1</kbd>–<kbd>F3</kbd> switch OAK tabs, so <kbd>F3</kbd> and <kbd>Shift+F3</kbd> cannot find in docs. Use <kbd>Ctrl+F</kbd>, then the arrows or Enter. <kbd>F4</kbd> and higher focus panes.</li>
+<li><kbd>Tab</kbd>, <kbd>Shift+Tab</kbd>, <kbd>Ctrl+N</kbd>, <kbd>Ctrl+P</kbd> and <kbd>Alt+1</kbd>–<kbd>Alt+9</kbd> switch OAK tabs. Use the arrows to move in the docs list, and click a file tab or use <kbd>Ctrl+PageUp</kbd>/<kbd>Ctrl+PageDown</kbd> to change docs tabs.</li>
+<li><kbd>[</kbd> and <kbd>]</kbd> belong to OAK’s window controls. Use <kbd>n</kbd>/<kbd>p</kbd> for the next or previous document. <kbd>v</kbd> opens the view picker; use <kbd>V</kbd> for a trace’s raw JSON.</li>
+<li><kbd>&lt;</kbd>, <kbd>&gt;</kbd>, <kbd>,</kbd>, <kbd>.</kbd>, <kbd>_</kbd>, <kbd>:</kbd>, <kbd>|</kbd>, <kbd>-</kbd>, <kbd>H</kbd>, <kbd>J</kbd>, <kbd>K</kbd> and <kbd>L</kbd> remain pane or palette commands. The minimize, zoom and reset bindings also win (normally <kbd>m</kbd>, <kbd>z</kbd> and <kbd>=</kbd>), except as text typed into Docs. <kbd>F1</kbd>–<kbd>F3</kbd>, <kbd>Tab</kbd>, <kbd>Ctrl+Q</kbd> and the other keys in this list stay OAK’s while you type.</li>
+<li>Herdr’s configured prefix stays reserved. <kbd>Ctrl+Q</kbd> quits OAK, <kbd>Ctrl+C</kbd> copies a selected span or arms quit, and <kbd>Ctrl+Z</kbd> suspends OAK. The herdr docs pane’s hide/show controls, including <strong>›</strong> and <strong>‹</strong>, are absent here; use OAK’s minimize command.</li>
+</ul>
+<p>Files and lists refresh only while Docs is visible. File changes are checked every 400 milliseconds and session sources every two seconds; minimized panes, other tabs and overlays pause these checks. Repainting uses the content already read.</p>
+
     </div>
     <nav class="prevnext"><a class="pn prev" href="tui-herdr.html"><span class="pn-d">← Previous</span><span class="pn-t">The herdr tab</span></a><a class="pn next" href="tui-review.html"><span class="pn-d">Next →</span><span class="pn-t">The review tab</span></a></nav>
     <footer class="foot">
@@ -287,7 +302,7 @@ kbd{font-family:var(--font-mono);font-size:10.5px;background:var(--bg-2);border:
     </footer>
   </main>
 
-  <aside class="toc"><div class="toc-h">On this page</div><ul><li class="l2"><a href="#active-and-unresolved-sessions">Active and unresolved sessions</a></li><li class="l2"><a href="#worker-logs">Worker logs</a></li><li class="l2"><a href="#shell-processes">Shell processes</a></li><li class="l2"><a href="#open-a-workspace-window">Open a workspace window</a></li><li class="l2"><a href="#conversation-detail">Conversation detail</a></li><li class="l2"><a href="#panes">Arranging the panes</a></li></ul></aside>
+  <aside class="toc"><div class="toc-h">On this page</div><ul><li class="l2"><a href="#active-and-unresolved-sessions">Active and unresolved sessions</a></li><li class="l2"><a href="#worker-logs">Worker logs</a></li><li class="l2"><a href="#shell-processes">Shell processes</a></li><li class="l2"><a href="#open-a-workspace-window">Open a workspace window</a></li><li class="l2"><a href="#conversation-detail">Conversation detail</a></li><li class="l2"><a href="#panes">Arranging the panes</a></li><li class="l2"><a href="#session-docs">Session docs</a></li></ul></aside>
 </div>
 
 <div class="kmodal" id="kmodal" hidden>
