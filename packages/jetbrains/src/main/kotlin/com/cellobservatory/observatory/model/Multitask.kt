@@ -88,7 +88,7 @@ data class RunningAgent(
     val after: List<String> = emptyList(),
     val key: String = session,
     val lastActiveMs: Long = 0,
-    /** Why the row stopped, or what it waits for: a turn's error, or the folder-trust prompt OAK left for the user. */
+    /** Why the row stopped, or what it waits for: a turn's error, a prompt that ended its start, or a composer still to come. */
     val error: String? = null,
 
 )

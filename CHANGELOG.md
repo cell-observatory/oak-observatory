@@ -171,6 +171,19 @@ the release notes.
 
 ### Changed
 
+- `oak agent start --brief` starts agents that never wait for a person. Before the CLI starts, OAK trusts the agent's
+  folder in that CLI's own configuration, so no folder-trust prompt shows: Claude Code's `.claude.json`, written under
+  Claude Code's own lock so that neither loses the other's changes, or a table in Codex's `config.toml`, added after
+  your own lines. Claude Code always starts in auto mode, whatever `--permission-mode` or `agents.claude` asks for; the
+  start says so in one line on stderr, and `--json` names the replaced mode in `permissionModeReplaced`. Where auto
+  mode is unavailable to the account, Claude Code starts in manual mode, so OAK starts the agent again in a new tab in
+  `dontAsk` mode, which denies any action it would have asked about. Codex starts with approval never (`-a never`)
+  inside its sandbox, unless `agents.codex.args` sets an approval policy of its own. If a folder-trust prompt, or
+  another prompt that asks a person, shows all the same, the start closes the agent's tab, marks its row gone with the
+  reason and exits 1. It used to leave the row blocked, waiting for you to answer the prompt.
+- The guidance `oak agent setup` installs tells a parent agent that it owns the agents it starts: it watches them with
+  `oak agent wait --until any`, answers their questions with `oak agent tell`, closes them when they are done, and
+  never leaves one waiting on the user.
 - VS Code, Cursor and JetBrains open in a new default layout. **File History** starts folded under Review (in
   JetBrains, Review is the selected tab), and **Stats** starts folded in the dashboards panel. The Overview groups
   Sessions, Workers and Processes side by side, with Tasks and Workflows folded to rails and the lists given 73% of

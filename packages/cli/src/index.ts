@@ -2899,6 +2899,7 @@ async function cmdAgentQueue(kind: 'claude' | 'codex', args: string[]): Promise<
     effort: pick('--effort', d.effort), sandbox: pick('--sandbox', d.sandbox), args: d.args, workspace: flagValue(args, '--workspace'),
     parent: flagValue(args, '--parent') ?? runningFor() ?? null,
   }, after, args.includes('--after-any'), machine);
+  if (rec.permissionModeReplaced) process.stderr.write(c.dim(`${core.claudeModeNote(rec.id, rec.permissionModeReplaced)}\n`));
   try {
     // The same detached CLI machinery as OAK's refresh jobs; this requested job exits after one launch or cancellation.
     const entry = require('@oak-observatory/core/dist/cli-entry').oakCliEntry();
@@ -3027,7 +3028,7 @@ async function cmdAgentStartBrief(kind: 'claude' | 'codex', args: string[]): Pro
   if (args.includes('--json')) emitJson(rec);
   else {
     process.stdout.write(`Started ${rec.id} (${kind}) in herdr tab "${rec.id}: ${rec.title}", pane ${rec.pane}. Its report: ${rec.report}\n`);
-    // Still at its folder-trust prompt, which OAK never answers, or still starting: the reason says when the brief follows.
+    // Still starting: the reason says when the brief follows.
     if (rec.error) process.stdout.write(c.yellow(`${rec.error}\n`));
   }
 }
@@ -3091,10 +3092,12 @@ async function cmdAgentStartRemote(label: string, args: string[]): Promise<void>
   }
   const row: import('@oak-observatory/core').DelegatedAgent = { ...there, id: rec.id, remoteId: there.id, machine: label, pid: null, herdrName: null, parent: parent ?? there.parent };
   core.writeDelegated(row);
+  // What the start there said on its stderr (a mode it replaced, a folder it trusted), as a start here says it.
+  if (r.stderr.trim()) process.stderr.write(r.stderr.endsWith('\n') ? r.stderr : `${r.stderr}\n`);
   if (args.includes('--json')) emitJson(row);
   else {
     process.stdout.write(`Started ${row.id} (${row.kind}) on ${label} in herdr tab "${there.id}: ${row.title}", pane ${row.pane}. Its report there: ${row.report}\n`);
-    // Still at its folder-trust prompt there, or still starting: the reason says when the brief goes over there.
+    // Still starting there: the reason says when the brief goes over there.
     if (there.error) process.stdout.write(c.yellow(`On ${label}: ${there.error}\n`));
   }
 }
@@ -9542,7 +9545,10 @@ function usage(): void {
       `              [--agent <type>] [--permission-mode <mode>] [--model <m>] [--effort <e>] [--sandbox <s>] [--machine <label>] [--worktree [<base>]] [--writable-root <dir> …]\n` +
       `                       start an agent from a brief in its own herdr tab, labelled from the brief's # Title, here or on a\n` +
       `                       saved machine (its paths are that machine's); defaults from prefs.json "agents"; the report it is\n` +
-      `                       told to write is <out>/report.md (out: <id>-out beside the tree)\n` +
+      `                       told to write is <out>/report.md (out: <id>-out beside the tree). It never waits on a person: its\n` +
+      `                       folder is trusted in its CLI's config first; Claude Code starts in auto mode, whatever mode is asked\n` +
+      `                       (dontAsk where auto mode is unavailable), Codex with approval never; a prompt that still shows\n` +
+      `                       ends the start with exit 1\n` +
       `  agent start … --after <id…> [--after-any]  record as queued; start after every dependency is done (after-any accepts gone)\n` +
       `  agent tell <id…> <text> [--file <path>] [--json]  send follow-up scope to each running agent, on its machine\n` +
       `  agent list [--all] [--json]  every agent started from a brief: OAK's own state (queued, starting, working, waiting, blocked,\n` +

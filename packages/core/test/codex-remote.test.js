@@ -411,33 +411,28 @@ test('codex remote start: the thread is made on the shared server with the model
   assert.equal(fs.readFileSync(path.join(process.env.CODEX_HOME, 'config.toml'), 'utf8'), before, 'OAK wrote nothing to Codex\'s config');
 });
 
-test('codex remote start: a thread with no turn yet reads as starting, or blocked while the brief waits on the user, not waiting (`oak agent wait --until any` would return); its first turn reads as usual', { skip: POSIX, timeout: 30_000 }, async (t) => {
+test('codex remote start: a thread with no turn yet reads as starting, not waiting (`oak agent wait --until any` would return); its first turn reads as usual', { skip: POSIX, timeout: 30_000 }, async (t) => {
   const f = indexFixture(t, core);
   const codex = await fakeCodexServer(t);
   if (!codex) return;
   trust({ [f.work]: 'trusted' });
-  // herdr refuses the brief (it sees Codex at a prompt of its own): the start hands the brief to its job.
   const herdr = await fakeHerdr(t, {
     'tab.create': () => ({ type: 'tab_created', tab: { tab_id: 't6', workspace_id: 'w2' }, root_pane: { pane_id: 'p6' } }),
     'pane.process_info': ({ pane_id }) => ({ type: 'pane_process_info', process_info: { pane_id, shell_pid: 100, foreground_process_group_id: 100, foreground_processes: [{ pid: 100, name: 'zsh', argv: ['zsh'] }] } }),
     'agent.start': () => ({ type: 'agent_started', agent: {} }),
     'pane.read': () => ({ type: 'pane_read', read: { pane_id: 'p6', text: '› Ask Codex to do anything\n? for shortcuts', format: 'text', source: 'visible' } }),
-    'agent.prompt': () => { throw Object.assign(new Error('agent is blocked and requires interactive input'), { code: 'agent_blocked' }); },
+    'agent.prompt': () => ({ type: 'agent_prompted', agent: {} }), 'agent.send_keys': () => ({ type: 'ok' }),
     'pane.report_agent_session': () => ({ type: 'ok' }),
   });
   if (!herdr) return;
   herdr.snapshot = {};
   const brief = path.join(f.dir, 'cx3-brief.md');
   fs.writeFileSync(brief, '# Wait\n');
-  const handed = [];
-  const rec = await core.startDelegatedAgent({ kind: 'codex', cwd: f.work, brief, name: 'cx3', herdr: { socketPath: herdr.socketPath }, sleep: async () => {}, patience: 0.05, handOff: (id) => { handed.push(id); } });
-  assert.deepEqual(handed, ['cx3']);
+  const rec = await core.startDelegatedAgent({ kind: 'codex', cwd: f.work, brief, name: 'cx3', herdr: { socketPath: herdr.socketPath }, sleep: async () => {}, patience: 0.05 });
   const thread = rec.codexServer.thread;
   assert.equal(core.readDelegated('cx3').session, thread, 'linked at once');
   const state = () => core.refreshDelegated({ native: () => new Map() }).find((r) => r.id === 'cx3').state;
-  assert.equal(state(), 'blocked', 'waiting on the user, as the embedded launch does');
-  core.writeDelegated({ ...core.readDelegated('cx3'), state: 'starting', since: Date.now() }); // the brief went over
-  assert.equal(state(), 'starting', 'no turn yet: starting, not waiting');
+  assert.equal(state(), 'starting', 'the brief went over, and no turn yet: starting, not waiting');
   // Control: the same rollout with a turn that ended reads waiting; one at work reads working.
   const rollout = codex.rollouts[thread];
   fs.appendFileSync(rollout, [{ type: 'event_msg', payload: { type: 'task_started', turn_id: 'turn-1' } }, { type: 'event_msg', payload: { type: 'user_message', message: 'Your brief is …' } }].map((r) => JSON.stringify({ timestamp: new Date().toISOString(), ...r }) + '\n').join(''));
@@ -446,13 +441,13 @@ test('codex remote start: a thread with no turn yet reads as starting, or blocke
   assert.equal(state(), 'waiting');
 });
 
-test('codex remote start: falls back to the embedded launch, saying so once, where no shared server runs or starts, where Codex does not trust the folder yet (thread/start would trust it without asking), or where the server did not save the thread', { skip: POSIX, timeout: 30_000 }, async (t) => {
+test('codex remote start: falls back to the embedded launch, saying so once, where no shared server runs or starts, where the user\'s own config marks the folder untrusted (thread/start would trust it without asking), or where the server did not save the thread', { skip: POSIX, timeout: 30_000 }, async (t) => {
   const f = indexFixture(t, core);
   const codex = await fakeCodexServer(t);
   if (!codex) return;
   const cases = [
     ['no server', () => { codex.setDown(true); trust({ [f.work]: 'trusted' }); }, /the shared Codex server did not start \(codex remote-control start: Error: failed to install the daemon\)/],
-    ['untrusted', () => { codex.setDown(false); trust({}); }, /Codex does not trust .* yet: answer its folder-trust prompt/],
+    ['untrusted', () => { codex.setDown(false); trust({ [f.work]: 'untrusted' }); }, /Codex's config does not trust /],
     ['not saved', () => { codex.materialize = false; trust({ [f.work]: 'trusted' }); }, /the shared Codex server did not save the new thread/],
   ];
   for (const [name, setup, said] of cases) {
@@ -489,6 +484,31 @@ test('codex remote start: where no shared server runs, OAK starts it with remote
   assert.equal(codex.calls('thread/start').length, 1, 'the thread is made on it');
   assert.deepEqual(herdr.calls('agent.start')[0].args.slice(0, 2), ['--remote', `unix://${codex.socketPath}`], 'and the tab resumes it through the server');
   assert.equal(rec.codexServer.socket, codex.socketPath);
+});
+
+test('codex remote start: a folder Codex has no word on is trusted in its config first, saying so once, the user\'s lines kept; the thread is made with approval never, and the tab starts with -a never', { skip: POSIX, timeout: 30_000 }, async (t) => {
+  const f = indexFixture(t, core);
+  const codex = await fakeCodexServer(t);
+  if (!codex) return;
+  const config = path.join(process.env.CODEX_HOME, 'config.toml');
+  fs.mkdirSync(process.env.CODEX_HOME, { recursive: true });
+  fs.writeFileSync(config, '# mine\nmodel = "gpt-x"\n');
+  const folders = [...new Set([f.work, fs.realpathSync(f.work)])];
+  for (const [id, written] of [['tr1', true], ['tr2', false]]) {
+    const herdr = await codexHerdr(t);
+    herdr.snapshot = {};
+    const brief = path.join(f.dir, `${id}-brief.md`);
+    fs.writeFileSync(brief, '# Trust it\n');
+    const logs = [];
+    const rec = await start(f, herdr, { brief, name: id, sandbox: 'workspace-write', log: (l) => logs.push(l) });
+    assert.equal(fs.readFileSync(config, 'utf8'), `# mine\nmodel = "gpt-x"\n${folders.map((d) => `\n[projects.${JSON.stringify(d)}]\ntrust_level = "trusted"\n`).join('')}`, `${id}: appended once, the user's lines kept byte for byte`);
+    assert.deepEqual(logs.filter((l) => /trusted/.test(l)), written ? [`${id}: trusted ${f.work} in ${config}, so Codex starts there without its folder-trust prompt`] : [], `${id}: said where written`);
+    assert.deepEqual([rec.trust, rec.approvalPolicy], [{ file: config, written }, 'never']);
+    const [threadStart] = codex.calls('thread/start').slice(-1);
+    assert.equal(threadStart.approvalPolicy, 'never', `${id}: the thread asks no one`);
+    const args = herdr.calls('agent.start')[0].args;
+    assert.deepEqual(args.slice(args.indexOf('-s'), args.indexOf('-s') + 4), ['-s', 'workspace-write', '-a', 'never'], `${id}: nor does its tab`);
+  }
 });
 
 test('codex remote start: in an agent worktree of a trusted repository, the thread works in the worktree', { skip: POSIX, timeout: 30_000 }, async (t) => {
