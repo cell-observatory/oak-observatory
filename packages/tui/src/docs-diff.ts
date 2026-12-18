@@ -42,14 +42,20 @@ export async function readDocsDiff(cwd: string | null, file?: string): Promise<s
   }
 }
 
+/** A patch line's SGR colour, the same in the diff tab and in a fenced diff block: file headers bold, hunk headers
+ *  cyan, added lines green, removed lines red, context none. */
+export function diffLineSgr(line: string): string {
+  return /^(diff |index |--- |\+\+\+ )/.test(line) ? '1' : line.startsWith('@@') ? '36'
+    : line.startsWith('+') ? '32' : line.startsWith('-') ? '31' : '';
+}
+
 export function renderDocsDiff(patch: string, cols: number, depth: string): { rows: string[]; src: number[] } {
   const rows: string[] = [];
   const src: number[] = [];
   for (const raw of patch.replace(/\n$/, '').split('\n')) {
     src.push(rows.length);
     const line = sanitizeCell(raw.replace(/\t/g, '    '));
-    const color = /^(diff |index |--- |\+\+\+ )/.test(line) ? '1' : line.startsWith('@@') ? '36'
-      : line.startsWith('+') ? '32' : line.startsWith('-') ? '31' : '';
+    const color = diffLineSgr(line);
     rows.push(...wrapVisible(color && depth !== 'none' ? `\x1b[${color}m${line}\x1b[0m` : line, Math.max(4, cols)));
   }
   return { rows, src };

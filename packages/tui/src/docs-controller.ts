@@ -9,6 +9,9 @@ import { wrapVisible } from './textwidth';
 import { activeDocsTab, chooserItems, clamp, docsKey, docsLayout, docsMouse, docsPathCopy, emptyDocsView, followDocsTail,
   homeCursor, scrollToDocsCitation, setDocsTab, showDocsTab, type DocsEntry, type DocsItem, type DocsView } from './docs-view';
 import { readDocsDiff, renderDocsDiff } from './docs-diff';
+
+/** Files drawn as a patch (docs-diff.ts) rather than as plain text. */
+const PATCH_EXTS = new Set(['.patch', '.diff']);
 import { transcriptRows } from './docs-transcript';
 import { launchEditorHere } from './editor';
 import { renderImageDoc, type ImageCaps } from './doc-images';
@@ -198,6 +201,8 @@ export function createDocsController(o: DocsControllerOptions) {
       const c = d.content;
       // An image file is drawn fitted to the pane's body (doc-images.ts).
       d.rendered = c.kind === 'image' ? renderImageDoc(view.file, cols(), docsLayout(state, cols(), rows(), null, depth, o.embedded).page, { depth, images: o.images?.() })
+        // A patch file reads as the diff tab does: headers, hunks, additions and removals in their colours.
+        : c.kind === 'text' && PATCH_EXTS.has(path.extname(view.file).toLowerCase()) ? renderDocsDiff(c.text, cols(), depth)
         : c.kind === 'text' ? renderDoc(path.extname(view.file).toLowerCase() === '.json' ? prettyJson(c.text) : c.text, cols(),
           { markdown: core.isDocFile(view.file), depth, file: view.file, images: o.images?.() })
         : { rows: [c.kind === 'binary' ? `This is a binary file (${c.size} bytes).` : c.message].flatMap((line) => wrapVisible(line, cols())), src: [] };
