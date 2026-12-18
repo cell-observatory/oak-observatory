@@ -154,6 +154,13 @@ the release notes.
   tracelet's folder. It is in Tools > OAK, the Traces window's options menu and Find Action, beside **Open Tracelet
   Folder** on the review toolbar, in the Timeline's session selector, and on the right-click menu of a session in the
   Overview's Sessions tab and the session chooser.
+- Codex agents take their state from the shared Codex server when it has their thread open: a running turn is
+  working, an idle thread waiting, and a turn waiting on an approval or an answer is blocked, wherever the prompt is
+  shown, on the computer or the phone. A hand a hook raised no longer outlasts the prompt the server says is gone. A
+  thread the server has open is live even with no process on the machine, so a session opened from the phone no longer
+  reads as gone in Workers. This holds in `oak agent list` and `wait`, `oak fleet`, the Observatory, and the Workers
+  view in VS Code and JetBrains. OAK asks the server (about 25 ms) only when a Codex session is known; without a
+  server, or on Windows, the state comes from the rollout and hooks as before.
 
 ### Changed
 

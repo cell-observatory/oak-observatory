@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const cp = require('node:child_process');
 const { fakeHerdr, processInfo } = require('../packages/core/test/fake-herdr');
+const { fakeCodexServer } = require('../packages/core/test/fake-codex-server');
 
 const root = path.resolve(__dirname, '..');
 const cli = path.join(root, 'packages/cli/dist/index.js');
@@ -207,6 +208,37 @@ test('oak agent wait --until any: a Codex turn ended (task_complete) shows as wa
   const [row] = JSON.parse(b.stdout).agents;
   assert.deepEqual([row.state, row.error], ['errored', 'Selected model is at capacity. Please try a different model.']);
   assert.match(run(f, ['agent', 'list']).stdout, /x1  errored since \d\d:\d\d:\d\d .*\n.*\n    Selected model is at capacity/);
+});
+
+test('oak agent list / wait / multitask / views: a live Codex agent takes the shared server\'s word on its thread — blocked while it waits on an approval, though its rollout shows a turn at work; waiting once the server says idle', { skip: posix, timeout: 60_000 }, async (t) => {
+  const f = fixture(t);
+  const agent = liveAgent(t, 'codex');
+  const session = '0199bbbb-0000-7000-8000-0000000000a5';
+  let status = { type: 'active', activeFlags: ['waitingOnApproval'] };
+  const codex = await fakeCodexServer(t, {
+    'thread/loaded/list': () => ({ data: [session], nextCursor: null }),
+    'thread/list': (p) => ({ data: p.includedThreadIds.filter((id) => id === session).map((id) => ({ id, status })), nextCursor: null }),
+  });
+  if (!codex) return;
+  const env = { CODEX_PATH: codex.binary };
+  record(f, { id: 'x5', kind: 'codex', pid: agent.pid, session });
+  const rollout = path.join(f.env.CODEX_HOME, 'sessions', '2026', '11', '03', `rollout-2026-11-03T14-00-00-${session}.jsonl`);
+  fs.mkdirSync(path.dirname(rollout), { recursive: true });
+  fs.writeFileSync(rollout, [{ type: 'session_meta', payload: { id: session, cwd: f.work } }, { type: 'event_msg', payload: { type: 'task_started', turn_id: 'a' } }]
+    .map((r) => JSON.stringify({ timestamp: new Date().toISOString(), ...r })).join('\n') + '\n');
+  const state = async (args) => {
+    const r = await runAsync(f, args, { env });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  assert.equal((await state(['agent', 'list', '--json'])).agents[0].state, 'blocked', 'list: waiting on an approval');
+  assert.deepEqual((await state(['agent', 'wait', 'x5', '--until', 'blocked', '--json', '--timeout', '20'])).agents.map((a) => a.state), ['blocked'], 'wait --until blocked returns on it');
+  transcript(f, 's-lead', [{ type: 'user', message: { role: 'user', content: 'lead the work' } }]);
+  assert.equal((await state(['multitask', '--json', '--session', 's-lead', '--root', f.work])).delegated.find((d) => d.id === 'x5')?.state, 'blocked', 'multitask');
+  assert.equal((await state(['views', '--views', 'multitask', '--json', '--session', 's-lead', '--root', f.work])).multitask.delegated.find((d) => d.id === 'x5')?.state, 'blocked', 'multitask in a batch of views, as the TUI and the editors read it');
+  status = { type: 'idle' };
+  assert.equal((await state(['agent', 'list', '--json'])).agents[0].state, 'waiting', 'the server says idle');
+  assert.ok(codex.calls('thread/list').length >= 4, 'each command asked the server');
 });
 
 test('oak agent wait: done for all, exit 1 when one is gone; 124 at the timeout; refuses an unknown id', { skip: posix }, (t) => {

@@ -3172,8 +3172,17 @@ async function delegatedNow(all: boolean): Promise<import('@oak-observatory/core
   const records = core.listDelegatedRecords();
   await refreshRemoteDelegated(records);
   const herdr = await core.delegatedPanes(records);
-  return core.listDelegated({ herdr, all, records, refreshRemote: false });
+  return core.listDelegated({ herdr, all, records, refreshRemote: false, codex: await codexStatusNow(records) });
 }
+
+/** The shared Codex server's state of its loaded threads, asked only while a Codex agent OAK started here is live: the
+ *  agents' refresh is synchronous and cannot ask it itself. */
+async function codexStatusNow(records = (require('@oak-observatory/core') as Core).listDelegatedRecords()): Promise<Map<string, import('@oak-observatory/core').CodexThreadStatus> | undefined> {
+  const core = require('@oak-observatory/core') as Core;
+  return records.some((r) => r.kind === 'codex' && r.session && !r.machine && !core.isTerminalDelegated(r.state)) ? core.codexThreadStatuses() : undefined;
+}
+/** Read before a synchronous `multitask` runs (its own command, or a batch of views). */
+let multitaskCodex: Map<string, import('@oak-observatory/core').CodexThreadStatus> | undefined;
 
 function delegatedLine(r: import('@oak-observatory/core').DelegatedRow, now: number): string {
   const core = require('@oak-observatory/core') as Core;
@@ -4811,7 +4820,7 @@ function cmdMultitask(args: string[]): void {
     worktrees: [...wtBy.values()],
     // The agents OAK started from a brief, with their state and their workers (core delegated.ts): every surface's Workers
     // lists them beside the sessions above.
-    delegated: core.listDelegated(),
+    delegated: core.listDelegated({ codex: multitaskCodex }),
     findings: core.findingsBoard(),
     // Workflow runs (one level above subagents) for the ACTIVE session — aggregated in core, rendered thin.
     workflows: core.parseWorkflows(cwd, session),
@@ -6651,6 +6660,7 @@ async function buildViews(names: string[], viewArgs: string[]): Promise<Record<s
     try { fleet = await workerFleetValue(viewArgs); }
     catch (e) { fleetError = String((e as Error)?.message || e); }
   }
+  if (names.includes('multitask')) multitaskCodex = await codexStatusNow();
   const core = require('@oak-observatory/core') as Core;
   return core.withDerivedInventory(() => {
     const out: Record<string, unknown> = {};
@@ -10313,7 +10323,7 @@ function main(): void {
       cmdWorkerFleet(rest).catch((e) => fail(String(e.message || e)));
       break;
     case 'multitask':
-      cmdMultitask(rest);
+      codexStatusNow().then((codex) => { multitaskCodex = codex; cmdMultitask(rest); }).catch((e) => fail(String(e.message || e)));
       break;
     case 'tasklog':
       cmdTaskLog(rest);

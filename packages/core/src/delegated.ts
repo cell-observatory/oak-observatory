@@ -11,11 +11,13 @@
  * working). It comes from what OAK reads already (deriveDelegatedState):
  * - done: the report the agent was told to write exists, written since it started;
  * - gone: its process or its pane ended without that report;
- * - blocked: its session's raised hand (a permission prompt, a question, a wait for input);
+ * - blocked: its session's raised hand (a permission prompt, a question, a wait for input), or for a Codex thread the
+ *   shared server has loaded, the server's own word that it waits on an approval or an answer;
  * - errored: its last turn stopped on an error (Codex's `error` event, Claude Code's API error message), with the error's
  *   text: it sits at its composer until someone sends again;
  * - starting: no session yet;
- * - working: a turn in progress (Claude Code's `claude agents` says busy, or its transcript; Codex's rollout);
+ * - working: a turn in progress (Claude Code's `claude agents` says busy, or its transcript; Codex's shared server, or
+ *   its rollout);
  * - waiting: the turn ended, and there is no report.
  * Each state carries when it began (`since`), from the evidence where it has a time (the report's write, the hand),
  * else when OAK first saw it.
@@ -99,7 +101,7 @@ export interface DelegatedEvidence {
   hand: { kind: string; ts: number } | null;
   /** The transcript or rollout: a turn in progress (`open`) or ended. */
   turn: 'open' | 'ended' | null;
-  /** Claude Code's own status for the session (`claude agents --json`). */
+  /** The CLI's own status for the session: Claude Code's (`claude agents --json`), or the shared Codex server's. */
   native: 'busy' | 'idle' | null;
   /** The agent's process and pane: false once either has ended. */
   alive: boolean | null;
@@ -412,6 +414,9 @@ export interface DelegatedRefreshOptions {
   herdr?: Map<string, PaneEvidence>;
   /** Claude Code's own status; asked only when a live Claude agent needs it. */
   native?: () => Map<string, { status: 'busy' | 'idle'; pid: number | null }>;
+  /** The shared Codex server's state of the threads it has loaded (codexThreadStatuses), read by the caller: this refresh
+   *  cannot wait on the server. Absent, a Codex agent's state comes from its rollout and hooks alone. */
+  codex?: Map<string, import('./codex-server').CodexThreadStatus>;
 }
 
 /**
@@ -451,6 +456,13 @@ export function refreshDelegated(opts: DelegatedRefreshOptions = {}): DelegatedA
           e.native = n.status;
           if (n.pid && n.pid !== rec.pid) { rec.pid = n.pid; changed = true; }
         }
+      }
+      // The server's word on a thread it has loaded outranks a hook's hand, which can outlast its prompt (an answered
+      // question's stays up until the next tool call).
+      const server = rec.kind === 'codex' && rec.session ? opts.codex?.get(rec.session) : undefined;
+      if (server) {
+        e.native = server.status;
+        e.hand = server.hand ? { kind: server.hand, ts: e.hand?.ts ?? now } : null;
       }
       if (rec.pid !== null) e.alive = agentAlive(rec.pid, rec.kind);
     }

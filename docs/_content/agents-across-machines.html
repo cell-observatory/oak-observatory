@@ -82,12 +82,12 @@ oak agent start --kind codex --brief /work/briefs/check-parser.md --after parser
 <p>The database’s catch-up writes a small sidecar; the hook reads that file without loading SQLite or making a network request. Evidence older than 60 seconds, a missing or malformed sidecar, and local evidence that has changed since publication produce no note. An agent’s own edits, known descendants and finished agents are excluded. Codex records with unknown parentage are excluded too, so older records cannot produce a note about a possible descendant. A path and peer pair is mentioned at most once every three minutes. A shell command whose future file writes are unknown cannot get a path-specific advance note. Silence is not proof that a file is free: an unsynced change or a newly finished remote agent remains unknown until its records arrive.</p>
 
 <h2>How agent state is derived</h2>
-<p>OAK derives each delegated agent’s state itself from its report, linked session, raised hand, process and pane, transcript or rollout, and <code>claude agents --json</code> when available. These are separate from herdr’s pane statuses:</p>
+<p>OAK derives each delegated agent’s state itself from its report, linked session, raised hand, process and pane, transcript or rollout, and the CLI’s own status when available: <code>claude agents --json</code> for Claude Code, and for Codex the shared server’s status of each thread it has open. These are separate from herdr’s pane statuses:</p>
 <table><thead><tr><th>State</th><th>Evidence</th></tr></thead><tbody>
 <tr><td><code>starting</code></td><td>The native session has not linked yet.</td></tr>
 <tr><td><code>working</code></td><td>A turn is in progress.</td></tr>
 <tr><td><code>waiting</code></td><td>The turn ended without a completion report.</td></tr>
-<tr><td><code>blocked</code></td><td>A permission prompt, question or input wait needs a person.</td></tr>
+<tr><td><code>blocked</code></td><td>A permission prompt, question or input wait needs a person. For a Codex thread the shared server has open, the server says so itself, whether the prompt is on the computer or the phone.</td></tr>
 <tr><td><code>errored</code></td><td>The last turn stopped on an error; the row includes its message.</td></tr>
 <tr><td><code>done</code></td><td>A nonempty report was written since the agent started, and the turn that wrote it has ended (or the agent has).</td></tr>
 <tr><td><code>gone</code></td><td>The process or pane ended without that report.</td></tr>
