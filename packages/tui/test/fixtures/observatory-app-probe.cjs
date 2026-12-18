@@ -902,6 +902,63 @@ const masterCols = Math.floor(140 * 0.3); // the Observatory master's width at 1
       assert.ok(state.views, 'and the Observatory its views');
       assert.match(state.status, /^answer the pending question first/);
       state.confirm = null;
+    } else if (check === 'tab-keys-follow') {
+      // From the herdr tab, F2 and F3 raise the Observatory and Review at once and then show the session in herdr's focused
+      // pane, as herdr's prefix then M and V do: on the machine that runs it. A shell (no session) leaves each tab as it
+      // was; so does a tab key pressed before herdr answers, and an answer that comes after a later press's; from another
+      // tab they only switch.
+      const F1 = '\x1bOP', F2 = '\x1bOQ', F3 = '\x1bOR';
+      const local = data.observatory.machines[0], remote = data.observatory.machines[1];
+      const working = local.snapshot.panes[1], remoteDone = remote.snapshot.panes[0];
+      const pinned = () => state.scopeWorker?.session ?? null;
+      const review = () => state.tabs.find(t => t.id === 'review').session;
+      await key(F1);
+      currentPane = working;
+      await key(F2); await wait();
+      assert.equal(active(), 'observatory');
+      assert.deepEqual([pinned(), state.scopeWorker.machineId], ['working', local.id]);
+      // F3 on another pane: Review on its session, read where it runs; the pin stays.
+      currentPane = remoteDone;
+      await key(F1); await key(F3); await wait();
+      assert.equal(active(), 'review');
+      assert.deepEqual([review(), state.session, state.reviewMachine?.label], ['remote-done', 'remote-done', 'build-box']);
+      assert.equal(pinned(), 'working');
+      await key(F1); await key(F2); await wait();
+      assert.deepEqual([pinned(), state.scopeWorker.machineId], ['remote-done', remote.id]);
+      currentPane = working;
+      await key(F1); await key(F3); await wait();
+      assert.deepEqual([review(), state.session, state.reviewMachine], ['working', 'working', undefined], 'a pane on this machine is reviewed here');
+      // herdr's prefix then M pins on the machine that runs the session too (it used to pin this machine's empty copy).
+      currentPane = remoteDone;
+      await key(F1); await key('\x02M'); await wait();
+      assert.deepEqual([pinned(), state.scopeWorker.machineId], ['remote-done', remote.id]);
+      // A shell: each tab as it was.
+      currentPane = { ...local.snapshot.panes[2], agent_session: null };
+      await key(F1); await key(F2); await wait();
+      assert.deepEqual([active(), pinned()], ['observatory', 'remote-done']);
+      await key(F1); await key(F3); await wait();
+      assert.deepEqual([active(), review()], ['review', 'remote-done'], 'Review followed the last pin (prefix then M)');
+      // herdr answers after another tab key: nothing moves.
+      currentPane = working;
+      await key(F1); let release; paneGate = new Promise(resolve => { release = resolve; });
+      await key(F2); assert.equal(active(), 'observatory', 'raised at once, before herdr answers');
+      await key(F1);
+      release(); paneGate = null; await wait(); await wait();
+      assert.deepEqual([active(), pinned()], ['herdr', 'remote-done']);
+      // Two F2s: the first's answer, arriving after the second's, is not used.
+      let releaseFirst; paneGate = new Promise(resolve => { releaseFirst = resolve; });
+      await key(F2); await key(F1); paneGate = null;
+      currentPane = remoteDone;
+      await key(F2); await wait();
+      assert.equal(pinned(), 'remote-done');
+      currentPane = working; // what the first press is answered
+      releaseFirst(); await wait(); await wait();
+      assert.equal(pinned(), 'remote-done', 'the later press wins');
+      // From another tab, F2 and F3 only switch: herdr is not asked.
+      const asked = requests.filter(r => r.method === 'pane.current').length;
+      await key(F3); await wait(); await key(F2); await wait();
+      assert.equal(requests.filter(r => r.method === 'pane.current').length, asked);
+      assert.deepEqual([pinned(), review()], ['remote-done', 'remote-done']);
     } else if (check === 'fixed-tabs') {
       assert.deepEqual(state.tabs.map(tab => tab.id), ['herdr', 'observatory', 'review']);
       assert.doesNotMatch(lastFrame[0], /\+/);

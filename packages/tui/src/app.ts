@@ -555,6 +555,12 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     state.activeTab = i;
     nativeSessions.get(tabs[active]?.id)?.setHostActive?.(true, [2004, 1004, ...(mouse ? [1003, 1006] : [])]);
     state.hoverTab = null;
+    loadTabSession();
+  }
+
+  /** The active tab's session, shown: a switch to a tab, or a tab retargeted while shown (F3 from the herdr tab). */
+  function loadTabSession(): void {
+    const i = active;
     if (tabs[i].session && tabs[i].session !== state.session) {
       state.session = tabs[i].session!;
       forgetSessionSelection();
@@ -7435,10 +7441,11 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
     return schedulePaint();
   }
 
-  /** Pin the session in herdr's focused pane in the Observatory (herdr's prefix, then `M`). It is the way back to
-   *  OAK's tabs when herdr's config binds `m`, so a pane with nothing to pin goes there too, with the reason. */
+  /** Pin the session in herdr's focused pane in the Observatory (herdr's prefix, then `M`), on the machine OAK's herdr
+   *  snapshots show running it, this machine's pane first: herdr's focused pane may be a saved machine's. It is the way
+   *  back to OAK's tabs when herdr's config binds `m`, so a pane with nothing to pin goes there too, with the reason. */
   function pinHerdrFocused(): void {
-    void observatory?.current().then(selection => pinSession(selection.session, selection.machineId))
+    void observatory?.current().then(selection => pinFocused(selection.session))
       .catch(error => { toOakTab(); state.status = String(error.message || error); schedulePaint(); });
   }
 
@@ -7461,9 +7468,11 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
    * holding text you typed (the palette, the session picker's search, the help's filter, find in the diff, an options
    * entry) closes too, and its text goes with it. One thing holds the key back and says so on the status row: a question
    * standing, which no tab switch leaves behind. The `/` filter keeps its text on its tab and the reply box its draft.
-   * Inside a herdr pane there is no herdr tab, and F1 says so.
+   * Inside a herdr pane there is no herdr tab, and F1 says so. From the herdr tab, F2 and F3 open the session in herdr's
+   * focused pane (followHerdrPane).
    */
   function tabKeyPressed(key: OakTabKey): void {
+    tabKeySeq++;
     const i = tabs.findIndex((t) => t.id === TAB_KEYS[key]);
     if (i < 0) {
       state.status = "F1: no herdr tab here — OAK runs in a herdr pane, and herdr's own keys move between its tabs";
@@ -7483,8 +7492,31 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
     claudeAsk = null;
     state.goto = null;
     if (open) state.status = 'ready';
+    if (i !== active && tabs[active]?.id === 'herdr' && (key === 'f2' || key === 'f3') && observatory) followHerdrPane(key);
     if (i !== active) return switchTab(i);
     schedulePaint();
+  }
+
+  /** Pin a session in herdr's focused pane where OAK's herdr snapshots show it running (sessionMachine); with no
+   *  snapshot showing it, the Observatory's own row for it. */
+  function pinFocused(session: string): void {
+    pinSession(session, sessionMachine(state, session)?.id);
+  }
+
+  /** Counts tab key presses: a session F2 or F3 is still looking up is opened only if no tab key came after it. */
+  let tabKeySeq = 0;
+  /** F2 and F3 from the herdr tab raise their tab at once and, when herdr answers, show the session in herdr's focused
+   *  pane there, as herdr's prefix then `M` or `V` opens it. A pane with no session (a shell) leaves the tab as it stands,
+   *  and so does a tab key, a click or a question that came first. */
+  function followHerdrPane(key: 'f2' | 'f3'): void {
+    const seq = tabKeySeq;
+    const still = () => seq === tabKeySeq && tabs[active]?.id === TAB_KEYS[key] && !state.confirm;
+    void observatory!.current().then((selection) => {
+      if (!still()) return;
+      if (key === 'f2') return pinFocused(selection.session);
+      targetReview(selection.session);
+      loadTabSession();
+    }, () => { /* no session in the pane */ });
   }
 
   /** OAK's tab keys on the herdr tab, before herdr or the program sees them, as a click on OAK's tab bar is (a ctrl+q
@@ -8742,7 +8774,8 @@ export function helpLines(prefs: import('@oak-observatory/core').Prefs, herdr: i
       "                        on the herdr tab before herdr or the program sees them, with herdr's prefix or without,",
       "                        unless herdr's config binds the key. A box you typed in closes and drops the text (the",
       '                        palette, the session picker or help search, find in the diff, an options entry); a',
-      '                        standing question keeps them until you answer it',
+      '                        standing question keeps them until you answer it. From the herdr tab, F2 and F3 open',
+      "                        the session in herdr's focused pane, as M and V after herdr's prefix do",
       ...Object.entries(herdr.tabTaken).map(([k, why]) => `                        ${k.toUpperCase()}: your herdr config binds it (${why}), so on the herdr tab it is herdr's`),
       ...OAK_TAB_KEYS.filter((k) => herdr.taken[k]).map((k) => `                        ${p} ${k.toUpperCase()}: your herdr config binds it (${herdr.taken[k]}), so it is herdr's`),
       '    Tab / shift+Tab     next / previous tab, from Observatory and Review (ctrl+n / ctrl+p and alt+1-3 too)',

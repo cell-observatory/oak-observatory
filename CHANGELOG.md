@@ -9,6 +9,9 @@ the release notes.
 ## [Unreleased]
 
 ### Added
+- On the herdr tab, F2 opens the Observatory on the session in herdr's focused pane and F3 opens Review on it, as herdr's
+  prefix then `M` or `V` does. The tab is raised at once and shows the session when herdr answers. A pane with no session
+  (a shell) leaves the tab as it was, and from the other tabs F2 and F3 switch as before.
 - In VS Code, **Show Tracelet** opens a session’s activity, edits, logs, file versions and sync details together.
   It refreshes while you read, labels fetched copies and lets you open the trace, export it or open the folder.
   The old **Clean store** and **Store location** commands now appear as **Clean tracelets…** and **Tracelets folder**.
@@ -260,6 +263,8 @@ the release notes.
 
 ### Fixed
 
+- herdr's prefix then `M` pins a session that runs on a saved machine on that machine. It pinned it on this machine,
+  where no copy exists, so the conversation stayed empty.
 - JetBrains reads oak sync's status again when sync's settings in prefs.json change, for example from the terminal.
   The check for a change looked at the folder names in prefs.json's path, relative to the IDE's own folder, instead
   of at the file, so a settings change showed only once another of sync's files changed or the day turned.
