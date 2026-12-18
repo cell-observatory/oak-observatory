@@ -10,6 +10,7 @@ import { copiedWhat, liveSelection, selectionText } from './docs-select';
 import { activeDocsTab, chooserItems, clamp, docsKey, docsLayout, docsMouse, docsPathCopy, emptyDocsView, followDocsTail,
   homeCursor, scrollToDocsCitation, setDocsTab, showDocsTab, type DocsEntry, type DocsItem, type DocsView } from './docs-view';
 import { readDocsDiff, renderDocsDiff } from './docs-diff';
+import { createGitSource, gitDoc, gitRows, GIT_TITLES, type GitDetail, type GitDoc, type GitShown, type GitTabKind } from './docs-git';
 
 import { transcriptRows } from './docs-transcript';
 import { launchEditorHere } from './editor';
@@ -27,13 +28,15 @@ const TRANSCRIPT_TURNS = 50;
 
 /** What the Files chooser's cursor is on, kept across a new listing. */
 const itemKey = (item: DocsItem | undefined): string | undefined =>
-  !item ? undefined : item.kind === 'summary' ? `summary:${item.summary.id}` : item.kind === 'file' ? item.entry.file : item.kind === 'store' ? 'store' : `transcript:${item.transcript.id}`;
+  !item ? undefined : item.kind === 'summary' ? `summary:${item.summary.id}` : item.kind === 'file' ? item.entry.file : item.kind === 'store' ? 'store' : item.kind === 'git' ? `git:${item.git}` : `transcript:${item.transcript.id}`;
 
 /** The cursor back on the item it was on in `before`, or within the list. */
 function keepCursor(before: DocsView, v: DocsView): DocsView {
   const listed = chooserItems(before);
-  // The Store entry alone in the list has the cursor by default, not by choice: the newest file listed after it takes it.
-  const key = listed.length === 1 && listed[0].kind === 'store' ? undefined : itemKey(listed[before.cursor]);
+  // The rows above the files (the Tracelet row, the git rows) alone in the list have the cursor on its home by default,
+  // not by choice: the newest file listed after them takes it.
+  const key = listed.every((item) => item.kind === 'store' || item.kind === 'summary' || item.kind === 'git') && before.cursor === homeCursor(before)
+    ? undefined : itemKey(listed[before.cursor]);
   const items = chooserItems(v);
   const at = key ? items.findIndex((item) => itemKey(item) === key) : -1;
   return { ...v, cursor: at >= 0 ? at : key ? clamp(v.cursor, 0, Math.max(0, items.length - 1)) : homeCursor(v) };
@@ -116,6 +119,13 @@ export function createDocsController(o: DocsControllerOptions) {
   const transcripts = new Map<string, TranscriptTab>();
   const traces = new Map<string, TraceTab>();
   let tracelet = traceletRead();
+  // The Git and GitHub rows (docs-git.ts): read on the tick while a row, its tab or the rail is shown.
+  const git = createGitSource({ core, env, cwd: () => state.cwd ?? agent.cwd, session: () => agent.session, changed: () => { applyGit(); paint(); } });
+  /** The rows' labels again, from what the reads found and the session's files; the cursor stays on its item. */
+  const applyGit = (): void => {
+    const rows = gitRows(git.data, state.entries);
+    if (JSON.stringify(rows) !== JSON.stringify(state.git)) state = keepCursor(state, { ...state, git: rows });
+  };
   let sourcePaths: string[] = [];
   let editing = false;
   let ended = false;
@@ -189,6 +199,7 @@ export function createDocsController(o: DocsControllerOptions) {
     const title = [agent.kind ?? listed.agent ?? 'agent', listed.title, agent.session.slice(0, 8)].filter(Boolean).join(' · ');
     listedAgent = listed.agent;
     state = keepCursor(s, { ...s, entries, store, title, cwd: listed.cwd ?? agent.cwd, notice: listed.behind ? 'The session file listing is incomplete.' : '' });
+    applyGit();
     refreshTranscripts();
   };
 
@@ -239,6 +250,7 @@ export function createDocsController(o: DocsControllerOptions) {
     }
     if (view.kind === 'trace') return traceDoc(activeDocsTab(state).id, view);
     if (view.kind === 'tracelet') return traceletDoc();
+    if (view.kind === 'git') return gitTabDoc(view);
     if (view.kind === 'diff') {
       const d = diffs.get(view.file ?? '');
       if (!d) return null;
@@ -574,6 +586,48 @@ export function createDocsController(o: DocsControllerOptions) {
   };
   const stopTracelet = (): void => { tracelet.child?.kill(); tracelet = traceletRead(); };
 
+  // --- the Git and GitHub rows' tabs
+  let gitCache: { key: string; entries: DocsEntry[]; doc: GitDoc } | null = null;
+  const gitTabDoc = (view: Extract<DocsView['tabs'][number]['view'], { kind: 'git' }>): GitDoc => {
+    const key = JSON.stringify([git.version, view.git, view.sel ?? null, view.detail ?? null, cols()]);
+    if (gitCache?.key === key && gitCache.entries === state.entries) return gitCache.doc;
+    const doc = gitDoc(view, git.data, state.entries, view.detail ? git.detail(view.detail) : null, cols(), depth, (patch) => renderDocsDiff(patch, cols(), depth));
+    gitCache = { key, entries: state.entries, doc };
+    return doc;
+  };
+  /** What is shown, for the git reads: the list (and whether its CI or PR row is on screen), the rail, a git tab. */
+  const gitShown = (): GitShown => {
+    const tab = activeDocsTab(state);
+    const open = !state.collapsed && !state.picker && !state.save;
+    return { list: open && tab.view.kind === 'chooser', rail: state.collapsed, tab: open && tab.view.kind === 'git' ? tab.view.git : null,
+      detail: open && tab.view.kind === 'git' ? tab.view.detail : undefined,
+      ghRows: () => {
+        const { top, page } = layout();
+        return chooserItems(state).some((item, i) => item.kind === 'git' && (item.git === 'ci' || item.git === 'prs') && i >= top && i < top + page);
+      } };
+  };
+  const openGit = (kind: GitTabKind): void => {
+    state = showDocsTab(state, { kind: 'git', title: GIT_TITLES[kind], git: kind }, `git:${kind}`);
+    git.tick(gitShown());
+  };
+  /** A GitHub page in the browser. A machine with no display (a pane over ssh) gets the link on the clipboard instead. */
+  const browse = (url: string): void => {
+    if (!/^https?:\/\/[^\s\x00-\x1f\x7f]+$/i.test(url)) { state = { ...state, message: 'Not a web address.' }; return; }
+    if (process.platform === 'linux' && !env.DISPLAY && !env.WAYLAND_DISPLAY) {
+      o.write?.(`\x1b]52;c;${Buffer.from(url).toString('base64')}\x07`);
+      state = { ...state, message: `No browser on this machine (no display); the link is on the clipboard: ${url}` };
+      return;
+    }
+    const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
+    try {
+      // windowsHide: false: the browser is a window to show.
+      const child = core.spawnTool(cmd, [url], { stdio: 'ignore', detached: true, windowsHide: false });
+      child.on('error', () => { state = { ...state, message: `The browser could not be opened (${cmd}): ${url}` }; paint(); });
+      child.unref();
+      state = { ...state, message: `Opened ${url}` };
+    } catch { state = { ...state, message: `The browser could not be opened (${cmd}): ${url}` }; }
+  };
+
   // --- the export prompt and the tracelet's folder
   let preview: object | null = null;
   const saveDest = (file: string): string => path.resolve(state.cwd ?? agent.cwd ?? os.homedir(), file);
@@ -675,6 +729,7 @@ export function createDocsController(o: DocsControllerOptions) {
     if (e?.t === 'jump') jumpSelected();
     if (e?.t === 'rail-item') {
       if (e.item.kind === 'summary') openSummary(e.item.summary.id);
+      else if (e.item.kind === 'git') openGit(e.item.git);
       o.expand?.();
     }
     if (e?.t === 'show') show(e, e.byHand);
@@ -700,6 +755,9 @@ export function createDocsController(o: DocsControllerOptions) {
     if (e?.t === 'export') exportTrace();
     if (e?.t === 'export-save') saveExport(e.file);
     if (e?.t === 'reveal') reveal();
+    if (e?.t === 'git') openGit(e.git);
+    if (e?.t === 'browse') browse(e.url);
+    if (e?.t === 'git-refresh') { git.force(); git.tick(gitShown()); state = { ...state, message: 'Reading again…' }; }
     if (!state.save) preview = null;
     else {
       const file = state.save.file.trim();
@@ -712,6 +770,8 @@ export function createDocsController(o: DocsControllerOptions) {
       if (after.view.kind === 'diff') refreshDiff(after.view.file);
       // The raw JSON is built when it is first shown.
       if (after.view.kind === 'trace' && after.view.mode === 'raw' && traces.get(after.id)?.raw.at === 0) runTrace(after.id, 'raw');
+      // A git tab, or its detail, shown: what it needs is read now, not at the next tick.
+      if (after.view.kind === 'git') git.tick(gitShown());
       constrainScroll();
     }
     for (const file of docs.keys()) if (!state.tabs.some(({ view }) => view.kind === 'file' && view.file === file)) docs.delete(file);
@@ -719,6 +779,7 @@ export function createDocsController(o: DocsControllerOptions) {
     for (const id of transcripts.keys()) if (!state.tabs.some(({ view }) => view.kind === 'transcript' && view.id === id)) transcripts.delete(id);
     for (const [id, tr] of traces) if (!state.tabs.some((tab) => tab.id === id)) { stopTrace(tr); traces.delete(id); }
     if (tracelet.started && !state.tabs.some((tab) => tab.view.kind === 'tracelet')) stopTracelet();
+    git.keep(state.tabs.flatMap(({ view }): GitDetail[] => view.kind === 'git' && view.detail ? [view.detail] : []));
     paint();
   };
   let lastSourcesCheck = 0;
@@ -729,6 +790,7 @@ export function createDocsController(o: DocsControllerOptions) {
     const { view } = activeDocsTab(state);
     if (view.kind === 'diff') refreshDiff(view.file);
     if (traceletShown()) readTracelet();
+    git.tick(gitShown());
     for (const id of transcripts.keys()) if (readTranscript(id)) dirty = true;
     if (Date.now() - lastSourcesCheck > 2000) {
       lastSourcesCheck = Date.now();
@@ -743,6 +805,7 @@ export function createDocsController(o: DocsControllerOptions) {
     for (const child of pendingReads) child.kill(); pendingReads.clear();
     for (const tr of traces.values()) stopTrace(tr);
     stopTracelet();
+    git.stop();
   };
   return {
     get state(): DocsView { return state; },
@@ -762,14 +825,14 @@ export function createDocsController(o: DocsControllerOptions) {
       agent = target;
       state = { ...emptyDocsView(target.kind ?? 'agent', target.cwd),
         entries: keepByHand ? state.entries.filter(e => e.byHand) : [], collapsed: keepByHand && state.collapsed };
-      stop(); docs.clear(); diffs.clear(); transcripts.clear(); traces.clear();
+      stop(); docs.clear(); diffs.clear(); transcripts.clear(); traces.clear(); git.reset(); gitCache = null;
       summary = null; summaryDocs.clear(); pendingDocs.clear();
       preview = null; sourcePaths = []; sourcesStamp = ''; listedAgent = null; lastSourcesCheck = 0;
       refreshList(true); refreshSummary(); paint();
     },
     /** Ctrl+C where the host takes it (the Observatory's copy-or-quit): copy and end the selection, if there is one. */
     copySelection(): boolean { if (ended || editing) return false; const copied = copySelection(true); if (copied) paint(); return copied; },
-    handle, tick, show, refreshDiff, openTranscript, openTracelet, openTrace, openSummary, constrainScroll, cliRun, stop,
+    handle, tick, show, refreshDiff, openTranscript, openTracelet, openTrace, openSummary, openGit, constrainScroll, cliRun, stop,
     close(): void { ended = true; preview = null; stop(); traces.clear(); diffs.clear(); transcripts.clear(); docs.clear(); },
   };
 }

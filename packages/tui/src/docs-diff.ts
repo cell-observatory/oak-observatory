@@ -7,7 +7,9 @@ import { sanitizeCell, wrapVisible } from './textwidth';
 export async function readDocsDiff(cwd: string | null, file?: string): Promise<string> {
   if (!cwd) return 'The agent has no working directory.';
   const git = (dir: string, args: string[], noIndex = false): Promise<string> => new Promise((resolve, reject) => {
-    execFile('git', ['--literal-pathspecs', ...args], { cwd: dir, encoding: 'utf8', timeout: 3000, maxBuffer: DOCS_MAX_BYTES }, (error, stdout) => {
+    // Never the index's lock: a porcelain diff refreshes and rewrites the index unless told not to, even with
+    // --no-optional-locks (git 2.53), and the pane must not race an agent's commit for index.lock.
+    execFile('git', ['--no-optional-locks', '-c', 'diff.autoRefreshIndex=false', '--literal-pathspecs', ...args], { cwd: dir, encoding: 'utf8', timeout: 3000, maxBuffer: DOCS_MAX_BYTES }, (error, stdout) => {
       if (!error || (noIndex && error.code === 1)) resolve(stdout);
       else reject(error);
     });

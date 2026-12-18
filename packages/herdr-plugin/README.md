@@ -170,7 +170,7 @@ first. The filter matches their titles.
 
 **Tracelet and traces.** First in the chooser is **Tracelet**, listed when this machine holds the
 session's tracelet or transcript, and labelled `copy from <machine>` for a copy `oak sync fetch`
-brought. The files follow under **Files**, and the cursor starts on the newest. Enter or a click
+brought. The Git rows (below) and then the files follow, and the cursor starts on the newest file. Enter or a click
 opens the session's tracelet in a tab, read-only, as `oak tracelet` shows it.
 
 - Its five sections follow one another under their headings: Activity, Edits, Logs, File versions
@@ -205,6 +205,24 @@ The trace is rendered read-only as `oak open` renders an exported trace.
   bidirectional controls, in the raw JSON too. Nothing it names is opened, followed or edited,
   and it offers no keep, undo, comment or send. The **Open trace file** action keeps its own
   pane, which draws the same viewer.
+
+**Git and GitHub.** When the session's folder is in a Git work tree, five rows follow **Tracelet**
+under **Git** and the branch's name, each label carrying its live status: **Changes** (staged,
+modified and untracked files, ahead and behind), **Commits & edits** (the branch's commits since the
+session started, and the session's files with their Git state), **Worktrees**, **CI** (GitHub
+Actions runs in progress and failed) and **PRs** (open pull requests and failing checks). Outside a
+work tree there are none.
+
+- Enter opens a row's tab, a list with a cursor (`j`/`k`, Space/`b`, `g`/`G`). Enter on a file opens
+  its working-tree diff; on a commit, its patch; on a run, its jobs and the last 40 lines of a failed
+  step's log; on a pull request, its checks, review state, mergeability and description. Esc goes
+  back to the list. `w` opens the item's GitHub page in the browser (with no display, the link goes
+  to the clipboard), and `r` reads the tab again.
+- The pane only reads. Git runs with `--no-optional-locks` (and `diff.autoRefreshIndex=false` for
+  diffs), so it never takes `index.lock` while an agent commits: every 2 seconds while the list or a
+  Git tab is shown, every 10 on the rail. CI and PRs are read with `gh` about every 30 seconds (10
+  while a run is in progress) while their row or tab is shown. A missing or signed-out `gh`, or a
+  remote not on GitHub, is one line in those two rows; `gh` never prompts.
 
 **Markdown.** The pane reads Markdown as CommonMark with GitHub's tables, task lists,
 strikethrough and autolinks, plus footnotes.

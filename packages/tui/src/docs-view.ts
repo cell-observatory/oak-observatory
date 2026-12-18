@@ -2,6 +2,7 @@ import * as os from 'os';
 import * as path from 'path';
 import type { DocsLocation, SessionDoc, SessionTranscript } from '@oak-observatory/core';
 import type { RenderedDoc } from './docs-content';
+import { GIT_TITLES, gitKey, type GitDetail, type GitDoc, type GitRail, type GitRows, type GitTabKind } from './docs-git';
 import { linkLocation } from './doc-markdown';
 import type { DocsRail, SummaryRow, SummaryAction } from './docs-observatory';
 import { caretAt, docGutter, liveSelection, moveCaret, selectedCells, type DocsSelection } from './docs-select';
@@ -29,7 +30,10 @@ export type DocsTabView =
    */
   | { kind: 'trace'; title: string; file?: string; mode: 'view' | 'raw' | 'diff'; cursor: number; edit?: number; viewScroll?: number }
   /** The session's tracelet (tracelet-view.ts): its five sections under their headings, read again while it is shown. */
-  | { kind: 'tracelet'; title: string };
+  | { kind: 'tracelet'; title: string }
+  /** A git row's tab (docs-git.ts): its list with a cursor on one item (`sel`, the item's key), or the item's `detail` (a
+   *  commit's patch, a run's jobs, a pull request), which goes back to the list where it was (`listScroll`). */
+  | { kind: 'git'; title: string; git: GitTabKind; sel?: string; detail?: GitDetail; listScroll?: number };
 
 interface DocsSearch { query: string; match: number }
 
@@ -53,6 +57,8 @@ export interface DocsView {
   /** The Tracelet row, listed first: null when this machine holds neither the session's tracelet nor its transcript.
    *  `copy` names the machine whose session it is when the tracelet is a copy oak sync fetched. */
   store: { copy: string | null } | null;
+  /** The Git and GitHub rows (docs-git.ts): null outside a git work tree, and until the first read. */
+  git: GitRows | null;
   /** The export's preview and its destination, asked before anything is written (`x` on a session's trace); `lines`
    *  is null while the preview is built. */
   save: { file: string; lines: string[] | null; scroll: number; overwrites: boolean } | null;
@@ -71,7 +77,7 @@ export interface DocsView {
 }
 
 export function emptyDocsView(title = '', cwd: string | null = null, home = os.homedir()): DocsView {
-  return { title, cwd, home, entries: [], transcripts: [], observatory: [], store: null, save: null, tabs: [{ id: 'files', view: { kind: 'chooser', title: 'Files' }, scroll: 0 }],
+  return { title, cwd, home, entries: [], transcripts: [], observatory: [], store: null, git: null, save: null, tabs: [{ id: 'files', view: { kind: 'chooser', title: 'Files' }, scroll: 0 }],
     active: 0, lastTab: 0, filter: '', cursor: 0, top: null, picker: null, hover: '', message: '', notice: '', collapsed: false };
 }
 
@@ -119,10 +125,12 @@ export function visibleEntries(v: DocsView): DocsEntry[] {
   return v.filter ? v.entries.filter((e) => fuzzyMatch(docsDisplayPath(e.file, v.cwd, v.home), v.filter) !== null) : v.entries;
 }
 
-/** What the Files chooser lists, in its order: the Tracelet row, then the files, then the subagents, then the side
- *  chats. The filter matches a file's path, a transcript's title and the row's label. */
+/** What the Files chooser lists, in its order: the Tracelet row, the Observatory summary rows, the git rows, then the
+ *  files, then the subagents, then the side chats. The filter matches a file's path, a transcript's title and the rows' labels. */
 export type DocsItem = ({ kind: 'file'; entry: DocsEntry } | { kind: 'transcript'; transcript: SessionTranscript } | { kind: 'store'; label: string }
-  | { kind: 'summary'; summary: SummaryRow }) & { rail?: DocsRail };
+  | { kind: 'summary'; summary: SummaryRow }
+  /** A Git or GitHub row. `rail` is its compact form for the collapsed pane's rail (absent: nothing to report). */
+  | { kind: 'git'; git: GitTabKind; label: string; rail?: GitRail }) & { rail?: DocsRail };
 
 /** The Tracelet row, as the list shows it. */
 export const storeLabel = (store: { copy: string | null }): string => `Tracelet${store.copy ? ` · copy from ${store.copy}` : ''}`;
@@ -135,16 +143,23 @@ export function chooserItems(v: DocsView): DocsItem[] {
   const store: DocsItem[] = v.store && (!v.filter || fuzzyMatch(label, v.filter) !== null) ? [{ kind: 'store', label }] : [];
   const summaries = v.observatory.filter(row => !v.filter || fuzzyMatch(row.label, v.filter) !== null)
     .map((summary): DocsItem => ({ kind: 'summary', summary, rail: summary.rail }));
-  return [...store, ...summaries, ...files, ...transcripts.map((transcript): DocsItem => ({ kind: 'transcript', transcript }))];
+  return [...store, ...summaries, ...gitItems(v), ...files, ...transcripts.map((transcript): DocsItem => ({ kind: 'transcript', transcript }))];
 }
 
-/** Where the chooser's cursor starts: on the first item after the Tracelet row (the newest file), so enter still opens
- *  it; on the row when nothing else is listed. */
-export function homeCursor(v: DocsView): number {
-  const items = chooserItems(v);
-  const firstFile = items.findIndex(item => item.kind === 'file');
-  return firstFile >= 0 ? firstFile : items.length > 1 && items[0].kind === 'store' ? 1 : 0;
+/** The Git and GitHub rows, in their block after the rows above the files; the filter matches their labels. */
+function gitItems(v: DocsView): DocsItem[] {
+  return (v.git?.rows ?? []).filter((r) => !v.filter || fuzzyMatch(r.label, v.filter) !== null)
+    .map((r): DocsItem => ({ kind: 'git', git: r.git, label: r.label, ...(r.rail ? { rail: r.rail } : {}) }));
 }
+
+/** Where the chooser's cursor starts: on the first item after the rows above the files (the Tracelet, the summaries and
+ *  the git rows), so enter still opens the newest file; on the first row when nothing else is listed. */
+export function homeCursor(v: DocsView): number {
+  return Math.max(0, chooserItems(v).findIndex((item) => item.kind !== 'store' && item.kind !== 'summary' && item.kind !== 'git'));
+}
+
+/** The git rows' marks in the list. */
+const GIT_MARKS: Record<GitTabKind, string> = { changes: '±', edits: '✎', worktrees: '⑂', ci: '▶', prs: '⇅' };
 
 /** Codex's sidebar marks: a turn at work, the last one done or stopped, or failed. */
 const STATUS_MARK: Record<SessionTranscript['status'], string> = { running: '●', done: '○', stopped: '○', failed: '!' };
@@ -172,14 +187,17 @@ export type DocsEffect = ({ t: 'show'; byHand?: boolean } & DocsLocation) | { t:
   | { t: 'copy-select'; consume?: boolean }
   /** Open the session's tracelet; open the session's trace (and build it again); build the shown trace again; export
    *  it; reveal its tracelet's folder; save the export to `file` once its preview was read. */
-  | { t: 'tracelet' } | { t: 'trace' } | { t: 'trace-rebuild' } | { t: 'export' } | { t: 'reveal' } | { t: 'export-save'; file: string } | null;
+  | { t: 'tracelet' } | { t: 'trace' } | { t: 'trace-rebuild' } | { t: 'export' } | { t: 'reveal' } | { t: 'export-save'; file: string }
+  /** Open a git row's tab; open a page in the browser; read the git tab shown again. */
+  | { t: 'git'; git: GitTabKind } | { t: 'browse'; url: string } | { t: 'git-refresh' } | null;
 
 interface DocsAction { v: DocsView; effect: DocsEffect }
 interface MatchSpan { from: number; to: number; match: number }
 interface SearchPiece { row: number; start: number; end: number; indent: number }
 
 const openItem = (item: DocsItem | undefined): DocsEffect =>
-  !item ? null : item.kind === 'summary' ? { t: 'summary', id: item.summary.id } : item.kind === 'file' ? { t: 'show', file: item.entry.file } : item.kind === 'store' ? { t: 'tracelet' } : { t: 'transcript', id: item.transcript.id };
+  !item ? null : item.kind === 'summary' ? { t: 'summary', id: item.summary.id } : item.kind === 'file' ? { t: 'show', file: item.entry.file }
+    : item.kind === 'store' ? { t: 'tracelet' } : item.kind === 'git' ? { t: 'git', git: item.git } : { t: 'transcript', id: item.transcript.id };
 
 const printable = (k: KeyEvent): boolean => !k.ctrl && !k.alt && [...k.key].length === 1 && k.key >= ' ';
 const removeLast = (text: string): string => [...text].slice(0, -1).join('');
@@ -368,6 +386,20 @@ export function docsKey(v0: DocsView, k: KeyEvent, page: number, doc: RenderedDo
       return ret();
     }
     if (k.key === 'enter') return ret({ t: 'summary-action', action: doc.actions.get(indices[at])! });
+  }
+  // A git tab's keys: its list's cursor, enter, w (the item's GitHub page) and r; esc from a detail back to the list.
+  if (tab.view.kind === 'git') {
+    const g = tab.view;
+    const r = gitKey(g, tab.scroll, k, page, doc as GitDoc | null);
+    if (r) {
+      if (r.message) v.message = r.message;
+      if (r.sel !== undefined || r.scroll !== undefined || r.detail !== undefined) {
+        const detail = r.detail === undefined ? g.detail : r.detail ?? undefined;
+        const listScroll = r.detail ? tab.scroll : g.listScroll;
+        v = setDocsTab(v, { ...tab, view: { ...g, sel: r.sel ?? g.sel, detail, listScroll }, scroll: r.scroll ?? tab.scroll, ...(r.detail !== undefined ? { search: undefined } : {}) });
+      }
+      return ret(r.effect ?? null);
+    }
   }
   // The tracelet's keys: its session's trace, the trace's export, and its folder. The rest scroll it as a file's do.
   if (tab.view.kind === 'tracelet' && !k.ctrl && !k.alt) {
@@ -574,7 +606,7 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
   const at = location ? list.findIndex((e) => e.file === location.file) : -1;
   const id = tab.view.kind === 'transcript' ? tab.view.id : '';
   const transcript = v.transcripts.find((t) => t.id === id);
-  const total = v.entries.length + v.transcripts.length + (v.store ? 1 : 0);
+  const total = v.entries.length + v.transcripts.length + (v.store ? 1 : 0) + (v.git?.rows.length ?? 0);
   const out = [strip];
   if (!v.save && (v.picker || tab.view.kind === 'chooser')) {
     // The list's heading, as Codex's "Open in sidebar", with the session the pane follows on its right when it fits.
@@ -595,6 +627,7 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
       : tab.view.kind === 'tracelet' ? doc?.status ?? 'Tracelet'
       : tab.view.kind === 'summary' ? v.observatory.find(r => r.id === (tab.view as { id: string }).id)?.label ?? 'Summary unavailable'
       : tab.view.kind === 'pending' ? 'Captured pending edits · read-only'
+      : tab.view.kind === 'git' ? doc?.status ?? GIT_TITLES[tab.view.git]
       : file ? `${file}${at >= 0 ? `  ${at + 1}/${list.length}` : ''}` : 'Working tree';
     out.push(...fit(dim(sanitizeCell(sub), depth), cols).slice(0, 2));
   }
@@ -617,6 +650,8 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
     : tab.view.kind === 'tracelet' ? 'j/k scroll · t trace · x export trace · o folder · ctrl+f find · q list'
     : tab.view.kind === 'summary' ? '↑/↓ select · enter open · alt+o jump · ctrl+f find · q list'
     : tab.view.kind === 'pending' ? 'j/k scroll · alt+o Review · ctrl+f find · q list'
+    : tab.view.kind === 'git' ? (tab.view.detail ? 'j/k scroll · w on GitHub · r read again · ctrl+f find · esc back'
+      : 'j/k move · enter open · w on GitHub · r read again · ctrl+f find · q list')
     : tab.view.kind === 'file' ? 'j/k scroll · n/p next/prev · e edit · c copy path · d file diff · ctrl+f find · q list'
     : tab.view.kind === 'diff' ? 'j/k scroll · ctrl+f find · q list'
     : tab.view.kind === 'transcript' ? 'j/k scroll · G follow · n/p next/prev · ctrl+f find · q list'
@@ -684,6 +719,7 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
       : listed.map((item) => item.kind === 'file' ? fileRow(item.entry.file, '', item.entry.byHand ? '(opened)' : item.entry.access === 'read' ? '(read)' : '')
         : item.kind === 'store' ? { text: '≡ Tracelet', hint: sanitizeCell(v.store?.copy ? `Copy from ${v.store.copy}` : 'This session\'s activity') }
         : item.kind === 'summary' ? { text: sanitizeCell(item.summary.label) }
+        : item.kind === 'git' ? { text: `${GIT_MARKS[item.git]}\u00a0${sanitizeCell(item.label)}` }
         : { text: `${STATUS_MARK[item.transcript.status]}\u00a0${sanitizeCell(item.transcript.title)}  ${dim(item.transcript.status, depth)}` });
     const cursor = v.picker?.cursor ?? v.cursor;
     // A section's heading, with its count, rides on its first row's block, so scrolling and the cursor still count items.
@@ -693,12 +729,14 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
       const before = listed[i - 1];
       const gap = i ? [''] : [];
       if (item.kind === 'store' || item.kind === 'summary') return [];
+      // The git rows' block: its heading names the branch.
+      if (item.kind === 'git') return before?.kind === 'git' ? [] : [...gap, ...fit(`${bold('Git', depth)}  ${dim(sanitizeCell(v.git?.branch ?? 'detached HEAD'), depth)}`, cols), ''];
       if (item.kind === 'file') return before?.kind === 'file' ? [] : [...gap, ...section('Files', 'file'), ''];
       if (before?.kind === 'transcript' && before.transcript.kind === item.transcript.kind) return [];
       return [...gap, ...section(item.transcript.kind === 'side-chat' ? 'Side chats' : 'Subagents', item.transcript.kind), ''];
     });
     // The Tracelet row alone: the session has no files, as an empty list said before it was there.
-    const tail = !v.picker && !v.filter && listed.length === 1 && listed[0].kind === 'store'
+    const tail = !v.picker && !v.filter && listed.length > 0 && listed.every((item) => item.kind === 'store' || item.kind === 'summary' || item.kind === 'git')
       ? ['', ...section('Files', 'file'), '', ...fit('No files from this session yet.', cols)] : [];
     // A subagent's own subagents are indented under it (wrapping starts each row bare, so the indent is added after).
     const blocks = items.map(({ text, hint }, i) => {

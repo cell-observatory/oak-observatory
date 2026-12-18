@@ -38,6 +38,14 @@ the release notes.
   file list, previews, tabs, diffs, terminal editor, Tracelet and trace. It follows each new pin, gives an attach
   command for another machine, and refreshes only while visible. Existing saved layouts gain it once, and closing
   it keeps it closed on later starts. OAK’s pane, tab, palette and quit keys take precedence while it has focus, except over text typed into it.
+- The session docs pane and the Observatory's Docs view list five Git and GitHub rows after *Tracelet* when the
+  session's folder is in a Git work tree: **Changes**, **Commits & edits**, **Worktrees**, **CI** and **PRs**. Each
+  label carries its live status (for example `Changes · 3 modified · 1 untracked · 2 ahead` or `CI · 1 running · 1
+  failed`), and each row opens a tab: Enter opens a file's diff, a commit's patch, a run's jobs with its failed step's
+  log, or a pull request's checks and description, and `w` opens the item on GitHub in the browser. The rows only read:
+  Git runs with `--no-optional-locks`, never takes `index.lock`, and is read every two seconds while the list or a Git
+  tab is shown; CI and PRs use `gh` about every 30 seconds (10 while a run is in progress), only while their row or tab
+  is shown, and say so in one line when `gh` is missing or signed out or the remote is not on GitHub.
 - In VS Code, **Show Tracelet** opens a session’s activity, edits, logs, file versions and sync details together.
   It refreshes while you read, labels fetched copies and lets you open the trace, export it or open the folder.
   The old **Clean store** and **Store location** commands now appear as **Clean tracelets…** and **Tracelets folder**.

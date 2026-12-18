@@ -111,7 +111,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
     jump: target => jumpFromDocs(core, target, env),
     changed: () => paint(), write: text => { out.write(text); }, copy: (text, what) => copyText(text, what), suspend: () => leave(), resume: () => enter(),
     editorDone: () => controller.editorDone(), hide: () => { void collapse(); }, expand: () => { void expand(); } });
-  const { show, refreshDiff, openTranscript, openTracelet, openTrace, constrainScroll, cliRun } = docs;
+  const { show, refreshDiff, openTranscript, openTracelet, openTrace, openGit, constrainScroll, cliRun } = docs;
 
   const lock = (st: core.DocsLock['state']): void => {
     try { core.writeDocsLock(stateDir, tab, { pid: process.pid, state: st, pane: self, terminal: selfInfo.terminal_id, agent: agent.pane, agentTerminal: agent.terminal }); }
@@ -170,6 +170,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
       else if (view.kind === 'tracelet') openTracelet();
       else if (view.kind === 'summary') docs.openSummary(view.id);
       else if (view.kind === 'trace') openTrace(view.file);
+      else if (view.kind === 'git') openGit(view.git);
       opened.push(docs.state.tabs.length > before ? docs.state.active : -1);
       // A transcript opens at its end, as it always does; the others where they were read.
       const tab = activeDocsTab(docs.state);
