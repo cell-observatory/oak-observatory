@@ -87,9 +87,11 @@ export function kickTabSync(session: string, cli: string | undefined = oakCliEnt
 export function kickDocsOpen(session: string, file: string, cli: string | undefined = oakCliEntry()): void {
   if (!isDocFile(file)) return;
   // A session resumed through the shared Codex server writes from the server, outside its pane: the link OAK recorded
-  // for it names the pane, and the herdr socket the pane is on.
-  const link = process.env.HERDR_PANE_ID ? null : readHerdrPaneLink(session);
-  const pane = process.env.HERDR_PANE_ID || (link?.remote ? link.paneId : undefined);
+  // for it names the pane, and the herdr socket the pane is on. A pane the server inherited from where it was started
+  // (HERDR_PANE_ID names a pane this process is not in) is not this session's.
+  const own = process.env.HERDR_PANE_ID && !herdrPaneContextSync().stale ? process.env.HERDR_PANE_ID : undefined;
+  const link = own ? null : readHerdrPaneLink(session);
+  const pane = own || (link?.remote ? link.paneId : undefined);
   if (!pane || !cli || process.platform === 'win32' || noBackgroundChildren()) return;
   try {
     fs.mkdirSync(storeDir(session), { recursive: true, mode: 0o700 });

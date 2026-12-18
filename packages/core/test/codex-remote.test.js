@@ -133,6 +133,214 @@ test('codex status: a server that refuses or does not answer leaves nothing know
   assert.ok(Date.now() - t0 < 2000, 'bounded by its timeout');
 });
 
+test('codex server: one OAK starts runs with no pane, tab, OAK agent or session of the process that started it (a server started from an agent\'s pane made every session on it that pane\'s, and that agent\'s child); the herdr socket and the rest of the environment stay', { skip: POSIX }, async (t) => {
+  const codex = await fakeCodexServer(t);
+  if (!codex) return;
+  const identity = { HERDR_PANE_ID: 'w1:p8', HERDR_TAB_ID: 'w1:t8', HERDR_WORKSPACE_ID: 'w1', HERDR_ENV: '1', OAK_DELEGATED: 'old-agent', OAK_TAB: 't@1',
+    CODEX_THREAD_ID: '0199cccc-0000-7000-8000-000000000001', CLAUDE_OBSERVATORY_SESSION: 's-1', CLAUDECODE: '1' };
+  const saved = Object.fromEntries([...Object.keys(identity), 'HERDR_SOCKET_PATH'].map((k) => [k, process.env[k]]));
+  t.after(() => { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
+  Object.assign(process.env, identity, { HERDR_SOCKET_PATH: '/fixture/herdr.sock' });
+  const clean = core.codexServerEnv();
+  for (const k of Object.keys(identity)) assert.equal(clean[k], undefined, k);
+  assert.equal(clean.HERDR_SOCKET_PATH, '/fixture/herdr.sock');
+  assert.equal(clean.PATH, process.env.PATH);
+  codex.setDown(true, true);
+  assert.equal(core.ensureCodexSharedServer().started, true);
+  const started = codex.ran().findIndex((a) => a.join(' ') === 'remote-control start');
+  assert.ok(started >= 0, 'started');
+  assert.deepEqual(codex.envs()[started], { HERDR_PANE_ID: null, HERDR_TAB_ID: null, HERDR_WORKSPACE_ID: null, HERDR_ENV: null, OAK_DELEGATED: null, OAK_TAB: null,
+    CODEX_THREAD_ID: null, CLAUDE_OBSERVATORY_SESSION: null, CLAUDECODE: null, HERDR_SOCKET_PATH: '/fixture/herdr.sock' });
+});
+
+test('codex pane: the session a `codex … resume <id>` command line names; nothing else names one', () => {
+  const id = '0199cdcd-0000-7000-8000-000000000067';
+  assert.equal(core.codexResumeId(['codex', '--remote', 'unix:///x/control.sock', 'resume', id]), id);
+  assert.equal(core.codexResumeId(['/home/u/.local/bin/codex', '-m', 'gpt', 'resume', id]), id);
+  assert.equal(core.codexResumeId(['codex', 'resume', '--last']), null);
+  assert.equal(core.codexResumeId(['codex', '-m', 'gpt']), null);
+  assert.equal(core.codexResumeId(['claude', '--resume', id]), null);
+  assert.equal(core.codexResumeId(['node', 'codex', 'resume', id]), null);
+  assert.equal(core.codexResumeId([]), null);
+});
+
+test('codex pane: when a process started, from `ps`\'s elapsed time, in each form it prints; null where ps has no answer', (t) => {
+  const spawn = require('../dist/spawn');
+  const now = 10_000_000_000;
+  let out = '';
+  t.mock.method(spawn, 'spawnToolSync', () => ({ status: out ? 0 : 1, stdout: out }));
+  for (const [etime, ms] of [['  00:07\n', 7_000], ['12:34', 754_000], ['01:02:03', 3_723_000], ['2-01:02:03', 176_523_000]]) {
+    out = etime;
+    assert.equal(core.processStartedMs(42, now), now - ms, etime);
+  }
+  out = '';
+  assert.equal(core.processStartedMs(42, now), null);
+});
+
+test('codex pane: a live process\'s start, read from the real `ps`', { skip: process.platform === 'win32' && 'no ps' }, async (t) => {
+  const t0 = Date.now();
+  const child = cp.spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  t.after(() => child.kill('SIGKILL'));
+  await new Promise((r) => setTimeout(r, 1500));
+  const started = core.processStartedMs(child.pid);
+  assert.ok(started !== null && Math.abs(started - t0) < 2500, `started ${started}, spawned ${t0}`);
+});
+
+test('codex pane: a Codex pane herdr does not know the session of — the id its `resume <id>` names; else the one thread the shared server has open that its window made (Codex\'s terminal app, in the process\'s folder, as it started, no subagent\'s) and no other pane holds; none where that is not one thread, no server runs, or the pane runs no Codex. OAK records the link and tells herdr, with the command that resumes it', { skip: POSIX }, async (t) => {
+  indexFixture(t, core);
+  const work = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oak-codex-pane-')));
+  const elsewhere = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oak-codex-pane-other-')));
+  t.after(() => { fs.rmSync(work, { recursive: true, force: true }); fs.rmSync(elsewhere, { recursive: true, force: true }); });
+  const startedMs = 1_800_000_000_000, at = (s) => startedMs / 1000 + s;
+  const procs = {};
+  let panes = [];
+  const herdr = await fakeHerdr(t, {
+    'pane.process_info': ({ pane_id }) => ({ type: 'pane_process_info', process_info: procs[pane_id] ?? processInfo.idle(pane_id) }),
+    'pane.list': () => ({ type: 'pane_list', panes }),
+    'pane.report_agent_session': () => ({ type: 'ok' }),
+  });
+  if (!herdr) return;
+  const codexIn = (pane, argv, cwd = work) => { procs[pane] = { pane_id: pane, shell_pid: 100, foreground_process_group_id: 300, foreground_processes: [{ pid: 300, name: 'codex', argv, cwd }] }; };
+  const id = (n) => `0199dddd-0000-7000-8000-${String(n).padStart(12, '0')}`;
+  const thread = (n, over = {}) => ({ id: id(n), cwd: work, createdAt: at(2), originator: 'codex-tui', parentThreadId: null, attachedToThreadId: null, ...over });
+  let threads = [];
+  const codex = await fakeCodexServer(t, {
+    'thread/loaded/list': () => ({ data: threads.map((x) => x.id), nextCursor: null }),
+    'thread/list': (p) => ({ data: threads.filter((x) => p.includedThreadIds.includes(x.id)), nextCursor: null }),
+  });
+  if (!codex) return;
+  const opts = { socketPath: herdr.socketPath, startedMs: (pid) => (pid === 300 ? startedMs : null) };
+  const find = (pane) => core.codexPaneSession(pane, opts);
+
+  // Resumed: its command line names the session; nothing else is asked.
+  codexIn('w1:p1', ['codex', '--remote', 'unix:///x/control.sock', 'resume', id(1)]);
+  assert.deepEqual(await find('w1:p1'), { session: id(1), resumeArgv: ['codex', '--remote', 'unix:///x/control.sock', 'resume', id(1)] });
+  assert.equal(codex.calls('thread/list').length, 0);
+  // New: the one thread its window made, among one made before it started, a subagent's, another app's and one elsewhere.
+  codexIn('w1:p2', ['codex', '-m', 'gpt-6-astra']);
+  threads = [thread(2), thread(3, { createdAt: at(-3600) }), thread(4, { parentThreadId: id(2), createdAt: at(3) }), thread(5, { originator: 'codex_mobile', createdAt: at(4) }),
+    thread(6, { cwd: elsewhere, createdAt: at(1) })];
+  assert.deepEqual(await find('w1:p2'), { session: id(2), resumeArgv: ['codex', '--remote', `unix://${codex.socketPath}`, 'resume', id(2)] });
+  // Held by another pane: not this one's.
+  panes = [{ pane_id: 'w1:p9', agent_session: { kind: 'id', value: id(2) } }];
+  assert.equal(await find('w1:p2'), null);
+  panes = [];
+  // Two such threads: neither is named.
+  threads.push(thread(7, { createdAt: at(20) }));
+  assert.equal(await find('w1:p2'), null, 'two candidates');
+  threads.pop();
+  // Made well after the window started (a /new in it, or another window): not the one it started with.
+  threads[0] = thread(2, { createdAt: at(600) });
+  assert.equal(await find('w1:p2'), null, 'made later');
+  threads[0] = thread(2);
+  // No Codex in the pane, or no server for a new session: none; a resumed one is still read from its command line.
+  assert.equal(await find('w1:p3'), null, 'a shell');
+  codex.setDown(true);
+  assert.equal(await find('w1:p2'), null, 'no server');
+  assert.equal((await find('w1:p1'))?.session, id(1));
+  codex.setDown(false);
+
+  // Linked: the link the hooks read (remote), and herdr's report as a session start, with the command that resumes it.
+  assert.equal(await core.linkCodexPane('w1:p2', opts), id(2));
+  assert.deepEqual(herdr.calls('pane.report_agent_session').map((p) => [p.pane_id, p.agent_session_id, p.source, p.session_start_source, p.resume_argv]),
+    [['w1:p2', id(2), 'herdr:codex', 'resume', ['codex', '--remote', `unix://${codex.socketPath}`, 'resume', id(2)]]]);
+  const link = core.readHerdrPaneLink(id(2));
+  assert.deepEqual([link.paneId, link.socketPath, link.remote, link.reported], ['w1:p2', herdr.socketPath, true, true]);
+  assert.equal(await core.linkCodexPane('w1:p3', opts), null, 'nothing to link');
+  assert.equal(herdr.calls('pane.report_agent_session').length, 1);
+});
+
+test('codex pane: `oak docs --pane` and the docs pane\'s focus opener find the session of a Codex pane herdr does not know and tell herdr, so the pane is an agent\'s; a shell pane is asked nothing and still has none', { skip: POSIX, timeout: 60_000 }, async (t) => {
+  const f = indexFixture(t, core);
+  const id = '0199ffff-0000-7000-8000-000000000001';
+  const reported = {};
+  const herdr = await fakeHerdr(t, {
+    'pane.get': ({ pane_id }) => ({ type: 'pane_info', pane: { pane_id, tab_id: 'w1:t1', workspace_id: 'w1', terminal_id: `t-${pane_id}`, agent: pane_id === 'w1:p1' ? 'codex' : null,
+      agent_session: reported[pane_id] ?? null, agent_status: 'idle', cwd: f.work, focused: true, revision: 1 } }),
+    'pane.process_info': ({ pane_id }) => ({ type: 'pane_process_info', process_info: pane_id === 'w1:p1'
+      ? { pane_id, shell_pid: 100, foreground_process_group_id: 300, foreground_processes: [{ pid: 300, name: 'codex', argv: ['codex', '--remote', 'unix:///x/control.sock', 'resume', id], cwd: f.work }] }
+      : processInfo.idle(pane_id) }),
+    'pane.report_agent_session': (p) => { reported[p.pane_id] = { kind: 'id', value: p.agent_session_id, agent: 'codex' }; return { type: 'ok' }; },
+    'pane.layout': () => ({ type: 'pane_layout', layout: { zoomed: false, panes: [{ pane_id: 'w1:p1', rect: { x: 0, y: 0, width: 200, height: 50 } }], splits: [] } }),
+    'pane.current': () => ({ type: 'pane_current', pane: { pane_id: 'w1:p1' } }),
+  });
+  if (!herdr) return;
+  const cli = path.resolve(__dirname, '../../cli/dist/index.js');
+  const env = { ...process.env, HERDR_SOCKET_PATH: herdr.socketPath, HERDR_PLUGIN_STATE_DIR: path.join(f.dir, 'plugin-state'), OAK_DOCS_TRACE: '1' };
+  for (const k of ['HERDR_PANE_ID', 'HERDR_PLUGIN_CONTEXT_JSON', 'CODEX_THREAD_ID', 'OAK_DELEGATED']) delete env[k];
+  const oak = (args) => new Promise((resolve) => {
+    const child = cp.spawn(process.execPath, [cli, ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('close', (status) => resolve({ status, stdout, stderr }));
+  });
+  // The focus opener: an agent pane now (its session has no markdown yet), where it was "not an agent pane".
+  const focus = await oak(['docs', '__open', '--reason', 'focus', '--pane', 'w1:p1']);
+  assert.match(focus.stderr, /focus w1:p1: no markdown files/, focus.stderr);
+  assert.deepEqual(herdr.calls('pane.report_agent_session').map((p) => [p.pane_id, p.agent_session_id]), [['w1:p1', id]]);
+  // Known to herdr from then on: `oak docs --pane` names it, asking herdr nothing more of the pane's process.
+  const asked = herdr.calls('pane.process_info').length;
+  const listed = await oak(['docs', '--pane', 'w1:p1', '--json']);
+  assert.equal(JSON.parse(listed.stdout).session, id, listed.stderr);
+  assert.equal(herdr.calls('pane.process_info').length, asked);
+  // `oak docs --pane` finds it too, for a pane herdr has forgotten.
+  delete reported['w1:p1'];
+  const again = await oak(['docs', '--pane', 'w1:p1', '--json']);
+  assert.equal(JSON.parse(again.stdout).session, id, again.stderr);
+  assert.equal(herdr.calls('pane.report_agent_session').length, 2);
+  // A shell: no agent, nothing asked of its process.
+  const shell = await oak(['docs', '--pane', 'w1:p3', '--json']);
+  assert.equal(shell.status, 1);
+  assert.match(shell.stderr, /pane w1:p3 has no agent session that herdr knows of/);
+  const shellFocus = await oak(['docs', '__open', '--reason', 'focus', '--pane', 'w1:p3']);
+  assert.match(shellFocus.stderr, /focus w1:p3: not an agent pane/, shellFocus.stderr);
+  assert.ok(!herdr.calls('pane.process_info').some((p) => p.pane_id === 'w1:p3'));
+});
+
+test('codex remote hooks: a pane the shared server inherited from where it was started (HERDR_PANE_ID naming a pane its hooks are not in) is not the session\'s: its docs pane opens beside the pane OAK linked; a pane the hook is in still opens as before', { skip: POSIX }, async (t) => {
+  const keys = ['HERDR_PANE_ID', 'HERDR_SOCKET_PATH', 'CODEX_THREAD_ID', 'OAK_TAB', 'OAK_NO_BACKGROUND', 'OAK_DELEGATED'];
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  for (const k of keys) delete process.env[k];
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-remote-docs-'));
+  t.after(() => { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } fs.rmSync(work, { recursive: true, force: true }); });
+  // herdr's answer, as the pane check (herdr-context.ts, tested in herdr-context.test.js) reads it: the inherited pane is
+  // gone (pane_not_found: stale); this process is in w1:p2. Stubbed, as the check's synchronous probe cannot reach a
+  // herdr served from this process.
+  t.mock.method(require('../dist/herdr-context'), 'herdrPaneContextSync', () => process.env.HERDR_PANE_ID === 'w1:p2'
+    ? { nested: true, stale: false, paneId: 'w1:p2', socketPath: '/fixture/herdr.sock' } : { nested: false, stale: true });
+  process.env.HERDR_SOCKET_PATH = '/fixture/herdr.sock';
+  const spawn = require('../dist/spawn');
+  const opened = [];
+  t.mock.method(spawn, 'spawnTool', (file, args, options) => {
+    if (args[1] === 'docs') opened.push({ pane: args[args.indexOf('--pane') + 1], socket: options?.env?.HERDR_SOCKET_PATH });
+    return Object.assign(new (require('node:events').EventEmitter)(), { unref() {} });
+  });
+  const { setOakCliEntry } = require('../dist/cli-entry');
+  setOakCliEntry('/fixture/oak/dist/cli.js');
+  t.after(() => setOakCliEntry(undefined));
+  const { handleCodexHookPayload } = require('../dist/codex');
+  const patchDoc = (id, name) => {
+    const file = path.join(work, name);
+    fs.writeFileSync(file, 'before\n');
+    const hook = (event) => handleCodexHookPayload({ session_id: id, cwd: work, hook_event_name: event, tool_use_id: `p-${name}`, tool_name: 'apply_patch', turn_id: 'turn',
+      tool_input: { command: `*** Begin Patch\n*** Update File: ${file}\n@@\n-before\n+after\n*** End Patch` } });
+    hook('PreToolUse');
+    fs.writeFileSync(file, 'after\n');
+    hook('PostToolUse');
+  };
+  const session = '01fake00-0000-7000-8000-0000000000f1';
+  fs.mkdirSync(core.storeDir(session), { recursive: true });
+  fs.writeFileSync(path.join(core.storeDir(session), 'herdr.json'), JSON.stringify({ paneId: 'w1:p5', socketPath: '/fixture/herdr-5.sock', at: 1000, reported: true, remote: true }));
+  process.env.HERDR_PANE_ID = 'w1:p8';
+  patchDoc(session, 'plan.md');
+  assert.deepEqual(opened, [{ pane: 'w1:p5', socket: '/fixture/herdr-5.sock' }]);
+  // Control: in the pane it names (this process is its shell), the hook opens there, as before.
+  process.env.HERDR_PANE_ID = 'w1:p2';
+  patchDoc('01fake00-0000-7000-8000-0000000000f2', 'notes.md');
+  assert.deepEqual(opened.slice(1).map((o) => o.pane), ['w1:p2']);
+});
+
 test('codex trust: the folder\'s own entry decides; else its repository\'s main checkout, as Codex resolves a worktree or a subfolder; nothing else is trusted', { skip: POSIX }, (t) => {
   const f = indexFixture(t, core);
   const repo = path.join(f.dir, 'repo');

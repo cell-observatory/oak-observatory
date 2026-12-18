@@ -32,6 +32,19 @@ export function codexSharedServer(platform: NodeJS.Platform = process.platform):
 }
 
 /**
+ * The environment a shared server OAK starts gets: this process's, less what names the pane, tab, OAK agent or session
+ * it runs for. The server outlives them and runs every thread's hooks and shells with what it was started with: one
+ * started from an agent's pane (`HERDR_PANE_ID`, `OAK_DELEGATED`) made every session on it read as that pane's, and every
+ * agent started from those sessions as that agent's child.
+ */
+export function codexServerEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const out = (require('./herdr-install') as typeof import('./herdr-install')).stripSessionIdentity(env);
+  for (const key of ['HERDR_PANE_ID', 'HERDR_TAB_ID', 'HERDR_WORKSPACE_ID', 'HERDR_ENV', 'HERDR_PLUGIN_CONTEXT_JSON', 'OAK_DELEGATED', 'OAK_TAB',
+    'CODEX_THREAD_ID', 'CLAUDE_OBSERVATORY_SESSION']) delete out[key];
+  return out;
+}
+
+/**
  * The shared server's control socket, the server started with remote control when none runs, so the phone reaches what
  * OAK runs on it: `started` when this call started it, else `error` says why none runs. Null on Windows.
  */
@@ -40,7 +53,7 @@ export function ensureCodexSharedServer(platform: NodeJS.Platform = process.plat
   if (running || platform === 'win32') return { socket: running, started: false };
   let error = '';
   try {
-    const r = spawnToolSync(process.env.CODEX_PATH || 'codex', ['remote-control', 'start'], { encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'ignore', 'pipe'] });
+    const r = spawnToolSync(process.env.CODEX_PATH || 'codex', ['remote-control', 'start'], { encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'ignore', 'pipe'], env: codexServerEnv() });
     error = r.error ? String(r.error.message) : String(r.stderr ?? '').trim().split('\n').filter((l) => !/^WARNING:/.test(l)).pop() ?? '';
   } catch (e) {
     error = String((e as Error).message || e);
@@ -241,6 +254,82 @@ export async function recordCodexRemotePane(session: string, pane: { paneId: str
   link.reported = true;
   save();
   return null;
+}
+
+const THREAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const isCodexArgv = (argv: string[]): boolean => !!argv[0] && /^codex(?:\.exe)?$/i.test(path.basename(argv[0]));
+
+/** The session a `codex … resume <id>` command line names, or null. */
+export function codexResumeId(argv: string[]): string | null {
+  if (!isCodexArgv(argv)) return null;
+  const at = argv.indexOf('resume');
+  return at > 0 && THREAD_ID.test(argv[at + 1] ?? '') ? argv[at + 1] : null;
+}
+
+/** When a process started, ms, from its elapsed time as `ps` gives it (Linux and macOS), or null. */
+export function processStartedMs(pid: number, now = Date.now()): number | null {
+  try {
+    const r = spawnToolSync('ps', ['-o', 'etime=', '-p', String(pid)], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] });
+    const m = /^\s*(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)\s*$/.exec(String(r.stdout ?? ''));
+    if (r.status !== 0 || !m) return null;
+    const [d, h, min, sec] = [m[1], m[2], m[3], m[4]].map((x) => Number(x ?? 0));
+    return now - (((d * 24 + h) * 60 + min) * 60 + sec) * 1000;
+  } catch { return null; }
+}
+
+/** How long after its window started a new session's thread is made (it is made as the window starts, before a prompt). */
+const NEW_THREAD_WINDOW_MS = { before: 5_000, after: 60_000 };
+
+/**
+ * The session a Codex pane holds where herdr does not know it. A session on the shared server runs its hooks in the
+ * server, outside every pane, so they cannot tell herdr which pane holds it; OAK does so itself only for a session it
+ * started or resumed. Read here from the pane's Codex process: the id its `codex … resume <id>` names; else, for a new
+ * session, the one thread the shared server has open that its window made (Codex's terminal app, in the process's folder,
+ * as the process started; no subagent's) and no other pane holds. Null where that is not exactly one thread.
+ */
+export async function codexPaneSession(pane: string, opts: HerdrOptions & { socket?: string | null; startedMs?: (pid: number) => number | null } = {}):
+  Promise<{ session: string; resumeArgv: string[] } | null> {
+  const { herdrRequest } = require('./herdr') as typeof import('./herdr');
+  const info = await herdrRequest('pane.process_info', { pane_id: pane }, opts).then((r) => r.process_info, () => null);
+  const proc = info?.foreground_processes?.find((p) => isCodexArgv(p.argv?.length ? p.argv : [p.name]));
+  if (!proc) return null;
+  const argv = proc.argv ?? [];
+  const resumed = codexResumeId(argv);
+  if (resumed) return { session: resumed, resumeArgv: ['codex', ...argv.slice(1)] };
+  const socket = opts.socket !== undefined ? opts.socket : codexSharedServer();
+  const started = (opts.startedMs ?? processStartedMs)(proc.pid);
+  if (!socket || started === null || !proc.cwd) return null;
+  const held = new Set<string>();
+  const panes = await herdrRequest('pane.list', {}, opts).then((r) => r.panes, () => null);
+  if (!panes) return null;
+  for (const p of panes) if (p.pane_id !== pane && p.agent_session?.value) held.add(p.agent_session.value);
+  const real = (dir: string): string => { try { return fs.realpathSync(dir); } catch { return dir; } };
+  const cwd = real(proc.cwd);
+  try {
+    const [loaded] = await codexServerCall(socket, [{ method: 'thread/loaded/list', params: {} }], 3000) as [{ data?: unknown } | undefined];
+    const ids = (Array.isArray(loaded?.data) ? loaded.data : []).filter((id): id is string => typeof id === 'string' && !held.has(id)).slice(0, 100);
+    if (!ids.length) return null;
+    const [list] = await codexServerCall(socket, [{ method: 'thread/list', params: { includedThreadIds: ids, limit: ids.length } }], 3000) as [{ data?: unknown } | undefined];
+    type Thread = { id?: unknown; cwd?: unknown; createdAt?: unknown; originator?: unknown; parentThreadId?: unknown; attachedToThreadId?: unknown };
+    const made = (Array.isArray(list?.data) ? list.data as Thread[] : []).filter((t) => typeof t.id === 'string' && t.originator === 'codex-tui'
+      && !t.parentThreadId && !t.attachedToThreadId && typeof t.cwd === 'string' && real(t.cwd) === cwd && typeof t.createdAt === 'number'
+      && t.createdAt * 1000 >= started - NEW_THREAD_WINDOW_MS.before && t.createdAt * 1000 <= started + NEW_THREAD_WINDOW_MS.after);
+    if (made.length !== 1) return null;
+    const id = made[0].id as string;
+    return { session: id, resumeArgv: ['codex', '--remote', `unix://${socket}`, 'resume', id] };
+  } catch { return null; }
+}
+
+/**
+ * Find the session of a Codex pane herdr does not know (codexPaneSession) and record it as OAK does for a session it
+ * resumed (recordCodexRemotePane): herdr then shows it, and the session's hooks reach the pane through the link. The
+ * session, or null where none is found or herdr refuses it.
+ */
+export async function linkCodexPane(pane: string, opts: HerdrOptions & { socket?: string | null; startedMs?: (pid: number) => number | null } = {}): Promise<string | null> {
+  const found = await codexPaneSession(pane, opts);
+  if (!found) return null;
+  const refused = await recordCodexRemotePane(found.session, { paneId: pane, ...(opts.socketPath ? { socketPath: opts.socketPath } : {}) }, found.resumeArgv, opts);
+  return refused === null ? found.session : null;
 }
 
 /** Interrupt the thread's turn at work, if one is: the turn goes on when the TUI that started it exits. A server that

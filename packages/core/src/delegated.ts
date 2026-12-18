@@ -30,7 +30,7 @@ import { claudeConfigDir } from './paths';
 import { graphemeHead } from './graphemes';
 import { delegatedDir, delegatedSessionPath, isDelegatedId, linkDelegated } from './delegated-link';
 import type { HerdrOptions } from './herdr';
-export { linkDelegated, delegatedDir, isDelegatedId } from './delegated-link';
+export { linkDelegated, delegatedDir, isDelegatedId, delegatedFromEnv } from './delegated-link';
 import type { PaneProcessInfo, SessionSnapshot } from './herdr-api';
 
 export const DELEGATED_KINDS = ['claude', 'codex'] as const;

@@ -29,6 +29,12 @@ start, in a folder Codex does not trust yet, and on Windows, an agent runs in it
 phone's reach; `oak agent start` says why in one line (on Windows it says nothing). `oak agent close` interrupts the
 agent's turn on the server before it closes the tab.
 
+A session on the shared server runs its hooks and shells in the server, not in its pane. For a session OAK did not
+start or resume, OAK reads the session from the pane's Codex process: the id `resume` names, or, for a new session, the
+one thread the server made in that folder as the window started. It then reports the session to herdr, as it does for
+sessions it starts, and the docs pane and the Observatory follow it. OAK starts the shared server without the pane, tab,
+OAK agent or session of the process that starts it, so no session on it reads as that pane's or that agent's.
+
 `init` installs Codex hooks when Codex is available, unless `--no-codex` is supplied. `--codex` explicitly requests that leg. Ordinary installation does not invoke a model. It preserves foreign hooks, mixed groups, unknown JSON metadata, and trust entries it does not own. Codex records hook trust by position in `hooks.json`, and herdr 0.9.5 moves its own hook to the end of each event when `oak update` or `oak doctor --fix` reinstalls herdr's Codex integration. OAK records which hooks Codex trusts before that reinstall and writes their trust at their new positions afterwards, so the hooks that moved, OAK's capture hook among them, keep running; a hook that was not trusted before gains no trust. On macOS and Linux the capture hook does nothing when it finds no `oak` on the PATH, so a missing `oak` never fails a tool call. Malformed TOML/JSON and explicitly disabled hooks are reported instead of overwritten or called healthy. Configuration changes use atomic file replacement and a scoped ownership ledger; backups contain configuration and must be treated as private.
 
 The conversation viewer reads native transcript history. New sessions start through herdr; explicit

@@ -10,6 +10,7 @@ import { clearDocsHandClosed, docsLockFile, docsLockLive, docsNoMarkdownCached, 
 import { herdrRequest } from '@oak-observatory/core/dist/herdr';
 import type { HerdrApi, Method, Params, Result } from '@oak-observatory/core/dist/herdr';
 import { readPrefs } from '@oak-observatory/core/dist/prefs';
+import { linkCodexPane } from '@oak-observatory/core/dist/codex-server';
 
 export interface OpenCli {
   fail(msg: string): never;
@@ -155,9 +156,11 @@ export async function openDocs(args: string[], cli: OpenCli, explicitPath?: stri
         async target() {
           const [p, layout] = await Promise.all([pane(), req('pane.layout', { pane_id: target }).then((r) => r.layout)]);
           const rect = layout.panes.find((x) => x.pane_id === target)?.rect;
+          // A Codex session on the shared server that OAK did not start or resume: herdr learns it here (linkCodexPane).
+          const own = sessionOf(p) ?? (p.agent === 'codex' && !session ? await linkCodexPane(target, { timeoutMs: 3000 }) : null);
           // The capture hook names its session: a pane running another one (a stale HERDR_PANE_ID) is not its agent.
-          const agent = !!sessionOf(p) && (!session || sessionOf(p) === session);
-          return { agent, session: agent ? sessionOf(p) : null, terminal: p.terminal_id, tab: p.tab_id, cols: rect?.width ?? 0, zoomed: layout.zoomed };
+          const agent = !!own && (!session || own === session);
+          return { agent, session: agent ? own : null, terminal: p.terminal_id, tab: p.tab_id, cols: rect?.width ?? 0, zoomed: layout.zoomed };
         },
         async files(session) {
           if (!session) return 0;

@@ -30,6 +30,8 @@ export async function cmdDocs(args: string[], cli: DocsCli): Promise<void> {
     const p = await core.herdrRequest('pane.get', { pane_id: pane }).then((r) => r.pane, (e) => cli.fail(`herdr: ${String(e?.message || e)}`));
     const ref = p.agent_session;
     session = ref && ref.kind === 'id' ? ref.value : undefined;
+    // A Codex session on the shared server that OAK did not start or resume: found from the pane's process, and herdr told.
+    if (!session && p.agent === 'codex') session = (await core.linkCodexPane(pane)) ?? undefined;
     if (!session) cli.fail(`pane ${pane} has no agent session that herdr knows of`);
   }
   if (!session) cli.fail('name a session: oak docs --session <id> (or --pane <herdr pane id>)');

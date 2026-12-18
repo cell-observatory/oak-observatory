@@ -23,6 +23,9 @@ function frame(text) {
 /** `handlers[method](params, fake)` answers a request; a thrown error becomes a JSON-RPC error. The defaults start a
  *  thread whose rollout `thread/name/set` writes (`fake.materialize = false`: it does not), list its last turn
  *  (`fake.turn`), and take an interrupt and a clean of the thread's background terminals. */
+/** The variables that name a pane, tab, OAK agent or session; a shared server must not be started with them. */
+const IDENTITY = ['HERDR_PANE_ID', 'HERDR_TAB_ID', 'HERDR_WORKSPACE_ID', 'HERDR_ENV', 'OAK_DELEGATED', 'OAK_TAB', 'CODEX_THREAD_ID', 'CLAUDE_OBSERVATORY_SESSION', 'CLAUDECODE', 'HERDR_SOCKET_PATH'];
+
 async function fakeCodexServer(t, handlers = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-fake-codex-'));
   const socketPath = path.join(dir, 'control.sock');
@@ -106,6 +109,8 @@ async function fakeCodexServer(t, handlers = {}) {
   fs.writeFileSync(binary, `#!${process.execPath}
 const fs = require('fs');
 fs.appendFileSync(${JSON.stringify(path.join(dir, 'argv.log'))}, JSON.stringify(process.argv.slice(2)) + '\\n');
+// The identity a server started now would run every hook and shell with.
+fs.appendFileSync(${JSON.stringify(path.join(dir, 'env.log'))}, JSON.stringify(Object.fromEntries(${JSON.stringify(IDENTITY)}.map((k) => [k, process.env[k] ?? null]))) + '\\n');
 const command = process.argv.slice(2).join(' ');
 const st = JSON.parse(fs.readFileSync(${JSON.stringify(state)}, 'utf8'));
 if (command === 'remote-control start') {
@@ -129,6 +134,8 @@ process.stdout.write(JSON.stringify({ status: 'running', socketPath: ${JSON.stri
   }));
   return Object.assign(fake, {
     binary, setDown,
+    /** The identity variables (IDENTITY) each `codex` command ran with, in order. */
+    envs: () => { try { return fs.readFileSync(path.join(dir, 'env.log'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } },
     /** Every `codex` command line the binary ran. */
     ran: () => { try { return fs.readFileSync(path.join(dir, 'argv.log'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } },
     calls: (method) => requests.filter((r) => r.method === method).map((r) => r.params),

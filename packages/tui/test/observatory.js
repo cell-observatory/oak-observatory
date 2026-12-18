@@ -2002,6 +2002,21 @@ test('Observatory store watcher: exact identity link, oak pending token and expl
   } finally { fake.runtime.close(); }
 });
 
+test('Observatory store watcher: a Codex pane whose session herdr does not know (on the shared server, not started by OAK) is linked from its process (linkCodexPane), then the panes are read again; each is asked once, and again only later; panes with a session or another agent are not asked', { timeout: 20_000 }, async () => {
+  const state = fixture();
+  state.observatory.machines[0].snapshot.panes.push({ ...pane('p-cx', 'x', 'idle', 'codex'), agent_session: null }, { ...pane('p-cx2', 'y', 'idle', 'codex'), agent_session: null },
+    { ...pane('p-cl', 'z', 'idle', 'claude'), agent_session: null });
+  const asked = [];
+  const fake = fakeRuntime(state, { linkCodexPane: async (id, opts) => { asked.push([id, opts?.socketPath]); return id === 'p-cx' ? 'found-thread' : null; } });
+  try {
+    await fake.runtime.start(); await fake.runtime.publishStore();
+    assert.deepEqual(asked.map(([id]) => id).sort(), ['p-cx', 'p-cx2'], 'each once, though the found one reads the panes again');
+    asked.length = 0;
+    await fake.runtime.publishStore();
+    assert.deepEqual(asked, [], 'asked again only later');
+  } finally { fake.runtime.close(); }
+});
+
 test('Observatory store watcher: a pane an older OAK gave Codex\'s memory thread goes back to the newest session linked there', async () => {
   const state = fixture();
   // herdr holds the memory thread in the pane; its link (the newest) and the root thread's both name it.
