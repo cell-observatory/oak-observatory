@@ -104,15 +104,16 @@ closes it, except while its editor runs: the decision waits for the editor to ex
 one focused pane per server, so with several clients attached, focus changes from any of them
 count.
 
-**Hiding and closing.** The `›` at the right end of the tab bar, or Ctrl+Q, hides the pane to a
-rail: herdr narrows it as far as it allows, a tenth of the width it shares with the agent, and the
-rail shows `‹` and the open tabs' names. `‹`, a tab's name, Ctrl+Q, or a file opened from a link or
+**Hiding and closing.** The `›` at the right end of the tab bar, or `>` from a document, hides the
+pane to a rail: herdr narrows it as far as it allows, a tenth of the width it shares with the
+agent, and the rail shows `‹` and the open tabs' names. `‹`, a tab's name, `<`, or a file opened from a link or
 `oak docs open` widens it back to its width, on the tab named. Where herdr cannot narrow it (the
 agent zoomed over it), the pane closes instead, and the next docs pane for that session opens the
 tabs it had, once; a pane that ends while on the rail keeps them the same way. herdr's own
 close-pane key closes it without keeping them. A docs pane that closes any way other than
 following focus, or ends while on the rail, counts as closed by hand: it does not open again
 beside that agent pane until **Show session docs**, a file link or `oak docs open` opens it.
+Ctrl+Q is not a docs pane key: OAK takes it to quit.
 
 **Updates.** A docs pane runs the OAK it started with. When `oak update` (or a rebuild) replaces
 OAK's files, the pane starts the new version in its place, beside the same agent, within a few

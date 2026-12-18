@@ -223,9 +223,9 @@ function docMatches(doc: RenderedDoc | null, query: string): typeof matchCache {
 export function docsKey(v0: DocsView, k: KeyEvent, page: number, doc: RenderedDoc | null): DocsAction {
   let v = { ...v0, message: '', hover: '' };
   const ret = (effect: DocsEffect = null): DocsAction => ({ v, effect });
-  // The rail: ctrl+q (which hid it), enter, space, ‹ or ← bring the pane back; nothing else is read.
-  if (v.collapsed) return ret((k.ctrl && k.key === 'q') || (!k.ctrl && !k.alt && ['enter', ' ', '<', '‹', 'left'].includes(k.key)) ? { t: 'expand' } : null);
-  if (k.ctrl && (k.key === 'c' || k.key === 'q')) return ret({ t: 'hide' });
+  // The rail: <, enter, space, ‹ or ← bring the pane back; nothing else is read. Never ctrl+q: OAK takes it to quit.
+  if (v.collapsed) return ret(!k.ctrl && !k.alt && ['enter', ' ', '<', '‹', 'left'].includes(k.key) ? { t: 'expand' } : null);
+  if (k.ctrl && k.key === 'c') return ret({ t: 'hide' });
   if (v.picker) {
     const p = v.picker = { ...v.picker };
     const list = pickerChoices(v);
@@ -308,6 +308,8 @@ export function docsKey(v0: DocsView, k: KeyEvent, page: number, doc: RenderedDo
     v = setDocsTab(v, { ...tab, search: { query: next, match: at }, scroll: at < 0 ? tab.scroll : clamp(matches[at], 0, max) });
     return ret();
   }
+  // > hides the pane to its rail, as › does; the list's filter, find and the save prompt take it as text instead.
+  if (k.key === '>' && !k.ctrl && !k.alt) return ret({ t: 'hide' });
   // The tracelet's keys: its session's trace, the trace's export, and its folder. The rest scroll it as a file's do.
   if (tab.view.kind === 'tracelet' && !k.ctrl && !k.alt) {
     if (k.key === 't') return ret({ t: 'trace' });
@@ -435,7 +437,7 @@ function railLayout(v: DocsView, cols: number, rows: number, depth: string): Doc
   const width = Math.max(1, cols - 1);
   const hits: DocsHit[] = [{ row: 0, from: 0, to: Math.max(1, Math.min(cols, 3)), kind: 'expand', index: 0 }];
   const lines = [(width >= 2 ? ' ' : '') + paintHit('‹', v, hits[0]), ''];
-  const footer = fit(dim('ctrl+q show', depth), width);
+  const footer = fit(dim('< show', depth), width);
   for (let i = 1; i < v.tabs.length; i++) {
     const hit: DocsHit = { row: 0, from: 0, to: cols, kind: 'tab', index: i };
     for (const line of fit(sanitizeCell(v.tabs[i].view.title), Math.max(1, width - 1))) {
@@ -536,7 +538,8 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
     : tab.view.kind === 'diff' ? 'j/k scroll · ctrl+f find · q list'
     : tab.view.kind === 'transcript' ? 'j/k scroll · G follow · n/p next/prev · ctrl+f find · q list'
     : 'type to filter · ↑/↓ · enter read · ctrl+e edit · ctrl+d diff';
-  const footer = fit(v.message ? sanitizeCell(v.message) : dim(`${keys}${keys ? ' · ' : ''}ctrl+pgup/pgdn tabs · ctrl+w close tab · ctrl+q hide`, depth), cols);
+  const typing = !!(v.picker || v.save || tab.search) || tab.view.kind === 'chooser';
+  const footer = fit(v.message ? sanitizeCell(v.message) : dim(`${keys}${keys ? ' · ' : ''}ctrl+pgup/pgdn tabs · ctrl+w close tab${typing ? '' : ' · > hide'}`, depth), cols);
   const page = Math.max(0, rows - out.length - footer.length);
   const body: string[] = [];
   let top = 0;

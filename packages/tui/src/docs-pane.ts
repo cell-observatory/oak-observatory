@@ -807,7 +807,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
   const herdrLayout = () => core.herdrRequest('pane.layout', { pane_id: self }, { timeoutMs: 3000 }).then((r) => r.layout, () => null);
   const resize = (pane: string, direction: 'left' | 'right', amount: number) =>
     core.herdrRequest('pane.resize', { pane_id: pane, direction, amount }, { timeoutMs: 3000 }).then((r) => r.resize, () => null);
-  /** A resize under way: a second ctrl+q meanwhile would find the split already moved and close the pane. */
+  /** A resize under way: a second > meanwhile would find the split already moved and close the pane. */
   let moving = false;
   /** Narrow to the rail; where herdr does not narrow the pane (zoomed, or no split to move), close it as before, keeping
    *  its tabs for the next pane. */
@@ -886,7 +886,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
   };
   const restart = (): void => {
     const execve = (process as { execve?: (file: string, args: string[], env: NodeJS.ProcessEnv) => never }).execve;
-    if (typeof execve !== 'function') return refuseUpdate('OAK was updated: close this pane (ctrl+q) and open it again to use the new version.');
+    if (typeof execve !== 'function') return refuseUpdate('OAK was updated: close this pane with herdr\'s close-pane key and open it again to use the new version.');
     for (const tr of traces.values()) stopTrace(tr);
     stopTracelet();
     leave();
@@ -901,7 +901,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
       execve.call(process, process.execPath, [process.execPath, ...process.execArgv, ...process.argv.slice(1)], next);
     } catch (e) {
       enter();
-      refuseUpdate(`OAK was updated, but this pane could not start its new version (${firstLine(String((e as Error).message || e))}): close it (ctrl+q) and open it again.`);
+      refuseUpdate(`OAK was updated, but this pane could not start its new version (${firstLine(String((e as Error).message || e))}): close it with herdr's close-pane key and open it again.`);
     }
   };
   const restartIfUpdated = (): void => {

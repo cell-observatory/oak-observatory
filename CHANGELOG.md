@@ -20,9 +20,10 @@ the release notes.
   heading gives its count, and the selected row is a bar across the pane. It is drawn in OAK's colours, in the theme
   chosen in OAK's options: the selected row and the list's `+` on OAK's coral, the active tab on the theme's grey, code
   in amber, and links and list numbers in coral, where they were blue and cyan.
-- `›` or Ctrl+Q hides the docs pane to a rail: herdr narrows it as far as it allows (a tenth of the width it shares
-  with the agent), and the rail shows `‹` and the open tabs' names. `‹`, a tab's name, Ctrl+Q, or a file opened from a
-  link or `oak docs open` widens it back to its width. Where herdr cannot narrow it (the agent zoomed over it), it
+- `›` or `>` hides the docs pane to a rail: herdr narrows it as far as it allows (a tenth of the width it shares
+  with the agent), and the rail shows `‹` and the open tabs' names. `‹`, a tab's name, `<`, or a file opened from a
+  link or `oak docs open` widens it back to its width. Ctrl+Q no longer hides it: OAK takes Ctrl+Q to quit, so a
+  second press quit OAK. Where herdr cannot narrow it (the agent zoomed over it), it
   closes instead, and the next docs pane for the session (*Show session docs*, a file link, `oak docs open`) opens the
   tabs it had. A pane that starts a new version of OAK after `oak update` opens its tabs again too, on the rail if it
   was hidden; before, they started over.
