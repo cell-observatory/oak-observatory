@@ -6,6 +6,7 @@ import * as path from 'path';
 import * as defaultCore from '@oak-observatory/core';
 import type * as core from '@oak-observatory/core';
 import { wrapVisible } from './textwidth';
+import { copiedWhat, liveSelection, selectionText } from './docs-select';
 import { activeDocsTab, chooserItems, clamp, docsKey, docsLayout, docsMouse, docsPathCopy, emptyDocsView, followDocsTail,
   homeCursor, scrollToDocsCitation, setDocsTab, showDocsTab, type DocsEntry, type DocsItem, type DocsView } from './docs-view';
 import { readDocsDiff, renderDocsDiff } from './docs-diff';
@@ -93,6 +94,8 @@ export interface DocsControllerOptions {
   images?(): ImageCaps | null;
   changed?(): void;
   write?(text: string): void;
+  /** Copy text through the host's clipboard door (clipboard.ts), which says what it copied (`what`) or why it could not. */
+  copy?(text: string, what: string): void;
   suspend?(): void;
   resume?(): void;
   editorDone?(): void;
@@ -646,6 +649,18 @@ export function createDocsController(o: DocsControllerOptions) {
     while (line + 1 < r.src.length && r.src[line + 1] <= scroll) line++;
     return line + 1;
   };
+  /** Copy the active tab's selection, ended when `consume`: false when it has none. The text is read here, on a copy,
+   *  never while painting. */
+  const copySelection = (consume: boolean): boolean => {
+    const tab = activeDocsTab(state);
+    const doc = shown();
+    if (state.picker || state.save || !liveSelection(tab.select, doc)) return false;
+    const text = selectionText(doc!, tab.select);
+    if (consume) state = setDocsTab(state, { ...tab, select: undefined });
+    if (!text) state = { ...state, message: 'nothing copied: the selection holds no text' };
+    else o.copy?.(text, copiedWhat(text));
+    return true;
+  };
   const handle = (ev: KeyEvent | MouseEvent): void => {
     if (ended || editing) return;
     const screen = layout();
@@ -673,6 +688,7 @@ export function createDocsController(o: DocsControllerOptions) {
       o.write?.(docsPathCopy(e.file));
       state.message = 'Path sent to the clipboard.';
     }
+    if (e?.t === 'copy-select') copySelection(!!e.consume);
     if (e?.t === 'diff') {
       state = showDocsTab(state, { kind: 'diff', title: e.file ? `Diff · ${path.basename(e.file)}` : 'Diff', file: e.file });
       refreshDiff(e.file, true);
@@ -751,6 +767,8 @@ export function createDocsController(o: DocsControllerOptions) {
       preview = null; sourcePaths = []; sourcesStamp = ''; listedAgent = null; lastSourcesCheck = 0;
       refreshList(true); refreshSummary(); paint();
     },
+    /** Ctrl+C where the host takes it (the Observatory's copy-or-quit): copy and end the selection, if there is one. */
+    copySelection(): boolean { if (ended || editing) return false; const copied = copySelection(true); if (copied) paint(); return copied; },
     handle, tick, show, refreshDiff, openTranscript, openTracelet, openTrace, openSummary, constrainScroll, cliRun, stop,
     close(): void { ended = true; preview = null; stop(); traces.clear(); diffs.clear(); transcripts.clear(); docs.clear(); },
   };

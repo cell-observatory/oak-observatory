@@ -146,6 +146,10 @@ Enter to open, Esc to clear the filter, Tab back to the last preview, and Ctrl+E
   Ctrl+N down, Ctrl+F a page down, Home and End. In a preview, Ctrl+U scrolls half a page up and
   F3 opens find. Codex’s other keys for these actions stay OAK’s: Ctrl+F finds, Ctrl+D opens the
   diff, `/` returns to the chooser, Ctrl+C closes the pane, and Ctrl+B is herdr’s default prefix.
+- Drag over a document's text to select it; letting go copies it, and a right-click copies it again. Shift+arrows
+  start or extend a selection and Esc clears it. With a selection, Ctrl+C copies it instead of closing the pane. A
+  markdown or text file copies its source lines (its marks and tabs included, wrapped rows joined); a diff, transcript
+  or trace copies its rows as shown.
 
 **Subagents and side chats.** Below the files, the chooser lists the session’s subagents
 (Claude Code’s and Codex’s) under **Subagents** and a Codex session’s saved side chats under

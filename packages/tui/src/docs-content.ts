@@ -134,6 +134,8 @@ export interface RenderedDoc {
   logicalRows?: string[];
   /** Each row's continuation prefix (its list or quote indentation), which is not part of its line's text. */
   indents?: number[];
+  /** The text it was rendered from (renderDoc): a selection copies its source lines from it (docs-select.ts). */
+  text?: string;
   /** The links on each row, drawn as OSC 8 hyperlinks (docs-view.ts). */
   links?: Map<number, DocLink[]>;
   /** The images the rows draw: the pane uploads each once (doc-images.ts). */
@@ -164,7 +166,7 @@ export function renderDoc(text: string, cols: number, o: { markdown: boolean; de
   const lines = text.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n').map(cleanLine);
   if (o.markdown) {
     const r = renderMarkdown(lines, Math.max(4, cols), { depth: o.depth, file: o.file, images: o.images });
-    return { rows: r.rows, src: r.src, logicalRows: r.logicalRows, indents: r.indents, ...(r.links.size ? { links: r.links } : {}), ...(r.images.length ? { images: r.images } : {}) };
+    return { rows: r.rows, src: r.src, logicalRows: r.logicalRows, indents: r.indents, text, ...(r.links.size ? { links: r.links } : {}), ...(r.images.length ? { images: r.images } : {}) };
   }
   // Codex sidebar_document.rs gives rendered Markdown no line_starts; transcript_view/document.rs:90 reserves
   // digits + one space only above 40 + digits columns. Messages/trace summaries without a file are unnumbered too.
@@ -198,6 +200,6 @@ export function renderDoc(text: string, cols: number, o: { markdown: boolean; de
     if (syntax && !SHELL_EXTS.has(ext)) block = blockStateAfter(line, block);
     (body ? wrapVisible(colored, width - indent.length) : ['']).forEach((part, k) => { rows.push(indent + part); indents.push(k ? indent.length : 0); });
   }
-  return numbered({ rows, src, logicalRows: lines, indents });
+  return numbered({ rows, src, logicalRows: lines, indents, text });
 }
 

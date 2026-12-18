@@ -515,6 +515,169 @@ test('docs pane: the header and Codex’s copy key carry the exact absolute path
   assert.equal(tui.docsPathCopy(file), `\x1b]52;c;${Buffer.from(file).toString('base64')}\x07`);
 });
 
+// --- selecting and copying text (docs-select.ts): synthetic documents only.
+const PLAN = ['# Plan', '', 'Ship the **parser** today, then the formatter once the parser is reviewed.', '', '- first step', '- second `step`'].join('\n');
+const sel = require('../dist/docs-select');
+/** A file tab on `doc` at 30×20 and a mouse at the document's row and cell (below the tab bar and its path). */
+function selecting(doc, cols = 30) {
+  const s = { v: fileView(view([]), '/w/plan.md') };
+  s.layout = () => tui.docsLayout(s.v, cols, 20, doc, '256');
+  s.mouse = (kind, row, col, button = 0) => {
+    const r = tui.docsMouse(s.v, { t: 'mouse', kind, row: s.layout().body + row, col, button, ctrl: false, alt: false, shift: false }, s.layout(), doc);
+    s.v = r.v;
+    return r.effect;
+  };
+  s.press = (k, mods) => { const r = tui.docsKey(s.v, key(k, mods), s.layout().page, doc); s.v = r.v; return r.effect; };
+  s.text = () => sel.selectionText(doc, tui.activeDocsTab(s.v).select);
+  return s;
+}
+
+test('docs pane: a drag selects text and copies the markdown behind it on release; a click selects nothing', () => {
+  const doc = tui.renderDoc(PLAN, 30, { markdown: true, depth: '256' });
+  const s = selecting(doc);
+  assert.equal(s.layout().body, 2, 'the rows start under the tab bar and the path');
+  assert.equal(s.mouse('down', 2, 9), null);
+  assert.equal(s.mouse('up', 2, 9), null);
+  assert.equal(tui.activeDocsTab(s.v).select, undefined, 'a click leaves no selection');
+  // From the heading's first cell to "parser" on the paragraph's second row, which the drag ends on.
+  s.mouse('down', 0, 0);
+  assert.equal(s.mouse('move', 1, 3), null);
+  assert.equal(s.mouse('move', 3, 28), null);
+  assert.deepEqual(s.mouse('up', 3, 28), { t: 'copy-select' }, 'let go: the drag copies');
+  assert.equal(s.text(), '# Plan\n\nShip the **parser** today, then the formatter once the parser');
+  // The band covers the cells selected, in reverse video, and the footer names the selection's keys.
+  const lines = tui.docsFrame(s.v, 30, 20, doc, '256');
+  assert.match(lines[2], /\x1b\[7mPlan/);
+  assert.equal(stripSgr(lines[5]), 'the formatter once the parser');
+  assert.match(lines[5], /^\x1b\[7mthe formatter once the parser\x1b\[27m$/);
+  assert.ok(!lines[6].includes('\x1b[7m'), 'nothing past the end');
+  assert.match(stripSgr(lines.slice(-4).join(' ')), /ctrl\+c copy · shift\+arrows extend · esc clear/);
+  // Within a row: a word in bold copies with its stars; a list item from its bullet copies its dash; right-click copies.
+  s.mouse('down', 2, 9); s.mouse('move', 2, 14); s.mouse('up', 2, 14);
+  assert.equal(s.text(), '**parser**');
+  assert.deepEqual(s.mouse('down', 2, 9, 2), { t: 'copy-select' }, 'right-click copies the selection');
+  s.mouse('down', 6, 0); s.mouse('up', 7, 12);
+  assert.equal(s.text(), '- first step\n- second `step`');
+  // Dragged up and left of the press: the press's cell is still in it.
+  s.mouse('down', 2, 14); s.mouse('up', 2, 9);
+  assert.equal(s.text(), '**parser**');
+});
+
+test('docs pane: a drag that loses its release ends where it was; a selection of another rendering is neither shown nor copied', () => {
+  const doc = tui.renderDoc(PLAN, 30, { markdown: true, depth: '256' });
+  const s = selecting(doc);
+  s.mouse('down', 4, 0); s.mouse('move', 4, 11);
+  // Motion with no button held: the release went elsewhere (outside the pane).
+  assert.deepEqual(s.mouse('move', 9, 1, 3), { t: 'copy-select' });
+  assert.equal(s.text(), 'is reviewed.');
+  assert.equal(tui.activeDocsTab(s.v).select.drag, undefined);
+  // A press below the document's last row is at its end; one on the tab bar is not a selection's.
+  s.mouse('down', 7, 4); s.mouse('up', 12, 0);
+  assert.equal(s.text(), 'cond `step`');
+  // The file changed (or the width did): a new rendering leaves the selection behind.
+  const again = tui.renderDoc(PLAN, 30, { markdown: true, depth: '256' });
+  assert.ok(!tui.docsFrame(s.v, 30, 20, again, '256').some((line) => line.includes('\x1b[7m')));
+  assert.equal(tui.docsKey(s.v, key('c', { ctrl: true }), 10, again).effect.t, 'hide', 'Ctrl+C has nothing to copy, so it hides');
+});
+
+test('docs pane: Shift+arrows select from the page\'s top left and the page follows; Ctrl+C copies once, then hides; Esc clears', () => {
+  const lines = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`);
+  const doc = tui.renderDoc(lines.join('\n'), 30, { markdown: false, depth: '256' });
+  const s = selecting(doc);
+  s.press('j'); s.press('j');
+  s.press('down', { shift: true }); s.press('right', { shift: true }); s.press('right', { shift: true });
+  const page = s.layout().page;
+  assert.equal(s.text(), 'line 3\nli');
+  assert.equal(tui.activeDocsTab(s.v).view.kind, 'file', 'shift+right selects, it does not change tab');
+  for (let i = 0; i < page; i++) s.press('down', { shift: true });
+  const tab = tui.activeDocsTab(s.v);
+  assert.equal(tab.select.head.row, 3 + page);
+  assert.ok(tab.scroll + page > tab.select.head.row && tab.scroll > 2, 'the page followed the selection\'s end');
+  s.press('left', { shift: true }); s.press('left', { shift: true }); s.press('left', { shift: true });
+  assert.equal(s.text().split('\n').at(-1), `line ${3 + page}`, 'left over a row\'s start goes to the end of the row before');
+  assert.deepEqual(s.press('c', { ctrl: true }), { t: 'copy-select', consume: true });
+  // Esc clears a selection and is spent on it: the tab stays.
+  s.press('up', { shift: true });
+  assert.equal(s.press('escape'), null);
+  assert.equal(tui.activeDocsTab(s.v).select, undefined);
+  assert.equal(tui.activeDocsTab(s.v).view.kind, 'file');
+  assert.deepEqual(s.press('c', { ctrl: true }), { t: 'hide' }, 'with nothing selected Ctrl+C hides the pane, as before');
+  // Any other key clears it and does what it does.
+  s.press('up', { shift: true });
+  const before = tui.activeDocsTab(s.v).scroll;
+  s.press('j');
+  assert.equal(tui.activeDocsTab(s.v).select, undefined);
+  assert.equal(tui.activeDocsTab(s.v).scroll, before + 1);
+});
+
+test('docs pane: a copy is the source: wrapped rows joined, tabs kept, no colour code, control sequence or padding', () => {
+  const text = ['plain words that wrap across the narrow pane width here', '\tindented\twith tabs', 'a \x1b[31mred\x1b[0m word and a bell\x07', '', '```js', 'const answer = 42;', '```'].join('\n');
+  const plain = tui.renderDoc(text, 20, { markdown: false, depth: '256' });
+  const all = (doc) => sel.selectionText(doc, { anchor: { row: 0, col: 0 }, head: { row: doc.rows.length - 1, col: 99 }, doc });
+  assert.equal(all(plain), ['plain words that wrap across the narrow pane width here', '\tindented\twith tabs', 'a red word and a bell ', '', '```js', 'const answer = 42;', '```'].join('\n'));
+  // Part of a wrapped line: from its second row into its third, the space the wrap dropped included.
+  assert.deepEqual(plain.rows.slice(1, 3).map(stripSgr), ['wrap across the', 'narrow pane width']);
+  assert.equal(sel.selectionText(plain, { anchor: { row: 1, col: 12 }, head: { row: 2, col: 6 }, doc: plain }), 'the narrow');
+  // Within a tabbed line, columns as drawn (a tab is four cells) map back to the line's own characters.
+  const tabRow = plain.src[1];
+  assert.equal(stripSgr(plain.rows[tabRow]), '    indented    with');
+  assert.equal(sel.selectionText(plain, { anchor: { row: tabRow, col: 4 }, head: { row: tabRow, col: 20 }, doc: plain }), 'indented\twith');
+  // Markdown with colour: the copy holds no escape at all.
+  const md = tui.renderDoc(text, 20, { markdown: true, depth: 'truecolor' });
+  assert.ok(md.rows.join('').includes('\x1b['), 'the rows carry colour');
+  assert.doesNotMatch(all(md), /[\x00-\x08\x0b-\x1f\x7f]/);
+  assert.match(all(md), /^plain words that wrap across the narrow pane width here\n\tindented\twith tabs\n/);
+  // Rows with no source behind them (a diff, a transcript) copy as shown, each row's padding and a picture's cells left off.
+  const rows = { rows: ['\x1b[32m+added line\x1b[0m   ', 'kept \u{10EEEE}\u0305\u0305 text', ''], src: [] };
+  assert.equal(sel.selectionText(rows, { anchor: { row: 0, col: 0 }, head: { row: 2, col: 0 }, doc: rows }), '+added line\nkept  text\n');
+  assert.equal(sel.copiedWhat('a\nb\nc'), 'copied 3 lines');
+  assert.equal(sel.copiedWhat('one line\n'), 'copied 1 line');
+  assert.equal(sel.copiedWhat('héllo'), 'copied 5 chars');
+});
+
+test('docs pane: a pointer\'s column less the gutter a host paints left of the rows is the row\'s cell', () => {
+  const doc = { ...tui.renderDoc('alpha beta gamma', 30, { markdown: false, depth: '256' }), gutter: 4 };
+  const s = selecting(doc);
+  s.mouse('down', 0, 10); s.mouse('up', 0, 13);
+  assert.equal(s.text(), 'beta', 'cells 10–13 of the pane are 6–9 of the row');
+  s.mouse('down', 0, 1); s.mouse('up', 0, 8);
+  assert.equal(s.text(), 'alpha', 'a press in the gutter is at the row\'s start');
+});
+
+test('docs pane: the clipboard door it shares with OAK: OSC 52 within its ceiling, the local tools past it, a refusal remotely', () => {
+  const { createClipboard } = require('../dist/clipboard');
+  const { OSC52_MAX } = require('../dist/frame');
+  const run = (o) => {
+    const said = { written: [], toast: [], refused: [], spawned: [] };
+    const { EventEmitter } = require('node:events');
+    const copy = createClipboard({ write: (t) => said.written.push(t), toast: (t) => said.toast.push(t), refused: (t) => said.refused.push(t), tmux: () => false,
+      platform: 'linux', remote: false, ...o, spawn: (cmd, args) => {
+        said.spawned.push(cmd);
+        const child = new EventEmitter();
+        child.stdin = Object.assign(new EventEmitter(), { end: () => queueMicrotask(() => child.emit('exit', 0)) });
+        child.kill = () => {};
+        return child;
+      } });
+    return { said, copy };
+  };
+  const small = run({});
+  small.copy('# Plan', 'copied 6 chars');
+  assert.deepEqual(small.said.written, [`\x1b]52;c;${Buffer.from('# Plan').toString('base64')}\x07`]);
+  assert.deepEqual(small.said.toast, ['copied 6 chars']);
+  const big = 'x'.repeat(OSC52_MAX);
+  const local = run({});
+  local.copy(big, 'copied 1 line');
+  assert.deepEqual(local.said.written, []);
+  assert.deepEqual(local.said.spawned, ['wl-copy']);
+  const remote = run({ remote: true });
+  remote.copy(big, 'copied 1 line');
+  assert.deepEqual(remote.said.spawned, []);
+  assert.match(remote.said.refused[0], /too large to copy through the terminal.*select less/);
+  const tmux = run({ tmux: () => true });
+  tmux.copy('# Plan', 'copied 6 chars');
+  assert.deepEqual(tmux.said.spawned, ['tmux'], 'inside tmux its buffer, as in OAK');
+});
+
 test('docs pane: diff includes staged, unstaged and untracked changes, with a literal per-file scope', { skip: process.platform === 'win32' && 'POSIX paths' }, async (t) => {
   const git = require('node:util').promisify(require('node:child_process').execFile);
   const { readDocsDiff, renderDocsDiff } = require('../dist/docs-diff');
@@ -1468,7 +1631,7 @@ setInterval(() => {
     const screen = () => (fs.readFileSync(output, 'utf8').split('\x1b[1;1H').at(-1) ?? '').split(/\x1b\[\d+;1H/).map((row) => stripSgr(row.replace(/\x1b\[K/g, '')));
     const until = async (what, ok) => { for (let i = 0; i < 250 && !ok(); i++) await wait(40); assert.ok(ok(), `${what}. Screen:\n${screen().join('\n')}`); };
     const type = async (bytes) => { fs.writeFileSync(input, bytes); await until('the pane read the input', () => !fs.existsSync(input)); };
-    return { exited: require('node:events').once(pane, 'exit'), screen, until, type };
+    return { exited: require('node:events').once(pane, 'exit'), screen, until, type, raw: () => fs.readFileSync(output, 'utf8') };
   };
   // The first pane: a.txt and b.txt open, a.txt active and scrolled down five rows.
   const first = start('frames-1', { OAK_DOCS_FILE: path.join(work, 'a.txt') });
@@ -1492,6 +1655,20 @@ setInterval(() => {
   assert.match(second.screen()[1], /a\.txt(?: {2}1\/| *$)/, 'a.txt is the active tab, its header on the row below the tabs (a long path wraps it)');
   assert.ok(!fs.existsSync(saved), 'once: the saved tabs are used up');
   await second.type('\x1b[<0;3;1M\x1b[<0;3;1m');
+  // A drag over two lines copies them through OSC 52 (herdr, the pane's terminal, takes it on) and says so.
+  const osc = (text) => `\x1b]52;c;${Buffer.from(text).toString('base64')}\x07`;
+  // The text starts after the line-number gutter: the drag goes from its first column to the third, a row down.
+  const index = second.screen().findIndex((r) => /^ *\d+ line 5$/.test(r));
+  const row = index + 1, from = second.screen()[index].indexOf('line 5') + 1;
+  await second.type(`\x1b[<0;${from};${row}M\x1b[<32;${from + 2};${row + 1}M\x1b[<0;${from + 2};${row + 1}m`);
+  await second.until('the copy is said', () => second.screen().some((r) => r.includes('copied 2 lines')));
+  assert.ok(second.raw().includes(osc('line 5\nlin')), 'the two lines, the second to the drag\'s end');
+  // With a selection Ctrl+C copies it and ends it, and the pane stays; Shift+Down extended it first.
+  await second.type('\x1b[1;2B');
+  await second.type('\x03');
+  await second.until('Ctrl+C copied', () => second.raw().includes(osc('line 5\nline 6\nlin')));
+  await second.until('the copy is said', () => second.screen().some((r) => r.includes('copied 3 lines')));
+  // Without one, Ctrl+C hides the pane, as before.
   await second.type('\x03');
   assert.deepEqual(await second.exited, [0, null]);
 });

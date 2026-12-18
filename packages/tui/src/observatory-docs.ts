@@ -54,6 +54,8 @@ export function createObservatoryDocs(c: typeof core, state: DashState, o: Omit<
       }
     },
     handle(id: string, ev: KeyEvent | MouseEvent): void { panes.get(id)?.controller.handle(ev); },
+    /** OAK's Ctrl+C on a Docs pane: true when it copied the pane's selection, so the key is not OAK's quit. */
+    copySelection(id: string): boolean { return panes.get(id)?.controller.copySelection() ?? false; },
     imagesChanged(): void { for (const [id, p] of panes) if (visible.has(id)) p.controller.imagesChanged(); },
     images() { return [...visible].flatMap(id => state.docs![id]?.doc?.images ?? []); },
     close(): void { for (const id of panes.keys()) remove(id); },

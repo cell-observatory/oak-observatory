@@ -216,13 +216,13 @@ const intervals = [];
 if (check === 'identity') Object.assign(process.env, { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'fixture-session', CLAUDE_CODE_USE_BEDROCK: '1' });
 if (check?.startsWith('tick-')) { const every = global.setInterval; global.setInterval = (fn, ms, ...rest) => { intervals.push(ms); return every(fn, ms, ...rest); }; }
 const docsFile = path.join(home, 'session-notes.md');
-if (check === 'session-docs') fs.writeFileSync(docsFile, '# Synthetic session notes\n\n' + 'Search this paragraph.\n'.repeat(100));
+if (check?.startsWith('session-docs')) fs.writeFileSync(docsFile, '# Synthetic session notes\n\n' + 'Search this paragraph.\n'.repeat(100));
 const docsReads = [];
 let docsPrefix = 'ctrl+b';
 const docsLayout = { kind: 'split', dir: 'h', ratio: .3, first: { kind: 'pane', id: 'obs-sessions', view: 'sessions-nav' },
   second: { kind: 'pane', id: 'obs-detail', view: 'session-detail' } };
 const core = { ...realCore, takeAgentSetupNotice: () => null, readPrefs: () => ({ color: 'none', glyphs: 'ascii', layout: { active: 'observatory', ...(check?.startsWith('docs-migration') ? { version: realCore.LAYOUT_VERSION, tabs: { observatory: { root: docsLayout, docsAdded: check.endsWith('closed') } } } : {}) }, ...(check === 'tick-pref' ? { refreshSeconds: 5 } : {}) }), writePrefs: p => saves.push(p),
-  ...(check === 'session-docs' ? {
+  ...(check?.startsWith('session-docs') ? {
     herdrPrefix: () => realCore.herdrPrefixFrom(`[keys]\nprefix = ${JSON.stringify(docsPrefix)}`),
     listSessionDocs(session) { docsReads.push(session); return { ok: true, title: session, agent: 'claude', cwd: home,
       files: [{ file: docsFile, ts: 1 }], sources: [docsFile] }; },
@@ -423,6 +423,34 @@ const masterCols = Math.floor(140 * 0.3); // the Observatory master's width at 1
       await key('\x1b[17~'); await key('\x11');
       assert.match(state.status, /press ctrl\+q again to exit/);
       assert.ok(!doc().view.collapsed, 'quit is not a docs hide');
+    } else if (check === 'session-docs-select') {
+      delete process.env.TMUX; // inside tmux the copy goes through `tmux load-buffer`; this reads the escape
+      const doc = () => state.docs['obs-docs'];
+      await key('d'); await key('\x1b[17~'); await key('\r'); // pin, F6 focuses Docs, open the file
+      assert.equal(tui.activeDocsTab(doc().view).view.kind, 'file');
+      // A drag from the heading's first cell to the paragraph two rows down, let go far left over another pane: Docs
+      // keeps the motion and the release, held to its own text (the release's column is its first).
+      const head = at('Synthetic session notes');
+      await mouse(0, head);
+      await mouse(32, { row: head.row + 2, col: head.col + 5 });
+      await mouse(0, { row: head.row + 2, col: 3 }, true);
+      assert.equal(copied().at(-1), '# Synthetic session notes\n\nS', 'the markdown behind the selection');
+      assert.equal(state.toast?.text, 'copied 3 lines');
+      // OAK's Ctrl+C copies the Docs selection (and ends it) before it is OAK's quit.
+      const n = copied().length;
+      await key('\x03');
+      assert.equal(copied().length, n + 1);
+      assert.equal(copied().at(-1), '# Synthetic session notes\n\nS');
+      assert.doesNotMatch(state.status, /again to exit/);
+      // Shift+arrows reach Docs (no OAK key takes them) and select from the page's top left; Esc reaches it and clears.
+      await key('\x1b[1;2B');
+      assert.deepEqual(tui.activeDocsTab(doc().view).select?.head, { row: 1, col: 0 });
+      await key('\x1b');
+      assert.equal(tui.activeDocsTab(doc().view).select, undefined);
+      assert.equal(tui.activeDocsTab(doc().view).view.kind, 'file', 'Esc was spent on the selection');
+      await key('\x03');
+      assert.equal(copied().length, n + 1, 'nothing left to copy');
+      assert.match(state.status, /press ctrl\+c again to exit/);
     } else if (check === 'docs-migration' || check === 'docs-migration-closed') {
       const tab = state.tabs[state.activeTab];
       assert.equal(tui.leafViews(tab.root).includes('docs'), check === 'docs-migration');

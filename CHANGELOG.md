@@ -23,6 +23,14 @@ the release notes.
   Observatory (Review for pending edits). In herdr, a private local handoff addresses one matching OAK app;
   missing or ambiguous apps are reported without starting one. The collapsed rail shows compact, coloured
   summaries above its tabs; clicking one expands it on that summary.
+- Text in a docs pane document can be selected and copied, in the herdr docs pane and the Observatory's Docs view.
+  Drag over it to select it; letting go copies it, and a right-click copies it again. Shift+arrows start a selection
+  at the page's top left or extend it, Ctrl+C copies it, and Esc clears it. A markdown or text file copies its source
+  lines: the markdown's own marks (`#`, `**`, a list's `-`), tabs, and wrapped rows joined back into their line, never
+  colour codes or padding. A diff, transcript or trace copies its rows as shown. The copy goes through OAK's clipboard
+  path (OSC 52, or tmux's buffer or the local clipboard tools for large copies), and the status line says what was
+  copied. In the herdr docs pane, Ctrl+C with no selection still hides the pane; in the Observatory, Ctrl+C copies
+  the Docs selection before it arms quit.
 - On the herdr tab, F2 opens the Observatory on the session in herdr's focused pane and F3 opens Review on it, as herdr's
   prefix then `M` or `V` does. The tab is raised at once and shows the session when herdr answers. A pane with no session
   (a shell) leaves the tab as it was, and from the other tabs F2 and F3 switch as before.

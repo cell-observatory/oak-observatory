@@ -4204,12 +4204,13 @@ function docsFixture(t, depth = 'none') {
     listSessionDocs: (session, opts) => { assert.equal(forbidden, false, 'session listing on paint path'); calls.push([session, opts]);
       return { ok: true, files: session === 'working' ? files.slice(0, 1) : files, cwd: root, agent: 'claude', title: session, sources: [source] }; },
     listSessionTranscripts: () => ({ subagents: [], sideChats: [] }) };
-  const host = tui.createObservatoryDocs(injected, state, { depth });
+  const copies = [];
+  const host = tui.createObservatoryDocs(injected, state, { depth, copy: (text, what) => copies.push([text, what]) });
   t.after(() => host.close());
   const visible = [{ id: 'obs-docs', cols: 48, rows: 37 }], ids = new Set(['obs-docs']);
   const sync = () => host.sync(visible, ids);
   const key = (key, ctrl = false) => host.handle('obs-docs', { t: 'key', key, ctrl, alt: false, shift: false });
-  return { state, host, calls, files, source, root, sync, key, ids, forbid: () => { forbidden = true; } };
+  return { state, host, calls, files, source, root, sync, key, ids, copies, forbid: () => { forbidden = true; } };
 }
 
 test('docs summary handoff: no app, one app, several apps and a different host/server are explicit', { skip: process.platform === 'win32' }, async t => {
@@ -4418,7 +4419,25 @@ test('session docs: frame and pointer layout stay within the pane at narrow and 
   }
 });
 
-for (const check of ['session-docs', 'docs-migration', 'docs-migration-closed']) test(`session docs: app ${check}`, () => {
+test('session docs: a drag in Docs copies the markdown behind it through the host\'s door; OAK\'s Ctrl+C copies the selection once', t => {
+  const d = docsFixture(t); d.sync(); d.key('enter');
+  const snap = () => d.state.docs['obs-docs'];
+  const body = tui.docsLayout(snap().view, 48, 37, snap().doc, 'none', true).body;
+  const mouse = (kind, row, col) => d.host.handle('obs-docs', { t: 'mouse', kind, row: body + row, col, button: 0, ctrl: false, alt: false, shift: false });
+  mouse('down', 0, 0); mouse('move', 2, 5); mouse('up', 2, 5);
+  assert.deepEqual(d.copies, [['# Synthetic document\n\nA sear', 'copied 3 lines']]);
+  // The snapshot the frame paints carries the band (reverse video without colour).
+  // (Its active tab is in reverse video too, without colour: the band is on the rows under it.)
+  const band = () => tui.docsPaneLines(snap(), 48, 37, 'none').slice(body).flatMap(l => [...l.matchAll(/\x1b\[7m(.*?)\x1b\[27m/g)].map(m => tui.stripSgr(m[1])));
+  assert.deepEqual(band(), ['Synthetic document', 'A sear'], 'the blank row between has no cell to mark');
+  assert.equal(d.host.copySelection('obs-docs'), true);
+  assert.deepEqual(d.copies.at(-1), ['# Synthetic document\n\nA sear', 'copied 3 lines']);
+  assert.equal(d.host.copySelection('obs-docs'), false, 'the copy ended it: the next Ctrl+C is OAK\'s quit');
+  assert.deepEqual(band(), []);
+  assert.equal(d.host.copySelection('no-such-pane'), false);
+});
+
+for (const check of ['session-docs', 'session-docs-select', 'docs-migration', 'docs-migration-closed']) test(`session docs: app ${check}`, () => {
   const result = require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, 'fixtures/observatory-app-probe.cjs')], {
     encoding: 'utf8', timeout: 20000, env: { ...process.env, NODE_TEST_CONTEXT: '', OAK_APP_FIX_CHECK: check },
   });

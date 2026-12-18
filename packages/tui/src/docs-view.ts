@@ -4,6 +4,7 @@ import type { DocsLocation, SessionDoc, SessionTranscript } from '@oak-observato
 import type { RenderedDoc } from './docs-content';
 import { linkLocation } from './doc-markdown';
 import type { DocsRail, SummaryRow, SummaryAction } from './docs-observatory';
+import { caretAt, docGutter, liveSelection, moveCaret, selectedCells, type DocsSelection } from './docs-select';
 import type { KeyEvent, MouseEvent } from './input';
 import { hueParams, surfaceParams } from './glyphs';
 import { displayWidth, fuzzyMatch, reverseVisibleSpan, sanitizeCell, sliceVisible, stripSgr, wrapVisible } from './textwidth';
@@ -37,6 +38,8 @@ export interface DocsTab {
   view: DocsTabView;
   scroll: number;
   search?: DocsSearch;
+  /** Text selected by a drag or Shift+arrows, which Ctrl+C copies (docs-select.ts). */
+  select?: DocsSelection;
 }
 
 export interface DocsView {
@@ -165,6 +168,8 @@ export type DocsEffect = ({ t: 'show'; byHand?: boolean } & DocsLocation) | { t:
   | { t: 'summary'; id: string } | { t: 'summary-action'; action: SummaryAction } | { t: 'jump' }
   | { t: 'rail-item'; item: DocsItem }
   | { t: 'copy'; file: string } | { t: 'diff'; file?: string } | { t: 'transcript'; id: string }
+  /** Copy the active tab's selection; `consume` ends it (Ctrl+C: a second one is the key's other meaning again). */
+  | { t: 'copy-select'; consume?: boolean }
   /** Open the session's tracelet; open the session's trace (and build it again); build the shown trace again; export
    *  it; reveal its tracelet's folder; save the export to `file` once its preview was read. */
   | { t: 'tracelet' } | { t: 'trace' } | { t: 'trace-rebuild' } | { t: 'export' } | { t: 'reveal' } | { t: 'export-save'; file: string } | null;
@@ -245,6 +250,28 @@ export function docsKey(v0: DocsView, k: KeyEvent, page: number, doc: RenderedDo
   const ret = (effect: DocsEffect = null): DocsAction => ({ v, effect });
   // The rail: <, enter, space, ‹ or ← bring the pane back; nothing else is read. Never ctrl+q: OAK takes it to quit.
   if (v.collapsed) return ret(!k.ctrl && !k.alt && ['enter', ' ', '<', '‹', 'left'].includes(k.key) ? { t: 'expand' } : null);
+  const shownTab = activeDocsTab(v);
+  if (doc && !v.picker && !v.save && shownTab.view.kind !== 'chooser') {
+    // A selection's keys: Ctrl+C copies it and ends it (with none it hides the pane, as before; inside OAK it is OAK's
+    // copy-or-quit, which asks for the selection itself); Shift+arrows start one at the page's top left or extend it,
+    // as in Codex's reader; Esc ends it. Any other key ends it too and goes on, as a key does to OAK's own selection.
+    const sel = shownTab.select;
+    const live = liveSelection(sel, doc);
+    if (k.ctrl && !k.alt && k.key === 'c' && live) return ret({ t: 'copy-select', consume: true });
+    const arrow = ['left', 'right', 'up', 'down'].includes(k.key) ? k.key as 'left' | 'right' | 'up' | 'down' : null;
+    if (arrow && k.shift && !k.ctrl && !k.alt) {
+      const from = live ? sel : { anchor: { row: shownTab.scroll, col: 0 }, head: { row: shownTab.scroll, col: 0 }, doc };
+      const head = moveCaret(doc, from.head, arrow);
+      const max = Math.max(0, doc.rows.length - page);
+      const scroll = clamp(head.row < shownTab.scroll ? head.row : head.row >= shownTab.scroll + page ? head.row - page + 1 : shownTab.scroll, 0, max);
+      v = setDocsTab(v, { ...shownTab, scroll, select: { anchor: from.anchor, head, doc } });
+      return ret();
+    }
+    if (sel) {
+      v = setDocsTab(v, { ...shownTab, select: undefined });
+      if (k.key === 'escape' && !k.ctrl && !k.alt && live) return ret();
+    }
+  }
   if (k.ctrl && k.key === 'c') return ret({ t: 'hide' });
   if (v.picker) {
     const p = v.picker = { ...v.picker };
@@ -456,7 +483,8 @@ const accent = (s: string, depth: string): string => {
 };
 
 interface DocsHit { row: number; from: number; to: number; kind: 'tab' | 'close' | 'item' | 'link' | 'hide' | 'expand' | 'rail-item' | 'jump' | 'summary-action'; index: number; url?: string }
-export interface DocsLayout { lines: string[]; hits: DocsHit[]; page: number; top: number }
+/** `body`: the line the document's rows start on, where a pointer's row is a row of the document (docsMouse). */
+export interface DocsLayout { lines: string[]; hits: DocsHit[]; page: number; top: number; body: number }
 
 const hitId = (hit: DocsHit): string => `${hit.kind}:${hit.index}`;
 const paintHit = (s: string, v: DocsView, hit: DocsHit): string => v.hover === hitId(hit) ? hover(s) : s;
@@ -492,7 +520,7 @@ function railLayout(v: DocsView, cols: number, rows: number, depth: string): Doc
     }
   }
   while (lines.length < rows - footer.length) lines.push('');
-  return { lines: [...lines, ...footer].slice(0, rows), hits, page: 0, top: 0 };
+  return { lines: [...lines, ...footer].slice(0, rows), hits, page: 0, top: 0, body: 0 };
 }
 
 /** Layout and hit boxes are built together, using display cells for wrapped paths and wide tab titles. */
@@ -583,7 +611,8 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
   if (tab.search && !v.picker) {
     out.push(clip(`Find: ${sanitizeCell(tab.search.query)}▏  ${count ? `${selected + 1}/${count}` : '0 matches'}`, cols));
   }
-  const keys = v.picker || v.save ? '' : tab.search ? '↑/↓ next/prev · esc close find'
+  const selecting = !v.picker && !v.save && tab.view.kind !== 'chooser' && liveSelection(tab.select, doc);
+  const keys = v.picker || v.save ? '' : selecting ? 'ctrl+c copy · shift+arrows extend · esc clear' : tab.search ? '↑/↓ next/prev · esc close find'
     : tab.view.kind === 'trace' ? traceKeys(tab.view).replace(/\bv /g, embedded ? 'V ' : 'v ')
     : tab.view.kind === 'tracelet' ? 'j/k scroll · t trace · x export trace · o folder · ctrl+f find · q list'
     : tab.view.kind === 'summary' ? '↑/↓ select · enter open · alt+o jump · ctrl+f find · q list'
@@ -613,6 +642,9 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
     for (let i = tab.scroll; doc && i < doc.rows.length && body.length < page; i++) {
       let s = doc.rows[i];
       const plain = stripSgr(doc.rows[i]);
+      // The selection in reverse video, as OAK draws its own drag selection (app.ts), under find's marks.
+      const cells = selecting ? selectedCells(tab.select!, i, displayWidth(plain)) : null;
+      if (cells) s = reverseVisibleSpan(s, cells[0], cells[1] - 1);
       for (const { from, to, match } of search?.byRow.get(i) ?? []) {
         const left = displayWidth(plain.slice(0, from));
         if (match === selected) {
@@ -704,7 +736,7 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
     if (v.notice) body.push(...fit(dim(sanitizeCell(v.notice), depth), cols).slice(0, page - body.length));
   }
   while (body.length < page) body.push('');
-  return { lines: [...out, ...body, ...footer].slice(0, rows), hits, page, top };
+  return { lines: [...out, ...body, ...footer].slice(0, rows), hits, page, top, body: out.length };
 }
 
 /**
@@ -742,6 +774,31 @@ export function docsFrame(v: DocsView, cols: number, rows: number, doc: Rendered
 export function docsMouse(v0: DocsView, m: MouseEvent, layout: DocsLayout, doc: RenderedDoc | null): DocsAction {
   let v = v0;
   const hit = layout.hits.find((h) => h.row === m.row && h.from <= m.col && m.col < h.to);
+  const tab = activeDocsTab(v);
+  // A document's rows, where a left drag selects (docs-select.ts): the caret under the pointer, held to the rows shown.
+  const reading = !!doc && !v.collapsed && !v.picker && !v.save && tab.view.kind !== 'chooser' && layout.page > 0;
+  const pointer = () => caretAt(doc!, tab.scroll + clamp(m.row - layout.body, 0, layout.page - 1), m.col - docGutter(doc));
+  const drag = tab.select?.drag;
+  if (drag && reading && (m.kind === 'move' || m.kind === 'up')) {
+    // The press's cell to the pointer's, both included, whichever way it went. Motion with no button held says that the
+    // release was lost (let go outside the pane): it ends the drag where it was, as a release does.
+    const lost = m.kind === 'move' && m.button === 3;
+    const at = lost ? null : pointer();
+    const moved = drag.moved || (!!at && (at.row !== drag.at.row || at.col !== drag.at.col));
+    const select: DocsSelection = !at ? tab.select! : at.row > drag.at.row || (at.row === drag.at.row && at.col >= drag.at.col)
+      ? { anchor: drag.at, head: { row: at.row, col: at.col + 1 }, doc: doc!, drag: { at: drag.at, moved } }
+      : { anchor: { row: drag.at.row, col: drag.at.col + 1 }, head: at, doc: doc!, drag: { at: drag.at, moved } };
+    if (m.kind === 'move' && !lost) return { v: setDocsTab(v, { ...tab, select }), effect: null };
+    // Let go: a drag keeps its selection and copies it, as OAK's own drag does; a click leaves none.
+    const kept = moved ? { anchor: select.anchor, head: select.head, doc: doc! } : undefined;
+    return { v: setDocsTab(v, { ...tab, select: kept }), effect: kept ? { t: 'copy-select' } : null };
+  }
+  if (m.kind === 'down' && m.button === 2 && reading && liveSelection(tab.select, doc)) return { v, effect: { t: 'copy-select' } };
+  if (m.kind === 'down' && m.button === 0 && !m.ctrl && !m.alt && !m.shift && reading && hit?.kind !== 'link' && hit?.kind !== 'summary-action'
+    && m.row >= layout.body && m.row < layout.body + layout.page) {
+    const at = pointer();
+    return { v: setDocsTab({ ...v, hover: '' }, { ...tab, select: { anchor: at, head: at, doc: doc!, drag: { at, moved: false } } }), effect: null };
+  }
   if (m.kind === 'move') {
     const hovered = hit && hit.kind !== 'link' ? hitId(hit) : '';
     if (hovered !== v.hover) v = { ...v, hover: hovered };

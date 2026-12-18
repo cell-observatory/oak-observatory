@@ -15,6 +15,7 @@
 import { createObservatoryDocs, docsFrameKey, DOCS_REFRESH_MS } from './observatory-docs';
 import { serveDocsFocus } from './docs-focus';
 import type { DocsJump } from './docs-observatory';
+import { createClipboard, remoteClipboard } from './clipboard';
 import { docsKeyIsText } from './docs-view';
 import { createKittyImages } from './doc-images';
 import { addDocsPane } from './tree';
@@ -95,7 +96,6 @@ import {
   stepReviewId,
   selectableRows,
   selectionIds,
-  clipboardPlan,
   pastePlan,
   isPasteKey,
   seenTransitions,
@@ -310,6 +310,8 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   /** Where that frame's bottom rows begin (the status row when it speaks, else the usage bar) and its status text
    *  whole, which the row cuts at the terminal's edge (FrameOpts.bottom). Null under an overlay. */
   let lastBottom: { first: number; status: string } | null = null;
+  /** The Docs pane a left press landed in, which takes the motion and release until the button comes up (onMouse). */
+  let docsHeld: string | null = null;
   /** An armed text selection: a left press on a body cell that may become a drag-to-copy. Columns
    *  ride along because the copy is CHARACTER-precise — the span runs cell to cell, like the
    *  terminal's own selection, not row to row. On a tree tab (the Observatory) the selection is held
@@ -3998,7 +4000,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   sessionDocs = createObservatoryDocs(core, state, { cli: process.argv[1], depth: colorDepth,
     jump: jumpDocs,
     editor: () => prefs.editor, images: () => docsImages.caps,
-    changed: () => schedulePaint(), write: text => { out.write(text); },
+    changed: () => schedulePaint(), write: text => { out.write(text); }, copy: (text, what) => copyText(text, what),
     suspend: suspendTerminal, resume: () => { resumeTerminal(); docsImages.reset(); out.write(docsImages.probe()); } });
   syncSessionDocs();
   out.write(docsImages.probe());
@@ -4665,171 +4667,11 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
    *  Claude Code's own UI uses, working over SSH and tmux alike. Plain text only: escapes stripped
    *  before slicing, so columns are display cells; the span is anchor-cell to release-cell
    *  inclusive, exactly like the terminal's own selection. */
-  /** Whether this terminal's clipboard is somewhere OSC 52 can't be beaten: over SSH/WSL the
-   *  native tools write the REMOTE machine's clipboard — the wrong one — so the escape stays the
-   *  only honest path there and oversize stays a refusal. */
-  const REMOTE_CLIPBOARD = !!(process.env.SSH_CONNECTION || process.env.SSH_TTY || process.env.WSL_DISTRO_NAME || process.env.WSLENV);
-  /** One copy process at a time on each path, tmux's buffer and the system's tools: while one runs the newest copy
-   *  waits, and an older one waiting is dropped, since only the newest would stay on the clipboard. A program in herdr's
-   *  pane that writes the clipboard on every change started a process for every write. A process that has not finished
-   *  in ten seconds holds its path no longer: it is stopped (`stop`, which a copy sets for the process it runs), a toast
-   *  says that nothing was copied, and what it does after is not heard. Failing late, it ran the next tool with its older
-   *  text after a newer copy. */
-  const copying: Record<'tmux' | 'tools', { busy: boolean; next: ((done: () => void) => void) | null; stop: (() => void) | null }> = {
-    tmux: { busy: false, next: null, stop: null },
-    tools: { busy: false, next: null, stop: null },
-  };
-  const oneCopyAtATime = (via: 'tmux' | 'tools', run: (done: () => void) => void): void => {
-    const lane = copying[via];
-    if (lane.busy) {
-      lane.next = run;
-      return;
-    }
-    lane.busy = true;
-    let finished = false;
-    const done = (): void => {
-      if (finished) return;
-      finished = true;
-      clearTimeout(stuck);
-      lane.busy = false;
-      const next = lane.next;
-      lane.next = null;
-      if (next) oneCopyAtATime(via, next);
-    };
-    const stuck = setTimeout(() => {
-      lane.stop?.();
-      done();
-    }, 10_000);
-    stuck.unref?.();
-    run(done);
-  };
-  /** What a copy says when the ten-second release stopped its process: nothing reached the clipboard. herdr said that it
-   *  copied, so a copy of herdr's is named. */
-  const copyStopped = (cmd: string, doneMsg: string, refuseTail: string): void =>
-    copyRefused(`${doneMsg ? 'nothing copied' : "herdr's copy did not reach the clipboard"}: ${cmd} did not finish in 10 s${refuseTail}`);
-  /**
-   * The ONE clipboard door (adopted from herdr). Within the OSC 52 ceiling: the escape,
-   * which works locally and remotely alike. Past it, on a LOCAL terminal: pipe to the platform's
-   * own tool (wl-copy → xclip → pbcopy — first present wins), because the ceiling exists only for
-   * the escape. Past it remotely, or with no tool: the same loud refusal as ever — never truncate.
-   * An empty `doneMsg` is a copy herdr made: herdr says so itself, so OAK adds no toast, and a refusal names herdr's copy.
-   */
-  const copyText = (text: string, doneMsg: string, refuseTail = ''): void => {
-    const payload = Buffer.from(text, 'utf8').toString('base64');
-    const plan = clipboardPlan(payload.length, { remote: REMOTE_CLIPBOARD, platform: process.platform, tmux: !!process.env.TMUX });
-    if (plan.via !== 'tmux') return copyVia(plan, text, payload, doneMsg, refuseTail);
-    // THROUGH tmux, never past it: under the default `set-clipboard external` tmux IGNORES an
-    // inner application's OSC 52 — the escape died in tmux while the toast said "copied"
-    // (verified live). `load-buffer -w` is tmux's own door: the paste buffer gets
-    // the text unconditionally (prefix ] pastes), and tmux forwards it to the outer terminal's
-    // clipboard — its OWN copies are exactly what `external` permits. A failed spawn (a tmux too
-    // old for `-w`) falls back to the ordinary ladder.
-    oneCopyAtATime('tmux', (done) => {
-      const fallback = (): void => {
-        const p = clipboardPlan(payload.length, { remote: REMOTE_CLIPBOARD, platform: process.platform });
-        if (p.via !== 'tmux') copyVia(p, text, payload, doneMsg, refuseTail); // tmux can't recur: the flag is off
-        done();
-      };
-      let child;
-      try {
-        child = core.spawnTool('tmux', ['load-buffer', '-w', '-'], { stdio: ['pipe', 'ignore', 'ignore'] });
-      } catch {
-        return fallback();
-      }
-      // A failed spawn can report both an error and an exit: the first decides. Stopped, it decides nothing.
-      let settled = false;
-      copying.tmux.stop = () => {
-        settled = true;
-        child.kill();
-        copyStopped('tmux', doneMsg, refuseTail);
-      };
-      child.on('error', () => {
-        if (settled) return;
-        settled = true;
-        fallback();
-      });
-      child.stdin!.on('error', () => { /* the exit code decides; a dead pipe is not news */ });
-      child.on('exit', (code: number | null) => {
-        if (settled) return;
-        settled = true;
-        if (code !== 0) return fallback();
-        copyToast(doneMsg && `${doneMsg} via tmux`);
-        done();
-      });
-      child.stdin!.end(text);
-    });
-  };
-
-  /** The non-tmux rungs of the one clipboard door — the escape within its ceiling, the platform's
-   *  own tools past it locally, the loud refusal where neither can work. Split from copyText so the
-   *  tmux rung can fall through here without recursing into its own detection. */
-  const copyVia = (
-    plan: Exclude<ReturnType<typeof clipboardPlan>, { via: 'tmux' }>,
-    text: string,
-    payload: string,
-    doneMsg: string,
-    refuseTail = ''
-  ): void => {
-    if (plan.via === 'osc52') {
-      out.write(`\x1b]52;c;${payload}\x07`);
-      return copyToast(doneMsg);
-    }
-    // Too large for OSC 52. herdr's copy is named: nothing OAK selected was.
-    const tooLarge = `${doneMsg ? 'too large to copy through the terminal' : "herdr's copy is too large for the terminal"} (${Math.round(payload.length / 1024)}KB, limit ~73KB)`;
-    if (plan.via === 'tools') {
-      const tools = plan.tools;
-      return oneCopyAtATime('tools', (done) => {
-        // The tools that ran and failed (with no display to copy to, say) are named: installing one would not help. One
-        // that is not installed is named to install (on X11, xclip where wl-copy has no Wayland display); pbcopy is macOS's.
-        const failed: string[] = [], missing: string[] = [];
-        const tryTool = (i: number): void => {
-          if (i >= tools.length) {
-            copyRefused(`${tooLarge}${failed.length ? `, and ${failed.join(' and ')} failed` : ''}${missing.length ? ` — install ${missing.join(' or ')} for big copies` : ''}${refuseTail}`);
-            return done();
-          }
-          const [cmd, args] = tools[i];
-          const absent = (): void => {
-            if (cmd !== 'pbcopy') missing.push(cmd);
-            tryTool(i + 1);
-          };
-          let child;
-          try {
-            child = core.spawnTool(cmd, args, { stdio: ['pipe', 'ignore', 'ignore'] });
-          } catch {
-            return absent();
-          }
-          let settled = false;
-          copying.tools.stop = () => {
-            settled = true;
-            child.kill();
-            copyStopped(cmd, doneMsg, refuseTail);
-          };
-          child.on('error', () => {
-            if (settled) return;
-            settled = true;
-            absent();
-          });
-          // A fast-exiting tool (wl-copy with no Wayland session) EPIPEs the pending write — an
-          // unhandled stream error is an uncaughtException that kills the whole review (proven by
-          // the re-review's positive control). The exit handler already advances the ladder.
-          child.stdin!.on('error', () => { /* the exit code decides; a dead pipe is not news */ });
-          child.on('exit', (code: number | null) => {
-            if (settled) return;
-            settled = true;
-            if (code !== 0) {
-              failed.push(cmd);
-              return tryTool(i + 1);
-            }
-            copyToast(doneMsg && `${doneMsg} via ${cmd}`);
-            done();
-          });
-          child.stdin!.end(text);
-        };
-        tryTool(0);
-      });
-    }
-    copyRefused(`${tooLarge}${doneMsg ? ' — select less' : ''}${refuseTail}`);
-  };
+  /** Whether this terminal's clipboard is somewhere OSC 52 can't be beaten (clipboard.ts). */
+  const REMOTE_CLIPBOARD = remoteClipboard(process.env);
+  /** The ONE clipboard door (clipboard.ts), which the docs panes copy through too. */
+  const copyText = createClipboard({ write: (text) => { out.write(text); }, toast: (text) => copyToast(text), refused: copyRefused,
+    spawn: (file, args, options) => core.spawnTool(file, args, options), remote: REMOTE_CLIPBOARD, tmux: () => !!process.env.TMUX, platform: process.platform });
 
   /** Route pasted text to whoever owns the keyboard — the Observatory's reply box when it has focus
    *  (a prompt is the most-pasted string in this product), the filter when one is open, DISCARDED otherwise:
@@ -5113,13 +4955,19 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     const docsRoot = tabs[active]?.root;
     if (docsRoot && !state.overlay && !state.confirm) {
       const { tl, topRows } = treeGeom(docsRoot);
-      const pane = tl.placements.find(p => p.view === 'docs' && ev.col >= p.rect.x && ev.col < p.rect.x + p.rect.w
+      // A left press in a Docs pane holds the motion and the release that follow, held to its body wherever the pointer
+      // goes, so a drag that selects there ends there (a press, a release, or motion with no button held lets go).
+      const held = docsHeld ? tl.placements.find(p => p.id === docsHeld) : undefined;
+      if (ev.kind === 'down' || ev.kind === 'up' || (ev.kind === 'move' && ev.button === 3)) docsHeld = null;
+      const pane = held && (ev.kind === 'move' || ev.kind === 'up') ? held : tl.placements.find(p => p.view === 'docs' && ev.col >= p.rect.x && ev.col < p.rect.x + p.rect.w
         && ev.row >= topRows + p.rect.y && ev.row < topRows + p.rect.y + p.rect.h);
       if (pane && !tabs[active].treeMinimized?.has(pane.id)) {
         const body = docsPaneBody(pane, glyphs);
-        const row = ev.row - topRows - pane.rect.y - body.y, col = ev.col - pane.rect.x - body.x;
+        let row = ev.row - topRows - pane.rect.y - body.y, col = ev.col - pane.rect.x - body.x;
+        if (pane === held) { row = Math.max(0, Math.min(body.h - 1, row)); col = Math.max(0, Math.min(body.w - 1, col)); }
         if (row >= 0 && row < body.h && col >= 0 && col < body.w) {
           if (ev.kind !== 'move' && ev.kind !== 'up') tabs[active].treeFocus = pane.id;
+          if (ev.kind === 'down' && (ev.button ?? 0) === 0) docsHeld = pane.id;
           syncSessionDocs();
           sessionDocs?.handle(pane.id, { t: 'mouse', kind: ev.kind as import('./input').MouseEvent['kind'], row, col,
             button: ev.button ?? 0, ctrl: false, alt: false, shift: false });
@@ -7978,6 +7826,8 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
       copySpan(sp.a, sp.b, sp.clip);
       return;
     }
+    // The same for a selection in the focused Docs pane (docs-select.ts): it copies its source, and ends.
+    if (ch === '\x03' && focusedDocs() && sessionDocs?.copySelection(focusedDocs()!)) return schedulePaint();
     // ^V is the OS paste: read the clipboard the same ladder the copy writes —
     // the tmux buffer inside tmux, the platform's own tools on a local terminal — and route it
     // exactly like a terminal paste (the reply box when it has focus, the filter when one is open).
