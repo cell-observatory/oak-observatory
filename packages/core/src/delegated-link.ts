@@ -10,6 +10,24 @@ import { rootDir, isSafeSessionId } from './store';
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 export const isDelegatedId = (id: unknown): id is string => typeof id === 'string' && ID.test(id) && !id.includes('..');
 
+/**
+ * The OAK agent this process runs for: `OAK_DELEGATED`, except in a Codex thread's shell (`CODEX_THREAD_ID`) where that
+ * agent has ended and its session is another thread. A shared Codex server started from an agent's pane hands that
+ * agent's id to every thread's shells, and each agent those sessions started was recorded as its child (2026-12-18).
+ */
+export function delegatedFromEnv(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const id = env.OAK_DELEGATED || undefined;
+  const thread = env.CODEX_THREAD_ID;
+  if (!id || !thread || !isDelegatedId(id)) return id;
+  let linked: string;
+  try { linked = fs.readFileSync(delegatedSessionPath(id), 'utf8').trim(); } catch { return id; }
+  if (!linked || linked === thread) return id;
+  try {
+    const rec = JSON.parse(fs.readFileSync(path.join(delegatedDir(), `${id}.json`), 'utf8')) as { state?: unknown; closedMs?: unknown };
+    return rec.state === 'done' || rec.state === 'gone' || typeof rec.closedMs === 'number' ? undefined : id;
+  } catch { return undefined; }
+}
+
 export function delegatedDir(): string {
   return path.join(rootDir(), 'delegated');
 }

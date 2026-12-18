@@ -187,6 +187,29 @@ test('delegated: a Codex agent the shared server has loaded takes the server\'s 
   assert.equal(stateOf('c5', { codex: new Map() }).state, 'blocked', 'a thread the server has not loaded: the hook\'s hand still');
 });
 
+test('delegated: the agent a process runs for — OAK_DELEGATED, except in a Codex thread\'s shell where that agent has ended (done, gone or closed) with another session: a shared server started from its pane hands its id to every thread', (t) => {
+  const f = indexFixture(t, core);
+  const mine = '0199eeee-0000-7000-8000-000000000001', other = '0199eeee-0000-7000-8000-000000000002';
+  const env = (id, thread) => ({ OAK_DELEGATED: id, ...(thread ? { CODEX_THREAD_ID: thread } : {}) });
+  const linked = (id, session) => fs.writeFileSync(path.join(core.delegatedDir(), `${id}.session`), session);
+  record(f, { id: 'ended', kind: 'codex', state: 'done', session: mine });
+  linked('ended', mine);
+  assert.equal(core.delegatedFromEnv(env('ended', other)), undefined, 'ended, in another thread\'s shell');
+  assert.equal(core.delegatedFromEnv(env('ended', mine)), 'ended', 'its own thread');
+  assert.equal(core.delegatedFromEnv(env('ended')), 'ended', 'no thread: a Claude agent\'s or a shell of its own');
+  record(f, { id: 'live', kind: 'codex', state: 'working', session: mine });
+  linked('live', mine);
+  assert.equal(core.delegatedFromEnv(env('live', other)), 'live', 'live: a thread of its own (a subagent) is still its');
+  record(f, { id: 'closed', kind: 'codex', state: 'waiting', session: mine, closedMs: Date.now() });
+  linked('closed', mine);
+  assert.equal(core.delegatedFromEnv(env('closed', other)), undefined, 'its tab closed');
+  record(f, { id: 'unlinked', kind: 'codex', state: 'starting' });
+  assert.equal(core.delegatedFromEnv(env('unlinked', other)), 'unlinked', 'not linked yet: its first session links it');
+  linked('no-record', mine);
+  assert.equal(core.delegatedFromEnv(env('no-record', other)), undefined, 'a link with no agent here');
+  assert.equal(core.delegatedFromEnv({}), undefined);
+});
+
 test('delegated: a zombie agent is gone on macOS before its parent reaps it', (t) => {
   const f = indexFixture(t, core);
   record(f, { kind: 'codex', pid: 424242, state: 'waiting' });

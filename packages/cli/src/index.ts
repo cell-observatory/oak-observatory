@@ -2828,7 +2828,7 @@ async function cmdAgentTell(args: string[]): Promise<void> {
   if (!ids.length) return fail('agent tell needs <id…> <text> or <id…> --file <path>');
   core.validateDelegatedMessage(text);
   const os = require('os') as typeof import('os');
-  const from = process.env.OAK_DELEGATED ?? process.env.CODEX_THREAD_ID ?? process.env.CLAUDE_OBSERVATORY_SESSION ?? `${os.userInfo().username}@${os.hostname()}`;
+  const from = runningFor() ?? `${os.userInfo().username}@${os.hostname()}`;
   const groups = new Map<string, import('@oak-observatory/core').DelegatedAgent[]>();
   for (const id of ids) {
     const rec = core.readDelegated(id);
@@ -2897,7 +2897,7 @@ async function cmdAgentQueue(kind: 'claude' | 'codex', args: string[]): Promise<
     kind, brief, cwd, name: flagValue(args, '--name'), title: flagValue(args, '--title'), out: flagValue(args, '--out'), report: flagValue(args, '--report'),
     agentType: pick('--agent', d.agentType), permissionMode: pick('--permission-mode', d.permissionMode), model: pick('--model', d.model),
     effort: pick('--effort', d.effort), sandbox: pick('--sandbox', d.sandbox), args: d.args, workspace: flagValue(args, '--workspace'),
-    parent: flagValue(args, '--parent') ?? process.env.OAK_DELEGATED ?? process.env.CODEX_THREAD_ID ?? process.env.CLAUDE_OBSERVATORY_SESSION ?? null,
+    parent: flagValue(args, '--parent') ?? runningFor() ?? null,
   }, after, args.includes('--after-any'), machine);
   try {
     // The same detached CLI machinery as OAK's refresh jobs; this requested job exits after one launch or cancellation.
@@ -3011,7 +3011,7 @@ async function cmdAgentStartBrief(kind: 'claude' | 'codex', args: string[]): Pro
   }
   const pick = (flag: string, fallback?: string): string | null => flagValue(args, flag) ?? fallback ?? null;
   // The agent or session this one is started from: a delegated agent's own shell names it, as Codex names its thread.
-  const parent = flagValue(args, '--parent') ?? process.env.OAK_DELEGATED ?? process.env.CODEX_THREAD_ID ?? process.env.CLAUDE_OBSERVATORY_SESSION ?? null;
+  const parent = flagValue(args, '--parent') ?? runningFor() ?? null;
   stopDetachedOnSignals();
   let rec: import('@oak-observatory/core').DelegatedAgent;
   try {
@@ -3053,7 +3053,7 @@ function agentOnMachine(label: string, argv: string[], input?: string): Promise<
  *  machine, which list, wait and close read and act on there. */
 async function cmdAgentStartRemote(label: string, args: string[]): Promise<void> {
   const core = require('@oak-observatory/core') as Core;
-  const parent = flagValue(args, '--parent') ?? process.env.OAK_DELEGATED ?? process.env.CODEX_THREAD_ID ?? process.env.CLAUDE_OBSERVATORY_SESSION ?? null;
+  const parent = flagValue(args, '--parent') ?? runningFor() ?? null;
   const kind = flagValue(args, '--kind') as 'claude' | 'codex', brief = flagValue(args, '--brief')!, cwd = flagValue(args, '--cwd') ?? '.', name = flagValue(args, '--name');
   // A retry of a start whose answer never came (or has not come yet): that start may have gone on there, and this one
   // would start the agent twice. That machine is asked first; one it never recorded, its start over, ends gone, and this
@@ -3164,6 +3164,12 @@ async function refreshRemoteDelegated(records: import('@oak-observatory/core').D
 /** The ids a `wait` or `close` names: its words that are no flag and no flag's value. */
 function agentIds(args: string[]): string[] {
   return args.filter((a, i) => !a.startsWith('--') && !(i > 0 && FLAGS_WITH_VALUES.has(args[i - 1])));
+}
+
+/** The agent or session this process runs for: its OAK agent, as its shell names it (delegatedFromEnv), else its Codex
+ *  thread, else its Claude session. */
+function runningFor(): string | undefined {
+  return (require('@oak-observatory/core') as Core).delegatedFromEnv() ?? process.env.CODEX_THREAD_ID ?? process.env.CLAUDE_OBSERVATORY_SESSION;
 }
 
 /** The delegated agents refreshed now, with what herdr's snapshots show of their panes. */

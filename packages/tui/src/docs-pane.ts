@@ -337,10 +337,17 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
     catch (e) { process.stderr.write(`OAK docs: could not write the lock: ${String((e as Error).message || e)}\n`); }
   };
 
+  /** The session herdr names for a pane; for a Codex pane it does not know, the one OAK finds and tells it (linkCodexPane). */
+  const paneSession = async (p: core.HerdrApi.PaneInfo | null): Promise<string | null> => {
+    const ref = p?.agent_session;
+    if (ref && ref.kind === 'id') return ref.value;
+    return p?.agent === 'codex' ? core.linkCodexPane(p.pane_id, { timeoutMs: 3000 }) : null;
+  };
+
   const describe = async (pane: string): Promise<AgentInfo> => {
     const p = await paneInfo(pane);
     const ref = p?.agent_session;
-    return { pane, terminal: p?.terminal_id ?? '-', session: ref && ref.kind === 'id' ? ref.value : null, kind: p?.agent ?? ref?.agent ?? null,
+    return { pane, terminal: p?.terminal_id ?? '-', session: await paneSession(p), kind: p?.agent ?? ref?.agent ?? null,
       cwd: p?.foreground_cwd ?? p?.cwd ?? null, tab: p?.tab_id ?? tab };
   };
 
@@ -987,8 +994,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
     editing: () => editing,
     async facts(focused) {
       const [p, layout] = await Promise.all([paneInfo(focused), core.herdrRequest('pane.layout', { pane_id: self }, { timeoutMs: 3000 }).then((r) => r.layout, () => null)]);
-      const ref = p?.agent_session;
-      const session = ref && ref.kind === 'id' ? ref.value : null;
+      const session = await paneSession(p);
       let files = 0;
       if (session) { const l = core.listSessionDocs(session, { markdownOnly: true }); files = l.ok ? l.files.length : 0; }
       const rect = (id: string) => layout?.panes.find((x) => x.pane_id === id)?.rect;

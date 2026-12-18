@@ -265,6 +265,19 @@ the release notes.
 
 - herdr's prefix then `M` pins a session that runs on a saved machine on that machine. It pinned it on this machine,
   where no copy exists, so the conversation stayed empty.
+- The session docs pane shows a Codex session's files when the session runs on the shared Codex server but OAK did not
+  start or resume it, for example a `codex --remote … resume <id>` typed in a pane or reopened by herdr. Such a session
+  runs its hooks in the server, so herdr did not know which pane held it, and the pane said the session had none. OAK now
+  reads the session from the pane's Codex process: the id `resume` names, or, for a new session, the one thread the
+  server made in that folder as the window started. OAK reports the session to herdr from the docs pane, the
+  Observatory, `oak docs --pane` and the docs pane's focus opener.
+- A shared Codex server that OAK starts no longer inherits the pane, tab, OAK agent or session it was started from.
+  Before, a server started from an agent's pane ran every thread's hooks and shells as that pane's and that agent's.
+  Every session's docs pane opened beside the agent's pane, if it opened at all, and agents those sessions started were
+  recorded as that agent's children. A hook running in such a server now ignores a pane it is not in. Inside a Codex
+  thread, `oak agent start` and `oak agent tell` ignore an `OAK_DELEGATED` that names an agent that has ended with
+  another session, and record the thread instead. Restart a server started that way (`codex app-server daemon
+  restart`, or stop it and let OAK start the next one) to clear what it inherited.
 - JetBrains reads oak sync's status again when sync's settings in prefs.json change, for example from the terminal.
   The check for a change looked at the folder names in prefs.json's path, relative to the IDE's own folder, instead
   of at the file, so a settings change showed only once another of sync's files changed or the day turned.

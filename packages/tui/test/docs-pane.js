@@ -1495,3 +1495,73 @@ setInterval(() => {
   fs.writeFileSync(input, '\x03');
   assert.deepEqual(await exited, [0, null]);
 });
+
+test('docs pane: beside a Codex pane whose session herdr does not know (on the shared server, not started by OAK), the pane finds it from the pane\'s `codex … resume <id>`, tells herdr and follows it; beside a shell it still says it has none', { skip: process.platform === 'win32' && 'no docs pane on Windows' }, async (t) => {
+  const core = require('../../core/dist');
+  const { indexFixture } = require('../../core/test/fixtures/index-fixture.cjs');
+  const f = indexFixture(t, core);
+  const SID = '0199abab-0000-7000-8000-000000000001';
+  const fake = path.join(f.dir, 'fake-herdr.cjs');
+  fs.writeFileSync(fake, `
+const fs = require('node:fs');
+const { EventEmitter } = require('node:events');
+const net = require('node:net');
+let reported = null;
+net.createConnection = () => {
+  const socket = new EventEmitter();
+  socket.setEncoding = () => {};
+  socket.destroy = () => {};
+  socket.end = () => {};
+  socket.write = (bytes) => {
+    const q = JSON.parse(bytes);
+    fs.appendFileSync(process.env.FIXTURE_RPC, JSON.stringify(q) + '\\n');
+    const codex = !process.env.FIXTURE_SHELL;
+    let result;
+    if (q.method === 'pane.get') result = { type: 'pane', pane: { pane_id: q.params.pane_id, tab_id: 'w1:t1', terminal_id: q.params.pane_id === 'w1:p2' ? 't-docs' : 't-agent',
+      foreground_cwd: ${JSON.stringify(f.work)}, ...(q.params.pane_id === 'w1:p1' && codex ? { agent: 'codex', agent_session: reported } : {}) } };
+    if (q.method === 'pane.process_info') result = { type: 'pane_process_info', process_info: { pane_id: q.params.pane_id, shell_pid: 100, foreground_process_group_id: 300,
+      foreground_processes: [{ pid: 300, name: 'codex', argv: ['codex', '--remote', 'unix:///x/control.sock', 'resume', ${JSON.stringify(SID)}], cwd: ${JSON.stringify(f.work)} }] } };
+    if (q.method === 'pane.report_agent_session') { reported = { kind: 'id', value: q.params.agent_session_id, agent: 'codex' }; result = { type: 'ok' }; }
+    if (q.method === 'events.subscribe') result = { type: 'subscription_started' };
+    const reply = result ? { id: q.id, result } : { id: q.id, error: { code: 'unknown_method', message: 'unscripted ' + q.method } };
+    queueMicrotask(() => socket.emit('data', JSON.stringify(reply) + '\\n'));
+  };
+  queueMicrotask(() => socket.emit('connect'));
+  return socket;
+};
+`);
+  const NONE = 'This pane has no agent session that herdr knows of.';
+  const run = async (name, extra = {}) => {
+    const output = path.join(f.dir, `${name}-frames`), rpc = path.join(f.dir, `${name}-rpc.jsonl`);
+    const env = { ...process.env, HERDR_PANE_ID: 'w1:p2', OAK_DOCS_AGENT: 'w1:p1', HERDR_PLUGIN_STATE_DIR: path.join(f.dir, `${name}-state`),
+      HERDR_SOCKET_PATH: path.join(f.dir, 'no-socket'), HERDR_BIN: path.join(f.dir, 'absent-herdr'), XDG_CONFIG_HOME: path.join(f.dir, 'xdg'),
+      OAK_NO_BACKGROUND: '1', FIXTURE_RPC: rpc, ...extra };
+    for (const k of Object.keys(env)) if (k.startsWith('HERDR_') && !['HERDR_PANE_ID', 'HERDR_PLUGIN_STATE_DIR', 'HERDR_SOCKET_PATH', 'HERDR_BIN'].includes(k)) delete env[k];
+    delete env.OAK_INDEX;
+    const fd = fs.openSync(output, 'w');
+    const pane = require('node:child_process').spawn(process.execPath, ['--require', fake, '-e', `require(${JSON.stringify(path.join(__dirname, '../dist'))}).runDocsPane()`],
+      { env, stdio: ['ignore', fd, fd] });
+    fs.closeSync(fd);
+    t.after(() => { if (pane.exitCode === null) pane.kill(); });
+    const screen = () => stripSgr((fs.readFileSync(output, 'utf8').split('\x1b[1;1H').at(-1) ?? '').replace(/\x1b\[\d+;1H/g, '\n').replace(/\x1b\[K/g, ''));
+    const requests = () => fs.existsSync(rpc) ? fs.readFileSync(rpc, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+    return { pane, screen, requests };
+  };
+  const until = async (what, ok, shown) => { for (let i = 0; i < 250 && !ok(); i++) await new Promise((r) => setTimeout(r, 40)); assert.ok(ok(), `${what}. Screen:\n${shown()}`); };
+
+  const codex = await run('codex');
+  await until('herdr is told the session', () => codex.requests().some((q) => q.method === 'pane.report_agent_session'), codex.screen);
+  const report = codex.requests().find((q) => q.method === 'pane.report_agent_session').params;
+  assert.deepEqual([report.pane_id, report.agent_session_id, report.source, report.resume_argv], ['w1:p1', SID, 'herdr:codex', ['codex', '--remote', 'unix:///x/control.sock', 'resume', SID]]);
+  await until('the pane has drawn', () => codex.screen().trim().length > 0, codex.screen);
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(!codex.screen().replace(/\s/g, '').includes(NONE.replace(/\s/g, '')), `follows the session:\n${codex.screen()}`);
+  assert.equal(core.readHerdrPaneLink(SID)?.paneId, 'w1:p1', 'the hooks reach the pane through the link');
+  codex.pane.kill();
+
+  // Control: beside a shell, nothing is asked of its process and the pane says it has no session.
+  const shell = await run('shell', { FIXTURE_SHELL: '1' });
+  await until('the pane says it has no session', () => shell.screen().replace(/\s/g, '').includes(NONE.replace(/\s/g, '')), shell.screen);
+  assert.ok(!shell.requests().some((q) => q.method === 'pane.process_info' && q.params.pane_id === 'w1:p1'));
+  shell.pane.kill();
+});

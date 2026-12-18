@@ -524,6 +524,29 @@ async function eventually(check, ms = 10000) {
   assert.fail('condition did not become true');
 }
 
+test('agent tell / start: in a Codex thread\'s shell, an OAK_DELEGATED naming an agent that ended with another session (handed down by a shared server started from its pane) is neither the sender nor the parent: the thread is; the agent\'s own thread still is it', { skip: posix }, async t => {
+  const q = await queueFixture(t); if (!q) return;
+  const { f, agent } = q;
+  const h = await commHerdr(t, f, ['claude']);
+  if (!h) return;
+  const old = '0199eeee-0000-7000-8000-0000000000a1', thread = '0199eeee-0000-7000-8000-0000000000a2';
+  record(f, { id: 'old-agent', kind: 'codex', state: 'done', session: old });
+  fs.writeFileSync(path.join(f.store, 'delegated', 'old-agent.session'), old);
+  record(f, { id: 'claude', kind: 'claude', pane: 'p0', pid: h.live[0].pid });
+  const inherited = { OAK_DELEGATED: 'old-agent', CODEX_THREAD_ID: thread };
+  const told = await runAsync(f, ['agent', 'tell', 'claude', 'hello', '--json'], { env: { ...inherited, HERDR_SOCKET_PATH: h.fake.socketPath } });
+  assert.equal(told.status, 0, told.stderr);
+  const own = await runAsync(f, ['agent', 'tell', 'claude', 'again', '--json'], { env: { OAK_DELEGATED: 'old-agent', CODEX_THREAD_ID: old, HERDR_SOCKET_PATH: h.fake.socketPath } });
+  assert.equal(own.status, 0, own.stderr);
+  const row = JSON.parse((await runAsync(f, ['agent', 'list', '--all', '--json'], { env: { HERDR_SOCKET_PATH: h.fake.socketPath } })).stdout).agents.find((a) => a.id === 'claude');
+  assert.deepEqual(row.messages.map((m) => [m.from, m.text]), [[thread, 'hello'], ['old-agent', 'again']]);
+  record(f, { id: 'dep', kind: 'codex', pid: agent.pid });
+  const queued = await runAsync(f, ['agent', 'start', '--kind', 'codex', '--brief', path.join(f.home, 'q-brief.md'), '--cwd', f.work, '--name', 'child', '--after', 'dep', '--json'], { env: inherited });
+  assert.equal(queued.status, 0, queued.stderr);
+  assert.equal(JSON.parse(queued.stdout).parent, thread);
+  fs.writeFileSync(path.join(f.store, 'delegated', 'child.json'), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(f.store, 'delegated', 'child.json'))), state: 'gone', closedMs: Date.now() }));
+});
+
 test('agent start --after: queued immediately, survives launcher exit, waits for every dependency then starts once', { skip: posix }, async t => {
   const q = await queueFixture(t); if (!q) return;
   const { f, fake, agent, start } = q;
