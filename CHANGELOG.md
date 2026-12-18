@@ -18,6 +18,11 @@ the release notes.
 - Source files in both Docs hosts now have syntax colours selected by extension, including pretty-printed JSON.
   Text files have dim line numbers when the pane is wider than 40 columns plus the number of digits; wrapped rows
   leave the gutter blank. Rendered Markdown stays unnumbered, and unknown or large sources stay plain.
+- Docs lists Session, Pending edits, Usage and Agents after Tracelet, with live status labels and separate tabs.
+  Pending files open OAK's captured edit diffs. Alt+o or the jump link opens the pinned session or agent in the
+  Observatory (Review for pending edits). In herdr, a private local handoff addresses one matching OAK app;
+  missing or ambiguous apps are reported without starting one. The collapsed rail shows compact, coloured
+  summaries above its tabs; clicking one expands it on that summary.
 - On the herdr tab, F2 opens the Observatory on the session in herdr's focused pane and F3 opens Review on it, as herdr's
   prefix then `M` or `V` does. The tab is raised at once and shows the session when herdr answers. A pane with no session
   (a shell) leaves the tab as it was, and from the other tabs F2 and F3 switch as before.

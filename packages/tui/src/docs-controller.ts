@@ -18,13 +18,15 @@ import { openTraceArgs, previewRows, revealStoreFolder, TraceViewer, traceText, 
 import { TRACELET_REFRESH_MS, traceletCopy, traceletLines, type TraceletJson } from './tracelet-view';
 import type { ColorDepth } from './glyphs';
 import type { KeyEvent, MouseEvent } from './input';
+import { createServeWorker } from './backend';
+import { observatoryRows, summaryDocument, type DocsJump, type SummaryAction } from './docs-observatory';
 
 /** A transcript tab first reads its last turns, as the Observatory's conversation view does. */
 const TRANSCRIPT_TURNS = 50;
 
 /** What the Files chooser's cursor is on, kept across a new listing. */
 const itemKey = (item: DocsItem | undefined): string | undefined =>
-  !item ? undefined : item.kind === 'file' ? item.entry.file : item.kind === 'store' ? 'store' : `transcript:${item.transcript.id}`;
+  !item ? undefined : item.kind === 'summary' ? `summary:${item.summary.id}` : item.kind === 'file' ? item.entry.file : item.kind === 'store' ? 'store' : `transcript:${item.transcript.id}`;
 
 /** The cursor back on the item it was on in `before`, or within the list. */
 function keepCursor(before: DocsView, v: DocsView): DocsView {
@@ -96,6 +98,8 @@ export interface DocsControllerOptions {
   editorDone?(): void;
   hide?(): void;
   expand?(): void;
+  jump?(target: DocsJump): Promise<string> | string;
+  summaryRead?(session: string, cwd: string): Promise<core.DocsSessionSummary>;
 }
 export function createDocsController(o: DocsControllerOptions) {
   const core = o.core ?? defaultCore;
@@ -112,6 +116,41 @@ export function createDocsController(o: DocsControllerOptions) {
   let sourcePaths: string[] = [];
   let editing = false;
   let ended = false;
+  let summaryWorker: ReturnType<typeof createServeWorker> | undefined;
+  let summaryGeneration = 0, summaryBusy = false, summaryNext = 0;
+  let summary: core.DocsSessionSummary | null = null;
+  const summaryDocs = new Map<string, { row: object; width: number; doc: RenderedDoc }>();
+  const pendingDocs = new Map<string, { patch: string; width: number; doc: RenderedDoc }>();
+  const pendingReads = new Set<ChildProcess>();
+  const refreshSummary = (): void => {
+    if (!agent.session || summaryBusy || Date.now() < summaryNext || (!o.cli && !o.summaryRead)) return;
+    const session = agent.session, cwd = state.cwd ?? agent.cwd ?? process.cwd(), generation = summaryGeneration;
+    const started = Date.now();
+    summaryBusy = true;
+    const read = o.summaryRead ? o.summaryRead(session, cwd) : (summaryWorker ??= createServeWorker(core, cwd, o.cli!))
+      .request(['docs-summary'], ['--session', session, '--root', cwd]).then(line => {
+        if (!line) throw new Error('Summary worker did not answer.');
+        const data = JSON.parse(line);
+        if (!data['docs-summary']) throw new Error(data.__problems?.['docs-summary'] ?? 'Summary unavailable.');
+        return data['docs-summary'] as core.DocsSessionSummary;
+      });
+    void read.then(data => {
+      if (ended || generation !== summaryGeneration || data.session !== agent.session) return;
+      summary = data;
+      const rows = observatoryRows(data, state.transcripts);
+      if (JSON.stringify(rows) !== JSON.stringify(state.observatory)) state = keepCursor(state, { ...state, observatory: rows });
+      if (state.notice.startsWith('Summary:')) state = { ...state, notice: '' };
+      constrainScroll(); paint();
+    }, error => {
+      if (ended || generation !== summaryGeneration) return;
+      state = { ...state, notice: `Summary: ${firstLine(String(error))} · last reading may be stale`,
+        observatory: state.observatory.map(row => ({ ...row, label: row.label.replace(/ · stale$/, '') + ' · stale', rail: row.rail && { ...row.rail, tone: 'warn' } })) }; paint();
+    }).finally(() => {
+      if (generation !== summaryGeneration) return;
+      summaryBusy = false;
+      summaryNext = Date.now() + Math.max(2000, 2 * (Date.now() - started));
+    });
+  };
   let sourcesStamp = '';
   const sessionSources = (): string => {
     if (!agent.session) return '';
@@ -159,6 +198,7 @@ export function createDocsController(o: DocsControllerOptions) {
     const list = [...found.subagents, ...found.sideChats];
     if (JSON.stringify(list) === JSON.stringify(state.transcripts)) return false;
     state = keepCursor(state, { ...state, transcripts: list });
+    if (summary) state = keepCursor(state, { ...state, observatory: observatoryRows(summary, list) });
     return true;
   };
 
@@ -175,6 +215,21 @@ export function createDocsController(o: DocsControllerOptions) {
   const rendered = (): RenderedDoc | null => {
     const { view } = activeDocsTab(state);
     if (state.picker || view.kind === 'chooser') return null;
+    if (view.kind === 'summary') {
+      const row = state.observatory.find(r => r.id === view.id);
+      if (!row) return { rows: ['Summary unavailable.'], src: [] };
+      let cached = summaryDocs.get(row.id);
+      if (!cached || cached.row !== row || cached.width !== cols()) {
+        cached = { row, width: cols(), doc: summaryDocument(row, cols()) }; summaryDocs.set(row.id, cached);
+      }
+      return cached.doc;
+    }
+    if (view.kind === 'pending') {
+      const cached = pendingDocs.get(view.file);
+      if (!cached) return { rows: ['Reading captured diffs…'], src: [] };
+      if (cached.width !== cols()) { cached.doc = renderDocsDiff(cached.patch, cols(), depth); cached.width = cols(); }
+      return cached.doc;
+    }
     if (view.kind === 'transcript') {
       const tr = transcripts.get(view.id);
       return tr ? transcriptDoc(tr) : null;
@@ -346,6 +401,50 @@ export function createDocsController(o: DocsControllerOptions) {
     return child;
   };
   const stopTrace = (tr: TraceTab): void => { tr.view.child?.kill(); tr.raw.child?.kill(); };
+  const openSummary = (id: string): void => {
+    const row = state.observatory.find(r => r.id === id);
+    const title = row?.label.split(' · ')[0] ?? ({ session: 'Session', pending: 'Pending edits', usage: 'Usage', agents: 'Agents' } as Record<string, string>)[id];
+    if (title) state = showDocsTab(state, { kind: 'summary', id, title, cursor: 0 });
+  };
+  const actSummary = (action: SummaryAction): void => {
+    if (action.t === 'transcript') return openTranscript(action.id);
+    if (action.t === 'agent') {
+      if (action.file && docStamp(action.file)) return show({ file: action.file });
+      void jump(action.jump); return;
+    }
+    state = showDocsTab(state, { kind: 'pending', title: `Pending · ${path.basename(action.file)}`, file: action.file });
+    const generation = summaryGeneration, session = agent.session!;
+    let child: ChildProcess | null = null;
+    child = cliRun(['diff', '--ids', action.ids.join(','), '--patch', '--json', '--session', session], 4 * 1024 * 1024, r => {
+      if (child) pendingReads.delete(child);
+      if (ended || generation !== summaryGeneration) return;
+      let patch = r.stderr || 'Captured diffs could not be read.';
+      if (r.code === 0 && !r.truncated) try {
+        const data = JSON.parse(r.stdout);
+        patch = action.ids.map(id => `Edit #${id}\n${data.patches?.[id] ?? data.errors?.[id] ?? 'Unavailable'}`).join('\n');
+      } catch { /* show error */ }
+      pendingDocs.set(action.file, { patch, width: cols(), doc: renderDocsDiff(patch, cols(), depth) }); paint();
+    });
+    if (child) pendingReads.add(child);
+  };
+  const jump = async (target: DocsJump): Promise<void> => {
+    const generation = summaryGeneration;
+    let message: string;
+    try { message = await o.jump?.(target) ?? 'No OAK app is connected to this Docs view.'; }
+    catch (e) { message = firstLine(String(e)); }
+    if (!ended && generation === summaryGeneration) { state = { ...state, message }; paint(); }
+  };
+  const jumpSelected = (): void => {
+    const view = activeDocsTab(state).view;
+    const item = chooserItems(state)[state.cursor];
+    const row = view.kind === 'summary' ? state.observatory.find(r => r.id === view.id)
+      : view.kind === 'chooser' && item?.kind === 'summary' ? item.summary : undefined;
+    const action = view.kind === 'summary' ? row?.items[clamp(view.cursor, 0, (row?.items.length ?? 1) - 1)]?.action : undefined;
+    const target: DocsJump | undefined = action?.t === 'agent' ? action.jump : action?.t === 'transcript'
+      ? { session: agent.session!, tab: 'observatory', agentId: action.id } : view.kind === 'transcript'
+      ? { session: agent.session!, tab: 'observatory', agentId: view.id } : row?.jump;
+    if (target || agent.session) void jump(target ?? { session: agent.session!, tab: view.kind === 'pending' ? 'review' : 'observatory' });
+  };
   /** Build a trace tab's view or raw JSON, unless that build is under way. */
   const runTrace = (id: string, which: 'view' | 'raw'): void => {
     const tr = traces.get(id);
@@ -556,6 +655,13 @@ export function createDocsController(o: DocsControllerOptions) {
     const e = r.effect;
     if (e?.t === 'hide') o.hide?.();
     if (e?.t === 'expand') o.expand?.();
+    if (e?.t === 'summary') openSummary(e.id);
+    if (e?.t === 'summary-action') actSummary(e.action);
+    if (e?.t === 'jump') jumpSelected();
+    if (e?.t === 'rail-item') {
+      if (e.item.kind === 'summary') openSummary(e.item.summary.id);
+      o.expand?.();
+    }
     if (e?.t === 'show') show(e, e.byHand);
     if (e?.t === 'edit') {
       const { view } = activeDocsTab(state);
@@ -602,6 +708,7 @@ export function createDocsController(o: DocsControllerOptions) {
   let lastSourcesCheck = 0;
   const tick = (): void => {
     if (ended || editing) return;
+    refreshSummary();
     let dirty = reloadIfChanged();
     const { view } = activeDocsTab(state);
     if (view.kind === 'diff') refreshDiff(view.file);
@@ -615,6 +722,9 @@ export function createDocsController(o: DocsControllerOptions) {
     if (dirty) paint();
   };
   const stop = (): void => {
+    summaryGeneration++; summaryBusy = false; summaryNext = 0;
+    summaryWorker?.close(); summaryWorker = undefined;
+    for (const child of pendingReads) child.kill(); pendingReads.clear();
     for (const tr of traces.values()) stopTrace(tr);
     stopTracelet();
   };
@@ -637,10 +747,11 @@ export function createDocsController(o: DocsControllerOptions) {
       state = { ...emptyDocsView(target.kind ?? 'agent', target.cwd),
         entries: keepByHand ? state.entries.filter(e => e.byHand) : [], collapsed: keepByHand && state.collapsed };
       stop(); docs.clear(); diffs.clear(); transcripts.clear(); traces.clear();
+      summary = null; summaryDocs.clear(); pendingDocs.clear();
       preview = null; sourcePaths = []; sourcesStamp = ''; listedAgent = null; lastSourcesCheck = 0;
-      refreshList(true); paint();
+      refreshList(true); refreshSummary(); paint();
     },
-    handle, tick, show, refreshDiff, openTranscript, openTracelet, openTrace, constrainScroll, cliRun, stop,
+    handle, tick, show, refreshDiff, openTranscript, openTracelet, openTrace, openSummary, constrainScroll, cliRun, stop,
     close(): void { ended = true; preview = null; stop(); traces.clear(); diffs.clear(); transcripts.clear(); docs.clear(); },
   };
 }

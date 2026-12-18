@@ -20,6 +20,7 @@ import { activeDocsTab, docsLayout, setDocsTab, showDocsTab, type DocsTabView } 
 import { createDocsController } from './docs-controller';
 import { createKittyImages } from './doc-images';
 import { traceText } from './shared-trace';
+import { jumpFromDocs } from './docs-focus';
 export * from './docs-view';
 export * from './docs-content';
 export * from './docs-controller';
@@ -101,6 +102,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
   let tick: NodeJS.Timeout | undefined;
   const kitty = createKittyImages();
   const docs = createDocsController({ cli: o.cli, env, depth, editor: () => prefs.editor, images: () => kitty.caps,
+    jump: target => jumpFromDocs(core, target, env),
     changed: () => paint(), write: text => { out.write(text); }, suspend: () => leave(), resume: () => enter(),
     editorDone: () => controller.editorDone(), hide: () => { void collapse(); }, expand: () => { void expand(); } });
   const { show, refreshDiff, openTranscript, openTracelet, openTrace, constrainScroll, cliRun } = docs;
@@ -160,6 +162,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
       else if (view.kind === 'diff') { docs.state = showDocsTab(docs.state, { kind: 'diff', title: view.title, file: view.file }); refreshDiff(view.file, true); }
       else if (view.kind === 'transcript') openTranscript(view.id);
       else if (view.kind === 'tracelet') openTracelet();
+      else if (view.kind === 'summary') docs.openSummary(view.id);
       else if (view.kind === 'trace') openTrace(view.file);
       opened.push(docs.state.tabs.length > before ? docs.state.active : -1);
       // A transcript opens at its end, as it always does; the others where they were read.
@@ -229,6 +232,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
     const r = rail;
     rail = null;
     docs.state = { ...docs.state, collapsed: false, hover: '' };
+    docs.prepare();
     if (!r) return paint();
     moving = true;
     try {

@@ -93,6 +93,160 @@ test('docs source: controller caches pretty JSON and source layout between input
   assert.notEqual(controller.snapshot().doc, snapshot.doc, 'file stamp invalidates cached colours and numbers');
 });
 
+const summaryFixture = (session = 'summary-session') => ({ session, phase: 'working',
+  attention: { kind: 'permission', message: 'Allow synthetic build?', ts: 100 },
+  tasks: [{ title: 'Build fixture', status: 'in_progress' }, { title: 'Read fixture', status: 'completed' }],
+  processes: [{ title: 'synthetic-build', running: true }],
+  agents: [{ id: 'agent-one', session: 'agent-session', title: 'Inspect fixture', state: 'working', machine: null, file: null }],
+  edits: [{ id: 1, file: '/workspace/a.txt' }, { id: 2, file: '/workspace/a.txt' }, { id: 3, file: '/workspace/b.txt' }],
+  usage: { available: true, total: 1200000, input: 900000, output: 200000, cacheCreation: 100000, cacheRead: 9000000, hitPct: 90, cost: 3.4 } });
+
+test('docs summary: core reads only the selected session and uses per-message list prices across models', t => {
+  const core = require('@oak-observatory/core');
+  if (!core.indexRuntime().ok) return t.skip('requires node:sqlite');
+  const { indexFixture, ask, reply } = require('../../core/test/fixtures/index-fixture.cjs');
+  const f = indexFixture(t, core), session = 'summary-session';
+  const usage = { input_tokens: 1000, output_tokens: 100, cache_creation_input_tokens: 400, cache_read_input_tokens: 5000 };
+  const first = reply('summary-message-one', [{ type: 'text', text: 'Synthetic response' }], 1, usage);
+  first.message.model = 'claude-sonnet-4-5';
+  const second = reply('summary-message-two', [{ type: 'text', text: 'Another synthetic response' }], 2, usage);
+  second.message.model = 'claude-opus-4-5';
+  f.claude(session, f.work, [ask('Synthetic ask', 0), first, second]);
+  f.store(session, f.work, [['a.txt', 'old', 'new', 1], ['b.txt', 'x', 'y', 2, 'kept']]);
+  f.store('unrelated-session', f.work, [['elsewhere.txt', 'a', 'b', 3]]);
+  const result = core.docsSessionSummary(f.work, session);
+  assert.equal(result.edits.length, 1); assert.equal(path.basename(result.edits[0].file), 'a.txt');
+  assert.equal(result.usage.total, 3000); assert.equal(result.usage.cacheRead, 10000);
+  assert.deepEqual(result.usage.total, core.sessionUsage(f.work, session).total);
+  const split = { input: 1000, output: 100, cacheWrite: 400, cacheRead: 5000 };
+  const expected = core.priceUsage(first.message.model, split).usd + core.priceUsage(second.message.model, split).usd;
+  assert.ok(Math.abs(result.usage.cost - expected) < 1e-8, `${result.usage.cost} != ${expected}`);
+});
+
+test('docs summary: pending files request captured edit ids, never a working tree diff', async t => {
+  const { EventEmitter } = require('node:events');
+  const { PassThrough } = require('node:stream');
+  const core = require('@oak-observatory/core');
+  const spawned = [], jumps = [];
+  const injected = { ...core, sessionHere: () => true, sessionReplica: () => null, logPath: () => '/missing-fixture',
+    listSessionDocs: () => ({ ok: true, files: [], sources: [], cwd: null, agent: 'claude' }),
+    listSessionTranscripts: () => ({ subagents: [], sideChats: [] }),
+    spawnTool: (_exe, args) => {
+      spawned.push(args); const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.kill = () => {};
+      setImmediate(() => { child.stdout.write(JSON.stringify({ patches: { 1: '-old\n+new', 2: '-new\n+newer' }, errors: {} })); child.emit('close', 0); });
+      return child;
+    } };
+  const c = tui.createDocsController({ core: injected, cli: 'synthetic-cli', depth: 'none', summaryRead: async () => summaryFixture(),
+    jump: target => { jumps.push(target); return 'Opened fixture'; } });
+  t.after(() => c.close()); c.retarget({ session: 'summary-session', cwd: null }); await new Promise(setImmediate);
+  c.openSummary('pending'); c.prepare(); c.handle(key('enter')); await new Promise(setImmediate);
+  assert.deepEqual(spawned[0].slice(1), ['diff', '--ids', '1,2', '--patch', '--json', '--session', 'summary-session']);
+  assert.equal(tui.activeDocsTab(c.state).view.kind, 'pending');
+  assert.match(c.snapshot().doc.rows.join('\n'), /Edit #1[\s\S]*\+new[\s\S]*Edit #2[\s\S]*\+newer/);
+  c.state = { ...c.state, cursor: tui.chooserItems(c.state).findIndex(i => i.kind === 'summary' && i.summary.id === 'usage') };
+  c.handle(key('o', { alt: true })); await new Promise(setImmediate);
+  assert.equal(jumps.at(-1).tab, 'review', 'a pending diff jumps to Review regardless of the list cursor');
+  c.resize(16, 24); assert.ok(c.snapshot().doc.rows.every(row => displayWidth(row) <= 16));
+  assert.equal(spawned.length, 1, 'resizing reuses captured patches');
+});
+
+test('docs summary: list order, explicit zeros, distinct pending edits and exact token semantics', () => {
+  const { observatoryRows, summaryDocument } = require('../dist/docs-observatory');
+  const data = summaryFixture();
+  const rows = observatoryRows(data, []);
+  let v = tui.emptyDocsView('Synthetic', '/workspace'); v.store = { copy: null }; v.observatory = rows;
+  v.entries = [{ file: '/workspace/notes.md', ts: 1 }];
+  assert.deepEqual(tui.chooserItems(v).map(i => i.kind), ['store', 'summary', 'summary', 'summary', 'summary', 'file']);
+  assert.equal(tui.homeCursor(v), 5, 'newest file remains the default');
+  assert.match(rows[0].label, /blocked · 1 waiting on you · 1 tasks open · 1 processes running/);
+  assert.equal(rows[1].label, 'Pending edits · 3 in 2 files');
+  assert.deepEqual(rows[1].items[0].action.ids, [1, 2]);
+  assert.equal(rows[2].label, 'Usage · 1.2M tokens · ~$3.40');
+  assert.match(summaryDocument(rows[2], 80).rows.join('\n'), /Cache reads \(separate\): 9000000/);
+  const empty = observatoryRows({ ...data, edits: [], agents: [], attention: null, tasks: [], processes: [] }, []);
+  assert.equal(empty.length, 4); assert.equal(empty[1].label, 'Pending edits · 0 in 0 files');
+  assert.equal(empty[3].label, 'Agents · 0 · 0 working');
+  v.filter = 'pending'; assert.equal(tui.chooserItems(v)[0].summary.id, 'pending');
+});
+
+test('docs summary: enter, item click and jump click share actions; Alt+o leaves text prompts alone', () => {
+  const { observatoryRows, summaryDocument } = require('../dist/docs-observatory');
+  const row = observatoryRows(summaryFixture(), [])[1];
+  let v = tui.emptyDocsView(); v.observatory = [row];
+  assert.deepEqual(tui.docsKey(v, key('enter'), 20, null).effect, { t: 'summary', id: 'pending' });
+  v = tui.showDocsTab(v, { kind: 'summary', id: 'pending', title: 'Pending edits', cursor: 0 });
+  const doc = summaryDocument(row, 70);
+  assert.deepEqual(tui.docsKey(v, key('enter'), 20, doc).effect, { t: 'summary-action', action: row.items[0].action });
+  v = tui.docsKey(v, key('down'), 20, doc).v;
+  assert.deepEqual(tui.docsKey(v, key('enter'), 20, doc).effect.action.ids, [3]);
+  const layout = tui.docsLayout(v, 70, 22, doc, 'none', true);
+  const click = hit => tui.docsMouse(v, { t: 'mouse', kind: 'down', button: 0, row: hit.row, col: hit.from, ctrl: false, alt: false, shift: false }, layout, doc).effect;
+  assert.equal(click(layout.hits.find(h => h.kind === 'jump')).t, 'jump');
+  assert.equal(click(layout.hits.find(h => h.kind === 'summary-action')).t, 'summary-action');
+  assert.equal(tui.docsKey(v, key('o', { alt: true }), 20, doc).effect.t, 'jump');
+  v = tui.docsKey(v, key('f', { ctrl: true }), 20, doc).v;
+  assert.equal(tui.docsKey(v, key('o', { alt: true }), 20, doc).effect, null);
+  const { docsFrameKey } = require('../dist/observatory-docs');
+  assert.equal(docsFrameKey(key('o', { alt: true })), false);
+  assert.equal(docsFrameKey(key('f2')), true);
+});
+
+test('docs summary: compact rail wraps in list order at 12 and 20 cells; click opens the row, embedded has no rail', () => {
+  const { observatoryRows } = require('../dist/docs-observatory');
+  let v = tui.emptyDocsView(); v.observatory = observatoryRows(summaryFixture(), []); v.collapsed = true;
+  v = tui.showDocsTab(v, { kind: 'file', title: 'notes.md', file: '/workspace/notes.md' });
+  v.filter = 'absent';
+  for (const width of [12, 20]) {
+    const layout = tui.docsLayout(v, width, 22, null, '256');
+    const lines = layout.lines.map(stripSgr), text = lines.join('\n');
+    assert.match(text, /⚑ 1\n☑ 1\n▶ 1\n✎ 3\n◔ 1.2M\n⚙ 1/);
+    assert.ok(text.indexOf('⚙ 1') < text.indexOf('notes.md'));
+    assert.ok(lines.every(line => displayWidth(line) <= width)); assert.doesNotMatch(text, /…/);
+    assert.match(layout.lines.join(''), /\x1b\[38;/, 'semantic tone is applied');
+    const hit = layout.hits.find(h => h.kind === 'rail-item' && h.index === 1);
+    const effect = tui.docsMouse(v, { t: 'mouse', kind: 'down', button: 0, row: hit.row, col: 0, ctrl: false, alt: false, shift: false }, layout, null).effect;
+    assert.equal(effect.t, 'rail-item'); assert.equal(effect.item.summary.id, 'pending');
+    assert.ok(!tui.docsLayout(v, width, 22, null, 'none', true).hits.some(h => h.kind === 'rail-item'));
+  }
+  v.observatory[0].rail = { text: '⚑ 12345678901234567890', tone: 'bad' };
+  const wrapped = tui.docsLayout(v, 12, 22, null, 'none').lines.join('\n');
+  assert.match(wrapped.replace(/\s/g, ''), /12345678901234567890/);
+});
+
+test('docs summary: refresh is coalesced, late session reads discarded, caches are reused and rail selects before expand', async t => {
+  const core = require('@oak-observatory/core');
+  const reads = [], jumps = []; let now = 10000, expanded = null;
+  t.mock.method(Date, 'now', () => now);
+  const injected = { ...core, sessionHere: () => true, sessionReplica: () => null, logPath: () => '/missing-synthetic-source',
+    listSessionDocs: () => ({ ok: true, files: [], sources: [], cwd: '/workspace', agent: 'claude' }),
+    listSessionTranscripts: () => ({ subagents: [], sideChats: [] }) };
+  const c = tui.createDocsController({ core: injected, depth: 'none',
+    summaryRead: session => new Promise(resolve => reads.push({ session, resolve })),
+    jump: target => { jumps.push(target); return 'Opened fixture'; }, expand: () => { expanded = tui.activeDocsTab(c.state).view.id; } });
+  t.after(() => c.close());
+  c.retarget({ session: 'summary-old', cwd: '/workspace' }); c.tick(); c.tick(); assert.equal(reads.length, 1);
+  c.retarget({ session: 'summary-new', cwd: '/workspace' });
+  reads[0].resolve(summaryFixture('summary-old')); await new Promise(setImmediate);
+  assert.equal(c.state.observatory.length, 0);
+  reads[1].resolve(summaryFixture('summary-new')); await new Promise(setImmediate);
+  assert.equal(c.state.observatory[0].jump.session, 'summary-new');
+  c.openSummary('usage'); c.prepare(); const snapshot = c.snapshot();
+  t.mock.method(fs, 'readFileSync', () => { throw new Error('read on paint path'); });
+  for (let i = 0; i < 5; i++) { c.prepare(); tui.docsLayout(c.snapshot().view, 80, 24, c.snapshot().doc, 'none'); }
+  assert.equal(c.snapshot().doc, snapshot.doc);
+  c.state = { ...c.state, collapsed: true };
+  const layout = tui.docsLayout(c.state, 80, 24, null, 'none');
+  const hit = layout.hits.find(h => h.kind === 'rail-item' && h.index === 2);
+  c.handle({ t: 'mouse', kind: 'down', row: hit.row, col: 0, button: 0, ctrl: false, alt: false, shift: false });
+  assert.equal(expanded, 'pending');
+  c.state = { ...c.state, collapsed: false }; c.handle(key('o', { alt: true })); await new Promise(setImmediate);
+  assert.equal(jumps.at(-1).tab, 'review'); assert.equal(jumps.at(-1).session, 'summary-new');
+  c.tick(); assert.equal(reads.length, 2);
+  now += 2001; c.tick(); assert.equal(reads.length, 3);
+  reads[2].resolve({ ...summaryFixture('summary-new'), edits: [] }); await new Promise(setImmediate);
+  assert.match(c.state.observatory[1].label, /0 in 0/);
+});
+
 test('docs pane: a document is parsed as markdown; the dashboard\'s line renderer stays exported', () => {
   assert.equal(typeof tui.mdAnsiLine, 'function');
   assert.equal(tui.mdAnsiLine('# Title', '256'), '\x1b[1mTitle\x1b[22m');

@@ -342,6 +342,28 @@ const masterCols = Math.floor(140 * 0.3); // the Observatory master's width at 1
   await wait();
   assert.equal(active(), 'observatory'); assert.equal(spawns.length, 0, 'lazy native startup');
   if (check) {
+    if (check === 'docs-summary-jump') {
+      await key('d');
+      await key('\x1b[17~');
+      const view = state.docs['obs-docs'].view;
+      view.observatory.push({ id: 'pending', label: 'Pending edits · 1 in 1 files', lines: [], items: [],
+        jump: { session: 'claude-conversation', tab: 'review' } });
+      view.cursor = tui.chooserItems(view).findIndex(i => i.kind === 'summary');
+      await key('\x1bo');
+      assert.equal(active(), 'review'); assert.equal(state.session, 'claude-conversation');
+      await key('\x1b[12~'); // F2, then focus Docs again.
+      await key('\x1b[17~');
+      const docs = state.docs['obs-docs'].view;
+      docs.observatory[0].jump.tab = 'observatory';
+      docs.observatory[0].jump.agentId = 'fixture-worker';
+      docs.cursor = tui.chooserItems(docs).findIndex(i => i.kind === 'summary');
+      await key('\x1bo');
+      assert.equal(active(), 'observatory');
+      assert.equal(state.scopeWorker.session, 'claude-conversation');
+      assert.equal(state.scopeWorker.agentId, 'fixture-worker');
+      assert.equal(state.tabs[state.activeTab].treeFocus, 'obs-detail', 'the conversation takes focus');
+      fs.writeSync(2, `PASS: ${check}\n`); process.emit('exit', 0); return;
+    }
     if (check === 'session-docs') {
       const doc = () => state.docs['obs-docs'];
       assert.match(doc().message, /No session is pinned/);

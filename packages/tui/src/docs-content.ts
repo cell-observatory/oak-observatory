@@ -121,6 +121,8 @@ export function cleanLine(s: string): string {
 }
 
 export interface RenderedDoc {
+  /** Summary item actions, indexed by source line; the renderer never executes them. */
+  actions?: Map<number, import('./docs-observatory').SummaryAction>;
   rows: string[];
   /** Space reserved on the left, painted by docsLayout. Rows and link spans remain in text coordinates. */
   gutter?: number;

@@ -13,6 +13,8 @@
  */
 
 import { createObservatoryDocs, docsFrameKey, DOCS_REFRESH_MS } from './observatory-docs';
+import { serveDocsFocus } from './docs-focus';
+import type { DocsJump } from './docs-observatory';
 import { docsKeyIsText } from './docs-view';
 import { createKittyImages } from './doc-images';
 import { addDocsPane } from './tree';
@@ -1554,6 +1556,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   let daemon: import('@oak-observatory/core').DaemonClient | null = null;
   let focusRetry: NodeJS.Timeout | undefined;
   let focusClosed = false;
+  let docsFocus: Awaited<ReturnType<typeof serveDocsFocus>> | undefined;
   /** Until the next try, after a disconnect or a try that failed: doubled by each failure, to a minute, and back to the
    *  first once one connects. A reconnect that failed (the server it starts not up yet where the store went) was never
    *  tried again, so focus requests went nowhere until the app restarted. */
@@ -1771,6 +1774,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     observatory?.close();
     clearInterval(docsTick);
     sessionDocs?.close();
+    docsFocus?.close();
     // A saved machine's herdr command (an Observatory read, a tab name) runs apart from the terminal, so
     // neither a hangup nor this exit reaches it: stopped here, or it ran on after the app. A reply being sent
     // there is the exception (keepOnExit): it finishes after the app has gone, as a send from VS Code does.
@@ -3411,6 +3415,23 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     switchTab(ri); // → state.session, ask() refetches the review for this session
   }
 
+  /** Both Docs hosts use this pin path; requests cannot cross a pending review confirmation. */
+  function jumpDocs(target: DocsJump): string {
+    if (state.confirm) return 'Finish the pending review confirmation before changing focus.';
+    const machine = target.machine ? state.observatory?.machines.find(m => m.label === target.machine || m.id === target.machine)
+      : sessionMachine(state, target.session);
+    if (target.machine && !machine) return 'That agent’s machine is not connected to this OAK app.';
+    pinSession(target.session, machine?.id, undefined, target.agentId ? { agentId: target.agentId } : undefined);
+    const obs = tabs.find(t => t.id === 'observatory');
+    if (obs && pinLeaf) { obs.treeFocus = pinLeaf; obs.treeZoom = null; obs.treeMinimized = new Set([...obs.treeMinimized ?? []].filter(id => id !== pinLeaf)); }
+    if (target.tab === 'review') {
+      const ri = targetReview(target.session, state.scopeWorker ?? undefined);
+      if (ri >= 0) { switchTab(ri); loadTabSession(); }
+    }
+    schedulePaint();
+    return `Opened ${target.tab === 'review' ? 'Review' : 'Observatory'} on this session.`;
+  }
+
   /**
    * Dispatch a session blob's button. `feed` drives it (its live feed + prompt);
    * `review` opens the review tab on it; `resolve` accepts every pending edit and clears its tracelet (asks
@@ -3975,6 +3996,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
 
   // --- terminal setup ---------------------------------------------------------------------------
   sessionDocs = createObservatoryDocs(core, state, { cli: process.argv[1], depth: colorDepth,
+    jump: jumpDocs,
     editor: () => prefs.editor, images: () => docsImages.caps,
     changed: () => schedulePaint(), write: text => { out.write(text); },
     suspend: suspendTerminal, resume: () => { resumeTerminal(); docsImages.reset(); out.write(docsImages.probe()); } });
@@ -3982,6 +4004,15 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   out.write(docsImages.probe());
   docsTick = setInterval(syncSessionDocs, DOCS_REFRESH_MS);
   docsTick.unref?.();
+  if (!args.includes('--no-server') && !process.env.OAK_NO_SERVER && !core.noBackgroundChildren()) void serveDocsFocus(core, async target => {
+    const message = jumpDocs(target);
+    if (!message.startsWith('Opened')) return message;
+    const pane = process.env.HERDR_PANE_ID;
+    if (!pane) return `${message} Switch to OAK’s terminal.`;
+    try { await core.herdrRequest('pane.focus', { pane_id: pane }, { timeoutMs: 1000 }); }
+    catch { return `${message} OAK’s herdr pane could not be brought forward.`; }
+    return message;
+  }).then(server => { if (restored) server.close(); else docsFocus = server; });
 
   observatory = createObservatory(core, state, { cwd, changed: () => { machinesChanged(); schedulePaint(); },
     status(message) { state.status = message; schedulePaint(); },

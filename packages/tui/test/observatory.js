@@ -4212,6 +4212,88 @@ function docsFixture(t, depth = 'none') {
   return { state, host, calls, files, source, root, sync, key, ids, forbid: () => { forbidden = true; } };
 }
 
+test('docs summary handoff: no app, one app, several apps and a different host/server are explicit', { skip: process.platform === 'win32' }, async t => {
+  const { serveDocsFocus, jumpFromDocs, docsFocusDir } = require('../dist/docs-focus');
+  const { root } = isolated(t);
+  const c = { ...core, rootDir: () => root, herdrSocketPath: env => env.SYNTHETIC_SERVER || 'fixture-server' };
+  const env = { SYNTHETIC_SERVER: 'fixture-server', HERDR_PANE_ID: 'fixture-pane' };
+  const target = { session: 'fixture-session', tab: 'review' };
+  const dir = docsFocusDir(root, 'fixture-server');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  assert.match(await jumpFromDocs(c, target, env), /No matching OAK/);
+  const calls = [];
+  const one = await serveDocsFocus(c, request => { calls.push(request); return 'Opened fixture Review'; }, env);
+  t.after(() => one.close());
+  assert.equal(await jumpFromDocs(c, target, env), 'Opened fixture Review');
+  assert.deepEqual(calls, [target]);
+  assert.match(await jumpFromDocs(c, target, { SYNTHETIC_SERVER: 'other-server' }), /No matching OAK/);
+  assert.notEqual(docsFocusDir(root, 'fixture-server', 'host-a'), docsFocusDir(root, 'fixture-server', 'host-b'));
+  const two = await serveDocsFocus(c, () => { throw new Error('must not broadcast'); }, env);
+  t.after(() => two.close());
+  assert.match(await jumpFromDocs(c, target, env), /Several OAK apps/);
+  assert.equal(calls.length, 1, 'ambiguous requests reach neither app');
+  two.close();
+  assert.match(await jumpFromDocs(c, { ...target, session: '../escape' }, env), /Invalid/);
+  one.close();
+  assert.match(await jumpFromDocs(c, target, env), /No matching OAK/);
+});
+
+test('docs summary: actual app jumps to Review and pins an agent with conversation focus', () => {
+  const result = require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, 'fixtures/observatory-app-probe.cjs')], {
+    encoding: 'utf8', timeout: 10000, env: { ...process.env, NODE_TEST_CONTEXT: '', OAK_APP_FIX_CHECK: 'docs-summary-jump' },
+  });
+  assert.equal(result.status, 0, result.stderr || result.error?.message);
+  assert.match(result.stderr, /PASS: docs-summary-jump/);
+});
+
+test('docs summary: Observatory host polls only visible panes and routes jumps without frame key collisions', async t => {
+  const { root } = isolated(t);
+  const state = tui.selectAndPin(fixture(), 'claude-conversation', 'obs-detail', 'local');
+  state.scopeWorker.root = root;
+  let now = 10000, reads = 0; const jumps = [];
+  t.mock.method(Date, 'now', () => now);
+  const injected = { ...core, sessionHere: () => true, sessionReplica: () => null,
+    logPath: () => path.join(root, 'absent'), listSessionDocs: () => ({ ok: true, files: [], sources: [], cwd: root, agent: 'claude' }),
+    listSessionTranscripts: () => ({ subagents: [], sideChats: [] }) };
+  const host = tui.createObservatoryDocs(injected, state, { depth: 'none',
+    summaryRead: async session => { reads++; return { session, phase: 'working', attention: null, tasks: [], processes: [], edits: [], agents: [],
+      usage: { total: 0, input: 0, output: 0, cacheCreation: 0, cacheRead: 0, cost: null } }; },
+    jump: target => { jumps.push(target); return 'Opened fixture'; } });
+  t.after(() => host.close());
+  const visible = [{ id: 'obs-docs', cols: 60, rows: 30 }], ids = new Set(['obs-docs']);
+  host.sync(visible, ids); await new Promise(setImmediate); assert.equal(reads, 1);
+  now += 3000; host.sync([], ids); await new Promise(setImmediate); assert.equal(reads, 1);
+  host.sync(visible, ids); await new Promise(setImmediate); assert.equal(reads, 2);
+  host.handle('obs-docs', { t: 'key', key: 'o', alt: true, ctrl: false, shift: false }); await new Promise(setImmediate);
+  assert.equal(jumps[0].session, 'claude-conversation'); assert.equal(jumps[0].tab, 'observatory');
+});
+
+test('docs summary handoff: confirmation refusal is acknowledged, symlinks and non-private directories refused', { skip: process.platform === 'win32' }, async t => {
+  const { serveDocsFocus, jumpFromDocs, docsFocusDir } = require('../dist/docs-focus');
+  const { root } = isolated(t);
+  const c = { ...core, rootDir: () => root, herdrSocketPath: () => 'fixture-server' };
+  const dir = docsFocusDir(root, 'fixture-server');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const server = await serveDocsFocus(c, () => 'Finish the pending review confirmation before changing focus.', {});
+  t.after(() => server.close());
+  assert.match(await jumpFromDocs(c, { session: 'fixture-session', tab: 'observatory', agentId: 'fixture-worker' }, {}), /pending review confirmation/);
+  fs.chmodSync(dir, 0o755);
+  assert.match(await jumpFromDocs(c, { session: 'fixture-session', tab: 'observatory' }, {}), /No matching OAK/);
+  fs.chmodSync(dir, 0o700);
+  server.close();
+  fs.rmdirSync(dir);
+  fs.symlinkSync(root, dir, 'dir');
+  assert.match(await jumpFromDocs(c, { session: 'fixture-session', tab: 'observatory' }, {}), /No matching OAK/);
+});
+
+test('docs summary handoff: long temporary paths fit the Unix socket limit without losing server isolation', t => {
+  const { docsFocusDir } = require('../dist/docs-focus');
+  t.mock.method(os, 'tmpdir', () => '/synthetic/' + 'long-temp-directory/'.repeat(8));
+  const dir = docsFocusDir('/synthetic/store', 'server-one', 'synthetic-host');
+  assert.ok(Buffer.byteLength(path.join(dir, '2147483647-ffffffff.sock')) < 100);
+  assert.notEqual(dir, docsFocusDir('/synthetic/store', 'server-two', 'synthetic-host'));
+});
+
 test('session docs: default layout places Docs to the right of the conversation', () => {
   const places = tui.resolveTree(tui.OBSERVATORY_TREE, { x: 0, y: 0, w: 160, h: 40 }, 'obs-detail').placements;
   const detail = places.find(p => p.view === 'session-detail'), docs = places.find(p => p.view === 'docs');

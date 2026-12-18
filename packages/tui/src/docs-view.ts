@@ -3,6 +3,7 @@ import * as path from 'path';
 import type { DocsLocation, SessionDoc, SessionTranscript } from '@oak-observatory/core';
 import type { RenderedDoc } from './docs-content';
 import { linkLocation } from './doc-markdown';
+import type { DocsRail, SummaryRow, SummaryAction } from './docs-observatory';
 import type { KeyEvent, MouseEvent } from './input';
 import { hueParams, surfaceParams } from './glyphs';
 import { displayWidth, fuzzyMatch, reverseVisibleSpan, sanitizeCell, sliceVisible, stripSgr, wrapVisible } from './textwidth';
@@ -16,6 +17,8 @@ export type DocsTabView =
   | { kind: 'chooser'; title: string }
   | ({ kind: 'file'; title: string } & DocsLocation)
   | { kind: 'diff'; title: string; file?: string }
+  | { kind: 'summary'; title: string; id: string; cursor: number }
+  | { kind: 'pending'; title: string; file: string }
   /** A subagent's or side chat's transcript, by its id in `DocsView.transcripts`. */
   | { kind: 'transcript'; title: string; id: string }
   /**
@@ -43,6 +46,7 @@ export interface DocsView {
   entries: DocsEntry[];
   /** The session's subagents (running first, each followed by its own) and then its side chats, listed under the files. */
   transcripts: SessionTranscript[];
+  observatory: SummaryRow[];
   /** The Tracelet row, listed first: null when this machine holds neither the session's tracelet nor its transcript.
    *  `copy` names the machine whose session it is when the tracelet is a copy oak sync fetched. */
   store: { copy: string | null } | null;
@@ -64,7 +68,7 @@ export interface DocsView {
 }
 
 export function emptyDocsView(title = '', cwd: string | null = null, home = os.homedir()): DocsView {
-  return { title, cwd, home, entries: [], transcripts: [], store: null, save: null, tabs: [{ id: 'files', view: { kind: 'chooser', title: 'Files' }, scroll: 0 }],
+  return { title, cwd, home, entries: [], transcripts: [], observatory: [], store: null, save: null, tabs: [{ id: 'files', view: { kind: 'chooser', title: 'Files' }, scroll: 0 }],
     active: 0, lastTab: 0, filter: '', cursor: 0, top: null, picker: null, hover: '', message: '', notice: '', collapsed: false };
 }
 
@@ -114,7 +118,8 @@ export function visibleEntries(v: DocsView): DocsEntry[] {
 
 /** What the Files chooser lists, in its order: the Tracelet row, then the files, then the subagents, then the side
  *  chats. The filter matches a file's path, a transcript's title and the row's label. */
-export type DocsItem = { kind: 'file'; entry: DocsEntry } | { kind: 'transcript'; transcript: SessionTranscript } | { kind: 'store'; label: string };
+export type DocsItem = ({ kind: 'file'; entry: DocsEntry } | { kind: 'transcript'; transcript: SessionTranscript } | { kind: 'store'; label: string }
+  | { kind: 'summary'; summary: SummaryRow }) & { rail?: DocsRail };
 
 /** The Tracelet row, as the list shows it. */
 export const storeLabel = (store: { copy: string | null }): string => `Tracelet${store.copy ? ` · copy from ${store.copy}` : ''}`;
@@ -125,14 +130,17 @@ export function chooserItems(v: DocsView): DocsItem[] {
   const label = v.store ? storeLabel(v.store) : '';
   // First, so it is on screen however long the list: at the bottom, a session with more files than rows hid it.
   const store: DocsItem[] = v.store && (!v.filter || fuzzyMatch(label, v.filter) !== null) ? [{ kind: 'store', label }] : [];
-  return [...store, ...files, ...transcripts.map((transcript): DocsItem => ({ kind: 'transcript', transcript }))];
+  const summaries = v.observatory.filter(row => !v.filter || fuzzyMatch(row.label, v.filter) !== null)
+    .map((summary): DocsItem => ({ kind: 'summary', summary, rail: summary.rail }));
+  return [...store, ...summaries, ...files, ...transcripts.map((transcript): DocsItem => ({ kind: 'transcript', transcript }))];
 }
 
 /** Where the chooser's cursor starts: on the first item after the Tracelet row (the newest file), so enter still opens
  *  it; on the row when nothing else is listed. */
 export function homeCursor(v: DocsView): number {
   const items = chooserItems(v);
-  return items.length > 1 && items[0].kind === 'store' ? 1 : 0;
+  const firstFile = items.findIndex(item => item.kind === 'file');
+  return firstFile >= 0 ? firstFile : items.length > 1 && items[0].kind === 'store' ? 1 : 0;
 }
 
 /** Codex's sidebar marks: a turn at work, the last one done or stopped, or failed. */
@@ -154,6 +162,8 @@ const pickerChoices = (v: DocsView): DocsLocation[] =>
 /** `hide` narrows the pane to the rail; `expand` brings it back (docs-pane.ts). Where herdr cannot narrow it, `hide` closes
  *  it, and its tabs come back the next time it opens for the same session. */
 export type DocsEffect = ({ t: 'show'; byHand?: boolean } & DocsLocation) | { t: 'edit' } | { t: 'hide' } | { t: 'expand' }
+  | { t: 'summary'; id: string } | { t: 'summary-action'; action: SummaryAction } | { t: 'jump' }
+  | { t: 'rail-item'; item: DocsItem }
   | { t: 'copy'; file: string } | { t: 'diff'; file?: string } | { t: 'transcript'; id: string }
   /** Open the session's tracelet; open the session's trace (and build it again); build the shown trace again; export
    *  it; reveal its tracelet's folder; save the export to `file` once its preview was read. */
@@ -164,7 +174,7 @@ interface MatchSpan { from: number; to: number; match: number }
 interface SearchPiece { row: number; start: number; end: number; indent: number }
 
 const openItem = (item: DocsItem | undefined): DocsEffect =>
-  !item ? null : item.kind === 'file' ? { t: 'show', file: item.entry.file } : item.kind === 'store' ? { t: 'tracelet' } : { t: 'transcript', id: item.transcript.id };
+  !item ? null : item.kind === 'summary' ? { t: 'summary', id: item.summary.id } : item.kind === 'file' ? { t: 'show', file: item.entry.file } : item.kind === 'store' ? { t: 'tracelet' } : { t: 'transcript', id: item.transcript.id };
 
 const printable = (k: KeyEvent): boolean => !k.ctrl && !k.alt && [...k.key].length === 1 && k.key >= ' ';
 const removeLast = (text: string): string => [...text].slice(0, -1).join('');
@@ -270,6 +280,7 @@ export function docsKey(v0: DocsView, k: KeyEvent, page: number, doc: RenderedDo
   if (k.ctrl && k.key === 'w') { v = closeTab(v, v.active); return ret(); }
   if (k.ctrl && k.key === 'd') return ret({ t: 'diff' });
   const tab = activeDocsTab(v);
+  if (k.alt && !k.ctrl && k.key === 'o' && !tab.search) return ret({ t: 'jump' });
   const list = visibleEntries(v);
   if (tab.view.kind === 'chooser') {
     const items = chooserItems(v);
@@ -320,6 +331,17 @@ export function docsKey(v0: DocsView, k: KeyEvent, page: number, doc: RenderedDo
   }
   // > hides the pane to its rail, as › does; the list's filter, find and the save prompt take it as text instead.
   if (k.key === '>' && !k.ctrl && !k.alt && !embedded) return ret({ t: 'hide' });
+  if (tab.view.kind === 'summary' && !k.ctrl && !k.alt && doc?.actions?.size) {
+    const indices = [...doc.actions.keys()];
+    const at = clamp(tab.view.cursor, 0, indices.length - 1);
+    const delta = ({ j: 1, down: 1, k: -1, up: -1, home: -indices.length, end: indices.length } as Record<string, number>)[k.key];
+    if (delta) {
+      const cursor = clamp(at + delta, 0, indices.length - 1), row = doc.src[indices[cursor]];
+      v = setDocsTab(v, { ...tab, view: { ...tab.view, cursor }, scroll: clamp(row < tab.scroll ? row : row >= tab.scroll + page ? row - page + 1 : tab.scroll, 0, max) });
+      return ret();
+    }
+    if (k.key === 'enter') return ret({ t: 'summary-action', action: doc.actions.get(indices[at])! });
+  }
   // The tracelet's keys: its session's trace, the trace's export, and its folder. The rest scroll it as a file's do.
   if (tab.view.kind === 'tracelet' && !k.ctrl && !k.alt) {
     if (k.key === 't') return ret({ t: 'trace' });
@@ -433,7 +455,7 @@ const accent = (s: string, depth: string): string => {
   return on + s.replace(/\x1b\[0m/g, `\x1b[0m${on}`) + '\x1b[39;49m';
 };
 
-interface DocsHit { row: number; from: number; to: number; kind: 'tab' | 'close' | 'item' | 'link' | 'hide' | 'expand'; index: number; url?: string }
+interface DocsHit { row: number; from: number; to: number; kind: 'tab' | 'close' | 'item' | 'link' | 'hide' | 'expand' | 'rail-item' | 'jump' | 'summary-action'; index: number; url?: string }
 export interface DocsLayout { lines: string[]; hits: DocsHit[]; page: number; top: number }
 
 const hitId = (hit: DocsHit): string => `${hit.kind}:${hit.index}`;
@@ -447,7 +469,19 @@ function railLayout(v: DocsView, cols: number, rows: number, depth: string): Doc
   const width = Math.max(1, cols - 1);
   const hits: DocsHit[] = [{ row: 0, from: 0, to: Math.max(1, Math.min(cols, 3)), kind: 'expand', index: 0 }];
   const lines = [(width >= 2 ? ' ' : '') + paintHit('‹', v, hits[0]), ''];
-  const footer = fit(dim('< show', depth), width);
+  const footer = fit(dim(v.notice.startsWith('Summary:') ? '! stale · < show' : '< show', depth), width);
+  // Every provider supplies the same optional rail form; no facts are computed here. Ignore the list filter.
+  chooserItems({ ...v, filter: '' }).forEach((item, index) => {
+    if (!item.rail) return;
+    const tone = item.rail.tone;
+    const ink = tone && hueParams(({ ok: 'kept', busy: 'live', warn: 'pending', bad: 'risk' } as const)[tone], depth);
+    for (const part of item.rail.text.split('\n')) for (const line of fit(sanitizeCell(part), width)) {
+      if (lines.length >= rows - footer.length) break;
+      const hit: DocsHit = { row: lines.length, from: 0, to: cols, kind: 'rail-item', index };
+      hits.push(hit);
+      lines.push(paintHit(ink ? `\x1b[${ink}m${line}\x1b[0m` : line, v, hit));
+    }
+  });
   for (let i = 1; i < v.tabs.length; i++) {
     const hit: DocsHit = { row: 0, from: 0, to: cols, kind: 'tab', index: i };
     for (const line of fit(sanitizeCell(v.tabs[i].view.title), Math.max(1, width - 1))) {
@@ -531,8 +565,16 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
       : tab.view.kind === 'transcript' ? (transcript ? `${transcript.kind === 'side-chat' ? 'Side chat' : 'Subagent'} · ${transcript.status}` : 'No longer listed')
       : tab.view.kind === 'trace' ? (tab.view.mode === 'diff' ? `Diff · edit #${tab.view.edit} · read-only` : doc?.status ?? (tab.view.file ? 'Trace file' : 'Session trace'))
       : tab.view.kind === 'tracelet' ? doc?.status ?? 'Tracelet'
+      : tab.view.kind === 'summary' ? v.observatory.find(r => r.id === (tab.view as { id: string }).id)?.label ?? 'Summary unavailable'
+      : tab.view.kind === 'pending' ? 'Captured pending edits · read-only'
       : file ? `${file}${at >= 0 ? `  ${at + 1}/${list.length}` : ''}` : 'Working tree';
     out.push(...fit(dim(sanitizeCell(sub), depth), cols).slice(0, 2));
+  }
+  if (!v.picker && !v.save && !tab.search && (tab.view.kind === 'summary' || tab.view.kind === 'pending')) {
+    const review = tab.view.kind === 'pending' || tab.view.id === 'pending';
+    const hit: DocsHit = { row: out.length, from: 0, to: cols, kind: 'jump', index: 0 };
+    hits.push(hit);
+    out.push(paintHit(clip(`↗ ${review ? 'Review' : 'Observatory'} · alt+o`, cols), v, hit));
   }
   if (v.save) out.push(...fit(sanitizeCell(`Save to ${v.save.file}▏${v.save.overwrites ? ' · overwrites existing file' : ''}`), cols).slice(0, 2));
   const search = tab.search && !v.picker ? docMatches(doc, tab.search.query) : undefined;
@@ -544,6 +586,8 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
   const keys = v.picker || v.save ? '' : tab.search ? '↑/↓ next/prev · esc close find'
     : tab.view.kind === 'trace' ? traceKeys(tab.view).replace(/\bv /g, embedded ? 'V ' : 'v ')
     : tab.view.kind === 'tracelet' ? 'j/k scroll · t trace · x export trace · o folder · ctrl+f find · q list'
+    : tab.view.kind === 'summary' ? '↑/↓ select · enter open · alt+o jump · ctrl+f find · q list'
+    : tab.view.kind === 'pending' ? 'j/k scroll · alt+o Review · ctrl+f find · q list'
     : tab.view.kind === 'file' ? 'j/k scroll · n/p next/prev · e edit · c copy path · d file diff · ctrl+f find · q list'
     : tab.view.kind === 'diff' ? 'j/k scroll · ctrl+f find · q list'
     : tab.view.kind === 'transcript' ? 'j/k scroll · G follow · n/p next/prev · ctrl+f find · q list'
@@ -580,6 +624,14 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
         s = depth === 'none' ? hover(s) : `${ground(depth)}${s.replace(/\x1b\[0m/g, `\x1b[0m${ground(depth)}`)}${' '.repeat(Math.max(0, textCols - displayWidth(plain)))}\x1b[49m`;
       }
       if (picked && i >= picked[0] && i < picked[1]) s = inverse(s + ' '.repeat(Math.max(0, textCols - displayWidth(plain))));
+      if (tab.view.kind === 'summary' && doc.actions) {
+        const actions = [...doc.actions.keys()];
+        const index = actions.findIndex(line => i >= doc.src[line] && i < (doc.src[line + 1] ?? doc.rows.length));
+        if (index >= 0) {
+          hits.push({ row: out.length + body.length, from: 0, to: cols, kind: 'summary-action', index: actions[index] });
+          if (index === clamp(tab.view.cursor, 0, actions.length - 1)) s = inverse(s);
+        }
+      }
       const links = doc.links?.get(i);
       // A local file link opens in the pane when clicked, as a document link does in Codex's sidebar.
       for (const l of links ?? []) if (/^file:/i.test(l.url)) hits.push({ row: out.length + body.length, from: gutter + l.from, to: gutter + l.to, kind: 'link', index: i, url: l.url });
@@ -599,6 +651,7 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
     const items = v.picker ? choices.map((c) => fileRow(c.file, c.line ? `:${c.line}${c.endLine ? `-${c.endLine}` : c.col ? `:${c.col}` : ''}` : ''))
       : listed.map((item) => item.kind === 'file' ? fileRow(item.entry.file, '', item.entry.byHand ? '(opened)' : item.entry.access === 'read' ? '(read)' : '')
         : item.kind === 'store' ? { text: '≡ Tracelet', hint: sanitizeCell(v.store?.copy ? `Copy from ${v.store.copy}` : 'This session\'s activity') }
+        : item.kind === 'summary' ? { text: sanitizeCell(item.summary.label) }
         : { text: `${STATUS_MARK[item.transcript.status]}\u00a0${sanitizeCell(item.transcript.title)}  ${dim(item.transcript.status, depth)}` });
     const cursor = v.picker?.cursor ?? v.cursor;
     // A section's heading, with its count, rides on its first row's block, so scrolling and the cursor still count items.
@@ -607,7 +660,7 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
     const heads = (v.picker ? [] : listed).map((item, i): string[] => {
       const before = listed[i - 1];
       const gap = i ? [''] : [];
-      if (item.kind === 'store') return [];
+      if (item.kind === 'store' || item.kind === 'summary') return [];
       if (item.kind === 'file') return before?.kind === 'file' ? [] : [...gap, ...section('Files', 'file'), ''];
       if (before?.kind === 'transcript' && before.transcript.kind === item.transcript.kind) return [];
       return [...gap, ...section(item.transcript.kind === 'side-chat' ? 'Side chats' : 'Subagents', item.transcript.kind), ''];
@@ -694,6 +747,9 @@ export function docsMouse(v0: DocsView, m: MouseEvent, layout: DocsLayout, doc: 
     if (hovered !== v.hover) v = { ...v, hover: hovered };
   }
   else if (v.collapsed) {
+    if (m.kind === 'down' && m.button === 0 && !m.ctrl && !m.alt && !m.shift && hit?.kind === 'rail-item') {
+      return { v, effect: { t: 'rail-item', item: chooserItems({ ...v, filter: '' })[hit.index] } };
+    }
     // The rail: ‹ brings the pane back, a tab's name brings it back on that tab; the wheel and the rest do nothing.
     if (m.kind === 'down' && m.button === 0 && !m.ctrl && !m.alt && !m.shift && (hit?.kind === 'expand' || hit?.kind === 'tab')) {
       return { v: hit.kind === 'tab' ? selectTab(v, hit.index) : { ...v, hover: '' }, effect: { t: 'expand' } };
@@ -713,6 +769,8 @@ export function docsMouse(v0: DocsView, m: MouseEvent, layout: DocsLayout, doc: 
     const location = linkLocation(hit.url!);
     if (location) return { v, effect: { t: 'show', ...location, byHand: true } };
   } else if (m.kind === 'down' && m.button === 0 && !m.ctrl && !m.alt && !m.shift && hit) {
+    if (hit.kind === 'jump') return { v, effect: { t: 'jump' } };
+    if (hit.kind === 'summary-action' && doc?.actions?.has(hit.index)) return { v, effect: { t: 'summary-action', action: doc.actions.get(hit.index)! } };
     if (hit.kind === 'hide') return { v: { ...v, hover: '' }, effect: { t: 'hide' } };
     if (hit.kind === 'tab') v = selectTab(v, hit.index);
     else if (hit.kind === 'close') v = closeTab(v, hit.index);

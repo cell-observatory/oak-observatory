@@ -55,6 +55,7 @@ export * from './changemap';
 export * from './filetype';
 export * from './taskLog';
 export * from './tasks';
+export * from './docs-summary';
 export { runCapture, handleHookPayload, missedCapture, captureMutex, readAttention, writeAttention, clearAttention, waitedMs, linkTab, readTabLink, type AttentionState } from './capture';
 export * from './demo';
 export * from './tour';
