@@ -193,6 +193,18 @@ test('docs markdown: a plain-text file is drawn as written', () => {
   assert.deepEqual(r.rows, ['# not a heading', '- not a list', '**not bold**']);
 });
 
+test('docs source: rendered markdown has no gutter and retains link columns', () => {
+  const file = path.join('/w', 'notes.md');
+  const doc = tui.renderDoc('# Heading\n\nRead [source](./example.ts:3).', 80, { markdown: true, depth: '256', file });
+  assert.equal(doc.gutter ?? 0, 0);
+  const v = tui.showDocsTab(tui.emptyDocsView(), { kind: 'file', title: 'notes.md', file });
+  const layout = tui.docsLayout(v, 80, 20, doc, '256');
+  const hit = layout.hits.find(h => h.kind === 'link');
+  assert.equal(hit.from, 5);
+  assert.equal(hit.to, 11);
+  assert.ok(layout.lines.some(row => stripSgr(row) === 'Heading'));
+});
+
 test('docs markdown: a header-only table too wide for the pane shows its pipes as written, backslashes and pipes escaped', () => {
   const r = tui.renderDoc('| a\\\\b | c\\|d |\n|---|---|\n', 10, { markdown: true, depth: 'none' });
   assert.deepEqual(r.rows, ['| a\\\\b |', 'c\\|d |', '|---|---|']);

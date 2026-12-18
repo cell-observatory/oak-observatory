@@ -4190,7 +4190,7 @@ test('app Workers demand follows the visible pane, including the Observatory tre
 });
 
 // Session docs use synthetic files and an injected listing; no live session or herdr server is read.
-function docsFixture(t) {
+function docsFixture(t, depth = 'none') {
   const { root } = isolated(t);
   const source = path.join(root, 'source.jsonl'); fs.writeFileSync(source, '\n');
   const files = Array.from({ length: 50 }, (_, i) => ({ file: path.join(root, `file-${String(i).padStart(2, '0')}.md`), ts: 100 - i }));
@@ -4204,7 +4204,7 @@ function docsFixture(t) {
     listSessionDocs: (session, opts) => { assert.equal(forbidden, false, 'session listing on paint path'); calls.push([session, opts]);
       return { ok: true, files: session === 'working' ? files.slice(0, 1) : files, cwd: root, agent: 'claude', title: session, sources: [source] }; },
     listSessionTranscripts: () => ({ subagents: [], sideChats: [] }) };
-  const host = tui.createObservatoryDocs(injected, state, { depth: 'none' });
+  const host = tui.createObservatoryDocs(injected, state, { depth });
   t.after(() => host.close());
   const visible = [{ id: 'obs-docs', cols: 48, rows: 37 }], ids = new Set(['obs-docs']);
   const sync = () => host.sync(visible, ids);
@@ -4297,6 +4297,31 @@ test('session docs: every paint uses cached content, including a resize and mark
     }
     assert.deepEqual(io, [], 'even failed/caught reads must not happen during paint');
   } finally { for (const [name, value] of saved) fs[name] = value; }
+});
+
+test('docs source: Observatory shares syntax, gutter, find and cached paint with the herdr reader', t => {
+  const d = docsFixture(t, '256');
+  d.files[0].file = path.join(d.root, 'example.ts');
+  fs.writeFileSync(d.files[0].file, 'const ready = true;\nconst count = 42;\n');
+  d.sync(); d.key('enter');
+  let snapshot = d.state.docs['obs-docs'];
+  assert.equal(snapshot.doc.gutter, 2);
+  assert.match(snapshot.doc.rows[0], /\x1b\[38;5;104mconst/);
+  const lines = tui.docsPaneLines(snapshot, 48, 37, '256');
+  assert.ok(lines.some(row => tui.stripSgr(row).startsWith('1 const ready = true;')));
+  d.key('f', true); for (const ch of 'ready') d.key(ch);
+  snapshot = d.state.docs['obs-docs'];
+  assert.ok(tui.docsPaneLines(snapshot, 48, 37, '256').some(row => row.includes('Find: ready▏  1/1')));
+  d.host.sync([{ id: 'obs-docs', cols: 41, rows: 37 }], d.ids);
+  assert.equal(d.state.docs['obs-docs'].doc.gutter ?? 0, 0);
+  d.sync(); snapshot = d.state.docs['obs-docs'];
+  d.forbid();
+  for (const name of ['statSync', 'readFileSync', 'openSync']) t.mock.method(fs, name, () => { assert.fail('filesystem on paint'); });
+  t.mock.method(require('../dist/syntax'), 'highlightSource', () => { assert.fail('tokenisation on paint'); });
+  const cached = snapshot.doc;
+  for (let i = 0; i < 5; i++) tui.docsPaneLines(snapshot, 48, 37, '256');
+  assert.equal(d.state.docs['obs-docs'].doc, cached);
+  t.mock.restoreAll();
 });
 
 test('session docs: frame and pointer layout stay within the pane at narrow and wide sizes', t => {

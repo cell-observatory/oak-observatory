@@ -559,6 +559,8 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
       body.push(...fit(sanitizeCell(line), cols).slice(0, page - body.length));
     }
   } else if (!v.picker && tab.view.kind !== 'chooser') {
+    const gutter = doc?.gutter ?? 0;
+    const textCols = cols - gutter;
     const first = location?.line && doc ? doc.src[location.line - 1] : undefined;
     const last = location?.line && doc ? doc.src[location.endLine ?? location.line] ?? doc.rows.length : undefined;
     // A trace's cursor line, drawn inverse: Enter on an edit's line shows its diff.
@@ -575,13 +577,15 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
         } else s = reverseVisibleSpan(s, left, displayWidth(plain.slice(0, to)) - 1);
       }
       if (first !== undefined && last !== undefined && i >= first && i < last) {
-        s = depth === 'none' ? hover(s) : `${ground(depth)}${s.replace(/\x1b\[0m/g, `\x1b[0m${ground(depth)}`)}${' '.repeat(Math.max(0, cols - displayWidth(plain)))}\x1b[49m`;
+        s = depth === 'none' ? hover(s) : `${ground(depth)}${s.replace(/\x1b\[0m/g, `\x1b[0m${ground(depth)}`)}${' '.repeat(Math.max(0, textCols - displayWidth(plain)))}\x1b[49m`;
       }
-      if (picked && i >= picked[0] && i < picked[1]) s = inverse(s + ' '.repeat(Math.max(0, cols - displayWidth(plain))));
+      if (picked && i >= picked[0] && i < picked[1]) s = inverse(s + ' '.repeat(Math.max(0, textCols - displayWidth(plain))));
       const links = doc.links?.get(i);
       // A local file link opens in the pane when clicked, as a document link does in Codex's sidebar.
-      for (const l of links ?? []) if (/^file:/i.test(l.url)) hits.push({ row: out.length + body.length, from: l.from, to: l.to, kind: 'link', index: i, url: l.url });
-      body.push(links ? hyperlinks(s, links) : s);
+      for (const l of links ?? []) if (/^file:/i.test(l.url)) hits.push({ row: out.length + body.length, from: gutter + l.from, to: gutter + l.to, kind: 'link', index: i, url: l.url });
+      const number = doc.lineNumbers?.[i];
+      const prefix = gutter ? dim(String(number || '').padStart(gutter - 1) + ' ', depth) : '';
+      body.push(prefix + (links ? hyperlinks(s, links) : s));
     }
   } else {
     // The rows as Codex's sidebar lists them: a file's name with its folder dimmed after it; a subagent's or side chat's

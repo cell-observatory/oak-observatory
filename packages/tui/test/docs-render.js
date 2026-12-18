@@ -26,6 +26,64 @@ const near = (got, want, tol, what) => assert.ok(want.every((v, i) => Math.abs(g
 const quadrants = (r) => [[0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]].map(([fx, fy]) => pixel(r, Math.floor(fx * r.width), Math.floor(fy * r.height)));
 const caps = (o = {}) => ({ kitty: true, cell: { width: 8, height: 16 }, failed: new Set(), ...o });
 
+test('docs source: extensions select syntax, shell commands and plain fallbacks', () => {
+  const samples = { ts: 'const value = 42;', tsx: 'const value = 42;', js: 'const value = 42;', mjs: 'const value = 42;',
+    py: 'def answer(): return 42', rs: 'pub fn answer() { return 42; }', go: 'func answer() { return 42 }',
+    json: '{"ready": true, "count": 42}', yaml: 'ready: true # comment', yml: 'count: 42', toml: 'count = 42',
+    sh: 'printf --help "hello"', bash: 'printf --help "hello"', zsh: 'printf --help "hello"' };
+  for (const [ext, text] of Object.entries(samples)) for (const depth of ['16', '256', 'truecolor', 'none']) {
+    const doc = tui.renderDoc(text, 80, { markdown: false, depth, file: `example.${ext.toUpperCase()}` });
+    assert.equal(stripSgr(doc.rows[0]), text, `${ext}/${depth}: source survives`);
+    assert.equal(/\x1b\[/.test(doc.rows[0]), depth !== 'none', `${ext}/${depth}: colour`);
+  }
+  assert.match(tui.renderDoc(samples.sh, 80, { markdown: false, depth: '256', file: 'example.sh' }).rows[0], /\x1b\[38;5;104mprintf/);
+  assert.match(tui.renderDoc(samples.go, 80, { markdown: false, depth: '256', file: 'example.go' }).rows[0], /\x1b\[38;5;104mfunc/);
+  for (const file of ['example.unknown', 'example.txt', 'example', undefined]) {
+    assert.deepEqual(tui.renderDoc(samples.ts, 80, { markdown: false, depth: '256', file }).rows, [samples.ts], String(file));
+  }
+  for (const text of ['const x = 1;\n'.repeat(22000), 'const x = 1;\n'.repeat(10001), 'const x = "' + 'a'.repeat(17000) + '";']) {
+    const doc = tui.renderDoc(text, 80, { markdown: false, depth: '256', file: 'large.ts' });
+    assert.ok(doc.rows.every(row => !row.includes('\x1b')), 'large sources stay plain within the reader preview');
+  }
+});
+
+test('docs source: comment state ignores delimiters in strings and line comments', () => {
+  const text = ['/* block', ' * continues', ' */ const n = 7;', 'const marker = "/*";', 'const afterString = 8;',
+    '// /* is a line comment', 'const afterComment = 9;'].join('\n');
+  const doc = tui.renderDoc(text, 80, { markdown: false, depth: '256', file: 'example.ts' });
+  assert.match(doc.rows[1], /\x1b\[38;5;245m/);
+  for (const i of [2, 3, 4, 6]) assert.match(doc.rows[i], /\x1b\[38;5;104mconst/, `line ${i + 1}`);
+  const unsafe = tui.renderDoc('const x = "\x1b[2J\x1b]0;title\x07safe";', 80, { markdown: false, depth: '256', file: 'example.ts' });
+  assert.doesNotMatch(unsafe.rows.join(''), /\x1b\[2J|\x1b\]|\x07/);
+  assert.match(stripSgr(unsafe.rows[0]), /safe/);
+});
+
+test('docs source: gutter threshold, continuation rows, blank lines and patch colours', () => {
+  const text = ['    const longName = "' + '界a'.repeat(30) + '";', '', ...Array.from({ length: 8 }, () => 'return 7;')].join('\n');
+  const opts = { markdown: false, depth: '256', file: 'example.ts' };
+  const narrow = tui.renderDoc(text, 42, opts), wide = tui.renderDoc(text, 43, opts);
+  assert.equal(narrow.gutter ?? 0, 0, 'width must exceed 40 plus the two digits');
+  assert.equal(wide.gutter, 3);
+  for (let row = 0; row < wide.rows.length; row++) {
+    assert.ok(displayWidth(wide.rows[row]) <= 40);
+    const line = wide.src.indexOf(row);
+    assert.equal(wide.lineNumbers[row], line < 0 ? 0 : line + 1, 'only the first display row has a number');
+  }
+  assert.equal(wide.rows[wide.src[1]], '', 'blank source line survives');
+  assert.equal(wide.lineNumbers[wide.src[1]], 2);
+  assert.equal(tui.renderDoc('x', 41, { ...opts, file: 'notes.txt' }).gutter ?? 0, 0);
+  assert.equal(tui.renderDoc('x', 42, { ...opts, file: 'notes.txt' }).gutter, 2);
+  const patch = tui.renderDoc('@@ -1 +1 @@\n-old\n+new', 80, { ...opts, file: 'change.patch' });
+  assert.deepEqual(patch.rows.map(stripSgr), ['@@ -1 +1 @@', '-old', '+new']);
+  assert.match(patch.rows[1], /\x1b\[31m-old/);
+  assert.match(patch.rows[2], /\x1b\[32m\+new/);
+  assert.equal(patch.gutter, 2);
+  assert.deepEqual(patch.lineNumbers, [1, 2, 3]);
+  const blank = tui.renderDoc('+one\n\n', 80, { ...opts, file: 'change.diff' });
+  assert.deepEqual(blank.rows.map(stripSgr), ['+one', ''], 'trailing blank patch line is retained');
+  assert.deepEqual(blank.lineNumbers, [1, 2]);
+});
+
 // --- a small PNG writer: any colour type and depth, plain or Adam7-interlaced -------------------------------------------
 function png(width, height, type, depth, pixelAt, o = {}) {
   const channels = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[type];

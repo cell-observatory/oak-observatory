@@ -59,6 +59,7 @@ const KEYWORDS = new Set([
   'def', 'elif', 'lambda', 'pass', 'raise', 'with', 'in', 'is', 'not', 'and', 'or', 'None', 'True', 'False',
   'fun', 'val', 'object', 'when', 'null', 'true', 'false', 'public', 'private', 'protected', 'static',
   'void', 'struct', 'impl', 'trait', 'match', 'mut', 'pub', 'fn', 'use',
+  'func', 'package', 'defer', 'go', 'select', 'range', 'chan', 'switch', 'case', 'default', 'fallthrough',
 ]);
 
 /**
@@ -82,6 +83,14 @@ export function blockStateAfter(line: string, was: boolean): boolean {
   for (let i = 0; i < line.length - 1; i++) {
     if (!open && line[i] === '/' && line[i + 1] === '*') { open = true; i++; }
     else if (open && line[i] === '*' && line[i + 1] === '/') { open = false; i++; }
+    else if (!open) {
+      // The same token boundaries as highlightSource: delimiters in strings or line comments are not blocks.
+      if (line.startsWith('//', i) || (line[i] === '#' && line[i + 1] !== '!') || (line.startsWith('--', i) && /\s/.test(line[i + 2] ?? ''))) break;
+      if ('\'"`'.includes(line[i])) {
+        const quote = line[i++];
+        while (i < line.length && line[i] !== quote) i += line[i] === '\\' ? 2 : 1;
+      }
+    }
   }
   return open;
 }

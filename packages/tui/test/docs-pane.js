@@ -10,6 +10,89 @@ const { stripSgr, displayWidth } = require('../dist/textwidth');
 
 const key = (k, mods = {}) => ({ t: 'key', key: k, ctrl: false, alt: false, shift: false, ...mods });
 
+test('docs source: gutter paint, find across wraps, citation and link clicks share text coordinates', async t => {
+  const { Terminal } = require('@xterm/headless');
+  const file = '/synthetic/example.ts', cols = 43, height = 22;
+  const text = ['const s = "' + 'a'.repeat(35) + 'needle";', ...Array.from({ length: 10 }, () => 'const n = 7;')].join('\n');
+  const doc = tui.renderDoc(text, cols, { markdown: false, depth: '256', file });
+  let v = tui.showDocsTab(tui.emptyDocsView(), { kind: 'file', title: 'example.ts', file });
+  for (const k of [key('f', { ctrl: true }), ...[...'needle'].map(ch => key(ch))]) v = tui.docsKey(v, k, 10, doc).v;
+  v = tui.setDocsTab(v, { ...tui.activeDocsTab(v), scroll: 0 });
+  // Local file links use text columns; the gutter must shift the mouse hit and the OSC 8 label together.
+  const url = 'file:///synthetic/next.ts:3';
+  doc.links = new Map([[0, [{ from: 0, to: 5, url }]]]);
+  const layout = tui.docsLayout(v, cols, height, doc, '256');
+  assert.ok(layout.lines.some(row => row.includes('Find: needle▏  1/1')));
+  const hit = layout.hits.find(h => h.kind === 'link');
+  assert.deepEqual([hit.from, hit.to], [3, 8]);
+  const mouse = col => tui.docsMouse(v, { t: 'mouse', kind: 'down', button: 0, row: hit.row, col, ctrl: false, alt: false, shift: false }, layout, doc).effect;
+  assert.equal(mouse(2), null, 'gutter is not a link');
+  assert.deepEqual(mouse(3), { t: 'show', file: '/synthetic/next.ts', line: 3, byHand: true });
+  assert.equal(mouse(8), null, 'exclusive right edge');
+  const terminal = new Terminal({ cols, rows: height, allowProposedApi: true });
+  t.after(() => terminal.dispose());
+  await new Promise(resolve => terminal.write(layout.lines.join('\r\n'), resolve));
+  const line = terminal.buffer.active.getLine(hit.row);
+  assert.equal(line.translateToString(true), ' 1 const s =');
+  assert.ok(line.getCell(1).isDim(), 'number is dim');
+  assert.ok(!line.getCell(3).isDim(), 'text is not dimmed by the gutter');
+  assert.equal(terminal.buffer.active.getLine(hit.row + 1).translateToString(true).slice(0, 3), '   ', 'continuation is unnumbered');
+  let highlighted = '';
+  for (let y = hit.row; y < height; y++) for (let x = 0; x < cols; x++) {
+    const cell = terminal.buffer.active.getLine(y).getCell(x);
+    if (cell.getBgColor() === 3) { assert.ok(x >= doc.gutter, 'find never highlights the gutter'); highlighted += cell.getChars(); }
+  }
+  assert.equal(highlighted, 'needle', 'the match straddles two rows at the shifted text columns');
+  v = tui.docsKey(v, key('escape'), 10, doc).v;
+  v = tui.setDocsTab(v, { ...tui.activeDocsTab(v), scroll: 1 });
+  assert.match(stripSgr(tui.docsLayout(v, cols, height, doc, '256').lines[2]), /^   "/, 'scrolling into a continuation does not repeat its number');
+  v = tui.setDocsTab(v, { ...tui.activeDocsTab(v), view: { kind: 'file', title: 'example.ts', file, line: 10 } });
+  v = tui.scrollToDocsCitation(v, doc, 2);
+  assert.equal(tui.activeDocsTab(v).scroll, doc.src[9]);
+  const cited = tui.docsLayout(v, cols, 10, doc, '256');
+  assert.match(stripSgr(cited.lines[2]), /^10 const n = 7;/);
+  assert.ok(cited.lines.every(row => displayWidth(row.replace(/\x1b\]8;;[^\x1b]*\x1b\\/g, '')) <= cols), 'citation fill leaves room for gutter');
+  v = tui.docsKey(v, key('f', { ctrl: true }), 3, doc).v;
+  v = tui.docsKey(v, key('0'), 3, doc).v;
+  assert.ok(tui.docsFrame(v, cols, height, doc, '256').some(row => row.includes('0 matches')), 'line numbers are not searched');
+});
+
+test('docs source: controller caches pretty JSON and source layout between inputs and paint', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-source-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'data.json');
+  fs.writeFileSync(file, '{"ready":true,"count":42}');
+  const controller = tui.createDocsController({ depth: '256' });
+  t.after(() => controller.close());
+  controller.resize(60, 24); controller.show({ file }); controller.prepare();
+  const first = controller.snapshot();
+  assert.deepEqual(first.doc.rows.map(stripSgr), ['{', '  "ready": true,', '  "count": 42', '}']);
+  assert.match(first.doc.rows[1], /\x1b\[38;5;108m"ready"/);
+  assert.equal(first.doc.gutter, 2);
+  assert.deepEqual(first.doc.lineNumbers, [1, 2, 3, 4], 'JSON numbers describe the pretty preview');
+  const content = require('../dist/docs-content'), syntax = require('../dist/syntax');
+  const original = content.renderDoc; let layouts = 0;
+  t.mock.method(content, 'renderDoc', (...args) => { layouts++; return original(...args); });
+  controller.handle(key('j')); controller.prepare(); controller.resize(60, 24);
+  assert.equal(controller.snapshot().doc, first.doc);
+  assert.equal(layouts, 0);
+  controller.resize(41, 24);
+  assert.equal(layouts, 1, 'one new layout on resize');
+  assert.equal(controller.snapshot().doc.gutter ?? 0, 0);
+  controller.resize(60, 24);
+  assert.equal(layouts, 2);
+  const snapshot = controller.snapshot();
+  for (const name of ['statSync', 'readFileSync', 'openSync']) t.mock.method(fs, name, () => { assert.fail('filesystem access on paint'); });
+  t.mock.method(syntax, 'highlightSource', () => { assert.fail('tokenisation on paint'); });
+  for (let i = 0; i < 3; i++) tui.docsLayout(snapshot.view, 60, 24, snapshot.doc, '256');
+  assert.equal(layouts, 2);
+  t.mock.restoreAll();
+  fs.writeFileSync(file, '{"changed":false}');
+  controller.show({ file }); controller.prepare();
+  assert.match(stripSgr(controller.snapshot().doc.rows.join('\n')), /"changed": false/);
+  assert.notEqual(controller.snapshot().doc, snapshot.doc, 'file stamp invalidates cached colours and numbers');
+});
+
 test('docs pane: a document is parsed as markdown; the dashboard\'s line renderer stays exported', () => {
   assert.equal(typeof tui.mdAnsiLine, 'function');
   assert.equal(tui.mdAnsiLine('# Title', '256'), '\x1b[1mTitle\x1b[22m');
@@ -1237,12 +1320,12 @@ setInterval(() => {
   const first = start('frames-1', { OAK_DOCS_FILE: path.join(work, 'a.txt') });
   await first.until('a.txt is shown', () => first.screen()[0]?.includes('a.txt ×'));
   fs.writeFileSync(core.docsLockFile(state, 'w1:t1').replace(/\.lock$/, '.request'), JSON.stringify({ kind: 'show', file: path.join(work, 'b.txt') }));
-  await first.until('b.txt is shown', () => first.screen()[0]?.includes('b.txt ×') && first.screen().includes('b only'));
+  await first.until('b.txt is shown', () => first.screen()[0]?.includes('b.txt ×') && first.screen().includes('1 b only'));
   await first.type('\x1b[<0;3;1M\x1b[<0;3;1m');
   await first.type('jjjjj');
-  // The first line of the body, below a header that a long path may wrap.
-  const top = (screen) => screen.find((row) => /^line \d+$/.test(row));
-  await first.until('a.txt is scrolled', () => top(first.screen()) === 'line 5');
+  // The first line of the body, below a header that a long path may wrap. Its 100-line gutter has three digits.
+  const top = (screen) => screen.find((row) => /^ *\d+ line \d+$/.test(row));
+  await first.until('a.txt is scrolled', () => top(first.screen()) === '  6 line 5');
   // The frame is 80 columns (output is a file): › is in column 79.
   await first.type('\x1b[<0;79;1M\x1b[<0;79;1m');
   assert.deepEqual(await first.exited, [0, null], 'the pane ends: herdr closes it');
@@ -1251,7 +1334,7 @@ setInterval(() => {
   assert.ok(fs.existsSync(saved), 'its tabs are kept');
   // The next pane for the session ("Show session docs") opens them again, a.txt active where it was read.
   const second = start('frames-2');
-  await second.until('the tabs are back', () => /a\.txt ×.*b\.txt ×/.test(second.screen()[0] ?? '') && top(second.screen()) === 'line 5');
+  await second.until('the tabs are back', () => /a\.txt ×.*b\.txt ×/.test(second.screen()[0] ?? '') && top(second.screen()) === '  6 line 5');
   assert.match(second.screen()[1], /a\.txt(?: {2}1\/| *$)/, 'a.txt is the active tab, its header on the row below the tabs (a long path wraps it)');
   assert.ok(!fs.existsSync(saved), 'once: the saved tabs are used up');
   await second.type('\x1b[<0;3;1M\x1b[<0;3;1m');
@@ -1348,7 +1431,7 @@ setInterval(() => {
   const first = start('frames-1', { OAK_DOCS_FILE: path.join(work, 'a.txt') });
   await first.until('a.txt is shown', () => first.screen()[0]?.includes('a.txt ×'));
   request({ kind: 'show', file: path.join(work, 'b.txt') });
-  await first.until('b.txt is shown', () => bar(first.screen()) && first.screen().includes('b only'));
+  await first.until('b.txt is shown', () => bar(first.screen()) && first.screen().includes('1 b only'));
   // › (column 79 of the 80 a file's frame has): the agent's pane grows right over it, as far as herdr lets it.
   await first.type('\x1b[<0;79;1M\x1b[<0;79;1m');
   await first.until('the rail is shown', () => rail(first.screen()));
@@ -1361,7 +1444,7 @@ setInterval(() => {
   assert.ok(rail(first.screen()) && logged().length === 1, 'other keys, ctrl+c among them, are not read on the rail');
   // A tab's name (row 3, 1-based 4): back to where the split was, on that tab.
   await first.type('\x1b[<0;3;4M\x1b[<0;3;4m');
-  await first.until('the pane is back on b.txt', () => bar(first.screen()) && first.screen().includes('b only'));
+  await first.until('the pane is back on b.txt', () => bar(first.screen()) && first.screen().includes('1 b only'));
   assert.deepEqual(logged()[1].pane_id + ' ' + logged()[1].direction, 'w1:p2 left');
   assert.ok(Math.abs(logged()[1].amount - 0.4) < 1e-9 && Math.abs(ratio() - 0.5) < 1e-9, `back to 0.5: ${JSON.stringify(logged())} ${ratio()}`);
   // > hides it and < shows it again; > pressed twice at once, the second waits on the first rather than closing the pane.
@@ -1379,7 +1462,7 @@ setInterval(() => {
   await first.type('>');
   await first.until('the rail a third time', () => rail(first.screen()));
   request({ kind: 'show', file: path.join(work, 'a.txt') });
-  await first.until('back on a.txt', () => bar(first.screen()) && first.screen().includes('a only'));
+  await first.until('back on a.txt', () => bar(first.screen()) && first.screen().includes('1 a only'));
   assert.ok(Math.abs(ratio() - 0.5) < 1e-9);
   // Ended on the rail (here a newer pane took over): hidden by hand, its tabs kept.
   await first.type('>');

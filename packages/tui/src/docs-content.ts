@@ -7,6 +7,9 @@ import { sanitizeCell, stripSgr, wrapVisible } from './textwidth';
 import { isImagePath } from './doc-image-decode';
 import { renderMarkdown, type DocLink } from './doc-markdown';
 import type { DocImage, ImageCaps } from './doc-images';
+import { renderDocsDiff } from './docs-diff';
+import { blockStateAfter, highlightShell, highlightSource } from './syntax';
+import type { ColorDepth } from './glyphs';
 
 export type DocContent =
   | { kind: 'text'; text: string; size: number; truncated: boolean; stamp: string }
@@ -119,6 +122,10 @@ export function cleanLine(s: string): string {
 
 export interface RenderedDoc {
   rows: string[];
+  /** Space reserved on the left, painted by docsLayout. Rows and link spans remain in text coordinates. */
+  gutter?: number;
+  /** Source line number at each display row, or zero for a wrapped continuation. Only present with a gutter. */
+  lineNumbers?: number[];
   /** The first row of each source line. */
   src: number[];
   /** Each source line's unwrapped text, which find searches across display row boundaries. */
@@ -135,19 +142,46 @@ export interface RenderedDoc {
   edits?: Map<number, number>;
 }
 
+const SOURCE_EXTS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.py', '.pyi', '.rs', '.go',
+  '.json', '.jsonc', '.jsonl', '.yaml', '.yml', '.toml', '.c', '.h', '.cc', '.cpp', '.hpp', '.cs', '.java', '.kt', '.kts', '.swift', '.rb', '.php']);
+const SHELL_EXTS = new Set(['.sh', '.bash', '.zsh', '.fish']);
+const PATCH_EXTS = new Set(['.patch', '.diff']);
+// Tokenisation is bounded separately from the reader's byte limit; big/minified sources still have a plain preview.
+const SOURCE_HIGHLIGHT_BYTES = 256 * 1024;
+const SOURCE_HIGHLIGHT_LINES = 10_000;
+const SOURCE_HIGHLIGHT_LINE = 16_384;
+
 /**
  * The file's rows at `cols`. Markdown is laid out as Codex's sidebar lays it out (doc-markdown.ts): headings, lists
  * and task items, tables fitted to the width, code in colour, links with their targets, footnotes, and Mermaid
  * flowcharts, math and local images drawn (`images`: what the terminal can draw; a remote image shows its alt text and
- * URL and is never fetched). Any other text is plain, each line wrapped to the width with its indentation kept.
+ * URL and is never fetched). Source files use the shared highlighter; unknown/large files stay plain. Text files
+ * reserve a gutter at Codex's width threshold, with one number per source line (pretty-printed line for JSON).
  */
 export function renderDoc(text: string, cols: number, o: { markdown: boolean; depth: 'none' | string; file?: string; images?: ImageCaps | null }): RenderedDoc {
-  const width = Math.max(4, cols);
   const lines = text.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n').map(cleanLine);
   if (o.markdown) {
-    const r = renderMarkdown(lines, width, { depth: o.depth, file: o.file, images: o.images });
+    const r = renderMarkdown(lines, Math.max(4, cols), { depth: o.depth, file: o.file, images: o.images });
     return { rows: r.rows, src: r.src, logicalRows: r.logicalRows, indents: r.indents, ...(r.links.size ? { links: r.links } : {}), ...(r.images.length ? { images: r.images } : {}) };
   }
+  // Codex sidebar_document.rs gives rendered Markdown no line_starts; transcript_view/document.rs:90 reserves
+  // digits + one space only above 40 + digits columns. Messages/trace summaries without a file are unnumbered too.
+  const digits = String(lines.length).length;
+  const gutter = o.file && text.length && cols > 40 + digits ? digits + 1 : 0;
+  const width = Math.max(4, cols - gutter);
+  const numbered = (doc: RenderedDoc): RenderedDoc => {
+    if (!gutter) return doc;
+    const lineNumbers = new Array<number>(doc.rows.length).fill(0);
+    doc.src.forEach((row, i) => { lineNumbers[row] = i + 1; });
+    return { ...doc, gutter, lineNumbers };
+  };
+  const ext = path.extname(o.file ?? '').toLowerCase();
+  // Keep patch colours owned by docs-diff.ts (including diffLineSgr), with file numbering here, not in the diff tab.
+  if (PATCH_EXTS.has(ext)) return numbered({ ...renderDocsDiff(lines.join('\n') + '\n', width, o.depth), logicalRows: lines });
+  const syntax = o.depth !== 'none' && (SOURCE_EXTS.has(ext) || SHELL_EXTS.has(ext))
+    && Buffer.byteLength(text, 'utf8') <= SOURCE_HIGHLIGHT_BYTES && lines.length <= SOURCE_HIGHLIGHT_LINES
+    && lines.every(line => line.length <= SOURCE_HIGHLIGHT_LINE);
+  let block = false;
   const rows: string[] = [];
   const src: number[] = [];
   const indents: number[] = [];
@@ -157,8 +191,11 @@ export function renderDoc(text: string, cols: number, o: { markdown: boolean; de
     const lead = /^ */.exec(line)![0];
     const indent = lead.length > width - 8 ? lead.slice(0, Math.max(0, width - 8)) : lead;
     const body = line.slice(lead.length);
-    (body ? wrapVisible(body, width - indent.length) : ['']).forEach((part, k) => { rows.push(indent + part); indents.push(k ? indent.length : 0); });
+    const colored = !syntax ? body : SHELL_EXTS.has(ext) ? highlightShell(body, o.depth as ColorDepth)
+      : highlightSource(body, o.depth as ColorDepth, block);
+    if (syntax && !SHELL_EXTS.has(ext)) block = blockStateAfter(line, block);
+    (body ? wrapVisible(colored, width - indent.length) : ['']).forEach((part, k) => { rows.push(indent + part); indents.push(k ? indent.length : 0); });
   }
-  return { rows, src, logicalRows: lines, indents };
+  return numbered({ rows, src, logicalRows: lines, indents });
 }
 
