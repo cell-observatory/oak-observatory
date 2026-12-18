@@ -231,8 +231,15 @@ strikethrough and autolinks, plus footnotes.
   the document; `file:` URLs work. An image on a line with other text is named in the text and
   drawn below the line. A remote image shows its alt text and URL and is never fetched.
 - A fenced `mermaid` block holding a flowchart (`flowchart` or `graph`, any direction) is drawn as
-  a text diagram, labels with `<br>` line breaks included. Other diagram types, subgraphs, and
-  diagrams wider than the pane stay code blocks, under a line that says why.
+  a text diagram. Nodes are laid out in ranks, several side by side, and an edge that spans ranks
+  runs beside the boxes it passes. Labels wrap inside their boxes at word boundaries and are never
+  cut; `<br>` line breaks are kept, and edge labels sit on their edges. Edges may be solid or
+  dashed, with an arrow at either end, both (`<-->`) or neither. A `subgraph … end` block is drawn
+  as a frame with its title. Round, circle, hexagon, database, parallelogram and flag shapes each
+  have their own corners or mark. `classDef`, `class`, `style`, `linkStyle` and `click` lines are
+  ignored. A left-to-right diagram that does not fit the pane's width is drawn top to bottom under
+  a line that says so. Other diagram types, nested subgraphs, and diagrams too wide for the pane
+  even top to bottom stay code blocks, under a line that says why.
 - TeX math in `$…$`, `\(…\)`, `$$…$$` and `\[…\]` is drawn in Unicode: Greek letters, sub- and
   superscripts, fractions (stacked in display math), roots, `\mathbb`, accents including
   `\widetilde`, and labelled `\underbrace`. A `$` in prose stays text, by Codex's rule: an opening
