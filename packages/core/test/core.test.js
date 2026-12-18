@@ -22553,10 +22553,11 @@ test('tui: herdr-style pane borders draw by default; OBSERVATORY_BOXES=0 opts ou
     assert.ok(!/┌─ Sessions/.test(top), 'no box wraps the master');
     assert.ok(/ ┌─ Session /.test(top), 'the Session DETAIL sits beside it, boxed — title inline');
     assert.ok(!/>Sessions/.test(top) && !/>Session /.test(top), 'the `>` focus marker is gone (the coral title/border is the signal)');
-    // ONLY the detail wears a boxed foot and │-bounded body rows now; the borderless master contributes
+    // The detail and Docs each wear a boxed foot and │-bounded body rows; the borderless master contributes
     // neither (with no sessions its region is blank — a real session there would draw its own blob box).
     const foot = lines.find((l) => /└─+┘$/.test(l));
-    assert.ok(foot && !/┘.*┘/.test(foot), 'the detail wears a single boxed foot; the master adds none');
+    assert.equal((foot?.match(/└─+┘/g) ?? []).length, 2, 'the detail and Docs each wear one boxed foot');
+    assert.ok(foot.indexOf('└') > top.indexOf('Sessions') + 'Sessions'.length, 'the master adds none');
     assert.ok(lines.some((l) => /│$/.test(l) && !/^│/.test(l)), 'detail body rows close with │; the borderless master edge opens none');
   } finally {
     if (prev === undefined) delete process.env.OBSERVATORY_BOXES;

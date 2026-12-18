@@ -391,15 +391,21 @@ const masterCols = Math.floor(140 * 0.3); // the Observatory master's width at 1
       await new Promise(r => setTimeout(r, 500));
       assert.equal(doc().view.title, first, 'moving the master cursor does not move the pinned docs');
       await key('d'); assert.equal(docsReads.at(-1), state.scopeWorker.session, 'a new pin retargets docs');
+      // The Observatory's own filter takes every typed character, window keys included.
+      await key('\x1b[15~'); const before = JSON.stringify(state.tabs[state.activeTab].root);
+      await key('/'); await key('zm.<_[');
+      assert.equal(state.filter, 'zm.<_[', 'the filter takes z, m, ., <, _ and [ as text');
+      assert.equal(JSON.stringify(state.tabs[state.activeTab].root), before, 'no window command ran');
+      assert.ok(!state.tabs[state.activeTab].treeZoom && !state.tabs[state.activeTab].treeMinimized?.size, 'nothing zoomed or minimized');
+      await key('\x1b');
       await key('\x1b[17~'); await key('\x11');
       assert.match(state.status, /press ctrl\+q again to exit/);
       assert.ok(!doc().view.collapsed, 'quit is not a docs hide');
     } else if (check === 'docs-migration' || check === 'docs-migration-closed') {
       const tab = state.tabs[state.activeTab];
-      const saved = () => saves.at(-1).layout.tabs.observatory;
       assert.equal(tui.leafViews(tab.root).includes('docs'), check === 'docs-migration');
       if (check === 'docs-migration') {
-        assert.equal(saved().docsAdded, true, 'migration marker is saved before the first close');
+        assert.equal(saves.length, 0, 'starting OAK writes no prefs');
         await key('\x1b[17~'); await key(':close pane'); await key('\r');
         assert.ok(!tui.leafViews(tab.root).includes('docs'));
         const parsed = realCore.parsePrefs(saves.at(-1)).layout.tabs.observatory;

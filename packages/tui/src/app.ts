@@ -1522,9 +1522,9 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       } finally { observatory.close(); }
       state.now = Date.now();
       state.status = state.error || (views ? `${target.slice(0, 8)} · one frame (--once)` : target ? 'no view data for this session' : noSessionStatus());
-      const onceDocs = createObservatoryDocs(core, state, { depth: colorDepth });
       const root = tabs[active]?.root;
-      if (root) {
+      const onceDocs = root ? createObservatoryDocs(core, state, { depth: colorDepth }) : null;
+      if (root && onceDocs) {
         const empty = emptyLeaves(state, root, cols, glyphs, colorDepth);
         const places = resolveZoomedTree(root, { x: 0, y: 0, w: cols, h: rows - chromeBottom(rows) }, tabs[active].treeFocus, tabs[active].treeZoom, empty).placements;
         onceDocs.sync(places.filter(p => p.view === 'docs' && !tabs[active].treeMinimized?.has(p.id)).map(p => {
@@ -1534,7 +1534,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       for (const line of renderDashFrame(state, { cols, rows, color: colorDepth, glyphs })) {
         out.write(line + '\n');
       }
-      onceDocs.close();
+      onceDocs?.close();
     })();
     return;
   }
@@ -3978,8 +3978,6 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     editor: () => prefs.editor, images: () => docsImages.caps,
     changed: () => schedulePaint(), write: text => { out.write(text); },
     suspend: suspendTerminal, resume: () => { resumeTerminal(); docsImages.reset(); out.write(docsImages.probe()); } });
-  // Persist the migration immediately, including a layout already containing Docs. A later close keeps the marker.
-  if (!prefs.layout?.tabs?.observatory?.docsAdded) saveLayout();
   syncSessionDocs();
   out.write(docsImages.probe());
   docsTick = setInterval(syncSessionDocs, DOCS_REFRESH_MS);
@@ -8012,8 +8010,8 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
       sessionDocs?.handle(docsPane, { ...ev, shift: !!ev.shift, t: 'key' });
       return;
     }
-    // Window commands belong to the tree too, including while docs prompts are typing.
-    if (!state.overlay && !state.confirm && tabs[active]?.root && !ev.ctrl && !ev.alt) {
+    // Window commands belong to the tree too, but never while the tab's filter or the diff's find takes typing.
+    if (!state.overlay && !state.confirm && !filterOpen && !diffFindOpen && tabs[active]?.root && !ev.ctrl && !ev.alt) {
       const tab = tabs[active], focus = tab.treeFocus ?? firstLeafId(tab.root!);
       if (docsAction === 'minimize') {
         const minimized = new Set(tab.treeMinimized);
