@@ -138,3 +138,13 @@ test('agent start: Codex receives all writable roots and always its output folde
   const args = core.delegatedArgs('codex', { cwd: '/repo', out: '/output', writableRoots: ['/cache', '/cache', '/build'] });
   assert.ok(args.includes(`sandbox_workspace_write.writable_roots=${JSON.stringify(['/cache', '/build', '/output'].map(p => path.resolve(p)))}`));
 });
+
+test('agent setup: every installed guide tells a parent its agents never wait for the user: it owns them, watches them with --until any, answers with tell and closes them (2026-12-18)', () => {
+  for (const guide of [core.OAK_DELEGATE_SKILL, core.OAK_CODEX_BLOCK]) {
+    for (const words of ['Agents you start never wait for the user.', 'starts Claude Code in auto mode and Codex with approval never', 'You own the agents you start',
+      'oak agent wait <id> --until any', 'answer it with oak agent tell', 'Never leave one waiting on the user', 'Run oak agent close <id>.']) {
+      assert.ok(guide.includes(words), words);
+    }
+  }
+  assert.ok(core.OAK_BUILDER.includes('The parent that started you answers with oak agent tell.'), 'the agent knows who answers it');
+});

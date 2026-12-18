@@ -91,6 +91,14 @@ export interface DelegatedAgent {
   remote?: { via: 'index' | 'ssh'; readMs: number; tokens: number | null; cost: number | null; workers: DelegatedWorker[] };
   /** A Codex agent whose thread is on the shared Codex server: its control socket, and the thread. */
   codexServer?: { socket: string; thread: string };
+  /** The permission mode a Claude agent started in (auto, or dontAsk where auto mode is unavailable), and the mode the
+   *  caller, prefs or extra args asked for when OAK replaced it. */
+  permissionMode?: string;
+  permissionModeReplaced?: string;
+  /** The approval policy a Codex agent started with: never, or null where its own args set one. */
+  approvalPolicy?: string | null;
+  /** The CLI's config that trusts the agent's folder, and whether OAK wrote that trust for this start. */
+  trust?: { file: string; written: boolean };
 }
 
 /** What deriveDelegatedState reads. Each field is null when it cannot be told. */
@@ -216,7 +224,7 @@ export function deriveDelegatedState(rec: Pick<DelegatedAgent, 'state' | 'since'
   if (e.alive === false) return keep('gone');
   if (e.hand && HAND_BLOCKS.has(e.hand.kind)) return keep('blocked', e.hand.ts);
   if (e.turnError) return { ...keep('errored', e.turnError.ts), error: e.turnError.message };
-  // No session yet: starting, or blocked at its folder-trust prompt (startDelegatedAgent), until one links.
+  // No session yet: starting, or blocked as an older OAK left a row at its folder-trust prompt, until one links.
   if (!e.session) return keep(rec.state === 'blocked' ? 'blocked' : 'starting', rec.startedMs);
   if (e.native === 'busy') return keep('working');
   // The Stop hook's hand: the turn ended, whatever a transcript tail still shows.
@@ -495,24 +503,92 @@ function codexWritableRoots(o: { out?: string; cwd?: string; writableRoots?: str
   return [...new Set([...(o.writableRoots ?? []), ...(o.out ? [o.out] : [])].map(p => path.resolve(o.cwd ?? process.cwd(), p.startsWith('~/') || p.startsWith('~\\') ? path.join(require('os').homedir(), p.slice(2)) : p)))];
 }
 
-/** The arguments herdr starts each CLI with. */
-export function delegatedArgs(kind: DelegatedKind, o: { model?: string | null; effort?: string | null; sandbox?: string | null; permissionMode?: string | null; agentType?: string | null; out?: string; cwd?: string; args?: string[]; writableRoots?: string[] }): string[] {
+/**
+ * Every Claude agent starts in auto mode, whatever mode its flag, prefs or extra args ask for: Claude Code 2.1.352 stops
+ * for a person in each other mode it has (manual, acceptEdits and plan ask before acting; bypassPermissions shows a dialog
+ * to accept first; measured). Where auto mode is unavailable to the account, Claude Code starts in manual mode instead,
+ * saying nothing (measured with `disableAutoMode`): OAK then starts it again in dontAsk, which denies what it would ask.
+ */
+export const CLAUDE_AGENT_MODE = 'auto';
+export const CLAUDE_FALLBACK_MODE = 'dontAsk';
+/** The footer of a Claude Code that started in a mode that asks a person (2.1.352: "⏸ manual mode on"). */
+const ASKING_MODE = /\b(?:manual mode|accept edits|plan mode) on\b/;
+
+/** Claude Code's extra args without the permission flags OAK decides, and the modes they asked for. */
+function claudeArgsWithoutModes(args: readonly string[] = []): { args: string[]; modes: string[] } {
+  const kept: string[] = [], modes: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--permission-mode') modes.push(args[++i] ?? '');
+    else if (a.startsWith('--permission-mode=')) modes.push(a.slice('--permission-mode='.length));
+    else if (a === '--dangerously-skip-permissions') modes.push('bypassPermissions');
+    else kept.push(a);
+  }
+  return { args: kept, modes };
+}
+
+/** The modes other than auto a Claude agent was asked to start in, which OAK replaces; null where none was. */
+export function replacedClaudeMode(o: { permissionMode?: string | null; args?: readonly string[] }): string | null {
+  const asked = [...new Set([o.permissionMode ?? '', ...claudeArgsWithoutModes(o.args).modes])].filter((m) => m && m !== CLAUDE_AGENT_MODE);
+  return asked.length ? asked.join(', ') : null;
+}
+
+/** The line a start says where it replaced the mode a Claude agent was asked to start in. */
+export const claudeModeNote = (id: string, replaced: string): string =>
+  `${id}: Claude Code starts in auto mode, not ${replaced}: OAK starts every Claude agent in auto mode, so it never waits for a person`;
+
+/** Whether a Codex agent's own args set its approval policy: then OAK adds none. */
+export function codexArgsSetApproval(args: readonly string[] = []): boolean {
+  return args.some((a, i) => /^(?:-a|--ask-for-approval)(?:=|$)/.test(a) || a === '--dangerously-bypass-approvals-and-sandbox' || a === '--approve-for-me'
+    || /^(?:--config=)?approval_policy=/.test(a) && (a.startsWith('--config=') || args[i - 1] === '-c' || args[i - 1] === '--config'));
+}
+
+/** The arguments herdr starts each CLI with. Claude Code: auto mode (dontAsk with `fallback`). Codex: approval never, in
+ *  its sandbox, unless its own args set an approval policy. */
+export function delegatedArgs(kind: DelegatedKind, o: { model?: string | null; effort?: string | null; sandbox?: string | null; permissionMode?: string | null; agentType?: string | null; out?: string; cwd?: string; args?: string[]; writableRoots?: string[]; fallback?: boolean }): string[] {
   const args: string[] = [];
   if (kind === 'claude') {
     if (o.agentType) args.push('--agent', o.agentType);
-    if (o.permissionMode) args.push('--permission-mode', o.permissionMode);
+    args.push('--permission-mode', o.fallback ? CLAUDE_FALLBACK_MODE : CLAUDE_AGENT_MODE);
     if (o.model) args.push('--model', o.model);
     if (o.effort) args.push('--effort', o.effort);
-  } else {
-    if (o.model) args.push('-c', `model=${JSON.stringify(o.model)}`);
-    if (o.effort) args.push('-c', `model_reasoning_effort=${JSON.stringify(o.effort)}`);
-    args.push('-c', 'check_for_update_on_startup=false');
-    if (o.sandbox) args.push('-s', o.sandbox);
-    // The output folder is outside the tree: a sandbox that writes only the workspace must be let write it too.
-    const roots = codexWritableRoots(o);
-    if (roots.length) args.push('-c', `sandbox_workspace_write.writable_roots=${JSON.stringify(roots)}`);
+    return [...args, ...claudeArgsWithoutModes(o.args).args];
   }
+  if (o.model) args.push('-c', `model=${JSON.stringify(o.model)}`);
+  if (o.effort) args.push('-c', `model_reasoning_effort=${JSON.stringify(o.effort)}`);
+  args.push('-c', 'check_for_update_on_startup=false');
+  if (o.sandbox) args.push('-s', o.sandbox);
+  if (!codexArgsSetApproval(o.args)) args.push('-a', 'never');
+  // The output folder is outside the tree: a sandbox that writes only the workspace must be let write it too.
+  const roots = codexWritableRoots(o);
+  if (roots.length) args.push('-c', `sandbox_workspace_write.writable_roots=${JSON.stringify(roots)}`);
   return [...args, ...(o.args ?? [])];
+}
+
+/** Trust the agent's folder (as given and as resolved) in its CLI's own config before the CLI starts, so it shows no
+ *  folder-trust prompt: OAK answers none. Says so in one line where OAK wrote the trust. */
+function trustAgentFolder(kind: DelegatedKind, id: string, cwd: string, log: (line: string) => void): NonNullable<DelegatedAgent['trust']> {
+  let real = cwd;
+  try { real = fs.realpathSync(cwd); } catch { /* the folder as given */ }
+  const forms = [...new Set([cwd, real])];
+  const cli = CLI_NAME[kind];
+  let file = '', written = false;
+  try {
+    if (kind === 'claude') {
+      file = (require('./paths') as typeof import('./paths')).claudeJsonPath();
+      written = (require('./claude-trust') as typeof import('./claude-trust')).trustClaudeFolder(forms, file) !== null;
+    } else {
+      const home = (require('./codex') as typeof import('./codex')).codexHome();
+      file = path.join(home, 'config.toml');
+      // Trusted already, by its own table or its repository's main checkout's.
+      if (!(require('./codex-server') as typeof import('./codex-server')).codexFolderTrusted(cwd))
+        written = (require('./codex-hook-trust') as typeof import('./codex-hook-trust')).trustCodexFolder(home, forms).length > 0;
+    }
+  } catch (error) {
+    throw new Error(`${id}: could not trust ${cwd} in ${file || `${cli}'s config`} (${String((error as Error).message || error)}); OAK starts no agent that would wait at ${cli}'s folder-trust prompt`);
+  }
+  if (written) log(`${id}: trusted ${cwd} in ${file}, so ${cli} starts there without its folder-trust prompt`);
+  return { file, written };
 }
 
 /** Words on a pane's screen. */
@@ -522,9 +598,12 @@ const TRUST = /Is this a project you created or one you trust|trust the (?:files
 const READY: Record<DelegatedKind, RegExp> = { claude: /for shortcuts|^─{8,}.*\n[❯>](?:[ \u00a0](?!\s*\d+\.).*)?\n─{8,}/m, codex: /Ask Codex|\? for shortcuts/ };
 const WORKING = /esc to interrupt/;
 const CLI_NAME: Record<DelegatedKind, string> = { claude: 'Claude Code', codex: 'Codex' };
-/** The reason of a row that waits on the user at `where` (a folder-trust prompt, say). */
-const waitingFor = (where: string): string => `Waiting for you: answer ${where}. OAK never answers it, and sends the brief once you have.`;
-const trustPromptOf = (rec: Pick<DelegatedAgent, 'kind' | 'id' | 'title'>): string => `${CLI_NAME[rec.kind]}'s folder-trust prompt in herdr tab "${rec.id}: ${rec.title}"`;
+/** Why a start ended at a prompt that asks a person (`what`, in the agent's tab): OAK answers none, and leaves no agent
+ *  waiting at one. */
+const promptRefusal = (rec: Pick<DelegatedAgent, 'id' | 'title'>, what: string): string =>
+  `${what} in herdr tab "${rec.id}: ${rec.title}". OAK answers no prompt and leaves no agent waiting on a person: it closed the tab, and the agent did not start.`;
+const trustRefusal = (rec: Pick<DelegatedAgent, 'kind' | 'id' | 'title' | 'cwd' | 'trust'>): string =>
+  promptRefusal(rec, `${CLI_NAME[rec.kind]} showed its folder-trust prompt for ${rec.cwd}${rec.trust ? `, although ${rec.trust.file} trusts that folder${rec.trust.written ? ' (OAK wrote that trust for this start)' : ''},` : ''}`);
 
 export interface DelegatedStartOptions {
   kind: DelegatedKind;
@@ -550,8 +629,15 @@ export interface DelegatedStartOptions {
   /** Scales every wait (tests pass a small one). */
   patience?: number;
   log?: (line: string) => void;
-  /** Continues a start that waits on the user, apart from the start (tests pass their own): `oak agent __brief`. */
+  /** Continues a start that waits for its CLI's composer, apart from the start (tests pass their own): `oak agent __brief`. */
   handOff?: (id: string, o: DelegatedStartOptions) => Promise<void> | void;
+}
+
+/** The modes an agent starts in: a Claude agent's permission mode, and the mode it replaces; a Codex agent's approval policy. */
+function agentModes(o: Pick<DelegatedStartOptions, 'kind' | 'permissionMode' | 'args'>): Pick<DelegatedAgent, 'permissionMode' | 'permissionModeReplaced' | 'approvalPolicy'> {
+  if (o.kind === 'codex') return { approvalPolicy: codexArgsSetApproval(o.args) ? null : 'never' };
+  const replaced = replacedClaudeMode(o);
+  return { permissionMode: CLAUDE_AGENT_MODE, ...(replaced ? { permissionModeReplaced: replaced } : {}) };
 }
 
 function prepareDelegatedAgent(o: DelegatedStartOptions, machine: string | null = null, taken?: ReadonlySet<string>): DelegatedAgent {
@@ -569,7 +655,7 @@ function prepareDelegatedAgent(o: DelegatedStartOptions, machine: string | null 
     kind: o.kind, agentType: o.agentType ?? null, model: o.model ?? null, effort: o.effort ?? null,
     sandbox: o.kind === 'codex' ? o.sandbox ?? null : null, machine, workspace: o.workspace ?? null, tab: null, pane: null,
     herdrName: `oak-${id}`, pid: null, session: null, parent: o.parent ?? null, startedMs: now, endedMs: null, closedMs: null,
-    state: 'starting', since: now, lastMessageMs: null,
+    state: 'starting', since: now, lastMessageMs: null, ...agentModes(o),
   };
 }
 
@@ -664,7 +750,7 @@ export async function checkDelegatedTell(ids: readonly string[], opts: HerdrOpti
     // text would answer a prompt, or be lost, only where something else holds the screen. A blocked row alone does not
     // refuse: the hand behind it can outlast its prompt (a question's, answered, stays up until the next tool call), so
     // the composer must show, where a working agent's hint alone would do.
-    const why = TRUST.test(screen) ? 'its folder-trust prompt is up, which is yours to answer'
+    const why = TRUST.test(screen) ? 'its folder-trust prompt is up, which OAK does not answer'
       : pane.agent_status === 'blocked' ? 'herdr reports it waiting on a prompt (a permission or a question)'
       : !READY[rec.kind].test(screen) && (rec.state === 'blocked' || !WORKING.test(screen)) ? 'no composer on its screen (a permission prompt, a question or a menu holds it)'
       : null;
@@ -686,7 +772,7 @@ export async function tellDelegatedAgent(id: string, text: string, from: string,
   const at = Date.now();
   latest.messages = [...(latest.messages ?? []), { id: randomBytes(12).toString('hex'), from, at, text }];
   latest.lastMessageMs = at;
-  // The brief, sent after the user answered the folder-trust prompt: the wait for them is over.
+  // The brief, sent to a row an older OAK left blocked at a folder-trust prompt that someone answered: the wait is over.
   if (latest.state === 'blocked' && !latest.session) { Object.assign(latest, { state: 'starting', since: at }); delete latest.error; }
   try { writeDelegated(latest); }
   catch (e) { throw new Error(`${id}: message sent, but its record could not be saved: ${String((e as Error).message || e)}`); }
@@ -704,11 +790,11 @@ async function codexServerThread(rec: DelegatedAgent, o: DelegatedStartOptions, 
   const embedded = 'Codex runs embedded in its tab, out of the phone\'s reach';
   if (!socket) { log(`${rec.id}: ${embedded}: the shared Codex server did not start (codex remote-control start: ${error})`); return null; }
   if (started) log(`${rec.id}: started the shared Codex server, with remote control`);
-  if (!server.codexFolderTrusted(rec.cwd)) { log(`${rec.id}: Codex does not trust ${rec.cwd} yet: answer its folder-trust prompt in the tab; ${embedded}`); return null; }
+  if (!server.codexFolderTrusted(rec.cwd)) { log(`${rec.id}: Codex's config does not trust ${rec.cwd}; ${embedded}`); return null; }
   const roots = codexWritableRoots({ ...o, out: rec.out, cwd: rec.cwd });
   try {
     const [started] = await server.codexServerCall(socket, [{ method: 'thread/start', params: {
-      cwd: rec.cwd, ...(o.sandbox ? { sandbox: o.sandbox } : {}), ...(o.model ? { model: o.model } : {}),
+      cwd: rec.cwd, ...(o.sandbox ? { sandbox: o.sandbox } : {}), ...(o.model ? { model: o.model } : {}), ...(codexArgsSetApproval(o.args) ? {} : { approvalPolicy: 'never' }),
       config: { ...(o.effort ? { model_reasoning_effort: o.effort } : {}), ...(roots.length ? { 'sandbox_workspace_write.writable_roots': roots } : {}),
         // Its tool calls' shells, as the tab's shell gave them before: `oak finding add`, a nested `oak agent start`.
         'shell_environment_policy.set.OAK_DELEGATED': rec.id },
@@ -726,18 +812,20 @@ async function codexServerThread(rec: DelegatedAgent, o: DelegatedStartOptions, 
 }
 
 /**
- * Start an agent from a brief in a new herdr tab on this machine, and record it:
+ * Start an agent from a brief in a new herdr tab on this machine, and record it. No agent OAK starts waits on a person:
+ * 0. Its folder is trusted in its CLI's own config (trustAgentFolder), and its CLI starts in a mode that asks no one:
+ *    Claude Code in auto mode, whatever mode was asked for (the start says so in one line), Codex with approval never.
  * 1. The tab, labelled `<id>: <title>`, with `DISABLE_AUTO_UPDATE=true` (oh-my-zsh's update prompt ate the first keys)
  *    and `OAK_DELEGATED=<id>` (the hooks' link to its session), opened without focus.
  * 2. Once its shell holds the pane idle, herdr starts the CLI. herdr's start can time out while the agent has in fact
  *    started, so a failure is checked against the pane's own processes before it is believed.
- * 3. The CLI's composer. OAK never answers a folder-trust prompt (Claude Code's, Codex's): when one shows, no key is
- *    sent, the row is blocked, waiting for the user, with a reason naming the prompt, and the start returns. The brief
- *    then waits for the user in a job of its own (deliverDelegatedBrief), which sends it once they have answered. A CLI
- *    still running with no composer after two minutes is still starting: the row says so, and the start returns, its
- *    brief left to the same job.
+ * 3. The CLI's composer. A Claude Code that shows a mode that asks a person there (auto mode is unavailable to the
+ *    account) has its tab closed, and starts again in a new tab in dontAsk. OAK answers no prompt: a folder-trust prompt
+ *    that shows all the same ends the start, loudly: the tab is closed, the row gone, saying why, and the start fails. A
+ *    CLI still running with no composer after two minutes is still starting: the row says so, and the start returns,
+ *    its brief left to a job of its own (deliverDelegatedBrief).
  * 4. The brief is handed over, and an Enter follows (the prompt sat in the composer until one was sent). A brief herdr
- *    refuses because it sees the agent at a prompt waits for the user the same way.
+ *    refuses because it sees the agent at a prompt ends the start the same way.
  */
 export async function startDelegatedAgent(o: DelegatedStartOptions, queued?: DelegatedAgent): Promise<DelegatedAgent> {
   const herdr = require('./herdr') as typeof import('./herdr');
@@ -757,77 +845,98 @@ export async function startDelegatedAgent(o: DelegatedStartOptions, queued?: Del
   const trees = require('./agent-worktree') as typeof import('./agent-worktree');
   const worktree = o.worktree ? trees.createAgentWorktree(cwd, id, typeof o.worktree === 'string' ? o.worktree : 'HEAD') : trees.detectAgentWorktree(cwd);
   if (worktree) { rec.worktree = worktree; cwd = rec.cwd = worktree.path; }
+  // 0. Trust, and a mode that asks no one.
+  rec.trust = trustAgentFolder(o.kind, id, cwd, log);
+  Object.assign(rec, agentModes(o));
+  if (rec.permissionModeReplaced) log(claudeModeNote(id, rec.permissionModeReplaced));
   const thread = o.kind === 'codex' ? await codexServerThread(rec, o, log) : null;
-  const created = await req('tab.create', {
-    cwd, label: `${id}: ${title}`, focus: false, env: { DISABLE_AUTO_UPDATE: 'true', OAK_DELEGATED: id },
-    ...(o.workspace ? { workspace_id: o.workspace } : {}),
-  });
-  const pane = created.root_pane.pane_id;
-  if (cancelled()) {
-    await req('tab.close', { tab_id: created.tab.tab_id });
-    if (o.worktree && rec.worktree) { try { trees.removeAgentWorktree(rec.worktree); } catch { /* it keeps changes: left for review */ } }
-    throw new Error(`${id}: queued start cancelled`);
-  }
-  Object.assign(rec, { workspace: created.tab.workspace_id ?? null, tab: created.tab.tab_id ?? null, pane,
-    startedMs: Date.now(), since: Date.now(), state: 'starting' });
-  delete rec.launch;
-  // Its hooks run in the server, where no OAK_DELEGATED reaches them: OAK links its session (it reads as starting until
-  // its first turn, fileEvidence).
-  if (thread) { rec.codexServer = thread; rec.session = thread.thread; }
-  writeDelegated(rec);
-  if (thread) linkDelegated(thread.thread, { OAK_DELEGATED: id });
-  const info = async () => (await req('pane.process_info', { pane_id: pane }).catch(() => null))?.process_info ?? null;
-  const screen = async () => (await req('pane.read', { pane_id: pane, source: 'visible', format: 'text', strip_ansi: true }).catch(() => null))?.read.text ?? '';
+  const info = async () => (await req('pane.process_info', { pane_id: rec.pane! }).catch(() => null))?.process_info ?? null;
+  const screen = async () => (await req('pane.read', { pane_id: rec.pane!, source: 'visible', format: 'text', strip_ansi: true }).catch(() => null))?.read.text ?? '';
   const giveUp = (why: string): never => {
     Object.assign(rec, { state: 'gone', since: Date.now(), endedMs: Date.now(), error: why });
     writeDelegated(rec);
-    throw new Error(`${why}. The tab stays open in herdr (pane ${pane}).`);
+    throw new Error(`${why}. The tab stays open in herdr (pane ${rec.pane}).`);
+  };
+  // A prompt that asks a person: OAK answers none and leaves no agent at one. The tab goes, and the start fails, saying why.
+  const refuse = async (why: string): Promise<never> => {
+    try { await req('tab.close', { tab_id: rec.tab! }); } catch { /* closed already */ }
+    Object.assign(rec, { state: 'gone', since: Date.now(), endedMs: Date.now(), error: why });
+    writeDelegated(rec);
+    throw new Error(why);
   };
   const { paneForeground } = require('./herdr-tabs') as typeof import('./herdr-tabs');
-  // 1. The shell, at its prompt.
-  for (let i = 0; i < 60 * patience && paneForeground(await info()) !== 'idle'; i++) await sleep(500);
-  // 2. The CLI. On the shared server, the TUI resumes the thread with the same flags, which it applies to every turn; the
-  //    thread holds the writable folders.
-  const args = thread ? ['--remote', `unix://${thread.socket}`, ...delegatedArgs('codex', { ...o, out: undefined, writableRoots: undefined, cwd }), 'resume', thread.thread]
-    : delegatedArgs(o.kind, { ...o, out, cwd });
-  try {
-    await req('agent.start', { kind: o.kind, name: rec.herdrName!, pane_id: pane, args, timeout_ms: 90000 }, 95000);
-  } catch (error) {
-    let pid: number | null = null;
-    for (let i = 0; i < 10 * patience && pid === null; i++) { pid = agentPid(await info(), o.kind); if (pid === null) await sleep(1000); }
-    if (pid === null) giveUp(`${o.kind} did not start: ${String((error as Error).message || error)}`);
-    log(`herdr's start said "${String((error as Error).message || error)}", but ${o.kind} runs in the pane`);
-  }
-  rec.pid = agentPid(await info(), o.kind);
-  if (thread) {
-    const socketPath = o.herdr?.socketPath ?? herdr.herdrSocketPath(o.herdr?.env);
-    const { recordCodexRemotePane } = require('./codex-server') as typeof import('./codex-server');
-    const refused = await recordCodexRemotePane(thread.thread, { paneId: pane, socketPath }, ['codex', ...args], o.herdr, sleep);
-    if (refused) log(`${id}: herdr did not take the session's report (${refused}); its tab follows the screen`);
-  }
-  // 3. The composer. A prompt the user answers is theirs: OAK sends it nothing, and the brief waits for them apart from
-  //    this command, which returns (the parent that ran it may have a deadline of its own, and asks the user meanwhile).
-  const cli = CLI_NAME[o.kind];
-  const trustPrompt = trustPromptOf(rec);
-  const awaitUser = async (where: string): Promise<DelegatedAgent> => {
-    Object.assign(rec, { state: 'blocked', since: Date.now(), error: waitingFor(where) });
+  // 1–2. The tab, its shell, and the CLI in it. On the shared server, the TUI resumes the thread with the same flags,
+  //    which it applies to every turn; the thread holds the writable folders.
+  const launch = async (fallback: boolean): Promise<void> => {
+    const created = await req('tab.create', {
+      cwd, label: `${id}: ${title}`, focus: false, env: { DISABLE_AUTO_UPDATE: 'true', OAK_DELEGATED: id },
+      ...(o.workspace ? { workspace_id: o.workspace } : {}),
+    });
+    const pane = created.root_pane.pane_id;
+    if (cancelled()) {
+      await req('tab.close', { tab_id: created.tab.tab_id });
+      if (o.worktree && rec.worktree) { try { trees.removeAgentWorktree(rec.worktree); } catch { /* it keeps changes: left for review */ } }
+      throw new Error(`${id}: queued start cancelled`);
+    }
+    Object.assign(rec, { workspace: created.tab.workspace_id ?? null, tab: created.tab.tab_id ?? null, pane, pid: null,
+      startedMs: Date.now(), since: Date.now(), state: 'starting' });
+    delete rec.launch;
+    // Its hooks run in the server, where no OAK_DELEGATED reaches them: OAK links its session (it reads as starting until
+    // its first turn, fileEvidence).
+    if (thread) { rec.codexServer = thread; rec.session = thread.thread; }
     writeDelegated(rec);
-    log(`${id}: waiting for you — answer ${where}; OAK never answers it, and sends the brief once you have`);
-    await (o.handOff ?? handOffBrief)(id, o);
-    return readDelegated(id) ?? rec;
+    if (thread) linkDelegated(thread.thread, { OAK_DELEGATED: id });
+    for (let i = 0; i < 60 * patience && paneForeground(await info()) !== 'idle'; i++) await sleep(500);
+    const args = thread ? ['--remote', `unix://${thread.socket}`, ...delegatedArgs('codex', { ...o, out: undefined, writableRoots: undefined, cwd }), 'resume', thread.thread]
+      : delegatedArgs(o.kind, { ...o, out, cwd, fallback });
+    try {
+      await req('agent.start', { kind: o.kind, name: rec.herdrName!, pane_id: pane, args, timeout_ms: 90000 }, 95000);
+    } catch (error) {
+      let pid: number | null = null;
+      for (let i = 0; i < 10 * patience && pid === null; i++) { pid = agentPid(await info(), o.kind); if (pid === null) await sleep(1000); }
+      if (pid === null) giveUp(`${o.kind} did not start: ${String((error as Error).message || error)}`);
+      log(`herdr's start said "${String((error as Error).message || error)}", but ${o.kind} runs in the pane`);
+    }
+    rec.pid = agentPid(await info(), o.kind);
+    if (thread) {
+      const socketPath = o.herdr?.socketPath ?? herdr.herdrSocketPath(o.herdr?.env);
+      const { recordCodexRemotePane } = require('./codex-server') as typeof import('./codex-server');
+      const refused = await recordCodexRemotePane(thread.thread, { paneId: pane, socketPath }, ['codex', ...args], o.herdr, sleep);
+      if (refused) log(`${id}: herdr did not take the session's report (${refused}); its tab follows the screen`);
+    }
   };
+  await launch(false);
+  // 3. The composer.
+  const cli = CLI_NAME[o.kind];
   let ready = false;
   for (let i = 0; i < 240 * patience && !ready; i++) {
     // herdr can answer agent.start before the CLI is in the pane's foreground (launch_pending): its pid comes later.
     if (rec.pid === null) rec.pid = agentPid(await info(), o.kind);
     const s = await screen();
-    if (TRUST.test(s)) return awaitUser(trustPrompt);
+    if (TRUST.test(s)) return refuse(trustRefusal(rec));
     ready = READY[o.kind].test(s);
+    const asking = ready && o.kind === 'claude' ? ASKING_MODE.exec(s) : null;
+    // Not even dontAsk took (not seen; a managed setting might do it): the start ends rather than leave one asking.
+    if (asking && rec.permissionMode !== CLAUDE_AGENT_MODE) return refuse(promptRefusal(rec, `Claude Code started with "${asking[0]}", which asks a person, in ${rec.permissionMode} as well as in auto mode`));
+    if (asking) {
+      // Auto mode is unavailable to the account: Claude Code started in a mode that asks a person. herdr starts no second
+      // agent in a pane, nor one under a name a pane still holds (0.9.5, measured): the tab goes, and a new one starts it.
+      log(`${id}: auto mode is unavailable here (Claude Code started with "${asking[0]}", which asks a person), so OAK starts it again in ${CLAUDE_FALLBACK_MODE}, which denies what it would ask about`);
+      try { await req('tab.close', { tab_id: rec.tab! }); } catch { /* closed already */ }
+      // Its session, linked by its hooks, ended with the tab: the next one links.
+      try { fs.unlinkSync(delegatedSessionPath(id)); } catch { /* none linked */ }
+      rec.session = null;
+      rec.permissionMode = CLAUDE_FALLBACK_MODE;
+      await launch(true);
+      ready = false;
+      i = -1;
+      continue;
+    }
     if (!ready) await sleep(500);
   }
   if (!ready) {
     // A CLI still starting (Codex booting slow MCP servers, a slow first run) is not gone: the row stays starting, saying
-    // so, and its brief waits for its composer apart from this command, as at a folder-trust prompt. One that has ended is.
+    // so, and its brief waits for its composer apart from this command. One that has ended is.
     const pid = agentPid(await info(), o.kind) ?? rec.pid;
     if (pid === null || !agentAlive(pid, o.kind)) giveUp(`${o.kind}'s composer never appeared`);
     rec.pid = pid;
@@ -840,12 +949,12 @@ export async function startDelegatedAgent(o: DelegatedStartOptions, queued?: Del
   }
   if (cancelled()) throw new Error(`${id}: queued start cancelled`);
   // 4. The brief. herdr refuses it while it sees the agent at a prompt (2026-12-02: Codex 0.166 at its folder-trust
-  //    prompt, after OAK had read a screen it took for the composer); nothing was typed, and it waits for the user.
+  //    prompt, after OAK had read a screen it took for the composer); nothing was typed.
   try {
     await sendDelegatedPrompt(rec.herdrName!, delegatedPrompt(rec), o.herdr ?? {}, sleep);
   } catch (error) {
     if (!(error as { held?: boolean }).held) throw error;
-    return awaitUser(TRUST.test(await screen()) ? trustPrompt : `the prompt ${cli} shows in herdr tab "${id}: ${title}"`);
+    return refuse(TRUST.test(await screen()) ? trustRefusal(rec) : promptRefusal(rec, `herdr refused the brief, because ${cli} shows a prompt that asks a person`));
   }
   let working = false;
   for (let i = 0; i < 60 * patience && !working; i++) { working = WORKING.test(await screen()); if (!working) await sleep(1000); }
@@ -856,8 +965,8 @@ export async function startDelegatedAgent(o: DelegatedStartOptions, queued?: Del
   return rec;
 }
 
-/** Continue a start's wait on the user in a job that outlives the command (`oak agent __brief <id>`, detached as the
- *  queued start's `__after` is); in this process where it is not the oak CLI, or the job could not start. */
+/** Continue a start's wait for its CLI's composer in a job that outlives the command (`oak agent __brief <id>`, detached
+ *  as the queued start's `__after` is); in this process where it is not the oak CLI, or the job could not start. */
 async function handOffBrief(id: string, o: DelegatedStartOptions): Promise<void> {
   const cli = (require('./cli-entry') as typeof import('./cli-entry')).oakCliEntry();
   if (cli) {
@@ -883,11 +992,12 @@ function briefLockHeld(lock: string): boolean {
 }
 
 /**
- * The brief of a start that waits on the user, or on a CLI still starting (startDelegatedAgent, step 3). OAK sends the
- * prompt nothing; once the user has answered it and the composer shows, the brief goes over, and an Enter follows. One job
- * a row (`<id>.brief-lock`), and it sends the brief once. It ends without sending when the CLI exits (the row gone, saying why),
- * when the row is closed or has ended, and when herdr no longer answers for the pane. A failed send it cannot retry
- * blindly leaves the brief in `<out>/brief-prompt.md`, and the row's reason says how to send it.
+ * The brief of a CLI still starting when its start returned (startDelegatedAgent, step 3): once the composer shows, the
+ * brief goes over, and an Enter follows. One job a row (`<id>.brief-lock`), and it sends the brief once. It ends without
+ * sending when the CLI exits (the row gone, saying why), when the row is closed or has ended, and when herdr no longer
+ * answers for the pane. A prompt that asks a person ends it as it ends a start: the tab is closed, and the row is gone,
+ * saying why. A failed send it cannot retry blindly leaves the brief in `<out>/brief-prompt.md`, and the row's reason
+ * says how to send it.
  */
 export async function deliverDelegatedBrief(id: string, o: { herdr?: HerdrOptions; sleep?: (ms: number) => Promise<void> } = {}): Promise<DelegatedAgent | null> {
   const herdr = require('./herdr') as typeof import('./herdr');
@@ -925,30 +1035,33 @@ export async function deliverDelegatedBrief(id: string, o: { herdr?: HerdrOption
         return rec;
       }
       const screen = await herdr.herdrRequest('pane.read', { pane_id: rec.pane!, source: 'visible', format: 'text', strip_ansi: true }, opts).then((r) => r.read.text, () => '');
-      // Still starting when the start returned, it now shows its folder-trust prompt: the row waits on the user, as the
-      // start's would have.
-      if (TRUST.test(screen) && rec.state === 'starting') {
-        Object.assign(rec, { state: 'blocked', since: Date.now(), error: waitingFor(trustPromptOf(rec)) });
+      // A prompt that asks a person, where the start would have ended it: OAK answers none, and leaves no agent at one.
+      const end = async (why: string): Promise<DelegatedAgent> => {
+        if (rec.tab) await herdr.herdrRequest('tab.close', { tab_id: rec.tab }, opts).catch(() => undefined);
+        Object.assign(rec, { state: 'gone', since: Date.now(), endedMs: Date.now(), error: why });
         writeDelegated(rec);
-      }
-      if (!TRUST.test(screen) && READY[rec.kind].test(screen)) {
+        return rec;
+      };
+      // Still starting when the start returned, it now shows its folder-trust prompt, or a Claude Code started in auto mode
+      // shows a mode that asks a person (auto mode is unavailable here).
+      if (TRUST.test(screen)) return end(trustRefusal(rec));
+      const asking = rec.kind === 'claude' && rec.permissionMode && READY.claude.test(screen) ? ASKING_MODE.exec(screen) : null;
+      if (asking) return end(promptRefusal(rec, `Claude Code started with "${asking[0]}", which asks a person, ${rec.permissionMode === CLAUDE_AGENT_MODE ? 'because auto mode is unavailable here' : `in ${rec.permissionMode} as well as in auto mode`}`));
+      if (READY[rec.kind].test(screen)) {
         try {
           await sendDelegatedPrompt(rec.herdrName!, delegatedPrompt(rec), opts, sleep);
         } catch (error) {
-          if (!(error as { held?: boolean }).held) {
-            const file = path.join(rec.out, 'brief-prompt.md');
-            fs.mkdirSync(rec.out, { recursive: true });
-            fs.writeFileSync(file, delegatedPrompt(rec));
-            const latest = readDelegated(id) ?? rec;
-            latest.error = `The brief may not have been sent (${String((error as Error).message || error)}): check herdr tab "${id}: ${rec.title}", then send it with: oak agent tell ${id} --file ${file}`;
-            writeDelegated(latest);
-            return latest;
-          }
-          await sleep(1000); // herdr still sees a prompt: nothing was typed
-          continue;
+          if ((error as { held?: boolean }).held) return end(promptRefusal(rec, `herdr refused the brief, because ${CLI_NAME[rec.kind]} shows a prompt that asks a person`));
+          const file = path.join(rec.out, 'brief-prompt.md');
+          fs.mkdirSync(rec.out, { recursive: true });
+          fs.writeFileSync(file, delegatedPrompt(rec));
+          const latest = readDelegated(id) ?? rec;
+          latest.error = `The brief may not have been sent (${String((error as Error).message || error)}): check herdr tab "${id}: ${rec.title}", then send it with: oak agent tell ${id} --file ${file}`;
+          writeDelegated(latest);
+          return latest;
         }
         const latest = readDelegated(id) ?? rec;
-        // The wait is over: for the user's answer, or for a CLI still starting.
+        // The wait for its composer is over (a row an older OAK left blocked at a folder-trust prompt included).
         if (latest.state === 'blocked') Object.assign(latest, { state: 'starting', since: Date.now() });
         if (latest.state === 'starting') delete latest.error;
         writeDelegated(latest);

@@ -303,7 +303,10 @@ the close wait up to 10 seconds for Git to list a repository's worktrees, and sa
 Git's reason, instead of finding none.
 
 **Agents from a brief.** `oak agent start --kind claude|codex --brief <file> [--machine <label>]` starts an agent in
-its own herdr tab, labelled from the brief's `# Title`, here or on a saved machine, and hands it the brief.
+its own herdr tab, labelled from the brief's `# Title`, here or on a saved machine, and hands it the brief. The agent
+never waits for you: OAK trusts its folder in its CLI's own configuration first, starts Claude Code in auto mode
+(`dontAsk` where auto mode is unavailable) and Codex with approval never, and fails the start, saying why, if a prompt
+still shows.
 `oak agent list` tracks every such agent with a state OAK derives itself (starting, working, waiting, blocked,
 errored, done, gone) and when it began; `oak agent wait <id…> --until done|blocked|any` returns once that is reached,
 and `oak agent close <id…>` closes the tabs and keeps the rows

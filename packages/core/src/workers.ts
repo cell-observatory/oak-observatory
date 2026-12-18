@@ -137,7 +137,7 @@ export async function readWorkerFleet(cwd: string, reviewing: string | null, opt
   }
   const workers: WorkerRow[] = await Promise.all([...ids].map(async id => {
     const session = id.startsWith('pane:') ? '' : id;
-    // A pane with no session yet is its live record's, which may be waiting on the user (a folder-trust prompt).
+    // A pane with no session yet is its live record's, which may still be starting.
     const row = byId.get(id), source = found.get(id), pane = panes.get(id),
       rec = records.get(id) ?? (pane && !session ? delegated.find(d => !d.session && d.pane === pane.pane_id && !['done', 'gone'].includes(d.state)) : undefined);
     const kind: DelegatedKind = (pane?.agent || pane?.agent_session?.agent || rec?.kind || row?.agent || '').startsWith('codex') ? 'codex' : 'claude';

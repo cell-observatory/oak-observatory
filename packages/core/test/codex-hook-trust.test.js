@@ -416,3 +416,30 @@ test('Codex trust: a lock dated in the future (a clock stepped back) is reclaime
   assert.equal(fs.existsSync(lock), false);
   assert.match(parseToml(fs.readFileSync(b.configFile, 'utf8')).hooks.state[b.key].trusted_hash, /^sha256:/);
 });
+
+test('Codex folder trust: a table per folder form is appended, the user\'s bytes kept; a folder with any table of the user\'s is left as it is; a config no TOML reader takes is left untouched (2026-12-18)', () => {
+  const { trustCodexFolder } = require('../dist/codex-hook-trust');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-folder-trust-'));
+  const config = path.join(dir, 'config.toml');
+  // No Codex home yet: made, with only the tables.
+  const fresh = path.join(dir, 'fresh');
+  assert.deepEqual(trustCodexFolder(fresh, ['/w/tree', '/real/tree']), ['/w/tree', '/real/tree']);
+  assert.deepEqual(parseToml(fs.readFileSync(path.join(fresh, 'config.toml'), 'utf8')), { projects: { '/w/tree': { trust_level: 'trusted' }, '/real/tree': { trust_level: 'trusted' } } });
+  const mine = '# mine\nmodel = "gpt-x"  # kept\n[projects."/other"]\ntrust_level = "trusted"';
+  fs.writeFileSync(config, mine);
+  assert.deepEqual(trustCodexFolder(dir, ['/w/tree', '/w/tree']), ['/w/tree']);
+  const once = fs.readFileSync(config, 'utf8');
+  assert.equal(once, `${mine}\n\n[projects."/w/tree"]\ntrust_level = "trusted"\n`, 'appended; every byte before kept');
+  assert.deepEqual(trustCodexFolder(dir, ['/w/tree']), [], 'trusted already');
+  assert.equal(fs.readFileSync(config, 'utf8'), once, 'nothing written twice');
+  fs.writeFileSync(config, '[projects."/w/no"]\ntrust_level = "untrusted"\n');
+  assert.deepEqual(trustCodexFolder(dir, ['/w/no', '/real/no']), [], 'the user said no there: theirs, and it stays');
+  assert.equal(fs.readFileSync(config, 'utf8'), '[projects."/w/no"]\ntrust_level = "untrusted"\n');
+  for (const bad of ['[projects\n', 'projects = { "/a" = { trust_level = "trusted" } }\n']) {
+    fs.writeFileSync(config, bad);
+    assert.throws(() => trustCodexFolder(dir, ['/w/tree']));
+    assert.equal(fs.readFileSync(config, 'utf8'), bad, 'left untouched');
+  }
+  assert.deepEqual(fs.readdirSync(dir).filter((n) => /lock|tmp|bak/.test(n)), [], 'no lock, temporary file or backup left');
+  fs.rmSync(dir, { recursive: true, force: true });
+});

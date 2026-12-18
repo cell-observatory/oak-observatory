@@ -187,6 +187,30 @@ export function trustHerdrCodexHook(codexDir: string, platform: NodeJS.Platform 
   });
 }
 
+/** Trust each of `folders` (an agent's folder as given and as resolved) for Codex, so Codex 0.179 shows no folder-trust
+ *  prompt there: a `[projects."<folder>"]` table with `trust_level = "trusted"` is appended, under the same lock and
+ *  re-check as the hook trust above, for a folder that has no table yet. A table the user has, trusted or not, is theirs
+ *  and stays. Returns the folders added. */
+export function trustCodexFolder(codexDir: string, folders: string[]): string[] {
+  const configFile = path.join(codexDir, 'config.toml');
+  fs.mkdirSync(codexDir, { recursive: true });
+  return withConfigLock(configFile, () => {
+    const original = readOptional(configFile);
+    const config = original ?? '';
+    const { parse: parseToml } = require('smol-toml') as { parse(text: string): Record<string, any> };
+    const projects = parseToml(config).projects ?? {};
+    const forms = [...new Set(folders)];
+    if (forms.some((f) => Object.prototype.hasOwnProperty.call(projects, f))) return [];
+    const eol = config.includes('\r\n') ? '\r\n' : '\n';
+    const candidate = config + (config && !config.endsWith(eol) ? eol : '') + forms.map((f) =>
+      `${eol}[projects.${JSON.stringify(f).replace(/\u007f/g, '\\u007f')}]${eol}trust_level = "trusted"${eol}`).join('');
+    parseToml(candidate);
+    if (readOptional(configFile) !== original) throw new Error('Codex configuration changed while trusting the folder; retry the start');
+    replaceConfig(configFile, original, candidate);
+    return forms;
+  });
+}
+
 /** Back up, re-check and atomically replace config.toml; called inside withConfigLock. */
 function publish(configFile: string, original: string | undefined, hooksFile: string, currentHooks: string, candidate: string): void {
   if (original !== undefined) {
@@ -198,6 +222,11 @@ function publish(configFile: string, original: string | undefined, hooksFile: st
   if (readOptional(configFile) !== original || readOptional(hooksFile) !== currentHooks) {
     throw new Error('Codex configuration changed while preparing herdr hook trust; retry the install');
   }
+  replaceConfig(configFile, original, candidate);
+}
+
+/** Replace config.toml in one rename, keeping its mode. */
+function replaceConfig(configFile: string, original: string | undefined, candidate: string): void {
   let mode = 0o600;
   try { if (original !== undefined) mode = fs.statSync(configFile).mode & 0o777; } catch { /* keep it private */ }
   const tmp = `${configFile}.oak-trust-publish-${process.pid}-${crypto.randomBytes(4).toString('hex')}.tmp`;
