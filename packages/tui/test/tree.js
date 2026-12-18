@@ -5,7 +5,7 @@
  * The observatory tab itself is a two-pane MASTER/DETAIL now — too simple to exercise
  * the engine's multi-seam carve, fold-under-minimum and per-pane auto-hide. So those ENGINE behaviours are
  * pinned against a synthetic `BOARD` fixture (a sidebar over a stacked board — the observatory's own former
- * shape), and the real `OBSERVATORY_TREE` gets its own block pinning the two-pane arrangement it ships.
+ * shape), and the real `OBSERVATORY_TREE` gets its own block pinning the three-pane arrangement it ships.
  */
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -190,18 +190,18 @@ const BOARD = {
   );
 }
 
-// ── the OBSERVATORY tab: a two-pane MASTER / DETAIL over sessions ────────────────
+// ── the OBSERVATORY tab: MASTER / DETAIL / DOCS over sessions ────────────────
 {
   const { leafViews, VIEW_SCREEN, firstLeafId, paneCount, parseTree } = tui;
   const p = carve(OBSERVATORY_TREE, REGION);
   const by = Object.fromEntries(p.map((x) => [x.view, x]));
-  assert.strictEqual(p.length, 2, 'two leaves — the sessions master and the session detail');
+  assert.strictEqual(p.length, 3, 'three leaves — sessions, conversation and docs');
   assert.deepStrictEqual(
     p.map((x) => x.view).sort(),
-    ['session-detail', 'sessions-nav'],
+    ['docs', 'session-detail', 'sessions-nav'],
     'the sessions master on the left, its detail on the right'
   );
-  // The MASTER owns the left edge, full height, narrower than the DETAIL, which fills the rest.
+  // The MASTER owns the left edge, full height, narrower than the DETAIL, followed by Docs.
   assert.strictEqual(by['sessions-nav'].rect.x, 0, 'the master starts at the left edge');
   assert.strictEqual(by['sessions-nav'].rect.y, 0, 'the master is at the top');
   assert.strictEqual(by['sessions-nav'].rect.y + by['sessions-nav'].rect.h, REGION.h, 'the master spans the full height');
@@ -213,25 +213,28 @@ const BOARD = {
     assert.ok(x.rect.h >= VIEW[x.view].minRows, `${x.view} keeps its minimum rows`);
     assert.ok(x.rect.w >= VIEW[x.view].minCols, `${x.view} keeps its minimum cols`);
   }
-  assert.ok(!overlaps(p[0], p[1]), 'the master and detail do not overlap');
+  for (let i = 0; i < p.length; i++) for (let j = i + 1; j < p.length; j++) assert.ok(!overlaps(p[i], p[j]));
+  assert.ok(by.docs.rect.x > by['session-detail'].rect.x + by['session-detail'].rect.w, 'docs is to the right of detail');
 
   // The fetch bridge: a tree tab asks the backend for exactly its leaves' views, and each ViewId maps to
   // the ScreenId whose producer/allow-list it uses. Both leaves read `multitask` (via those screens).
-  assert.deepStrictEqual(leafViews(OBSERVATORY_TREE).slice().sort(), ['session-detail', 'sessions-nav'], 'the tree renders these two views');
+  assert.deepStrictEqual(leafViews(OBSERVATORY_TREE).slice().sort(), ['docs', 'session-detail', 'sessions-nav'], 'the tree renders these three views');
   assert.strictEqual(VIEW_SCREEN['sessions-nav'], 'sessions-nav', 'the master rides its own screen');
   assert.strictEqual(VIEW_SCREEN['session-detail'], 'session-detail', 'and the detail its own');
+  assert.strictEqual(VIEW_SCREEN.docs, null, 'docs is supplied by its controller, not a CLI view');
 
-  // Its ONE seam is the vertical master/detail divider, addressed by path [].
+  // The two vertical seams separate master/detail and detail/docs.
   const { seams } = resolveTree(OBSERVATORY_TREE, REGION);
-  assert.strictEqual(seams.length, 1, 'one seam — the master/detail divider');
+  assert.strictEqual(seams.length, 2, 'two seams — master/detail and detail/docs');
   assert.strictEqual(seams[0].axis, 'v', 'the divider is vertical');
   assert.deepStrictEqual(seams[0].path, [], 'addressed at the root');
+  assert.deepStrictEqual(seams[1].path, [1], 'docs divider is inside the right subtree');
 
   // Identity + persistence for the real tree.
   assert.strictEqual(firstLeafId(OBSERVATORY_TREE), 'obs-sessions', 'firstLeafId is the first leaf in tree order — the master');
-  assert.strictEqual(paneCount(OBSERVATORY_TREE), 2, 'two panes');
+  assert.strictEqual(paneCount(OBSERVATORY_TREE), 3, 'three panes');
   assert.ok(parseTree(OBSERVATORY_TREE), 'the real tree parses');
-  assert.strictEqual(paneCount(parseTree(OBSERVATORY_TREE)), 2, 'and comes back intact');
+  assert.strictEqual(paneCount(parseTree(OBSERVATORY_TREE)), 3, 'and comes back intact');
 }
 
 // ── a tree tab RENDERS: the observatory's master + detail, bodies from the real producers ──────────
@@ -476,14 +479,14 @@ const BOARD = {
   assert.ok(v3.some((x) => x.id === 'obs-sessions'), 'and its sibling survives, taking the space');
 
   assert.strictEqual(firstLeafId(OBSERVATORY_TREE), 'obs-sessions', 'firstLeafId is the first leaf in tree order — the master');
-  assert.strictEqual(paneCount(OBSERVATORY_TREE), 2, 'and the original tree was never mutated');
+  assert.strictEqual(paneCount(OBSERVATORY_TREE), 3, 'and the original tree was never mutated');
 }
 
 // ── persistence: an untrusted tree is validated + rebuilt clean, or refused (never a blank frame) ──
 {
   const { parseTree, paneCount } = tui;
   assert.ok(parseTree(OBSERVATORY_TREE), 'a valid tree parses');
-  assert.strictEqual(paneCount(parseTree(OBSERVATORY_TREE)), 2, 'and comes back intact');
+  assert.strictEqual(paneCount(parseTree(OBSERVATORY_TREE)), 3, 'and comes back intact');
   assert.strictEqual(parseTree({ kind: 'pane', id: 'x', view: 'NOPE' }), null, 'an unknown view is refused');
   assert.strictEqual(parseTree({ kind: 'split', dir: 'h', ratio: 2, first: { kind: 'pane', id: 'a', view: 'feed' }, second: { kind: 'pane', id: 'b', view: 'tasks' } }), null, 'a ratio outside (0,1) is refused');
   assert.strictEqual(parseTree({ kind: 'split', dir: 'h', ratio: 0.5, first: { kind: 'pane', id: 'a', view: 'feed' }, second: { kind: 'pane', id: 'a', view: 'tasks' } }), null, 'a duplicate pane id is refused');

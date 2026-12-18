@@ -154,6 +154,9 @@ export interface Prefs {
         root?: unknown;
         treeFocus?: string;
         treeZoom?: string | null;
+        /** The one-time Observatory Docs migration has been offered, including after its pane is closed. */
+        docsAdded?: boolean;
+        treeMinimized?: string[];
       }
     >;
   };
@@ -728,6 +731,8 @@ export function parsePrefs(raw: unknown): Prefs {
       // The tree's own state. `root` is kept opaque here — its STRUCTURE is validated by the TUI on
       // restore (`parseTree`), which is the layer that knows which views exist in this build.
       if (t.root && typeof t.root === 'object') one.root = t.root;
+      if (t.docsAdded === true) one.docsAdded = true;
+      if (Array.isArray(t.treeMinimized)) one.treeMinimized = t.treeMinimized.filter((x): x is string => typeof x === 'string');
       if (typeof t.treeFocus === 'string') one.treeFocus = t.treeFocus;
       if (typeof t.treeZoom === 'string' || t.treeZoom === null) one.treeZoom = t.treeZoom as string | null;
       if (t.sizes && typeof t.sizes === 'object') {

@@ -11,6 +11,9 @@
  * monospace font on macOS; and review states carried by SHAPE as well as colour, so accept and reject
  * never depend on hue.
  */
+
+import { docsLayout, emptyDocsView } from './docs-view';
+import type { DocsSnapshot } from './docs-controller';
 import { displayWidth, fitVisible, fuzzyMatch, highlightVisible, middleOut, reverseVisibleSpan, sanitizeCell, stripSgr, trimTrailing, wrapVisible } from './textwidth';
 import {
   resolveLayout, PANE_SPECS, TAB_SCREEN, BAR_ENTRIES, chromeBottom, statuslineWant,
@@ -251,6 +254,8 @@ export const SCREENS: { id: ScreenId; label: string }[] = [
 ];
 
 export interface DashState {
+  /** Prepared off the paint path by the session docs controllers. */
+  docs?: Record<string, DocsSnapshot>;
   /** The `views --json` payload, or null while the first build is still running. */
   views: Record<string, unknown> | null;
   /** The observatory's selected worker, when a reader has scoped to one. When set (with a tree tab
@@ -524,6 +529,7 @@ export interface TabState {
   /** When set (a pane id), that pane fills the whole tree body — the tree's zoom, toggled by the
    *  Observatory's zoom key. Cleared by any structural change (close/split). */
   treeZoom?: string | null;
+  treeMinimized?: ReadonlySet<string>;
   /** A `native` tab's command line — the CLI it runs under a PTY (`['bash']`, `['claude','--resume',id]`).
    *  Spawned lazily by the runtime; the tab shows an empty state until then, and "exited" after. */
   command?: readonly string[];
@@ -3348,6 +3354,7 @@ export const VIEW_SCREEN: Record<ViewId, ScreenId | null> = {
   // The master/detail pair — each its own producer, both reading `multitask` (see `feeds`).
   'sessions-nav': 'sessions-nav',
   'session-detail': 'session-detail',
+  docs: null,
   tasks: 'tasks',
   workflows: 'workflows',
   processes: 'processes',
@@ -3395,13 +3402,13 @@ export function treePaneRows(state: DashState, view: ViewId, w: number, g: Glyph
  *  tree producers) width-normalised in its key, so this probe and the pane's own render share one build
  *  — even in box mode, where the pane renders two columns narrower. */
 export function emptyLeaves(state: DashState, root: PaneNode, cols: number, g: Glyphs, depth: ColorDepth): Set<string> {
-  const empty = new Set<string>();
+  const empty = new Set<string>(state.tabs?.[state.activeTab ?? 0]?.treeMinimized);
   for (const { id, view } of leafPanes(root)) {
     // The conversation detail is never empty (its header alone is rows) and is the one producer whose
     // build is expensive — 780 ms on a 4,100-event session, paid a second time per paint here (TUI
     // sweep, 2026-09-23). It is not probed. Neither is the master: it always has a machine's header, or
     // says it is connecting, and at the full width asked here it was a second build every frame.
-    if (view === 'session-detail' || view === 'sessions-nav') continue;
+    if (view === 'docs' || view === 'session-detail' || view === 'sessions-nav') continue;
     if (treePaneRows(state, view, cols, g, depth, id).length === 0) empty.add(id);
   }
   return empty;
@@ -3483,6 +3490,18 @@ export function treePaneTextRows(state: DashState, pl: Placement, g: Glyphs, dep
   return out;
 }
 
+/** The docs content rect relative to its pane; shared by rendering and mouse routing. */
+export function docsPaneBody(pl: Placement, g: Glyphs): { x: number; y: number; w: number; h: number } {
+  const boxed = g.boxes && pl.rect.w >= 4 && pl.rect.h >= 3;
+  return { x: boxed ? 1 : 0, y: 1, w: Math.max(0, pl.rect.w - (boxed ? 2 : 0)), h: Math.max(0, pl.rect.h - (boxed ? 2 : 1)) };
+}
+export function docsPaneLines(snapshot: DocsSnapshot | undefined, cols: number, rows: number, depth: ColorDepth): string[] {
+  if (cols < 1 || rows < 1) return [];
+  const message = snapshot?.message ?? (!snapshot ? 'No session is pinned. Pin a session to read its docs.' : '');
+  const lines = message ? [sanitizeCell(message)] : docsLayout(snapshot?.view ?? emptyDocsView('', null), cols, rows, snapshot?.doc ?? null, depth, true).lines;
+  return Array.from({ length: rows }, (_, i) => fitVisible(pad(lines[i] ?? '', cols), cols));
+}
+
 function treePaneBox(state: DashState, pl: Placement, g: Glyphs, depth: ColorDepth): string[] {
   const iw = pl.rect.w - 2; // between the │ │
   const bodyH = treePaneBodyHeight(state, pl, g);
@@ -3514,6 +3533,12 @@ function treePaneBox(state: DashState, pl: Placement, g: Glyphs, depth: ColorDep
 
 function treePaneLines(state: DashState, pl: Placement, g: Glyphs, depth: ColorDepth): string[] {
   const w = pl.rect.w;
+  if (pl.view === 'docs') {
+    const rect = docsPaneBody(pl, g);
+    const lines = docsPaneLines(state.docs?.[pl.id], rect.w, rect.h, depth);
+    return rect.x ? boxAround(VIEW.docs.title, lines, w, pl.focused, g, depth)
+      : [treeTitle('docs', pl.focused, w, g, depth), ...lines];
+  }
   // The MASTER (sessions-nav) drops its pane box: each blob is its own box now, so a
   // box around the boxes was redundant chrome — and it ate two columns off a 25% pane. Every OTHER tree
   // pane keeps its herdr-style box when boxes are on and it can hold one (top + bottom + a content row).
@@ -3570,7 +3595,8 @@ export function renderTreeBody(
   // Zoom lives in the resolver (resolveZoomedTree), shared with the hit-test so the two never drift.
   const placements = resolveZoomedTree(root, { x: 0, y: 0, w: cols, h: bodyH }, focus, zoom, empty).placements;
   const lines = new Map<string, string[]>();
-  for (const pl of placements) lines.set(pl.id, treePaneLines(state, pl, g, depth));
+  for (const pl of placements) lines.set(pl.id, state.tabs?.[state.activeTab ?? 0]?.treeMinimized?.has(pl.id)
+    ? Array.from({ length: pl.rect.h }, (_, i) => i ? ' '.repeat(pl.rect.w) : treeTitle(pl.view, pl.focused, pl.rect.w, g, depth, 'minimized')) : treePaneLines(state, pl, g, depth));
   // With boxes on, each pane draws its own │ edges, so the seam between them is just a space — a
   // `▐` there would be a third vertical line between two box walls.
   const seamCell = depth === 'none' || g.boxes ? ' ' : `\x1b[2m${g.bar}\x1b[0m`;

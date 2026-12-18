@@ -1289,7 +1289,7 @@ test('the tracelet folder\'s reveal reports a missing folder, and a fetched copy
 });
 
 test('the dashboard and the docs pane reveal a store folder through one function, not copies of it', () => {
-  for (const file of ['app.ts', 'docs-pane.ts']) {
+  for (const file of ['app.ts', 'docs-controller.ts']) {
     const source = fs.readFileSync(path.join(__dirname, '../src', file), 'utf8');
     assert.match(source, /import \{[^}]*\brevealStoreFolder\b[^}]*\} from '\.\/shared-trace'/, file);
     assert.doesNotMatch(source, /spawnTool\(cmd, \[dir\]/, `${file} starts no file manager for a store folder itself`);
