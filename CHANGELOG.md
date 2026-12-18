@@ -100,8 +100,11 @@ the release notes.
   shows its alt text and URL and is never fetched. Where images cannot be drawn, an image shows as
   `[image: name, W×H]`. WebP, lossy or lossless, is decoded with libwebp built to WebAssembly (`@jsquash/webp`),
   whose decoder the CLI package ships beside its bundle. A fenced `mermaid` flowchart is drawn as a text diagram,
-  multiline edge labels included; other diagram types, and diagrams too large for the pane, stay code blocks under a
-  line that says why. TeX math in `$…$`, `\(…\)`,
+  with its nodes in ranks, several side by side, each label wrapped inside its box and edge labels, multiline
+  included, on their edges. Subgraphs are drawn as titled frames, and each node shape has its own corners or mark. A
+  left-to-right diagram that does not fit the pane's width is drawn top to bottom under a line that says so; other
+  diagram types, nested subgraphs, and diagrams too wide even top to bottom stay code blocks under a line that says
+  why. TeX math in `$…$`, `\(…\)`,
   `$$…$$` and `\[…\]` is drawn in Unicode (Greek letters, sub- and superscripts, fractions, `\widetilde`, labelled
   underbraces), and a `$` in prose, such as a price or a shell variable, stays text, by Codex's rule.
 - Not available in the VS Code or JetBrains extensions, or on Windows.

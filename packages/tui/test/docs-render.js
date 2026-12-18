@@ -13,7 +13,7 @@ const tui = require('../dist');
 const dec = require('../dist/doc-image-decode');
 const { decodeJpeg } = require('../dist/doc-jpeg');
 const img = require('../dist/doc-images');
-const { renderMermaid, mermaidRows } = require('../dist/doc-mermaid');
+const { renderMermaid, mermaidRows, mermaidLayout } = require('../dist/doc-mermaid');
 const math = require('../dist/doc-math');
 const { stripSgr, displayWidth } = require('../dist/textwidth');
 
@@ -342,69 +342,337 @@ test('docs render: inline images take Codex\'s caps by shape; a decoded image is
 
 // --- Mermaid ----------------------------------------------------------------------------------------------------------
 
-const CODEX_MULTILINE = `TD
-┌────────┐
-│ Source │
-│        ├──one─────┐
-│        │  two     │
-│        ├─┄retry┄┄┄╪┄┐
-│        │  later   │ ┆
-│        ├◄─────────╪─╪─┐
-└────────┘          │ ┆ │
-                    │ ┆ │
-                    │ ┆ │
-┌────────┐          │ ┆ │
-│ Target │          │ ┆ │
-│        ├◄─────────┘ ┆ │
-└────────┘            ┆ │
-                      ┆ │
-                      ┆ │
-┌────────┐            ┆ │
-│ Other  │            ┆ │
-│        ├◄┄┄┄┄┄┄┄┄┄┄┄┘ │
-│        ├──x───────────┘
-│        │  y
-└────────┘
+const FIXTURE_DIAGRAMS = `TD
+        ┌────────┐
+        │ Source │
+        └┬───┬──┬┘
+         │   ┆  ▲
+    ┌────┘   ┆  └─┐
+    │     ┌┄┄┘    │
+    │one  ┆retry  │x
+    │two  ┆later  │y
+    │     └┄┄┄┄┄┐ │
+    ▼           ▼ │
+┌───┴────┐  ┌───┴─┴─┐
+│ Target │  │ Other │
+└────────┘  └───────┘
 
 LR
-┌─────────────────────┐  ┌────────┐  ┌──────────────┐
-│ Source              │  │ Target │  │ Other        │
-└┬──────┬──────┬──────┘  └┬───────┘  └┬──────┬──────┘
- │      │      ▲          ▲           ▲      │
- │one   ┆retry │          │           ┆      │x
- │two   ┆later │          │           ┆      │y
- │      ┆      │          │           ┆      │
- │      ┆      │          │           ┆      │
- └──────╪──────╪──────────┘           ┆      │
-        ┆      │                      ┆      │
-        └┄┄┄┄┄┄╪┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘      │
-               │                             │
-               └─────────────────────────────┘`;
+                      ┌────────┐
+           ┌──one────►┤ Target │
+┌────────┐ │  two     └────────┘
+│ Source ├─┘
+│        │  ┌┄retry┄┐ ┌───────┐
+│        ├┄┄┘ later └►┤ Other │
+│        │            │       │
+│        ├◄───x───────┤       │
+└────────┘    y       └───────┘`;
 
-test('docs render: Mermaid flowcharts draw as Codex draws them, multiline edge labels included, in all four directions', () => {
+/**
+ * What a drawn flowchart shows, read back from its text alone: its boxes (by label), its frames (by title, with the
+ * boxes inside) and its edges, each traced cell by cell from a port on a box's border to the ports it reaches. A wire
+ * that stops, runs into a box or turns where its glyph has no arm throws. Edges come back as sorted keys
+ * `A ~ B<` (`<`: an arrowhead into that box); a tree from one port is an edge from that port to each of the others.
+ */
+function readDiagram(rows) {
+  const grid = rows.map((r) => [...r]);
+  const at = (y, x) => grid[y]?.[x] ?? ' ';
+  const boxes = [];
+  const owner = new Map();
+  for (let y = 0; y < grid.length; y++) for (let x = 0; x < grid[y].length; x++) {
+    if (!'┌╭╱╲'.includes(at(y, x))) continue;
+    let x2 = x + 1;
+    while ('─┬┴'.includes(at(y, x2))) x2++;
+    if (x2 === x + 1 || !'┐╮╲╱'.includes(at(y, x2))) continue;
+    let y2 = y + 1;
+    while ('│├┤'.includes(at(y2, x))) y2++;
+    if (y2 === y + 1 || !'└╰╲╱'.includes(at(y2, x)) || !'┘╯╱╲'.includes(at(y2, x2))) continue;
+    let closed = true;
+    for (let k = x + 1; k < x2; k++) closed &&= '─┬┴'.includes(at(y2, k));
+    for (let k = y + 1; k < y2; k++) closed &&= '│├┤'.includes(at(k, x2));
+    if (!closed) continue;
+    const lines = [];
+    let cylinder = false;
+    for (let k = y + 1; k < y2; k++) {
+      const inner = grid[k].slice(x + 1, x2).join('');
+      if (/^─+$/.test(inner)) { cylinder = true; continue; }
+      if (inner.trim()) lines.push(inner.trim());
+    }
+    const label = lines.join(' ');
+    boxes.push({ label: label.replace(/^[◇○] /, ''), mark: /^[◇○] /.test(label) ? label[0] : '', cylinder, top: y, left: x, bottom: y2, right: x2,
+      corners: at(y, x) + at(y, x2) + at(y2, x) + at(y2, x2) });
+    for (let k = x; k <= x2; k++) { owner.set(`${y},${k}`, boxes.length - 1); owner.set(`${y2},${k}`, boxes.length - 1); }
+    for (let k = y; k <= y2; k++) { owner.set(`${k},${x}`, boxes.length - 1); owner.set(`${k},${x2}`, boxes.length - 1); }
+  }
+  const frames = [];
+  for (let y = 0; y < grid.length; y++) for (let x = 0; x < grid[y].length; x++) {
+    if (at(y, x) !== '╔') continue;
+    let x2 = x + 1;
+    let title = '';
+    while (at(y, x2) !== '╗' && x2 < grid[y].length) { if (!'═╪'.includes(at(y, x2))) title += at(y, x2); x2++; }
+    let y2 = y + 1;
+    while ('║╫'.includes(at(y2, x))) y2++;
+    assert.ok(at(y2, x) === '╚' && at(y2, x2) === '╝', `the frame at ${y},${x} is closed`);
+    frames.push({ title: title.trim(), top: y, left: x, bottom: y2, right: x2,
+      members: boxes.filter((b) => b.top > y && b.bottom < y2 && b.left > x && b.right < x2).map((b) => b.label).sort() });
+  }
+  const STEP = { U: [-1, 0], D: [1, 0], L: [0, -1], R: [0, 1] };
+  const BACK = { U: 'D', D: 'U', L: 'R', R: 'L' };
+  const ARMS = { '│': 'UD', '┆': 'UD', '─': 'LR', '┄': 'LR', '┌': 'DR', '┐': 'DL', '└': 'UR', '┘': 'UL', '├': 'UDR', '┤': 'UDL', '┬': 'DLR', '┴': 'ULR', '┼': 'UDLR' };
+  const TIP = { '▲': 'U', '▼': 'D', '◄': 'L', '►': 'R' };
+  const ports = [];
+  boxes.forEach((b, i) => {
+    for (let x = b.left + 1; x < b.right; x++) {
+      if (at(b.top, x) === '┴') ports.push({ box: i, y: b.top, x, out: 'U' });
+      if (at(b.bottom, x) === '┬') ports.push({ box: i, y: b.bottom, x, out: 'D' });
+    }
+    for (let y = b.top + 1; y < b.bottom; y++) {
+      if (at(y, b.left) === '┤') ports.push({ box: i, y, x: b.left, out: 'L' });
+      if (at(y, b.right) === '├') ports.push({ box: i, y, x: b.right, out: 'R' });
+    }
+  });
+  const portAt = new Map(ports.map((p, k) => [`${p.y},${p.x}`, k]));
+  const seen = new Set();
+  const edges = [];
+  for (let k = 0; k < ports.length; k++) {
+    if (seen.has(k)) continue;
+    const reached = [k];
+    seen.add(k);
+    const stack = [[ports[k].y, ports[k].x, ports[k].out]];
+    const visited = new Set();
+    while (stack.length) {
+      let [y, x, dir] = stack.pop();
+      y += STEP[dir][0]; x += STEP[dir][1];
+      if (visited.has(`${y},${x},${dir}`)) continue;
+      visited.add(`${y},${x},${dir}`);
+      const ch = at(y, x);
+      const p = portAt.get(`${y},${x}`);
+      if (p !== undefined) {
+        assert.equal(ports[p].out, BACK[dir], `a wire enters the port at ${y},${x} from its side`);
+        if (!seen.has(p)) { seen.add(p); reached.push(p); }
+        continue;
+      }
+      assert.ok(!owner.has(`${y},${x}`), `a wire runs into a box's border at ${y},${x}`);
+      if ('╪╫'.includes(ch) || TIP[ch]) {
+        assert.ok(!TIP[ch] || TIP[ch] === dir || TIP[ch] === BACK[dir], `an arrowhead across the wire at ${y},${x}`);
+        stack.push([y, x, dir]);
+        continue;
+      }
+      if (!ARMS[ch] && (dir === 'L' || dir === 'R') && ch !== ' ') {
+        // An LR edge label is written on its line: the line goes on after it.
+        while (!ARMS[at(y, x)] && !TIP[at(y, x)] && at(y, x) !== ' ') x += STEP[dir][1];
+        stack.push([y, x - STEP[dir][1], dir]);
+        continue;
+      }
+      assert.ok(ARMS[ch]?.includes(BACK[dir]), `a wire stops at ${y},${x} (${JSON.stringify(ch)}) going ${dir}`);
+      for (const d of ARMS[ch]) if (d !== BACK[dir]) stack.push([y, x, d]);
+    }
+    const ends = reached.map((p) => {
+      const q = ports[p];
+      return { box: q.box, out: q.out, tip: TIP[at(q.y + STEP[q.out][0], q.x + STEP[q.out][1])] === BACK[q.out] };
+    });
+    assert.ok(ends.length > 1, `a wire from ${boxes[ends[0].box].label} reaches another box`);
+    if (ends.length === 2) { edges.push(ends); continue; }
+    const hub = ends.filter((e) => ends.filter((f) => f.out === e.out).length === 1);
+    assert.equal(hub.length, 1, 'a tree has one port on its own side');
+    for (const e of ends) if (e !== hub[0]) edges.push([hub[0], e]);
+  }
+  const key = (e) => `${boxes[e.box].label}${e.tip ? '<' : ''}`;
+  return { boxes, frames, edges: edges.map(([a, b]) => [key(a), key(b)].sort().join(' ~ ')).sort(), box: (label) => boxes.find((b) => b.label === label) };
+}
+
+/** The keys readDiagram gives, for edges as a source declares them: [from, to, arrow at from, arrow at to]. */
+const edgeKeys = (list) => list.map(([a, b, ta = false, tb = true]) => [`${a}${ta ? '<' : ''}`, `${b}${tb ? '<' : ''}`].sort().join(' ~ ')).sort();
+const drawn = (source, width) => {
+  const r = mermaidLayout(source, width);
+  assert.ok('rows' in r, `drawn at ${width}: ${JSON.stringify(r)}`);
+  return { ...r, text: r.rows.map((spans) => spans.map((s) => s.text).join('')) };
+};
+
+// Synthetic flowcharts of the shapes agents write.
+const FAN = `flowchart LR
+  S[Collect the request and its inputs] --> A[Check the first source of records] & B[Check the second source of records] & C[Check the third source of records]
+  A & B & C --> M[Merge the three sets of results]
+  M --> R[Review the merged results by hand] --> P[Publish the final report]`;
+const FAN_EDGES = [['Collect the request and its inputs', 'Check the first source of records'], ['Collect the request and its inputs', 'Check the second source of records'],
+  ['Collect the request and its inputs', 'Check the third source of records'], ['Check the first source of records', 'Merge the three sets of results'],
+  ['Check the second source of records', 'Merge the three sets of results'], ['Check the third source of records', 'Merge the three sets of results'],
+  ['Merge the three sets of results', 'Review the merged results by hand'], ['Review the merged results by hand', 'Publish the final report']];
+const LONG = 'Read the configuration file from the working directory and check every key it names against the schema';
+const WRAP = `flowchart TD\n  A[${LONG}] --> B[Done]`;
+const CYCLE = 'flowchart TD\n  A[Plan] --> B[Build] --> C[Test]\n  C -->|fails| A\n  C --> D[Ship]';
+const SPAN = 'flowchart TD\n  A[Start] --> B[Fetch the page] --> C[Parse the page] --> D[Store]\n  A --> D';
+const BIDI = 'flowchart LR\n  A[Client] <--> B[Server]\n  B <-.-> C[Cache]\n  C -.- D[Disk]';
+const SUB = `flowchart TD
+  U[User] --> W
+  subgraph web [Web tier]
+    W[Web app] --> K[Client kit]
+  end
+  subgraph svc [Service tier]
+    P[API] --> Q[(Orders)]
+  end
+  K --> P
+  U --> P`;
+const SHAPES = 'flowchart TD\n  A(Round) --> B((Circle)) --> C{{Hexagon}} --> D[(Database)] --> E[/Lean right/]\n  E --> F[\\Lean left\\] --> G>Flag] --> H{Decision} --> I([Stadium]) --> J[Plain]';
+
+test('docs render: Mermaid flowcharts are laid out in ranks, edge labels on their edges, in every direction', () => {
   const source = (d) => `flowchart ${d}; A[Source] -->|"one<br/>two"| B[Target]; A -. retry<br />later .-> C[Other]; C -->|x<br>y| A`;
   const plain = (d, w = 100) => mermaidRows(source(d), w, 'none');
-  assert.equal(['TD', 'LR'].map((d) => `${d}\n${plain(d).join('\n')}`).join('\n\n'), CODEX_MULTILINE);
+  assert.equal(['TD', 'LR'].map((d) => `${d}\n${plain(d).join('\n')}`).join('\n\n'), FIXTURE_DIAGRAMS);
+  const want = edgeKeys([['Source', 'Target'], ['Source', 'Other'], ['Other', 'Source']]);
   for (const d of ['TD', 'TB', 'BT', 'LR', 'RL']) {
     const rows = plain(d);
+    assert.deepEqual(readDiagram(rows).edges, want, d);
     const w = Math.max(...rows.map(displayWidth));
     assert.deepEqual(plain(d, w), rows, `${d} fits its own width`);
-    assert.equal(plain(d, w - 1), null, `${d} one column narrower`);
   }
-  // BT and RL are TD and LR in reverse order.
-  assert.match(plain('BT')[1], /Other/);
-  assert.match(plain('RL')[1], /^│ Other/);
-  // Shapes: decisions and stadiums; chains, & groups and arrowless and two-way edges.
-  const shapes = mermaidRows('graph TD\nS([Start]) --> D{Ready?}\nD -- yes --> E[Done] & F[Log]\nE --- F\nF <--> S', 100, 'none').join('\n');
-  assert.match(shapes, /^╭─+╮\n│ Start +│/);
-  assert.match(shapes, /│ ◇ Ready\? │/);
-  assert.equal(shapes.match(/yes/g).length, 2, 'one edge to each of an & group');
+  // BT and RL are TD and LR mirrored: the source last.
+  const at = (d) => readDiagram(plain(d)).box('Source');
+  assert.ok(at('BT').top > readDiagram(plain('BT')).box('Target').bottom, 'BT: the source below its targets');
+  assert.ok(at('RL').left > readDiagram(plain('RL')).box('Other').right, 'RL: the source right of its targets');
+  assert.ok(at('TD').bottom < readDiagram(plain('TD')).box('Target').top && at('LR').right < readDiagram(plain('LR')).box('Other').left);
+  // Edge labels sit on their edge, beside the line in TD and on it in LR.
+  assert.match(plain('TD').join('\n'), /│one +┆retry +│x\n +│two +┆later +│y/);
+  assert.match(plain('LR').join('\n'), /─one─+►┤ Target/);
+});
+
+test('docs render: Mermaid fan-out and fan-in left to right is drawn top-down, with a note, when it does not fit across', () => {
+  for (const width of [79, 99]) {
+    const r = drawn(FAN, width);
+    assert.equal(r.topDown, true, `${width}: top-down`);
+    const d = readDiagram(r.text);
+    assert.deepEqual(d.edges, edgeKeys(FAN_EDGES));
+    const checks = ['first', 'second', 'third'].map((n) => d.box(`Check the ${n} source of records`));
+    // One rank side by side, between the source above and the merge below.
+    assert.equal(new Set(checks.map((b) => b.top)).size, 1, 'the three checks share a rank');
+    assert.ok(checks[0].right < checks[1].left && checks[1].right < checks[2].left, 'side by side, in order');
+    assert.ok(d.box('Collect the request and its inputs').bottom < checks[0].top && checks[0].bottom < d.box('Merge the three sets of results').top);
+  }
+  // Wide enough, it stays left to right: the checks in one column.
+  const wide = drawn(FAN, 199);
+  assert.equal(wide.topDown, false);
+  const d = readDiagram(wide.text);
+  assert.deepEqual(d.edges, edgeKeys(FAN_EDGES));
+  assert.equal(new Set(['first', 'second', 'third'].map((n) => d.box(`Check the ${n} source of records`).left)).size, 1, 'one column');
+  assert.ok(d.box('Collect the request and its inputs').right < d.box('Check the first source of records').left);
+  // In the pane: the note, dim, on the block's first row, and every line of the block leads to it.
+  const doc = ['Intro', '```mermaid', ...FAN.split('\n'), '```', 'After'].join('\n');
+  const pane = tui.renderDoc(doc, 80, { markdown: true, depth: '256' });
+  const note = pane.rows.slice(2, pane.rows.findIndex((l) => /[┌╭]/.test(l))).map(stripSgr);
+  assert.equal(note.join(' '), 'This Mermaid diagram is drawn top to bottom because it does not fit the pane’s width from left to right.');
+  assert.ok(pane.rows.slice(2, 2 + note.length).every((l) => l.startsWith('\x1b[2m')), 'dim');
+  assert.deepEqual(pane.src.slice(1, 7), [2, 2, 2, 2, 2, 2]);
+  assert.equal(tui.renderDoc(doc, 200, { markdown: true, depth: 'none' }).rows.filter((l) => l.includes('top to bottom')).length, 0, 'no note when it fits');
+});
+
+test('docs render: Mermaid labels wrap inside their box at word boundaries, to a width chosen from the pane\'s, never cut', () => {
+  const boxAt = (width) => readDiagram(drawn(WRAP, width).text).box(LONG);
+  const [narrow, wide] = [boxAt(59), boxAt(119)];
+  for (const b of [narrow, wide]) {
+    assert.ok(b, 'the whole label is in the box, word for word');
+    assert.ok(b.bottom - b.top > 3, 'on several lines');
+  }
+  assert.ok(wide.right - wide.left > narrow.right - narrow.left, 'a wider pane, a wider box');
+  assert.ok(narrow.right - narrow.left + 1 <= 59, 'the box fits the pane');
+  assert.ok(!drawn(WRAP, 59).text.join('').includes('…'));
+  // A word wider than the box breaks between its characters and stays whole.
+  const word = 'x'.repeat(40);
+  const d = readDiagram(drawn(`flowchart TD\n  A[${word}] --> B[Done]`, 30).text);
+  assert.equal(d.boxes.find((b) => b.label.replace(/ /g, '') === word)?.label.replace(/ /g, ''), word);
+});
+
+test('docs render: Mermaid cycles, edges over several ranks, two-way arrows and self-loops reach the right boxes', () => {
+  // A cycle: ranks in order, the edge back drawn with its arrow into the box it names.
+  const c = readDiagram(drawn(CYCLE, 79).text);
+  assert.deepEqual(c.edges, edgeKeys([['Plan', 'Build'], ['Build', 'Test'], ['Test', 'Plan'], ['Test', 'Ship']]));
+  const order = ['Plan', 'Build', 'Test'].map((l) => c.box(l));
+  assert.ok(order[0].bottom < order[1].top && order[1].bottom < order[2].top, 'Plan, Build, Test top to bottom');
+  assert.ok(drawn(CYCLE, 79).text.some((r) => r.includes('fails')));
+  // An edge over two ranks runs in a channel beside them, outside their boxes.
+  const s = drawn(SPAN, 79);
+  const d = readDiagram(s.text);
+  assert.deepEqual(d.edges, edgeKeys([['Start', 'Fetch the page'], ['Fetch the page', 'Parse the page'], ['Parse the page', 'Store'], ['Start', 'Store']]));
+  const [fetch, parse] = [d.box('Fetch the page'), d.box('Parse the page')];
+  const channel = [...s.text[fetch.top + 1]].findIndex((ch, x) => ch === '│' && (x < fetch.left || x > fetch.right)
+    && s.text.slice(fetch.top, parse.bottom + 1).every((row) => row[x] === '│'));
+  assert.ok(channel >= 0 && (channel < parse.left || channel > parse.right), 'one straight channel beside both ranks');
+  // Two-way arrows, solid and dashed, and a dashed line without arrowheads.
+  const b = drawn(BIDI, 79);
+  assert.deepEqual(readDiagram(b.text).edges, edgeKeys([['Client', 'Server', true, true], ['Server', 'Cache', true, true], ['Cache', 'Disk', false, false]]));
+  assert.ok(b.text.join('').includes('┄'));
+  // Edges from two boxes to the same two boxes cross without joining, in both directions.
+  for (const dir of ['TD', 'LR']) {
+    const x = drawn(`flowchart ${dir}\n  A[Alpha] & B[Beta] --> X[Xray] & Y[Yankee]`, 79);
+    assert.deepEqual(readDiagram(x.text).edges, edgeKeys([['Alpha', 'Xray'], ['Alpha', 'Yankee'], ['Beta', 'Xray'], ['Beta', 'Yankee']]), dir);
+    assert.ok(x.text.join('').includes('╪'), `${dir}: a crossing`);
+  }
+  // A self-loop on the box's side, with its label.
+  const loop = drawn('flowchart TD\n  A[Retry step] -->|again| A\n  A --> B[Done]', 79);
+  assert.deepEqual(readDiagram(loop.text).edges, edgeKeys([['Retry step', 'Retry step'], ['Retry step', 'Done']]));
+  assert.match(loop.text.join('\n'), /├─┐ again\n.*├◄┘/);
+});
+
+test('docs render: a Mermaid subgraph is a titled frame around its nodes, in both directions', () => {
+  for (const [dir, width] of [['TD', 79], ['LR', 119], ['BT', 79], ['RL', 119]]) {
+    const r = drawn(SUB.replace('flowchart TD', `flowchart ${dir}`), width);
+    assert.equal(r.topDown, false, dir);
+    const d = readDiagram(r.text);
+    assert.deepEqual(d.frames.map((f) => [f.title, f.members]).sort(), [['Service tier', ['API', 'Orders']], ['Web tier', ['Client kit', 'Web app']]], dir);
+    const [f, g] = d.frames;
+    assert.ok(f.right < g.left || g.right < f.left || f.bottom < g.top || g.bottom < f.top, `${dir}: the frames do not overlap`);
+    assert.deepEqual(d.edges, edgeKeys([['User', 'Web app'], ['Web app', 'Client kit'], ['API', 'Orders'], ['Client kit', 'API'], ['User', 'API']]), dir);
+    assert.ok(r.text.join('').match(/[╪╫]/), `${dir}: edges cross the frames`);
+  }
+  // A subgraph over three ranks, its members pulled apart by edges from outside: one frame, one column.
+  const band = 'flowchart TD\n  O[Outside wide node here] --> B\n  subgraph g [Group]\n    A[One] --> B[Two] --> C[Three]\n  end\n  P[Other] --> C';
+  for (const width of [59, 79, 119]) {
+    const d = readDiagram(drawn(band, width).text);
+    assert.deepEqual(d.frames.map((f) => [f.title, f.members]), [['Group', ['One', 'Three', 'Two']]], `${width}`);
+    assert.deepEqual(d.edges, edgeKeys([['Outside wide node here', 'Two'], ['One', 'Two'], ['Two', 'Three'], ['Other', 'Three']]), `${width}`);
+  }
+  // Nested subgraphs and edges to a subgraph are not drawn.
+  assert.equal(renderMermaid('flowchart TD\nsubgraph one\nsubgraph two\nA-->B\nend\nend', 200), null);
+  assert.equal(renderMermaid('flowchart TD\nsubgraph one\nA-->B\nend\nC-->one', 200), null);
+});
+
+test('docs render: each Mermaid node shape is a box with its own corners or mark; styling lines are ignored', () => {
+  const d = readDiagram(drawn(SHAPES, 79).text);
+  const shape = (label) => { const b = d.box(label); return b.corners + b.mark + (b.cylinder ? '=' : ''); };
+  assert.deepEqual(Object.fromEntries(['Round', 'Circle', 'Hexagon', 'Database', 'Lean right', 'Lean left', 'Flag', 'Decision', 'Stadium', 'Plain'].map((l) => [l, shape(l)])), {
+    Round: '╭╮╰╯', Circle: '╭╮╰╯○', Hexagon: '╱╲╲╱', Database: '╭╮╰╯=', 'Lean right': '╱╱╱╱', 'Lean left': '╲╲╲╲', Flag: '╲┐╱┘', Decision: '┌┐└┘◇', Stadium: '╭╮╰╯', Plain: '┌┐└┘',
+  });
+  assert.equal(d.edges.length, 9);
+  const styled = `${SHAPES}\n  classDef hot fill:#f96\n  class A,B hot\n  style C stroke:#333\n  linkStyle 0 stroke:#f00\n  click D callback "Tip"\n  J:::hot --> K[Last]`;
+  const plain = drawn(`${SHAPES}\n  J --> K[Last]`, 79).text;
+  assert.deepEqual(drawn(styled, 79).text, plain, 'styling changes nothing');
   assert.ok(mermaidRows('graph LR\nA-->B', 100, 'truecolor').some((r) => r.includes('\x1b[38;2;217;164;65m')), 'edges tinted, in OAK\'s amber');
   // Outside the subset: no diagram.
-  for (const s of ['sequenceDiagram\nA->>B: hi', 'flowchart TD\nsubgraph one\nA-->B\nend', 'flowchart TD\nA((round))-->B', 'flowchart TD\nA==>B', 'flowchart TD\nA-->B\nstyle A fill:#f9f',
-    'flowchart XY\nA-->B', 'flowchart TD\nA["#quot;"]-->B', `flowchart TD\n${Array.from({ length: 17 }, (_, i) => `N${i}-->N${i + 1}`).join('\n')}`]) {
+  for (const s of ['sequenceDiagram\nA->>B: hi', 'flowchart TD\nA[[sub]]-->B', 'flowchart TD\nA(((double)))-->B', 'flowchart TD\nA[/trap\\]-->B', 'flowchart TD\nA==>B',
+    'flowchart XY\nA-->B', 'flowchart TD\nA["#quot;"]-->B', 'flowchart TD\nA--oB', `flowchart TD\n${Array.from({ length: 64 }, (_, i) => `N${i}-->N${i + 1}`).join('\n')}`]) {
     assert.equal(renderMermaid(s, 200), null, s);
   }
+});
+
+test('docs render: a Mermaid diagram never takes the pane\'s last column, at any width, with colour or without', () => {
+  const sources = [FAN, WRAP, CYCLE, SPAN, BIDI, SUB, SHAPES, FAN.replace('LR', 'RL'), SUB.replace('TD', 'LR')];
+  const tint = `\x1b[${require('../dist/glyphs').hueParams('pending', '256')}m`;
+  for (const source of sources) {
+    for (const width of [30, 45, 60, 80, 100, 120, 160, 200]) {
+      const md = `\`\`\`mermaid\n${source}\n\`\`\``;
+      const plain = tui.renderDoc(md, width, { markdown: true, depth: 'none' });
+      const colour = tui.renderDoc(md, width, { markdown: true, depth: '256' });
+      if (/^This Mermaid diagram (uses|does not|exceeds)/.test(plain.rows[0])) continue;
+      assert.deepEqual(colour.rows.map(stripSgr), plain.rows, `${width}: the same text in colour`);
+      const first = plain.rows.findIndex((l) => /[┌╭╱╲╔]/.test(l));
+      assert.ok(first === 0 || /top to bottom/.test(plain.rows.slice(0, first).join(' ')), `${width}: only the note before the diagram`);
+      for (const row of plain.rows.slice(first)) assert.ok(displayWidth(row) <= width - 1, `${width}: the last column stays empty: ${JSON.stringify(row)}`);
+      assert.ok(!plain.rows.some((r) => r.includes('\x1b')), 'no colour at none');
+      if (width >= 100) assert.ok(colour.rows.some((r) => r.includes(tint)), `${width}: edges tinted at 256`);
+    }
+  }
+  // Drawn at these widths (top-down where it does not fit across), refused only where nothing fits.
+  assert.equal(mermaidLayout(FAN, 29).failure, 'wide');
+  assert.ok('rows' in mermaidLayout(FAN, 44));
 });
 
 test('docs render: a mermaid block in markdown becomes the diagram; any other says why and stays a code block', () => {
@@ -413,7 +681,7 @@ test('docs render: a mermaid block in markdown becomes the diagram; any other sa
   const rows = r.rows.map(stripSgr);
   assert.equal(rows[0], 'Intro');
   assert.equal(rows[1], '', 'a blank row before the block, as before any code block');
-  assert.match(rows[2], /^┌─────┐  ┌─────┐$/);
+  assert.equal(rows.slice(2, 5).join('\n'), '┌─────┐  ┌─────┐\n│ One ├─►┤ Two │\n└─────┘  └─────┘');
   assert.ok(!rows.slice(0, r.src[5]).some((l) => l.includes('```')), 'the fences are not drawn');
   assert.deepEqual(r.src.slice(1, 5), [2, 2, 2, 2], 'the block\'s lines all point at the diagram');
   assert.equal(rows[r.src[5]], 'After');
@@ -422,10 +690,13 @@ test('docs render: a mermaid block in markdown becomes the diagram; any other sa
   assert.deepEqual(rows.slice(r.src[6] + 1, r.src[9] + 1), ['```mermaid', 'sequenceDiagram', 'A->>B: hi', '```']);
   assert.equal(rows.at(-1), 'End');
   assert.equal(r.src.length, doc.split('\n').length);
-  // Too wide for the pane: the notice says so, then the code block.
+  // Too wide for the pane across: drawn top-down under the note.
   const narrow = tui.renderDoc(doc, 12, { markdown: true, depth: 'none' }).rows.map(stripSgr);
-  assert.equal(narrow.slice(2, 7).join(' '), 'This Mermaid diagram does not fit the pane’s width.');
-  assert.equal(narrow[7], '```mermaid');
+  assert.equal(narrow.slice(2, narrow.indexOf('┌─────┐')).join(' '), 'This Mermaid diagram is drawn top to bottom because it does not fit the pane’s width from left to right.');
+  assert.deepEqual(narrow.slice(narrow.indexOf('┌─────┐'), narrow.indexOf('┌─────┐') + 7), ['┌─────┐', '│ One │', '└──┬──┘', '   ▼', '┌──┴──┐', '│ Two │', '└─────┘']);
+  // Too wide top-down as well: the notice says so, then the code block.
+  const wide = tui.renderDoc(['```mermaid', 'flowchart TD', '  A --> B1[Supercalifragilistic] & B2[Supercalifragilistic] & B3[Supercalifragilistic]', '```'].join('\n'), 40, { markdown: true, depth: 'none' }).rows;
+  assert.equal(wide.slice(0, wide.indexOf('```mermaid')).join(' '), 'This Mermaid diagram does not fit the pane’s width.');
   // An unclosed block is a code block to the end, without a notice (Codex's rule).
   assert.deepEqual(tui.renderDoc('```mermaid\nflowchart TD\nA-->B', 80, { markdown: true, depth: 'none' }).rows, ['```mermaid', 'flowchart TD', 'A-->B']);
 });

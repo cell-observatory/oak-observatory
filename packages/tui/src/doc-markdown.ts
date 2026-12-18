@@ -424,6 +424,7 @@ const MERMAID_NOTICE: Record<MermaidFailure, string> = {
   wide: 'This Mermaid diagram does not fit the pane’s width.',
   limit: 'This Mermaid diagram exceeds the pane’s size limits.',
 };
+const MERMAID_TOP_DOWN = 'This Mermaid diagram is drawn top to bottom because it does not fit the pane’s width from left to right.';
 
 class Writer {
   private readonly rows: string[] = [];
@@ -899,13 +900,16 @@ class Writer {
     let notice: string | null = null;
     if (lang === 'mermaid' && closed && body) {
       const room = this.width - runsWidth(this.prefixRuns(this.pendingMarker));
-      const r = mermaidLayout(body, Math.max(1, room));
+      // The diagram leaves the pane's last column empty.
+      const r = mermaidLayout(body, Math.max(1, room - 1));
       if ('rows' in r) {
         this.flush();
         if (this.rows.length) this.pushBlankLine();
         const pending = this.pendingMarker;
-        // Every line of the block leads to the diagram's first row, as before.
-        r.rows.forEach((spans, k) => this.pushPrewrapped(spans.map((s) => ({ text: s.text, style: s.role === 'edge' && s.text.trim() ? CODE : PLAIN })), PLAIN, t.map![1] - 1, pending && k === 0));
+        // A left-to-right diagram drawn top-down says so first. Every line of the block leads to the first row, as before.
+        const note = r.topDown ? wrapRuns([{ text: MERMAID_TOP_DOWN, style: DIM }], Math.max(1, room), Math.max(1, room), 'prose') : [];
+        const rows = r.rows.map((spans) => spans.map((s) => ({ text: s.text, style: s.role === 'edge' && s.text.trim() ? CODE : PLAIN })));
+        [...note, ...rows].forEach((runs, k) => this.pushPrewrapped(runs, PLAIN, t.map![1] - 1, pending && k === 0));
         this.pendingMarker = false;
         this.needsNewline = true;
         return;
