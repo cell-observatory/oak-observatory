@@ -15,6 +15,9 @@ interface Node { id: string; label: string; declared: boolean; members: string[]
 interface Edge { from: number; to: number; label: string; target: string; sourceTip: string; targetTip: string; dashed: boolean }
 interface Graph { direction: Direction; nodes: Node[]; edges: Edge[] }
 const MAX_SOURCE = 16 * 1024, MAX_LABEL = 40, MAX_CELLS = 64 * 1024;
+/** Sequence message arrows, in the order a message is matched against them. */
+const SEQUENCE_ARROWS = ['-->>', '->>', '-->', '->', '--x', '-x'] as const;
+
 class Refused extends Error { constructor(readonly reason: MermaidFailure = 'unsupported') { super(reason); } }
 const width = (text: string): number => /^[ -~]*$/.test(text) ? text.length : displayWidth(text);
 
@@ -389,12 +392,13 @@ function sequence(body: string[]): Sequence {
     } else {
       const s = { rest: line }, from = participant(identifier(s));
       s.rest = s.rest.trimStart();
-      const op = /^(-->>|->>|-->|->|--x|-x)/.exec(s.rest);
+      // The longest arrow first, so `-->>` is not read as `-->` and a `>`.
+      const op = SEQUENCE_ARROWS.find((arrow) => s.rest.startsWith(arrow));
       if (!op) throw new Refused();
-      s.rest = s.rest.slice(op[0].length);
-      const to = participant(identifier(s)), dashed = op[0].startsWith('--');
+      s.rest = s.rest.slice(op.length);
+      const to = participant(identifier(s)), dashed = op.startsWith('--');
       event = { kind: 'message', from, to, text: messageText(s), dashed,
-        arrow: op[0].endsWith('>>') ? '▶' : op[0].endsWith('x') ? 'x' : dashed ? '┄' : '─' };
+        arrow: op.endsWith('>>') ? '▶' : op.endsWith('x') ? 'x' : dashed ? '┄' : '─' };
     }
     if (events.length === 64) throw new Refused('limit');
     events.push(event);

@@ -19,7 +19,9 @@ test('docs source: gutter paint, find across wraps, citation and link clicks sha
   for (const k of [key('f', { ctrl: true }), ...[...'needle'].map(ch => key(ch))]) v = tui.docsKey(v, k, 10, doc).v;
   v = tui.setDocsTab(v, { ...tui.activeDocsTab(v), scroll: 0 });
   // Local file links use text columns; the gutter must shift the mouse hit and the OSC 8 label together.
-  const url = 'file:///synthetic/next.ts:3';
+  // A file URL from a resolved path: Windows needs its drive letter in one.
+  const target = path.resolve('/synthetic/next.ts');
+  const url = require('node:url').pathToFileURL(target).href + ':3';
   doc.links = new Map([[0, [{ from: 0, to: 5, url }]]]);
   const layout = tui.docsLayout(v, cols, height, doc, '256');
   assert.ok(layout.lines.some(row => row.includes('Find: needle▏  1/1')));
@@ -27,7 +29,7 @@ test('docs source: gutter paint, find across wraps, citation and link clicks sha
   assert.deepEqual([hit.from, hit.to], [3, 8]);
   const mouse = col => tui.docsMouse(v, { t: 'mouse', kind: 'down', button: 0, row: hit.row, col, ctrl: false, alt: false, shift: false }, layout, doc).effect;
   assert.equal(mouse(2), null, 'gutter is not a link');
-  assert.deepEqual(mouse(3), { t: 'show', file: '/synthetic/next.ts', line: 3, byHand: true });
+  assert.deepEqual(mouse(3), { t: 'show', file: target, line: 3, byHand: true });
   assert.equal(mouse(8), null, 'exclusive right edge');
   const terminal = new Terminal({ cols, rows: height, allowProposedApi: true });
   t.after(() => terminal.dispose());

@@ -176,7 +176,7 @@ export function githubRepoOf(url: string, hosts: string[] = ['github.com']): Git
   } catch { return null; }
   host = host.toLowerCase();
   if (host === 'ssh.github.com' || host === 'www.github.com') host = 'github.com';
-  if (!hosts.map((h) => h.toLowerCase()).includes(host)) return null;
+  if (!hosts.some((h) => h.toLowerCase() === host)) return null;
   const m = /^\/+([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/*$/.exec(p);
   if (!m) return null;
   const repo = `${m[1]}/${m[2]}`;
