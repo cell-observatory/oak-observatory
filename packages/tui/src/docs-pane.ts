@@ -19,7 +19,9 @@ import { colorDepth as detectColorDepth, setTheme } from './glyphs';
 import { activeDocsTab, docsLayout, setDocsTab, showDocsTab, type DocsTabView } from './docs-view';
 import { createDocsController } from './docs-controller';
 import { createKittyImages } from './doc-images';
+import { createClipboard, remoteClipboard } from './clipboard';
 import { traceText } from './shared-trace';
+import { jumpFromDocs } from './docs-focus';
 export * from './docs-view';
 export * from './docs-content';
 export * from './docs-controller';
@@ -100,10 +102,16 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
   let sub: ReturnType<typeof core.herdrSubscribe> | undefined;
   let tick: NodeJS.Timeout | undefined;
   const kitty = createKittyImages();
+  // OAK's clipboard door, as the terminal app copies (clipboard.ts); what it says goes on the footer. herdr is this pane's
+  // terminal, so tmux's buffer is never the way: the escape goes to herdr, which copies it or passes it on.
+  const say = (text: string): void => { if (!text || ended) return; docs.state = { ...docs.state, message: text }; paint(); };
+  const copyText = createClipboard({ write: text => { out.write(text); }, toast: say, refused: say, remote: remoteClipboard(env), tmux: () => false,
+    spawn: (file, args, options) => core.spawnTool(file, args, options), platform: process.platform });
   const docs = createDocsController({ cli: o.cli, env, depth, editor: () => prefs.editor, images: () => kitty.caps,
-    changed: () => paint(), write: text => { out.write(text); }, suspend: () => leave(), resume: () => enter(),
+    jump: target => jumpFromDocs(core, target, env),
+    changed: () => paint(), write: text => { out.write(text); }, copy: (text, what) => copyText(text, what), suspend: () => leave(), resume: () => enter(),
     editorDone: () => controller.editorDone(), hide: () => { void collapse(); }, expand: () => { void expand(); } });
-  const { show, refreshDiff, openTranscript, openTracelet, openTrace, constrainScroll, cliRun } = docs;
+  const { show, refreshDiff, openTranscript, openTracelet, openTrace, openGit, constrainScroll, cliRun } = docs;
 
   const lock = (st: core.DocsLock['state']): void => {
     try { core.writeDocsLock(stateDir, tab, { pid: process.pid, state: st, pane: self, terminal: selfInfo.terminal_id, agent: agent.pane, agentTerminal: agent.terminal }); }
@@ -160,7 +168,9 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
       else if (view.kind === 'diff') { docs.state = showDocsTab(docs.state, { kind: 'diff', title: view.title, file: view.file }); refreshDiff(view.file, true); }
       else if (view.kind === 'transcript') openTranscript(view.id);
       else if (view.kind === 'tracelet') openTracelet();
+      else if (view.kind === 'summary') docs.openSummary(view.id);
       else if (view.kind === 'trace') openTrace(view.file);
+      else if (view.kind === 'git') openGit(view.git);
       opened.push(docs.state.tabs.length > before ? docs.state.active : -1);
       // A transcript opens at its end, as it always does; the others where they were read.
       const tab = activeDocsTab(docs.state);
@@ -229,6 +239,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
     const r = rail;
     rail = null;
     docs.state = { ...docs.state, collapsed: false, hover: '' };
+    docs.prepare();
     if (!r) return paint();
     moving = true;
     try {

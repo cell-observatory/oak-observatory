@@ -6757,6 +6757,10 @@ function serveViews(): void {
  *  make two calls. */
 function runView(name: string, args: string[]): void {
   switch (name) {
+    case 'docs-summary': {
+      const core = require('@oak-observatory/core') as Core;
+      return emitJson(core.docsSessionSummary(flagValue(args, '--root') ?? process.cwd(), getSessionId(args)));
+    }
     case 'integrity':
       return cmdIntegrity(args);
     case 'changemap':

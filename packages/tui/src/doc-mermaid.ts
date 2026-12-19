@@ -28,11 +28,13 @@
  * `linkStyle` and `click` lines, `:::class` suffixes and `direction` inside a subgraph are ignored (the subgraph is laid
  * out in the diagram's direction). Labels may be quoted and break lines at `<br>`, `<br/>` and `<br />`.
  *
- * Anything else (another diagram type, nested subgraphs, an edge to a subgraph, other shapes and arrows, a diagram over
+ * Sequence, state, class and ER diagrams follow OpenAI Codex 0.179.0 (Apache-2.0) in doc-mermaid-families.ts.
+ * Anything else (other diagram types, nested subgraphs, an edge to a subgraph, other shapes and arrows, a diagram over
  * the size limits) returns a failure, and the block stays a code block: never a partial diagram.
  */
 import { displayWidth } from './textwidth';
 import { hueParams } from './glyphs';
+import { mermaidFamily } from './doc-mermaid-families';
 
 const MAX_SOURCE = 16 * 1024;
 const MAX_NODES = 64;
@@ -43,7 +45,7 @@ const MAX_CELLS = 64 * 1024;
 /** LR keeps boxes at least this wide (or as wide as the longest label); narrower, the diagram is drawn top-down. */
 const MIN_WRAP_LR = 16;
 
-/** Why a flowchart is not drawn, as Codex words it: a feature outside the subset, a layout wider than the pane, or a size limit. */
+/** Why a diagram is not drawn, as Codex words it: a feature outside the subset, a layout wider than the pane, or a size limit. */
 export type MermaidFailure = 'unsupported' | 'wide' | 'limit';
 
 class Unsupported extends Error {
@@ -1062,11 +1064,13 @@ function layout(g: Graph, maxWidth: number): { cells: Cell[][]; topDown: boolean
 }
 
 /**
- * A diagram's rows as text with their parts' roles, or why it is not a flowchart this draws within `maxWidth`.
+ * A diagram's rows as text with their parts' roles, or why it cannot be drawn within `maxWidth`.
  * `topDown`: an LR or RL diagram drawn top-down because it does not fit the width left to right.
  */
 export function mermaidLayout(source: string, maxWidth: number): { rows: { text: string; role: Role }[][]; topDown: boolean } | { failure: MermaidFailure } {
   if (source.length > MAX_SOURCE) return { failure: 'limit' };
+  const family = mermaidFamily(source, maxWidth);
+  if (family) return family;
   try {
     const list = statements(source);
     if (!list.length) return { failure: 'unsupported' };
@@ -1093,7 +1097,7 @@ export function mermaidLayout(source: string, maxWidth: number): { rows: { text:
   }
 }
 
-/** A diagram's rows as text with their parts' roles, or null when it is not a flowchart this draws within `maxWidth`. */
+/** A diagram's rows as text with their parts' roles, or null when it cannot be drawn within `maxWidth`. */
 export function renderMermaid(source: string, maxWidth: number): { text: string; role: Role }[][] | null {
   const r = mermaidLayout(source, maxWidth);
   return 'rows' in r ? r.rows : null;

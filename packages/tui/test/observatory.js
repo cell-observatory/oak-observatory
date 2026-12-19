@@ -4190,7 +4190,7 @@ test('app Workers demand follows the visible pane, including the Observatory tre
 });
 
 // Session docs use synthetic files and an injected listing; no live session or herdr server is read.
-function docsFixture(t) {
+function docsFixture(t, depth = 'none') {
   const { root } = isolated(t);
   const source = path.join(root, 'source.jsonl'); fs.writeFileSync(source, '\n');
   const files = Array.from({ length: 50 }, (_, i) => ({ file: path.join(root, `file-${String(i).padStart(2, '0')}.md`), ts: 100 - i }));
@@ -4204,13 +4204,96 @@ function docsFixture(t) {
     listSessionDocs: (session, opts) => { assert.equal(forbidden, false, 'session listing on paint path'); calls.push([session, opts]);
       return { ok: true, files: session === 'working' ? files.slice(0, 1) : files, cwd: root, agent: 'claude', title: session, sources: [source] }; },
     listSessionTranscripts: () => ({ subagents: [], sideChats: [] }) };
-  const host = tui.createObservatoryDocs(injected, state, { depth: 'none' });
+  const copies = [];
+  const host = tui.createObservatoryDocs(injected, state, { depth, copy: (text, what) => copies.push([text, what]) });
   t.after(() => host.close());
   const visible = [{ id: 'obs-docs', cols: 48, rows: 37 }], ids = new Set(['obs-docs']);
   const sync = () => host.sync(visible, ids);
   const key = (key, ctrl = false) => host.handle('obs-docs', { t: 'key', key, ctrl, alt: false, shift: false });
-  return { state, host, calls, files, source, root, sync, key, ids, forbid: () => { forbidden = true; } };
+  return { state, host, calls, files, source, root, sync, key, ids, copies, forbid: () => { forbidden = true; } };
 }
+
+test('docs summary handoff: no app, one app, several apps and a different host/server are explicit', { skip: process.platform === 'win32' }, async t => {
+  const { serveDocsFocus, jumpFromDocs, docsFocusDir } = require('../dist/docs-focus');
+  const { root } = isolated(t);
+  const c = { ...core, rootDir: () => root, herdrSocketPath: env => env.SYNTHETIC_SERVER || 'fixture-server' };
+  const env = { SYNTHETIC_SERVER: 'fixture-server', HERDR_PANE_ID: 'fixture-pane' };
+  const target = { session: 'fixture-session', tab: 'review' };
+  const dir = docsFocusDir(root, 'fixture-server');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  assert.match(await jumpFromDocs(c, target, env), /No matching OAK/);
+  const calls = [];
+  const one = await serveDocsFocus(c, request => { calls.push(request); return 'Opened fixture Review'; }, env);
+  t.after(() => one.close());
+  assert.equal(await jumpFromDocs(c, target, env), 'Opened fixture Review');
+  assert.deepEqual(calls, [target]);
+  assert.match(await jumpFromDocs(c, target, { SYNTHETIC_SERVER: 'other-server' }), /No matching OAK/);
+  assert.notEqual(docsFocusDir(root, 'fixture-server', 'host-a'), docsFocusDir(root, 'fixture-server', 'host-b'));
+  const two = await serveDocsFocus(c, () => { throw new Error('must not broadcast'); }, env);
+  t.after(() => two.close());
+  assert.match(await jumpFromDocs(c, target, env), /Several OAK apps/);
+  assert.equal(calls.length, 1, 'ambiguous requests reach neither app');
+  two.close();
+  assert.match(await jumpFromDocs(c, { ...target, session: '../escape' }, env), /Invalid/);
+  one.close();
+  assert.match(await jumpFromDocs(c, target, env), /No matching OAK/);
+});
+
+test('docs summary: actual app jumps to Review and pins an agent with conversation focus', () => {
+  const result = require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, 'fixtures/observatory-app-probe.cjs')], {
+    encoding: 'utf8', timeout: 10000, env: { ...process.env, NODE_TEST_CONTEXT: '', OAK_APP_FIX_CHECK: 'docs-summary-jump' },
+  });
+  assert.equal(result.status, 0, result.stderr || result.error?.message);
+  assert.match(result.stderr, /PASS: docs-summary-jump/);
+});
+
+test('docs summary: Observatory host polls only visible panes and routes jumps without frame key collisions', async t => {
+  const { root } = isolated(t);
+  const state = tui.selectAndPin(fixture(), 'claude-conversation', 'obs-detail', 'local');
+  state.scopeWorker.root = root;
+  let now = 10000, reads = 0; const jumps = [];
+  t.mock.method(Date, 'now', () => now);
+  const injected = { ...core, sessionHere: () => true, sessionReplica: () => null,
+    logPath: () => path.join(root, 'absent'), listSessionDocs: () => ({ ok: true, files: [], sources: [], cwd: root, agent: 'claude' }),
+    listSessionTranscripts: () => ({ subagents: [], sideChats: [] }) };
+  const host = tui.createObservatoryDocs(injected, state, { depth: 'none',
+    summaryRead: async session => { reads++; return { session, phase: 'working', attention: null, tasks: [], processes: [], edits: [], agents: [],
+      usage: { total: 0, input: 0, output: 0, cacheCreation: 0, cacheRead: 0, cost: null } }; },
+    jump: target => { jumps.push(target); return 'Opened fixture'; } });
+  t.after(() => host.close());
+  const visible = [{ id: 'obs-docs', cols: 60, rows: 30 }], ids = new Set(['obs-docs']);
+  host.sync(visible, ids); await new Promise(setImmediate); assert.equal(reads, 1);
+  now += 3000; host.sync([], ids); await new Promise(setImmediate); assert.equal(reads, 1);
+  host.sync(visible, ids); await new Promise(setImmediate); assert.equal(reads, 2);
+  host.handle('obs-docs', { t: 'key', key: 'o', alt: true, ctrl: false, shift: false }); await new Promise(setImmediate);
+  assert.equal(jumps[0].session, 'claude-conversation'); assert.equal(jumps[0].tab, 'observatory');
+});
+
+test('docs summary handoff: confirmation refusal is acknowledged, symlinks and non-private directories refused', { skip: process.platform === 'win32' }, async t => {
+  const { serveDocsFocus, jumpFromDocs, docsFocusDir } = require('../dist/docs-focus');
+  const { root } = isolated(t);
+  const c = { ...core, rootDir: () => root, herdrSocketPath: () => 'fixture-server' };
+  const dir = docsFocusDir(root, 'fixture-server');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const server = await serveDocsFocus(c, () => 'Finish the pending review confirmation before changing focus.', {});
+  t.after(() => server.close());
+  assert.match(await jumpFromDocs(c, { session: 'fixture-session', tab: 'observatory', agentId: 'fixture-worker' }, {}), /pending review confirmation/);
+  fs.chmodSync(dir, 0o755);
+  assert.match(await jumpFromDocs(c, { session: 'fixture-session', tab: 'observatory' }, {}), /No matching OAK/);
+  fs.chmodSync(dir, 0o700);
+  server.close();
+  fs.rmdirSync(dir);
+  fs.symlinkSync(root, dir, 'dir');
+  assert.match(await jumpFromDocs(c, { session: 'fixture-session', tab: 'observatory' }, {}), /No matching OAK/);
+});
+
+test('docs summary handoff: long temporary paths fit the Unix socket limit without losing server isolation', t => {
+  const { docsFocusDir } = require('../dist/docs-focus');
+  t.mock.method(os, 'tmpdir', () => '/synthetic/' + 'long-temp-directory/'.repeat(8));
+  const dir = docsFocusDir('/synthetic/store', 'server-one', 'synthetic-host');
+  assert.ok(Buffer.byteLength(path.join(dir, '2147483647-ffffffff.sock')) < 100);
+  assert.notEqual(dir, docsFocusDir('/synthetic/store', 'server-two', 'synthetic-host'));
+});
 
 test('session docs: default layout places Docs to the right of the conversation', () => {
   const places = tui.resolveTree(tui.OBSERVATORY_TREE, { x: 0, y: 0, w: 160, h: 40 }, 'obs-detail').placements;
@@ -4299,6 +4382,31 @@ test('session docs: every paint uses cached content, including a resize and mark
   } finally { for (const [name, value] of saved) fs[name] = value; }
 });
 
+test('docs source: Observatory shares syntax, gutter, find and cached paint with the herdr reader', t => {
+  const d = docsFixture(t, '256');
+  d.files[0].file = path.join(d.root, 'example.ts');
+  fs.writeFileSync(d.files[0].file, 'const ready = true;\nconst count = 42;\n');
+  d.sync(); d.key('enter');
+  let snapshot = d.state.docs['obs-docs'];
+  assert.equal(snapshot.doc.gutter, 2);
+  assert.match(snapshot.doc.rows[0], /\x1b\[38;5;104mconst/);
+  const lines = tui.docsPaneLines(snapshot, 48, 37, '256');
+  assert.ok(lines.some(row => tui.stripSgr(row).startsWith('1 const ready = true;')));
+  d.key('f', true); for (const ch of 'ready') d.key(ch);
+  snapshot = d.state.docs['obs-docs'];
+  assert.ok(tui.docsPaneLines(snapshot, 48, 37, '256').some(row => row.includes('Find: ready▏  1/1')));
+  d.host.sync([{ id: 'obs-docs', cols: 41, rows: 37 }], d.ids);
+  assert.equal(d.state.docs['obs-docs'].doc.gutter ?? 0, 0);
+  d.sync(); snapshot = d.state.docs['obs-docs'];
+  d.forbid();
+  for (const name of ['statSync', 'readFileSync', 'openSync']) t.mock.method(fs, name, () => { assert.fail('filesystem on paint'); });
+  t.mock.method(require('../dist/syntax'), 'highlightSource', () => { assert.fail('tokenisation on paint'); });
+  const cached = snapshot.doc;
+  for (let i = 0; i < 5; i++) tui.docsPaneLines(snapshot, 48, 37, '256');
+  assert.equal(d.state.docs['obs-docs'].doc, cached);
+  t.mock.restoreAll();
+});
+
 test('session docs: frame and pointer layout stay within the pane at narrow and wide sizes', t => {
   const d = docsFixture(t); d.sync(); d.key('enter');
   for (const width of [1, 4, 12, 24, 39, 64, 120]) for (const height of [1, 4, 12, 37]) {
@@ -4311,7 +4419,25 @@ test('session docs: frame and pointer layout stay within the pane at narrow and 
   }
 });
 
-for (const check of ['session-docs', 'docs-migration', 'docs-migration-closed']) test(`session docs: app ${check}`, () => {
+test('session docs: a drag in Docs copies the markdown behind it through the host\'s door; OAK\'s Ctrl+C copies the selection once', t => {
+  const d = docsFixture(t); d.sync(); d.key('enter');
+  const snap = () => d.state.docs['obs-docs'];
+  const body = tui.docsLayout(snap().view, 48, 37, snap().doc, 'none', true).body;
+  const mouse = (kind, row, col) => d.host.handle('obs-docs', { t: 'mouse', kind, row: body + row, col, button: 0, ctrl: false, alt: false, shift: false });
+  mouse('down', 0, 0); mouse('move', 2, 5); mouse('up', 2, 5);
+  assert.deepEqual(d.copies, [['# Synthetic document\n\nA sear', 'copied 3 lines']]);
+  // The snapshot the frame paints carries the band (reverse video without colour).
+  // (Its active tab is in reverse video too, without colour: the band is on the rows under it.)
+  const band = () => tui.docsPaneLines(snap(), 48, 37, 'none').slice(body).flatMap(l => [...l.matchAll(/\x1b\[7m(.*?)\x1b\[27m/g)].map(m => tui.stripSgr(m[1])));
+  assert.deepEqual(band(), ['Synthetic document', 'A sear'], 'the blank row between has no cell to mark');
+  assert.equal(d.host.copySelection('obs-docs'), true);
+  assert.deepEqual(d.copies.at(-1), ['# Synthetic document\n\nA sear', 'copied 3 lines']);
+  assert.equal(d.host.copySelection('obs-docs'), false, 'the copy ended it: the next Ctrl+C is OAK\'s quit');
+  assert.deepEqual(band(), []);
+  assert.equal(d.host.copySelection('no-such-pane'), false);
+});
+
+for (const check of ['session-docs', 'session-docs-select', 'docs-migration', 'docs-migration-closed']) test(`session docs: app ${check}`, () => {
   const result = require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, 'fixtures/observatory-app-probe.cjs')], {
     encoding: 'utf8', timeout: 20000, env: { ...process.env, NODE_TEST_CONTEXT: '', OAK_APP_FIX_CHECK: check },
   });

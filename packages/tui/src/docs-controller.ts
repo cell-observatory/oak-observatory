@@ -6,12 +6,12 @@ import * as path from 'path';
 import * as defaultCore from '@oak-observatory/core';
 import type * as core from '@oak-observatory/core';
 import { wrapVisible } from './textwidth';
+import { copiedWhat, liveSelection, selectionText } from './docs-select';
 import { activeDocsTab, chooserItems, clamp, docsKey, docsLayout, docsMouse, docsPathCopy, emptyDocsView, followDocsTail,
   homeCursor, scrollToDocsCitation, setDocsTab, showDocsTab, type DocsEntry, type DocsItem, type DocsView } from './docs-view';
 import { readDocsDiff, renderDocsDiff } from './docs-diff';
+import { createGitSource, gitDoc, gitRows, GIT_TITLES, type GitDetail, type GitDoc, type GitShown, type GitTabKind } from './docs-git';
 
-/** Files drawn as a patch (docs-diff.ts) rather than as plain text. */
-const PATCH_EXTS = new Set(['.patch', '.diff']);
 import { transcriptRows } from './docs-transcript';
 import { launchEditorHere } from './editor';
 import { renderImageDoc, type ImageCaps } from './doc-images';
@@ -20,19 +20,23 @@ import { openTraceArgs, previewRows, revealStoreFolder, TraceViewer, traceText, 
 import { TRACELET_REFRESH_MS, traceletCopy, traceletLines, type TraceletJson } from './tracelet-view';
 import type { ColorDepth } from './glyphs';
 import type { KeyEvent, MouseEvent } from './input';
+import { createServeWorker } from './backend';
+import { observatoryRows, summaryDocument, type DocsJump, type SummaryAction } from './docs-observatory';
 
 /** A transcript tab first reads its last turns, as the Observatory's conversation view does. */
 const TRANSCRIPT_TURNS = 50;
 
 /** What the Files chooser's cursor is on, kept across a new listing. */
 const itemKey = (item: DocsItem | undefined): string | undefined =>
-  !item ? undefined : item.kind === 'file' ? item.entry.file : item.kind === 'store' ? 'store' : `transcript:${item.transcript.id}`;
+  !item ? undefined : item.kind === 'summary' ? `summary:${item.summary.id}` : item.kind === 'file' ? item.entry.file : item.kind === 'store' ? 'store' : item.kind === 'git' ? `git:${item.git}` : `transcript:${item.transcript.id}`;
 
 /** The cursor back on the item it was on in `before`, or within the list. */
 function keepCursor(before: DocsView, v: DocsView): DocsView {
   const listed = chooserItems(before);
-  // The Store entry alone in the list has the cursor by default, not by choice: the newest file listed after it takes it.
-  const key = listed.length === 1 && listed[0].kind === 'store' ? undefined : itemKey(listed[before.cursor]);
+  // The rows above the files (the Tracelet row, the git rows) alone in the list have the cursor on its home by default,
+  // not by choice: the newest file listed after them takes it.
+  const key = listed.every((item) => item.kind === 'store' || item.kind === 'summary' || item.kind === 'git') && before.cursor === homeCursor(before)
+    ? undefined : itemKey(listed[before.cursor]);
   const items = chooserItems(v);
   const at = key ? items.findIndex((item) => itemKey(item) === key) : -1;
   return { ...v, cursor: at >= 0 ? at : key ? clamp(v.cursor, 0, Math.max(0, items.length - 1)) : homeCursor(v) };
@@ -93,11 +97,15 @@ export interface DocsControllerOptions {
   images?(): ImageCaps | null;
   changed?(): void;
   write?(text: string): void;
+  /** Copy text through the host's clipboard door (clipboard.ts), which says what it copied (`what`) or why it could not. */
+  copy?(text: string, what: string): void;
   suspend?(): void;
   resume?(): void;
   editorDone?(): void;
   hide?(): void;
   expand?(): void;
+  jump?(target: DocsJump): Promise<string> | string;
+  summaryRead?(session: string, cwd: string): Promise<core.DocsSessionSummary>;
 }
 export function createDocsController(o: DocsControllerOptions) {
   const core = o.core ?? defaultCore;
@@ -111,9 +119,51 @@ export function createDocsController(o: DocsControllerOptions) {
   const transcripts = new Map<string, TranscriptTab>();
   const traces = new Map<string, TraceTab>();
   let tracelet = traceletRead();
+  // The Git and GitHub rows (docs-git.ts): read on the tick while a row, its tab or the rail is shown.
+  const git = createGitSource({ core, env, cwd: () => state.cwd ?? agent.cwd, session: () => agent.session, changed: () => { applyGit(); paint(); } });
+  /** The rows' labels again, from what the reads found and the session's files; the cursor stays on its item. */
+  const applyGit = (): void => {
+    const rows = gitRows(git.data, state.entries);
+    if (JSON.stringify(rows) !== JSON.stringify(state.git)) state = keepCursor(state, { ...state, git: rows });
+  };
   let sourcePaths: string[] = [];
   let editing = false;
   let ended = false;
+  let summaryWorker: ReturnType<typeof createServeWorker> | undefined;
+  let summaryGeneration = 0, summaryBusy = false, summaryNext = 0;
+  let summary: core.DocsSessionSummary | null = null;
+  const summaryDocs = new Map<string, { row: object; width: number; doc: RenderedDoc }>();
+  const pendingDocs = new Map<string, { patch: string; width: number; doc: RenderedDoc }>();
+  const pendingReads = new Set<ChildProcess>();
+  const refreshSummary = (): void => {
+    if (!agent.session || summaryBusy || Date.now() < summaryNext || (!o.cli && !o.summaryRead)) return;
+    const session = agent.session, cwd = state.cwd ?? agent.cwd ?? process.cwd(), generation = summaryGeneration;
+    const started = Date.now();
+    summaryBusy = true;
+    const read = o.summaryRead ? o.summaryRead(session, cwd) : (summaryWorker ??= createServeWorker(core, cwd, o.cli!))
+      .request(['docs-summary'], ['--session', session, '--root', cwd]).then(line => {
+        if (!line) throw new Error('Summary worker did not answer.');
+        const data = JSON.parse(line);
+        if (!data['docs-summary']) throw new Error(data.__problems?.['docs-summary'] ?? 'Summary unavailable.');
+        return data['docs-summary'] as core.DocsSessionSummary;
+      });
+    void read.then(data => {
+      if (ended || generation !== summaryGeneration || data.session !== agent.session) return;
+      summary = data;
+      const rows = observatoryRows(data, state.transcripts);
+      if (JSON.stringify(rows) !== JSON.stringify(state.observatory)) state = keepCursor(state, { ...state, observatory: rows });
+      if (state.notice.startsWith('Summary:')) state = { ...state, notice: '' };
+      constrainScroll(); paint();
+    }, error => {
+      if (ended || generation !== summaryGeneration) return;
+      state = { ...state, notice: `Summary: ${firstLine(String(error))} · last reading may be stale`,
+        observatory: state.observatory.map(row => ({ ...row, label: row.label.replace(/ · stale$/, '') + ' · stale', rail: row.rail && { ...row.rail, tone: 'warn' } })) }; paint();
+    }).finally(() => {
+      if (generation !== summaryGeneration) return;
+      summaryBusy = false;
+      summaryNext = Date.now() + Math.max(2000, 2 * (Date.now() - started));
+    });
+  };
   let sourcesStamp = '';
   const sessionSources = (): string => {
     if (!agent.session) return '';
@@ -149,6 +199,7 @@ export function createDocsController(o: DocsControllerOptions) {
     const title = [agent.kind ?? listed.agent ?? 'agent', listed.title, agent.session.slice(0, 8)].filter(Boolean).join(' · ');
     listedAgent = listed.agent;
     state = keepCursor(s, { ...s, entries, store, title, cwd: listed.cwd ?? agent.cwd, notice: listed.behind ? 'The session file listing is incomplete.' : '' });
+    applyGit();
     refreshTranscripts();
   };
 
@@ -161,6 +212,7 @@ export function createDocsController(o: DocsControllerOptions) {
     const list = [...found.subagents, ...found.sideChats];
     if (JSON.stringify(list) === JSON.stringify(state.transcripts)) return false;
     state = keepCursor(state, { ...state, transcripts: list });
+    if (summary) state = keepCursor(state, { ...state, observatory: observatoryRows(summary, list) });
     return true;
   };
 
@@ -177,12 +229,28 @@ export function createDocsController(o: DocsControllerOptions) {
   const rendered = (): RenderedDoc | null => {
     const { view } = activeDocsTab(state);
     if (state.picker || view.kind === 'chooser') return null;
+    if (view.kind === 'summary') {
+      const row = state.observatory.find(r => r.id === view.id);
+      if (!row) return { rows: ['Summary unavailable.'], src: [] };
+      let cached = summaryDocs.get(row.id);
+      if (!cached || cached.row !== row || cached.width !== cols()) {
+        cached = { row, width: cols(), doc: summaryDocument(row, cols()) }; summaryDocs.set(row.id, cached);
+      }
+      return cached.doc;
+    }
+    if (view.kind === 'pending') {
+      const cached = pendingDocs.get(view.file);
+      if (!cached) return { rows: ['Reading captured diffs…'], src: [] };
+      if (cached.width !== cols()) { cached.doc = renderDocsDiff(cached.patch, cols(), depth); cached.width = cols(); }
+      return cached.doc;
+    }
     if (view.kind === 'transcript') {
       const tr = transcripts.get(view.id);
       return tr ? transcriptDoc(tr) : null;
     }
     if (view.kind === 'trace') return traceDoc(activeDocsTab(state).id, view);
     if (view.kind === 'tracelet') return traceletDoc();
+    if (view.kind === 'git') return gitTabDoc(view);
     if (view.kind === 'diff') {
       const d = diffs.get(view.file ?? '');
       if (!d) return null;
@@ -199,11 +267,11 @@ export function createDocsController(o: DocsControllerOptions) {
     }
     if (!d.rendered || d.width !== cols()) {
       const c = d.content;
+      const text = c.kind === 'text' ? (path.extname(view.file).toLowerCase() === '.json' ? prettyJson(c.text) : c.text) : '';
       // An image file is drawn fitted to the pane's body (doc-images.ts).
       d.rendered = c.kind === 'image' ? renderImageDoc(view.file, cols(), docsLayout(state, cols(), rows(), null, depth, o.embedded).page, { depth, images: o.images?.() })
-        // A patch file reads as the diff tab does: headers, hunks, additions and removals in their colours.
-        : c.kind === 'text' && PATCH_EXTS.has(path.extname(view.file).toLowerCase()) ? renderDocsDiff(c.text, cols(), depth)
-        : c.kind === 'text' ? renderDoc(path.extname(view.file).toLowerCase() === '.json' ? prettyJson(c.text) : c.text, cols(),
+        // All text files, including patches, pass through the reader's gutter and syntax layout.
+        : c.kind === 'text' ? renderDoc(text, cols(),
           { markdown: core.isDocFile(view.file), depth, file: view.file, images: o.images?.() })
         : { rows: [c.kind === 'binary' ? `This is a binary file (${c.size} bytes).` : c.message].flatMap((line) => wrapVisible(line, cols())), src: [] };
       d.width = cols();
@@ -348,6 +416,50 @@ export function createDocsController(o: DocsControllerOptions) {
     return child;
   };
   const stopTrace = (tr: TraceTab): void => { tr.view.child?.kill(); tr.raw.child?.kill(); };
+  const openSummary = (id: string): void => {
+    const row = state.observatory.find(r => r.id === id);
+    const title = row?.label.split(' · ')[0] ?? ({ session: 'Session', pending: 'Pending edits', usage: 'Usage', agents: 'Agents' } as Record<string, string>)[id];
+    if (title) state = showDocsTab(state, { kind: 'summary', id, title, cursor: 0 });
+  };
+  const actSummary = (action: SummaryAction): void => {
+    if (action.t === 'transcript') return openTranscript(action.id);
+    if (action.t === 'agent') {
+      if (action.file && docStamp(action.file)) return show({ file: action.file });
+      void jump(action.jump); return;
+    }
+    state = showDocsTab(state, { kind: 'pending', title: `Pending · ${path.basename(action.file)}`, file: action.file });
+    const generation = summaryGeneration, session = agent.session!;
+    let child: ChildProcess | null = null;
+    child = cliRun(['diff', '--ids', action.ids.join(','), '--patch', '--json', '--session', session], 4 * 1024 * 1024, r => {
+      if (child) pendingReads.delete(child);
+      if (ended || generation !== summaryGeneration) return;
+      let patch = r.stderr || 'Captured diffs could not be read.';
+      if (r.code === 0 && !r.truncated) try {
+        const data = JSON.parse(r.stdout);
+        patch = action.ids.map(id => `Edit #${id}\n${data.patches?.[id] ?? data.errors?.[id] ?? 'Unavailable'}`).join('\n');
+      } catch { /* show error */ }
+      pendingDocs.set(action.file, { patch, width: cols(), doc: renderDocsDiff(patch, cols(), depth) }); paint();
+    });
+    if (child) pendingReads.add(child);
+  };
+  const jump = async (target: DocsJump): Promise<void> => {
+    const generation = summaryGeneration;
+    let message: string;
+    try { message = await o.jump?.(target) ?? 'No OAK app is connected to this Docs view.'; }
+    catch (e) { message = firstLine(String(e)); }
+    if (!ended && generation === summaryGeneration) { state = { ...state, message }; paint(); }
+  };
+  const jumpSelected = (): void => {
+    const view = activeDocsTab(state).view;
+    const item = chooserItems(state)[state.cursor];
+    const row = view.kind === 'summary' ? state.observatory.find(r => r.id === view.id)
+      : view.kind === 'chooser' && item?.kind === 'summary' ? item.summary : undefined;
+    const action = view.kind === 'summary' ? row?.items[clamp(view.cursor, 0, (row?.items.length ?? 1) - 1)]?.action : undefined;
+    const target: DocsJump | undefined = action?.t === 'agent' ? action.jump : action?.t === 'transcript'
+      ? { session: agent.session!, tab: 'observatory', agentId: action.id } : view.kind === 'transcript'
+      ? { session: agent.session!, tab: 'observatory', agentId: view.id } : row?.jump;
+    if (target || agent.session) void jump(target ?? { session: agent.session!, tab: view.kind === 'pending' ? 'review' : 'observatory' });
+  };
   /** Build a trace tab's view or raw JSON, unless that build is under way. */
   const runTrace = (id: string, which: 'view' | 'raw'): void => {
     const tr = traces.get(id);
@@ -474,6 +586,48 @@ export function createDocsController(o: DocsControllerOptions) {
   };
   const stopTracelet = (): void => { tracelet.child?.kill(); tracelet = traceletRead(); };
 
+  // --- the Git and GitHub rows' tabs
+  let gitCache: { key: string; entries: DocsEntry[]; doc: GitDoc } | null = null;
+  const gitTabDoc = (view: Extract<DocsView['tabs'][number]['view'], { kind: 'git' }>): GitDoc => {
+    const key = JSON.stringify([git.version, view.git, view.sel ?? null, view.detail ?? null, cols()]);
+    if (gitCache?.key === key && gitCache.entries === state.entries) return gitCache.doc;
+    const doc = gitDoc(view, git.data, state.entries, view.detail ? git.detail(view.detail) : null, cols(), depth, (patch) => renderDocsDiff(patch, cols(), depth));
+    gitCache = { key, entries: state.entries, doc };
+    return doc;
+  };
+  /** What is shown, for the git reads: the list (and whether its CI or PR row is on screen), the rail, a git tab. */
+  const gitShown = (): GitShown => {
+    const tab = activeDocsTab(state);
+    const open = !state.collapsed && !state.picker && !state.save;
+    return { list: open && tab.view.kind === 'chooser', rail: state.collapsed, tab: open && tab.view.kind === 'git' ? tab.view.git : null,
+      detail: open && tab.view.kind === 'git' ? tab.view.detail : undefined,
+      ghRows: () => {
+        const { top, page } = layout();
+        return chooserItems(state).some((item, i) => item.kind === 'git' && (item.git === 'ci' || item.git === 'prs') && i >= top && i < top + page);
+      } };
+  };
+  const openGit = (kind: GitTabKind): void => {
+    state = showDocsTab(state, { kind: 'git', title: GIT_TITLES[kind], git: kind }, `git:${kind}`);
+    git.tick(gitShown());
+  };
+  /** A GitHub page in the browser. A machine with no display (a pane over ssh) gets the link on the clipboard instead. */
+  const browse = (url: string): void => {
+    if (!/^https?:\/\/[^\s\x00-\x1f\x7f]+$/i.test(url)) { state = { ...state, message: 'Not a web address.' }; return; }
+    if (process.platform === 'linux' && !env.DISPLAY && !env.WAYLAND_DISPLAY) {
+      o.write?.(`\x1b]52;c;${Buffer.from(url).toString('base64')}\x07`);
+      state = { ...state, message: `No browser on this machine (no display); the link is on the clipboard: ${url}` };
+      return;
+    }
+    const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
+    try {
+      // windowsHide: false: the browser is a window to show.
+      const child = core.spawnTool(cmd, [url], { stdio: 'ignore', detached: true, windowsHide: false });
+      child.on('error', () => { state = { ...state, message: `The browser could not be opened (${cmd}): ${url}` }; paint(); });
+      child.unref();
+      state = { ...state, message: `Opened ${url}` };
+    } catch { state = { ...state, message: `The browser could not be opened (${cmd}): ${url}` }; }
+  };
+
   // --- the export prompt and the tracelet's folder
   let preview: object | null = null;
   const saveDest = (file: string): string => path.resolve(state.cwd ?? agent.cwd ?? os.homedir(), file);
@@ -549,6 +703,18 @@ export function createDocsController(o: DocsControllerOptions) {
     while (line + 1 < r.src.length && r.src[line + 1] <= scroll) line++;
     return line + 1;
   };
+  /** Copy the active tab's selection, ended when `consume`: false when it has none. The text is read here, on a copy,
+   *  never while painting. */
+  const copySelection = (consume: boolean): boolean => {
+    const tab = activeDocsTab(state);
+    const doc = shown();
+    if (state.picker || state.save || !liveSelection(tab.select, doc)) return false;
+    const text = selectionText(doc!, tab.select);
+    if (consume) state = setDocsTab(state, { ...tab, select: undefined });
+    if (!text) state = { ...state, message: 'nothing copied: the selection holds no text' };
+    else o.copy?.(text, copiedWhat(text));
+    return true;
+  };
   const handle = (ev: KeyEvent | MouseEvent): void => {
     if (ended || editing) return;
     const screen = layout();
@@ -558,6 +724,14 @@ export function createDocsController(o: DocsControllerOptions) {
     const e = r.effect;
     if (e?.t === 'hide') o.hide?.();
     if (e?.t === 'expand') o.expand?.();
+    if (e?.t === 'summary') openSummary(e.id);
+    if (e?.t === 'summary-action') actSummary(e.action);
+    if (e?.t === 'jump') jumpSelected();
+    if (e?.t === 'rail-item') {
+      if (e.item.kind === 'summary') openSummary(e.item.summary.id);
+      else if (e.item.kind === 'git') openGit(e.item.git);
+      o.expand?.();
+    }
     if (e?.t === 'show') show(e, e.byHand);
     if (e?.t === 'edit') {
       const { view } = activeDocsTab(state);
@@ -569,6 +743,7 @@ export function createDocsController(o: DocsControllerOptions) {
       o.write?.(docsPathCopy(e.file));
       state.message = 'Path sent to the clipboard.';
     }
+    if (e?.t === 'copy-select') copySelection(!!e.consume);
     if (e?.t === 'diff') {
       state = showDocsTab(state, { kind: 'diff', title: e.file ? `Diff · ${path.basename(e.file)}` : 'Diff', file: e.file });
       refreshDiff(e.file, true);
@@ -580,6 +755,9 @@ export function createDocsController(o: DocsControllerOptions) {
     if (e?.t === 'export') exportTrace();
     if (e?.t === 'export-save') saveExport(e.file);
     if (e?.t === 'reveal') reveal();
+    if (e?.t === 'git') openGit(e.git);
+    if (e?.t === 'browse') browse(e.url);
+    if (e?.t === 'git-refresh') { git.force(); git.tick(gitShown()); state = { ...state, message: 'Reading again…' }; }
     if (!state.save) preview = null;
     else {
       const file = state.save.file.trim();
@@ -592,6 +770,8 @@ export function createDocsController(o: DocsControllerOptions) {
       if (after.view.kind === 'diff') refreshDiff(after.view.file);
       // The raw JSON is built when it is first shown.
       if (after.view.kind === 'trace' && after.view.mode === 'raw' && traces.get(after.id)?.raw.at === 0) runTrace(after.id, 'raw');
+      // A git tab, or its detail, shown: what it needs is read now, not at the next tick.
+      if (after.view.kind === 'git') git.tick(gitShown());
       constrainScroll();
     }
     for (const file of docs.keys()) if (!state.tabs.some(({ view }) => view.kind === 'file' && view.file === file)) docs.delete(file);
@@ -599,15 +779,18 @@ export function createDocsController(o: DocsControllerOptions) {
     for (const id of transcripts.keys()) if (!state.tabs.some(({ view }) => view.kind === 'transcript' && view.id === id)) transcripts.delete(id);
     for (const [id, tr] of traces) if (!state.tabs.some((tab) => tab.id === id)) { stopTrace(tr); traces.delete(id); }
     if (tracelet.started && !state.tabs.some((tab) => tab.view.kind === 'tracelet')) stopTracelet();
+    git.keep(state.tabs.flatMap(({ view }): GitDetail[] => view.kind === 'git' && view.detail ? [view.detail] : []));
     paint();
   };
   let lastSourcesCheck = 0;
   const tick = (): void => {
     if (ended || editing) return;
+    refreshSummary();
     let dirty = reloadIfChanged();
     const { view } = activeDocsTab(state);
     if (view.kind === 'diff') refreshDiff(view.file);
     if (traceletShown()) readTracelet();
+    git.tick(gitShown());
     for (const id of transcripts.keys()) if (readTranscript(id)) dirty = true;
     if (Date.now() - lastSourcesCheck > 2000) {
       lastSourcesCheck = Date.now();
@@ -617,8 +800,12 @@ export function createDocsController(o: DocsControllerOptions) {
     if (dirty) paint();
   };
   const stop = (): void => {
+    summaryGeneration++; summaryBusy = false; summaryNext = 0;
+    summaryWorker?.close(); summaryWorker = undefined;
+    for (const child of pendingReads) child.kill(); pendingReads.clear();
     for (const tr of traces.values()) stopTrace(tr);
     stopTracelet();
+    git.stop();
   };
   return {
     get state(): DocsView { return state; },
@@ -638,11 +825,14 @@ export function createDocsController(o: DocsControllerOptions) {
       agent = target;
       state = { ...emptyDocsView(target.kind ?? 'agent', target.cwd),
         entries: keepByHand ? state.entries.filter(e => e.byHand) : [], collapsed: keepByHand && state.collapsed };
-      stop(); docs.clear(); diffs.clear(); transcripts.clear(); traces.clear();
+      stop(); docs.clear(); diffs.clear(); transcripts.clear(); traces.clear(); git.reset(); gitCache = null;
+      summary = null; summaryDocs.clear(); pendingDocs.clear();
       preview = null; sourcePaths = []; sourcesStamp = ''; listedAgent = null; lastSourcesCheck = 0;
-      refreshList(true); paint();
+      refreshList(true); refreshSummary(); paint();
     },
-    handle, tick, show, refreshDiff, openTranscript, openTracelet, openTrace, constrainScroll, cliRun, stop,
+    /** Ctrl+C where the host takes it (the Observatory's copy-or-quit): copy and end the selection, if there is one. */
+    copySelection(): boolean { if (ended || editing) return false; const copied = copySelection(true); if (copied) paint(); return copied; },
+    handle, tick, show, refreshDiff, openTranscript, openTracelet, openTrace, openSummary, openGit, constrainScroll, cliRun, stop,
     close(): void { ended = true; preview = null; stop(); traces.clear(); diffs.clear(); transcripts.clear(); docs.clear(); },
   };
 }

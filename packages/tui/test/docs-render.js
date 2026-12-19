@@ -26,6 +26,64 @@ const near = (got, want, tol, what) => assert.ok(want.every((v, i) => Math.abs(g
 const quadrants = (r) => [[0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]].map(([fx, fy]) => pixel(r, Math.floor(fx * r.width), Math.floor(fy * r.height)));
 const caps = (o = {}) => ({ kitty: true, cell: { width: 8, height: 16 }, failed: new Set(), ...o });
 
+test('docs source: extensions select syntax, shell commands and plain fallbacks', () => {
+  const samples = { ts: 'const value = 42;', tsx: 'const value = 42;', js: 'const value = 42;', mjs: 'const value = 42;',
+    py: 'def answer(): return 42', rs: 'pub fn answer() { return 42; }', go: 'func answer() { return 42 }',
+    json: '{"ready": true, "count": 42}', yaml: 'ready: true # comment', yml: 'count: 42', toml: 'count = 42',
+    sh: 'printf --help "hello"', bash: 'printf --help "hello"', zsh: 'printf --help "hello"' };
+  for (const [ext, text] of Object.entries(samples)) for (const depth of ['16', '256', 'truecolor', 'none']) {
+    const doc = tui.renderDoc(text, 80, { markdown: false, depth, file: `example.${ext.toUpperCase()}` });
+    assert.equal(stripSgr(doc.rows[0]), text, `${ext}/${depth}: source survives`);
+    assert.equal(/\x1b\[/.test(doc.rows[0]), depth !== 'none', `${ext}/${depth}: colour`);
+  }
+  assert.match(tui.renderDoc(samples.sh, 80, { markdown: false, depth: '256', file: 'example.sh' }).rows[0], /\x1b\[38;5;104mprintf/);
+  assert.match(tui.renderDoc(samples.go, 80, { markdown: false, depth: '256', file: 'example.go' }).rows[0], /\x1b\[38;5;104mfunc/);
+  for (const file of ['example.unknown', 'example.txt', 'example', undefined]) {
+    assert.deepEqual(tui.renderDoc(samples.ts, 80, { markdown: false, depth: '256', file }).rows, [samples.ts], String(file));
+  }
+  for (const text of ['const x = 1;\n'.repeat(22000), 'const x = 1;\n'.repeat(10001), 'const x = "' + 'a'.repeat(17000) + '";']) {
+    const doc = tui.renderDoc(text, 80, { markdown: false, depth: '256', file: 'large.ts' });
+    assert.ok(doc.rows.every(row => !row.includes('\x1b')), 'large sources stay plain within the reader preview');
+  }
+});
+
+test('docs source: comment state ignores delimiters in strings and line comments', () => {
+  const text = ['/* block', ' * continues', ' */ const n = 7;', 'const marker = "/*";', 'const afterString = 8;',
+    '// /* is a line comment', 'const afterComment = 9;'].join('\n');
+  const doc = tui.renderDoc(text, 80, { markdown: false, depth: '256', file: 'example.ts' });
+  assert.match(doc.rows[1], /\x1b\[38;5;245m/);
+  for (const i of [2, 3, 4, 6]) assert.match(doc.rows[i], /\x1b\[38;5;104mconst/, `line ${i + 1}`);
+  const unsafe = tui.renderDoc('const x = "\x1b[2J\x1b]0;title\x07safe";', 80, { markdown: false, depth: '256', file: 'example.ts' });
+  assert.doesNotMatch(unsafe.rows.join(''), /\x1b\[2J|\x1b\]|\x07/);
+  assert.match(stripSgr(unsafe.rows[0]), /safe/);
+});
+
+test('docs source: gutter threshold, continuation rows, blank lines and patch colours', () => {
+  const text = ['    const longName = "' + '界a'.repeat(30) + '";', '', ...Array.from({ length: 8 }, () => 'return 7;')].join('\n');
+  const opts = { markdown: false, depth: '256', file: 'example.ts' };
+  const narrow = tui.renderDoc(text, 42, opts), wide = tui.renderDoc(text, 43, opts);
+  assert.equal(narrow.gutter ?? 0, 0, 'width must exceed 40 plus the two digits');
+  assert.equal(wide.gutter, 3);
+  for (let row = 0; row < wide.rows.length; row++) {
+    assert.ok(displayWidth(wide.rows[row]) <= 40);
+    const line = wide.src.indexOf(row);
+    assert.equal(wide.lineNumbers[row], line < 0 ? 0 : line + 1, 'only the first display row has a number');
+  }
+  assert.equal(wide.rows[wide.src[1]], '', 'blank source line survives');
+  assert.equal(wide.lineNumbers[wide.src[1]], 2);
+  assert.equal(tui.renderDoc('x', 41, { ...opts, file: 'notes.txt' }).gutter ?? 0, 0);
+  assert.equal(tui.renderDoc('x', 42, { ...opts, file: 'notes.txt' }).gutter, 2);
+  const patch = tui.renderDoc('@@ -1 +1 @@\n-old\n+new', 80, { ...opts, file: 'change.patch' });
+  assert.deepEqual(patch.rows.map(stripSgr), ['@@ -1 +1 @@', '-old', '+new']);
+  assert.match(patch.rows[1], /\x1b\[31m-old/);
+  assert.match(patch.rows[2], /\x1b\[32m\+new/);
+  assert.equal(patch.gutter, 2);
+  assert.deepEqual(patch.lineNumbers, [1, 2, 3]);
+  const blank = tui.renderDoc('+one\n\n', 80, { ...opts, file: 'change.diff' });
+  assert.deepEqual(blank.rows.map(stripSgr), ['+one', ''], 'trailing blank patch line is retained');
+  assert.deepEqual(blank.lineNumbers, [1, 2]);
+});
+
 // --- a small PNG writer: any colour type and depth, plain or Adam7-interlaced -------------------------------------------
 function png(width, height, type, depth, pixelAt, o = {}) {
   const channels = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[type];
@@ -342,6 +400,16 @@ test('docs render: inline images take Codex\'s caps by shape; a decoded image is
 
 // --- Mermaid ----------------------------------------------------------------------------------------------------------
 
+test('docs render: Mermaid families draw through the shared markdown reader', () => {
+  for (const source of ['sequenceDiagram\nA->>B: hello', 'stateDiagram-v2\n[*] --> Ready\nReady --> [*]',
+    'classDiagram\nclass Item {\n+int id\n}\nItem --> Store : saves', 'erDiagram\nITEM ||--o{ PART : contains']) {
+    const diagram = drawn(source, 100);
+    const rendered = tui.renderDoc(`\`\`\`mermaid\n${source}\n\`\`\``, 101, { markdown: true, depth: 'none' });
+    assert.deepEqual(rendered.rows, diagram.text);
+    assert.deepEqual(rendered.src, Array(source.split('\n').length + 2).fill(0));
+  }
+});
+
 const FIXTURE_DIAGRAMS = `TD
         ┌────────┐
         │ Source │
@@ -647,7 +715,7 @@ test('docs render: each Mermaid node shape is a box with its own corners or mark
   assert.deepEqual(drawn(styled, 79).text, plain, 'styling changes nothing');
   assert.ok(mermaidRows('graph LR\nA-->B', 100, 'truecolor').some((r) => r.includes('\x1b[38;2;217;164;65m')), 'edges tinted, in OAK\'s amber');
   // Outside the subset: no diagram.
-  for (const s of ['sequenceDiagram\nA->>B: hi', 'flowchart TD\nA[[sub]]-->B', 'flowchart TD\nA(((double)))-->B', 'flowchart TD\nA[/trap\\]-->B', 'flowchart TD\nA==>B',
+  for (const s of ['pie\n"One": 1', 'flowchart TD\nA[[sub]]-->B', 'flowchart TD\nA(((double)))-->B', 'flowchart TD\nA[/trap\\]-->B', 'flowchart TD\nA==>B',
     'flowchart XY\nA-->B', 'flowchart TD\nA["#quot;"]-->B', 'flowchart TD\nA--oB', `flowchart TD\n${Array.from({ length: 64 }, (_, i) => `N${i}-->N${i + 1}`).join('\n')}`]) {
     assert.equal(renderMermaid(s, 200), null, s);
   }
@@ -676,7 +744,7 @@ test('docs render: a Mermaid diagram never takes the pane\'s last column, at any
 });
 
 test('docs render: a mermaid block in markdown becomes the diagram; any other says why and stays a code block', () => {
-  const doc = ['Intro', '```mermaid', 'flowchart LR', '  A[One] --> B[Two]', '```', 'After', '```mermaid', 'sequenceDiagram', 'A->>B: hi', '```', 'End'].join('\n');
+  const doc = ['Intro', '```mermaid', 'flowchart LR', '  A[One] --> B[Two]', '```', 'After', '```mermaid', 'sequenceDiagram', 'A->>+B: hi', '```', 'End'].join('\n');
   const r = tui.renderDoc(doc, 80, { markdown: true, depth: 'none' });
   const rows = r.rows.map(stripSgr);
   assert.equal(rows[0], 'Intro');
@@ -687,7 +755,7 @@ test('docs render: a mermaid block in markdown becomes the diagram; any other sa
   assert.equal(rows[r.src[5]], 'After');
   // Codex's notice, then the code block; without colour its fences stay.
   assert.equal(rows[r.src[6]], 'This Mermaid diagram uses features the pane does not draw.');
-  assert.deepEqual(rows.slice(r.src[6] + 1, r.src[9] + 1), ['```mermaid', 'sequenceDiagram', 'A->>B: hi', '```']);
+  assert.deepEqual(rows.slice(r.src[6] + 1, r.src[9] + 1), ['```mermaid', 'sequenceDiagram', 'A->>+B: hi', '```']);
   assert.equal(rows.at(-1), 'End');
   assert.equal(r.src.length, doc.split('\n').length);
   // Too wide for the pane across: drawn top-down under the note.
@@ -699,6 +767,358 @@ test('docs render: a mermaid block in markdown becomes the diagram; any other sa
   assert.equal(wide.slice(0, wide.indexOf('```mermaid')).join(' '), 'This Mermaid diagram does not fit the pane’s width.');
   // An unclosed block is a code block to the end, without a notice (Codex's rule).
   assert.deepEqual(tui.renderDoc('```mermaid\nflowchart TD\nA-->B', 80, { markdown: true, depth: 'none' }).rows, ['```mermaid', 'flowchart TD', 'A-->B']);
+});
+
+// --- Bounded Mermaid families (synthetic fixtures) --------------------------------------------------------------------
+
+const FAMILIES = require('./fixtures/mermaid-families.json');
+test('docs render: Mermaid families exact renders at wide and wrapped widths, with semantic colour', () => {
+  for (const [family, { source, renders }] of Object.entries(FAMILIES)) for (const [columns, expected] of Object.entries(renders)) {
+    const w = Number(columns);
+    assert.deepEqual(mermaidRows(source, w, 'none'), expected, `${family} at ${w}`);
+    assert.deepEqual(mermaidRows(source, w, 'truecolor').map(stripSgr), expected);
+    assert.ok(mermaidRows(source, w, 'truecolor').some((r) => r.includes('\x1b[38;2;217;164;65m')));
+    assert.ok(!expected.join('').includes('…'));
+    assert.deepEqual(tui.renderDoc(`\`\`\`mermaid\n${source}\n\`\`\``, w + 1, { markdown: true, depth: 'none' }).rows, expected);
+  }
+});
+
+/** A display-cell grid, including the continuation cell of a CJK character. */
+const familyGrid = (rows) => rows.map((row) => [...row].flatMap((ch) => [ch, ...Array(displayWidth(ch) - 1).fill('')]));
+function familyBoxes(rows) {
+  // A wide character's continuation is not a glyph (in particular, ''.includes('') must not identify a corner).
+  const grid = familyGrid(rows), at = (x, y) => grid[y]?.[x] || ' ', boxes = [];
+  for (let y = 0; y < grid.length; y++) for (let x = 0; x < grid[y].length; x++) {
+    if (at(x, y) !== '┌') continue;
+    let right = x + 1;
+    while (at(right, y) === '─') right++;
+    if (at(right, y) !== '┐') continue;
+    let bottom = y + 1;
+    while ('│├'.includes(at(x, bottom))) bottom++;
+    if (at(x, bottom) !== '└' || at(right, bottom) !== '┘') continue;
+    const lines = grid.slice(y + 1, bottom).map((r) => r.slice(x + 1, right).join('').trim()).filter(Boolean);
+    boxes.push({ left: x, right, top: y, bottom, lines });
+  }
+  return { grid, at, boxes };
+}
+
+/** Read messages from glyphs alone: senders have a tee, recipients a tip, crossed lifelines a cross.
+ * Self-messages must return on the next row to that same lifeline. The label is above its message. */
+function readSequence(rows) {
+  const { at, boxes } = familyBoxes(rows);
+  const people = boxes.filter((b) => b.top === 0), centers = people.map((b) => Math.floor((b.left + b.right + 1) / 2));
+  const events = [];
+  for (let y = people[0].bottom + 1; y < rows.length; y++) for (let from = 0; from < centers.length; from++) {
+    const a = centers[from], tee = at(a, y);
+    if (!'├┤'.includes(tee)) continue;
+    const self = at(a + 4, y) === '┐';
+    const step = tee === '├' ? 1 : -1;
+    let b = a + step;
+    if (self) {
+      assert.equal(at(a + 4, y + 1), '┘');
+      for (let x = a + 1; x < a + 4; x++) assert.equal(at(x, y + 1), at(x, y));
+      b = a;
+    } else {
+      while (b >= 0 && b < rows[y].length && !centers.includes(b)) b += step;
+      while (at(b, y) === '┼') {
+        b += step;
+        while (b >= 0 && b < rows[y].length && !centers.includes(b)) b += step;
+      }
+      assert.ok(centers.includes(b), `recipient missing: ${rows[y]}`);
+      for (let x = Math.min(a, b) + 1; x < Math.max(a, b); x++) {
+        assert.ok(centers.includes(x) ? at(x, y) === '┼' : '─┄'.includes(at(x, y)), `broken message: ${rows[y]}`);
+      }
+    }
+    const tip = at(b, y + (self ? 1 : 0));
+    assert.ok('▶◀x─┄'.includes(tip), `bad recipient: ${rows[y]}`);
+    const text = rows[y - 1].match(/m\d+/)?.[0];
+    assert.ok(text, `message lost its label: ${rows[y - 1]}`);
+    events.push({ from, to: centers.indexOf(b), tip, dashed: at(a + (self ? 1 : step), y) === '┄', text });
+    if (self) y++;
+  }
+  return events;
+}
+
+test('docs render: Mermaid sequence reader recovers every sender, recipient, message order, crossing and arrow style', () => {
+  const source = ['sequenceDiagram', 'participant A', 'participant B', 'participant C'], expected = [];
+  for (const [op, tip, dashed] of [['->>', '▶', false], ['-->>', '▶', true], ['->', '─', false], ['-->', '┄', true], ['-x', 'x', false], ['--x', 'x', true]]) {
+    for (let from = 0; from < 3; from++) for (let to = 0; to < 3; to++) {
+      const text = `m${expected.length}`;
+      source.push(`${'ABC'[from]}${op}${'ABC'[to]}: ${text}`);
+      expected.push({ from, to, tip: tip === '▶' && from >= to ? '◀' : tip, dashed, text });
+    }
+  }
+  for (const w of [32, 120]) assert.deepEqual(readSequence(drawn(source.join('\n'), w).text), expected);
+});
+
+test('docs render: Mermaid sequence frames, branches, aliases, actor labels, notes and wrapped Unicode stay complete', () => {
+  const source = `sequenceDiagram
+actor A as Reader
+participant B as 服务
+opt outer
+loop retry
+critical transaction
+alt yes
+A->>B: m0
+Note over B,A: saved
+else no
+B-->>A: m1
+end
+end
+end
+end
+break finished
+B->>B: m2
+end`;
+  for (const w of [46, 120]) {
+    const rows = drawn(source, w).text, { at, boxes } = familyBoxes(rows);
+    assert.deepEqual(readSequence(rows).map(({ from, to, text }) => [from, to, text]), [[0, 1, 'm0'], [1, 0, 'm1'], [1, 1, 'm2']]);
+    const words = rows.join('\n').replace(/[│┌┐└┘├┤─┄]/g, ' ').replace(/\s+/g, ' ');
+    for (const text of ['opt outer', 'loop retry', 'critical transaction', 'alt yes', 'else no', 'break finished', 'Note: saved']) assert.ok(words.includes(text), text);
+    const people = boxes.filter((b) => !b.top), centers = people.map((b) => Math.floor((b.left + b.right + 1) / 2));
+    assert.deepEqual(people.map((b) => b.lines.join(' ')), ['Reader (actor)', '服务']);
+    const note = boxes.find((b) => b.lines.join(' ') === 'Note: saved');
+    assert.equal(note.left, centers[0]); assert.ok(note.right >= centers[1]);
+    const altRow = rows.findIndex((r) => r.includes('alt yes')) - 1;
+    assert.equal(at(6, altRow), '┌', 'fourth frame is nested, not flattened');
+    const elseRow = rows.findIndex((r) => r.includes('else no')) - 1;
+    assert.equal(at(6, elseRow), '├', 'branch belongs to the same frame');
+  }
+  const long = '请求记录准备返回结果', text = `sequenceDiagram\nA->>B: ${long}\nparticipant A as 客户\nparticipant B as 服务`;
+  const small = drawn(text, 16);
+  assert.ok(small.text.every((r) => displayWidth(r) <= 16));
+  assert.ok(small.rows.flat().filter((s) => s.role === 'text').map((s) => s.text).join('').includes(long), 'wide characters wrap without loss');
+  for (const src of ['sequenceDiagram; A->>B: say "hello; B->>A: world"', 'sequenceDiagram; A->>B:::literal']) {
+    assert.deepEqual(drawn(src, 100).rows, drawn(src.replaceAll(';', '\n'), 100).rows, 'sequence quotes remain literal');
+  }
+});
+
+/** Recover every graph relationship by following its corners and lane. Labels can cover the straight
+ * gutter; a crossing must continue straight. Transpose geometry for horizontal diagrams, not labels. */
+function readRelations(rows, horizontal = false) {
+  const { at, boxes } = familyBoxes(rows), ports = [], edges = [];
+  const trans = (ch) => ({ '─': '│', '│': '─', '┄': '┆', '┆': '┄', '┐': '└', '└': '┐', '┬': '├', '▲': '◄', '△': '◁' }[ch] ?? ch);
+  const get = (x, y) => horizontal ? trans(at(y, x)) : at(x, y);
+  boxes.forEach((b) => {
+    const cross = horizontal ? b.bottom : b.right, start = horizontal ? b.left : b.top, end = horizontal ? b.right : b.bottom;
+    for (let along = start + 1; along < end; along++) if (get(cross, along) === '├') ports.push({ cross, along, name: b.lines[0], tip: get(cross + 1, along) });
+  });
+  const seen = new Set();
+  for (const p of ports) {
+    if (seen.has(p)) continue;
+    let lane = p.cross + 1;
+    while (!'┐┘'.includes(get(lane, p.along)) && lane < Math.max(...rows.map(displayWidth), rows.length)) lane++;
+    const turn = get(lane, p.along);
+    assert.ok('┐┘'.includes(turn), 'every port reaches a lane');
+    const step = turn === '┐' ? 1 : -1;
+    let y = p.along + step;
+    while ('│┆╪'.includes(get(lane, y))) y += step;
+    assert.equal(get(lane, y), step === 1 ? '┘' : '┐', 'a lane must reach its other corner');
+    const q = ports.find((q) => q.along === y);
+    assert.ok(q && q !== p && !seen.has(q), 'lane has exactly two independent endpoints');
+    assert.equal(p.cross, q.cross);
+    seen.add(p); seen.add(q);
+    const dashed = Array.from({ length: Math.abs(p.along - y) - 1 }, (_, j) => get(lane, Math.min(p.along, y) + 1 + j)).includes('┆');
+    edges.push({ ends: [[p.name, p.tip], [q.name, q.tip]].sort().map((p) => p.join(':')).join(' ~ '), dashed });
+  }
+  assert.equal(seen.size, ports.length);
+  return { boxes, edges: edges.sort((a, b) => a.ends.localeCompare(b.ends)) };
+}
+
+test('docs render: Mermaid state relationship reader recovers all three-node graphs in every direction', () => {
+  for (const dir of ['TD', 'BT', 'LR', 'RL']) for (let mask = 0; mask < 512; mask++) {
+    const source = [`stateDiagram-v2`, `direction ${dir}`, 'A', 'B', 'C'], expected = [];
+    for (let bit = 0; bit < 9; bit++) if (mask & (1 << bit)) {
+      const a = 'ABC'[Math.floor(bit / 3)], b = 'ABC'[bit % 3];
+      source.push(`${a} --> ${b}`);
+      expected.push({ ends: [[a, '─'], [b, '◄']].sort().map((p) => p.join(':')).join(' ~ '), dashed: false });
+    }
+    const { boxes, edges } = readRelations(drawn(source.join('\n'), 240).text, dir === 'LR' || dir === 'RL');
+    assert.deepEqual(boxes.map((b) => b.lines[0]), dir === 'BT' || dir === 'RL' ? ['C', 'B', 'A'] : ['A', 'B', 'C']);
+    assert.deepEqual(edges, expected.sort((a, b) => a.ends.localeCompare(b.ends)), `${dir} graph ${mask}`);
+  }
+});
+
+test('docs render: Mermaid state initial/final identity and descriptions survive later aliases and wrapping', () => {
+  const source = 'stateDiagram-v2\n[*] --> S\nS --> T: next\nT --> S: retry\nS: Ready\nstate "Waiting for input" as S\nS: Last description\nT --> [*]';
+  for (const w of [38, 100]) {
+    const r = readRelations(drawn(source, w).text);
+    assert.deepEqual(r.boxes.map((b) => b.lines[0]), ['● initial', 'Ready', 'T', '◎ final']);
+    assert.deepEqual(r.boxes[1].lines.filter((s) => !/^─+$/.test(s)).join(' '), 'Ready Waiting for input Last description');
+    assert.deepEqual(r.edges.map((e) => e.ends).sort(), ['Ready:◄ ~ T:─', 'Ready:◄ ~ ● initial:─', 'Ready:─ ~ T:◄', 'T:─ ~ ◎ final:◄'].sort());
+  }
+  assert.deepEqual(drawn(source.replace('stateDiagram-v2', 'stateDiagram'), 100).rows, drawn(source, 100).rows);
+});
+
+test('docs render: Mermaid class relationship kinds, cardinalities and members belong to the right endpoint', () => {
+  const operators = [['<|--', '◁', '─'], ['*--', '◆', '─'], ['o--', '◇', '─'], ['-->', '─', '◄'], ['--', '─', '─'], ['..>', '─', '◄'], ['..|>', '─', '◁'], ['..', '─', '─'], ['<--', '◄', '─'], ['--*', '─', '◆'], ['--o', '─', '◇'], ['--|>', '─', '◁']];
+  for (const dir of ['TD', 'BT', 'LR', 'RL']) for (const [op, a, b] of operators) {
+    const source = `classDiagram\ndirection ${dir}\nA "one" ${op} "many" B : uses`;
+    const rows = drawn(source, 160).text, r = readRelations(rows, dir === 'LR' || dir === 'RL');
+    assert.deepEqual(r.edges, [{ ends: `A:${a} ~ B:${b}`, dashed: op.includes('..') }], source);
+    if (dir === 'TD') {
+      const ports = rows.filter((l) => l.includes('├'));
+      assert.ok(ports[0].includes('(one) uses')); assert.ok(ports[1].includes('(many)'));
+    }
+  }
+  const src = 'classDiagram\nclass A {\n+String a;b\n+get() Value\n}\nA : -hidden\nA ..orange : updates';
+  const r = readRelations(drawn(src, 100).text);
+  assert.deepEqual(r.boxes[0].lines, ['A', '─', '+String a;b', '+get() Value', '-hidden']);
+  assert.equal(r.boxes[1].lines[0], 'orange', 'an identifier beginning with o is not an aggregation marker');
+  assert.deepEqual(r.edges, [{ ends: 'A:─ ~ orange:─', dashed: true }]);
+});
+
+test('docs render: Mermaid ER all cardinality pairs and identifying styles preserve keys and comments', () => {
+  for (const [left, a] of [['||', '1'], ['|o', '0..1'], ['}|', '1..many'], ['}o', '0..many']]) {
+    for (const [right, b] of [['||', '1'], ['o|', '0..1'], ['|{', '1..many'], ['o{', '0..many']]) for (const line of ['--', '..']) {
+      const source = `erDiagram\nA ${left}${line}${right} B : owns`, rows = drawn(source, 100).text;
+      assert.deepEqual(readRelations(rows).edges, [{ ends: 'A:─ ~ B:─', dashed: line === '..' }]);
+      const ports = rows.filter((l) => l.includes('├'));
+      assert.ok(ports[0].includes(`(${a}) owns`)); assert.ok(ports[1].includes(`(${b})`));
+    }
+  }
+  const source = 'erDiagram; A {; int id PK, FK "owner key"; string name UK; }; B; A ||--|| B: uses';
+  assert.deepEqual(readRelations(drawn(source, 100).text).boxes[0].lines, ['A', '─', 'int id PK, FK — owner key', 'string name UK']);
+});
+
+test('docs render: Mermaid graph Unicode wraps by display cells with members and endpoints intact', () => {
+  const sources = [
+    ['stateDiagram-v2\nstate "请求记录准备返回结果" as A\nA --> B: 请求完成', '请求记录准备返回结果'],
+    ['classDiagram\nclass A {\n+string 请求记录准备返回结果\n}\nA "一个" --> "多个" B: 查询', '+string请求记录准备返回结果'],
+    ['erDiagram\nA {\nstring value "请求记录准备返回结果"\n}\nA ||--o{ B: 查询', 'stringvalue—请求记录准备返回结果'],
+  ];
+  for (const [source, content] of sources) for (const w of [28, 100]) {
+    const rows = drawn(source, w).text, r = readRelations(rows);
+    assert.equal(r.edges.length, 1);
+    assert.ok(r.boxes[0].lines.filter((l) => !/^─+$/.test(l)).join('').replace(/\s/g, '').includes(content));
+    assert.ok(rows.every((row) => displayWidth(row) <= w));
+  }
+});
+
+const FAMILY_REFUSALS = [
+  'sequenceDiagram; A->>B: hello; nonsense', 'sequenceDiagram; A->>B: hello; activate B',
+  'sequenceDiagram; participant A as x; participant A as y', 'sequenceDiagram; alt ready; A->>B: hi',
+  'sequenceDiagram; A->>B: hi; end', 'sequenceDiagram; loop retry; else no; end',
+  'sequenceDiagram; alt one; else two; else three; end', 'sequenceDiagram; par tasks; A->>B: hi; end',
+  'sequenceDiagram; A->>B: <br/>', 'sequenceDiagram; A->>B: \x1b[31m', 'sequenceDiagram; participant A as e\u0301',
+  'sequenceDiagram; A->>B: \u200d', 'sequenceDiagram; A->>B: \ud800', 'sequenceDiagram; A->>B: ┌fake',
+  'stateDiagram-v2; state Processing {; A-->B; }', 'stateDiagram-v2; A --> B: ok; garbage text',
+  'stateDiagram-v2; accDescr: lifecycle; [*] --> Ready', 'stateDiagram; ACCDESCR: lifecycle; [*] --> Ready',
+  'stateDiagram-v2; A:::highlight; A --> B', 'stateDiagram-v2; A --> B:::highlight',
+  'stateDiagram-v2; [*]', 'stateDiagram-v2; [*]: description', 'stateDiagram-v2; note',
+  'classDiagram; accTitle: model; class Item', 'classDiagram; class A {; +foo()', 'classDiagram; class A; A --? B',
+  'classDiagram; A --> B; click A', 'classDiagram\nclass A {\nstring a;b }\n}',
+  'erDiagram; A ||--o{ B', 'erDiagram; A ||--|| B: "owns"', 'erDiagram; A {; string value "x"junk"; }',
+  'erDiagram; A ||--?? B : owns', 'erDiagram; A {; int x KEY; }', 'erDiagram; A {; int x PK "open comment; }',
+  'erDiagram; A {; int x; }; A ||--|| B : uses; trailing junk', 'erDiagram; accDescr {; A model; }; ITEM',
+  'erDiagram; ACCDESCR {; A model; }; ITEM', 'erDiagram; A ||--|| B:::highlight : owns',
+  '%%{init: {}}%%\nclassDiagram; class A', 'sequenceDiagram; A->>B: &amp;',
+  'stateDiagram-v2; A: #quot;', 'classDiagram\nclass A {\n+&amp;\n}', 'erDiagram; A {; string x "#123;"; }',
+  ...['sequenceDiagram', 'stateDiagram-v2', 'classDiagram', 'erDiagram'],
+  ...['stateDiagram-v2; A', 'classDiagram; class A', 'erDiagram; A'].map((s) => `${s}; direction LR; direction TD`),
+];
+test('docs render: Mermaid family unsupported syntax refuses the whole source, never a partial diagram', () => {
+  for (const source of FAMILY_REFUSALS) assert.deepEqual(mermaidLayout(source, 200), { failure: 'unsupported' }, source);
+  for (const source of FAMILY_REFUSALS.filter((s) => !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(s))) {
+    const rows = tui.renderDoc(`\`\`\`mermaid\n${source}\n\`\`\``, 200, { markdown: true, depth: 'none' }).rows;
+    assert.deepEqual(rows, ['This Mermaid diagram uses features the pane does not draw.', '```mermaid', ...source.split('\n'), '```']);
+  }
+});
+
+test('docs render: Mermaid family limits are enforced at their boundaries and include UTF-8 source and canvas cells', () => {
+  const atLimit = [
+    ['sequenceDiagram; ', Array.from({ length: 8 }, (_, i) => `participant P${i}`).join('; '), 'participant Extra'],
+    ['sequenceDiagram; ', Array(64).fill('A->>B: msg').join('; '), 'A->>B: more'],
+    ['classDiagram; ', Array.from({ length: 16 }, (_, i) => `class N${i}`).join('; '), 'class Extra'],
+    ['stateDiagram-v2; ', Array(24).fill('A --> B').join('; '), 'A --> B'],
+    ['classDiagram; ', Array(24).fill('A --> B').join('; '), 'A --> B'],
+    ['erDiagram; ', Array(24).fill('A ||--|| B: uses').join('; '), 'A ||--|| B: more'],
+    ['stateDiagram-v2; ', Array(17).fill('S: Description').join('; '), 'S: more'],
+    ['classDiagram; ', Array(16).fill('A: +field').join('; '), 'A: +more'],
+  ];
+  for (const [header, body, extra] of atLimit) {
+    drawn(header + body, 1000);
+    assert.deepEqual(mermaidLayout(header + body + '; ' + extra, 1000), { failure: 'limit' });
+  }
+  for (const [header, open, entry] of [['classDiagram', 'class A {', '+field'], ['erDiagram', 'A {', 'int id']]) {
+    drawn([header, open, ...Array(16).fill(entry), '}'].join('\n'), 1000);
+    assert.deepEqual(mermaidLayout([header, open, ...Array(17).fill(entry), '}'].join('\n'), 1000), { failure: 'limit' });
+  }
+  assert.deepEqual(mermaidLayout(`sequenceDiagram; ${'loop retry;'.repeat(5)} A->>B: msg; ${'end;'.repeat(5)}`, 1000), { failure: 'limit' });
+  for (const prefix of ['sequenceDiagram; A->>B: ', 'stateDiagram-v2; A: ', 'classDiagram; A: ', 'erDiagram; A ||--|| B: ']) {
+    drawn(prefix + '界'.repeat(20), 1000);
+    assert.deepEqual(mermaidLayout(prefix + '界'.repeat(21), 1000), { failure: 'limit' });
+  }
+  const source = 'sequenceDiagram\nA->>B: hi\n%%' + '界'.repeat(5500);
+  assert.ok(source.length < 16384 && Buffer.byteLength(source) > 16384);
+  assert.deepEqual(mermaidLayout(source, 100), { failure: 'limit' });
+  const huge = 'classDiagram\ndirection LR\n' + Array.from({ length: 16 }, (_, i) => `class N${i} {\n${('x'.repeat(40) + '\n').repeat(16)}}\n`).join('') + (`N0 --> N0: ${'x'.repeat(40)}\n`).repeat(24);
+  assert.ok(Buffer.byteLength(huge) < 16384);
+  assert.deepEqual(mermaidLayout(huge, 1000000), { failure: 'limit' }, 'no width bypasses the canvas allocation bound');
+  const limited = 'sequenceDiagram; ' + 'A->>B: msg;'.repeat(65);
+  assert.equal(tui.renderDoc(`\`\`\`mermaid\n${limited}\n\`\`\``, 100, { markdown: true, depth: 'none' }).rows[0], 'This Mermaid diagram exceeds the pane’s size limits.');
+});
+
+test('docs render: Mermaid family width bounds, source prefixes and indented fences never overflow or elide', () => {
+  const sources = [...Object.values(FAMILIES).map((f) => f.source), 'sequenceDiagram; Note over A: memo', 'sequenceDiagram; A->>A: self', 'stateDiagram-v2; state "a;b" as A; A-->B: [ready]', 'erDiagram; A {; string value "a;b"; }'];
+  for (const source of sources) {
+    for (let w = 1; w <= 100; w++) {
+      const r = mermaidLayout(source, w);
+      if ('rows' in r) {
+        const rows = r.rows.map((ls) => ls.map((s) => s.text).join(''));
+        assert.ok(rows.every((s) => displayWidth(s) <= w && !s.includes('…')));
+        assert.ok(rows.length * Math.max(...rows.map(displayWidth)) <= 65536);
+      } else assert.equal(r.failure, 'wide');
+      for (const depth of ['none', '256']) {
+        const md = tui.renderDoc(`\`\`\`mermaid\n${source}\n\`\`\``, w + 1, { markdown: true, depth });
+        if ('rows' in r) assert.ok(md.rows.every((s) => displayWidth(s) < w + 1), `${w}: ${source}`);
+      }
+    }
+    for (let i = 0; i < source.length; i++) {
+      const r = mermaidLayout(source.slice(0, i), 100);
+      if ('rows' in r) assert.ok(r.rows.every((ss) => displayWidth(ss.map((s) => s.text).join('')) <= 100));
+    }
+    for (const prefix of ['> ', '  ']) {
+      const text = `${prefix === '  ' ? '- diagram\n' : ''}${['```mermaid', ...source.split('\n'), '```'].map((s) => prefix + s).join('\n')}`;
+      assert.ok(tui.renderDoc(text, 43, { markdown: true, depth: 'none' }).rows.every((s) => displayWidth(s) <= 43));
+    }
+    const unclosed = `\`\`\`mermaid\n${source}`;
+    assert.deepEqual(tui.renderDoc(unclosed, 200, { markdown: true, depth: 'none' }).rows, unclosed.split('\n'));
+  }
+  const narrow = tui.renderDoc('```mermaid\nsequenceDiagram\nA->>B: hi\n```', 8, { markdown: true, depth: 'none' }).rows;
+  assert.equal(narrow.slice(0, narrow.indexOf('```merma')).join(' '), 'This Mermaid diagram does not fit the pane’s width.');
+});
+
+test('docs render: Mermaid families are cached by document and width in both Docs hosts, without paint I/O', (t) => {
+  const { createDocsController } = require('../dist/docs-controller');
+  const module = require('../dist/doc-mermaid'), original = module.mermaidLayout;
+  let layouts = 0;
+  t.mock.method(module, 'mermaidLayout', (...args) => { layouts++; return original(...args); });
+  const dir = tmp(t), file = path.join(dir, 'diagrams.md');
+  fs.writeFileSync(file, Object.values(FAMILIES).map(({ source }) => `\`\`\`mermaid\n${source}\n\`\`\``).join('\n\n'));
+  for (const embedded of [false, true]) {
+    const c = createDocsController({ depth: 'none', embedded });
+    c.resize(81, 100);
+    c.state = tui.showDocsTab(c.state, { kind: 'file', title: 'diagrams.md', file });
+    const before = layouts; c.prepare();
+    assert.equal(layouts - before, 4);
+    const snapshot = c.snapshot(), saved = new Map(['readFileSync', 'openSync', 'statSync', 'lstatSync', 'existsSync', 'readdirSync'].map((k) => [k, fs[k]]));
+    assert.ok(!snapshot.doc.rows.some((s) => /This Mermaid|```/.test(s)), 'both hosts draw all four families');
+    try {
+      for (const k of saved.keys()) fs[k] = () => { throw Error(`unexpected ${k} while painting`); };
+      for (let i = 0; i < 10; i++) {
+        c.prepare();
+        assert.equal(c.snapshot().doc, snapshot.doc, 'same width reuses the rendered object');
+        const frame = tui.docsFrame(c.snapshot().view, 81, 100, c.snapshot().doc, 'none', embedded);
+        assert.ok(frame.join('\n').includes('Client'));
+      }
+      assert.equal(layouts - before, 4, 'painting did not lay out again');
+      c.resize(29, 100);
+      assert.equal(layouts - before, 8, 'one new layout per fence at the new width');
+      c.prepare(); assert.equal(layouts - before, 8);
+      assert.ok(c.snapshot().doc.rows.every((s) => displayWidth(s) < 29));
+    } finally { for (const [k, fn] of saved) fs[k] = fn; c.close(); }
+  }
 });
 
 // --- math -------------------------------------------------------------------------------------------------------------

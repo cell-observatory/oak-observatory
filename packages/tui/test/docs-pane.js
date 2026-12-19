@@ -10,6 +10,245 @@ const { stripSgr, displayWidth } = require('../dist/textwidth');
 
 const key = (k, mods = {}) => ({ t: 'key', key: k, ctrl: false, alt: false, shift: false, ...mods });
 
+test('docs source: gutter paint, find across wraps, citation and link clicks share text coordinates', async t => {
+  const { Terminal } = require('@xterm/headless');
+  const file = '/synthetic/example.ts', cols = 43, height = 22;
+  const text = ['const s = "' + 'a'.repeat(35) + 'needle";', ...Array.from({ length: 10 }, () => 'const n = 7;')].join('\n');
+  const doc = tui.renderDoc(text, cols, { markdown: false, depth: '256', file });
+  let v = tui.showDocsTab(tui.emptyDocsView(), { kind: 'file', title: 'example.ts', file });
+  for (const k of [key('f', { ctrl: true }), ...[...'needle'].map(ch => key(ch))]) v = tui.docsKey(v, k, 10, doc).v;
+  v = tui.setDocsTab(v, { ...tui.activeDocsTab(v), scroll: 0 });
+  // Local file links use text columns; the gutter must shift the mouse hit and the OSC 8 label together.
+  // A file URL from a resolved path: Windows needs its drive letter in one.
+  const target = path.resolve('/synthetic/next.ts');
+  const url = require('node:url').pathToFileURL(target).href + ':3';
+  doc.links = new Map([[0, [{ from: 0, to: 5, url }]]]);
+  const layout = tui.docsLayout(v, cols, height, doc, '256');
+  assert.ok(layout.lines.some(row => row.includes('Find: needle▏  1/1')));
+  const hit = layout.hits.find(h => h.kind === 'link');
+  assert.deepEqual([hit.from, hit.to], [3, 8]);
+  const mouse = col => tui.docsMouse(v, { t: 'mouse', kind: 'down', button: 0, row: hit.row, col, ctrl: false, alt: false, shift: false }, layout, doc).effect;
+  assert.equal(mouse(2), null, 'gutter is not a link');
+  assert.deepEqual(mouse(3), { t: 'show', file: target, line: 3, byHand: true });
+  assert.equal(mouse(8), null, 'exclusive right edge');
+  const terminal = new Terminal({ cols, rows: height, allowProposedApi: true });
+  t.after(() => terminal.dispose());
+  await new Promise(resolve => terminal.write(layout.lines.join('\r\n'), resolve));
+  const line = terminal.buffer.active.getLine(hit.row);
+  assert.equal(line.translateToString(true), ' 1 const s =');
+  assert.ok(line.getCell(1).isDim(), 'number is dim');
+  assert.ok(!line.getCell(3).isDim(), 'text is not dimmed by the gutter');
+  assert.equal(terminal.buffer.active.getLine(hit.row + 1).translateToString(true).slice(0, 3), '   ', 'continuation is unnumbered');
+  let highlighted = '';
+  for (let y = hit.row; y < height; y++) for (let x = 0; x < cols; x++) {
+    const cell = terminal.buffer.active.getLine(y).getCell(x);
+    if (cell.getBgColor() === 3) { assert.ok(x >= doc.gutter, 'find never highlights the gutter'); highlighted += cell.getChars(); }
+  }
+  assert.equal(highlighted, 'needle', 'the match straddles two rows at the shifted text columns');
+  v = tui.docsKey(v, key('escape'), 10, doc).v;
+  v = tui.setDocsTab(v, { ...tui.activeDocsTab(v), scroll: 1 });
+  assert.match(stripSgr(tui.docsLayout(v, cols, height, doc, '256').lines[2]), /^   "/, 'scrolling into a continuation does not repeat its number');
+  v = tui.setDocsTab(v, { ...tui.activeDocsTab(v), view: { kind: 'file', title: 'example.ts', file, line: 10 } });
+  v = tui.scrollToDocsCitation(v, doc, 2);
+  assert.equal(tui.activeDocsTab(v).scroll, doc.src[9]);
+  const cited = tui.docsLayout(v, cols, 10, doc, '256');
+  assert.match(stripSgr(cited.lines[2]), /^10 const n = 7;/);
+  assert.ok(cited.lines.every(row => displayWidth(row.replace(/\x1b\]8;;[^\x1b]*\x1b\\/g, '')) <= cols), 'citation fill leaves room for gutter');
+  v = tui.docsKey(v, key('f', { ctrl: true }), 3, doc).v;
+  v = tui.docsKey(v, key('0'), 3, doc).v;
+  assert.ok(tui.docsFrame(v, cols, height, doc, '256').some(row => row.includes('0 matches')), 'line numbers are not searched');
+});
+
+test('docs source: controller caches pretty JSON and source layout between inputs and paint', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-source-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'data.json');
+  fs.writeFileSync(file, '{"ready":true,"count":42}');
+  const controller = tui.createDocsController({ depth: '256' });
+  t.after(() => controller.close());
+  controller.resize(60, 24); controller.show({ file }); controller.prepare();
+  const first = controller.snapshot();
+  assert.deepEqual(first.doc.rows.map(stripSgr), ['{', '  "ready": true,', '  "count": 42', '}']);
+  assert.match(first.doc.rows[1], /\x1b\[38;5;108m"ready"/);
+  assert.equal(first.doc.gutter, 2);
+  assert.deepEqual(first.doc.lineNumbers, [1, 2, 3, 4], 'JSON numbers describe the pretty preview');
+  const content = require('../dist/docs-content'), syntax = require('../dist/syntax');
+  const original = content.renderDoc; let layouts = 0;
+  t.mock.method(content, 'renderDoc', (...args) => { layouts++; return original(...args); });
+  controller.handle(key('j')); controller.prepare(); controller.resize(60, 24);
+  assert.equal(controller.snapshot().doc, first.doc);
+  assert.equal(layouts, 0);
+  controller.resize(41, 24);
+  assert.equal(layouts, 1, 'one new layout on resize');
+  assert.equal(controller.snapshot().doc.gutter ?? 0, 0);
+  controller.resize(60, 24);
+  assert.equal(layouts, 2);
+  const snapshot = controller.snapshot();
+  for (const name of ['statSync', 'readFileSync', 'openSync']) t.mock.method(fs, name, () => { assert.fail('filesystem access on paint'); });
+  t.mock.method(syntax, 'highlightSource', () => { assert.fail('tokenisation on paint'); });
+  for (let i = 0; i < 3; i++) tui.docsLayout(snapshot.view, 60, 24, snapshot.doc, '256');
+  assert.equal(layouts, 2);
+  t.mock.restoreAll();
+  fs.writeFileSync(file, '{"changed":false}');
+  controller.show({ file }); controller.prepare();
+  assert.match(stripSgr(controller.snapshot().doc.rows.join('\n')), /"changed": false/);
+  assert.notEqual(controller.snapshot().doc, snapshot.doc, 'file stamp invalidates cached colours and numbers');
+});
+
+const summaryFixture = (session = 'summary-session') => ({ session, phase: 'working',
+  attention: { kind: 'permission', message: 'Allow synthetic build?', ts: 100 },
+  tasks: [{ title: 'Build fixture', status: 'in_progress' }, { title: 'Read fixture', status: 'completed' }],
+  processes: [{ title: 'synthetic-build', running: true }],
+  agents: [{ id: 'agent-one', session: 'agent-session', title: 'Inspect fixture', state: 'working', machine: null, file: null }],
+  edits: [{ id: 1, file: '/workspace/a.txt' }, { id: 2, file: '/workspace/a.txt' }, { id: 3, file: '/workspace/b.txt' }],
+  usage: { available: true, total: 1200000, input: 900000, output: 200000, cacheCreation: 100000, cacheRead: 9000000, hitPct: 90, cost: 3.4 } });
+
+test('docs summary: core reads only the selected session and uses per-message list prices across models', t => {
+  const core = require('@oak-observatory/core');
+  if (!core.indexRuntime().ok) return t.skip('requires node:sqlite');
+  const { indexFixture, ask, reply } = require('../../core/test/fixtures/index-fixture.cjs');
+  const f = indexFixture(t, core), session = 'summary-session';
+  const usage = { input_tokens: 1000, output_tokens: 100, cache_creation_input_tokens: 400, cache_read_input_tokens: 5000 };
+  const first = reply('summary-message-one', [{ type: 'text', text: 'Synthetic response' }], 1, usage);
+  first.message.model = 'claude-sonnet-4-5';
+  const second = reply('summary-message-two', [{ type: 'text', text: 'Another synthetic response' }], 2, usage);
+  second.message.model = 'claude-opus-4-5';
+  f.claude(session, f.work, [ask('Synthetic ask', 0), first, second]);
+  f.store(session, f.work, [['a.txt', 'old', 'new', 1], ['b.txt', 'x', 'y', 2, 'kept']]);
+  f.store('unrelated-session', f.work, [['elsewhere.txt', 'a', 'b', 3]]);
+  const result = core.docsSessionSummary(f.work, session);
+  assert.equal(result.edits.length, 1); assert.equal(path.basename(result.edits[0].file), 'a.txt');
+  assert.equal(result.usage.total, 3000); assert.equal(result.usage.cacheRead, 10000);
+  assert.deepEqual(result.usage.total, core.sessionUsage(f.work, session).total);
+  const split = { input: 1000, output: 100, cacheWrite: 400, cacheRead: 5000 };
+  const expected = core.priceUsage(first.message.model, split).usd + core.priceUsage(second.message.model, split).usd;
+  assert.ok(Math.abs(result.usage.cost - expected) < 1e-8, `${result.usage.cost} != ${expected}`);
+});
+
+test('docs summary: pending files request captured edit ids, never a working tree diff', async t => {
+  const { EventEmitter } = require('node:events');
+  const { PassThrough } = require('node:stream');
+  const core = require('@oak-observatory/core');
+  const spawned = [], jumps = [];
+  const injected = { ...core, sessionHere: () => true, sessionReplica: () => null, logPath: () => '/missing-fixture',
+    listSessionDocs: () => ({ ok: true, files: [], sources: [], cwd: null, agent: 'claude' }),
+    listSessionTranscripts: () => ({ subagents: [], sideChats: [] }),
+    spawnTool: (_exe, args) => {
+      spawned.push(args); const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.kill = () => {};
+      setImmediate(() => { child.stdout.write(JSON.stringify({ patches: { 1: '-old\n+new', 2: '-new\n+newer' }, errors: {} })); child.emit('close', 0); });
+      return child;
+    } };
+  const c = tui.createDocsController({ core: injected, cli: 'synthetic-cli', depth: 'none', summaryRead: async () => summaryFixture(),
+    jump: target => { jumps.push(target); return 'Opened fixture'; } });
+  t.after(() => c.close()); c.retarget({ session: 'summary-session', cwd: null }); await new Promise(setImmediate);
+  c.openSummary('pending'); c.prepare(); c.handle(key('enter')); await new Promise(setImmediate);
+  assert.deepEqual(spawned[0].slice(1), ['diff', '--ids', '1,2', '--patch', '--json', '--session', 'summary-session']);
+  assert.equal(tui.activeDocsTab(c.state).view.kind, 'pending');
+  assert.match(c.snapshot().doc.rows.join('\n'), /Edit #1[\s\S]*\+new[\s\S]*Edit #2[\s\S]*\+newer/);
+  c.state = { ...c.state, cursor: tui.chooserItems(c.state).findIndex(i => i.kind === 'summary' && i.summary.id === 'usage') };
+  c.handle(key('o', { alt: true })); await new Promise(setImmediate);
+  assert.equal(jumps.at(-1).tab, 'review', 'a pending diff jumps to Review regardless of the list cursor');
+  c.resize(16, 24); assert.ok(c.snapshot().doc.rows.every(row => displayWidth(row) <= 16));
+  assert.equal(spawned.length, 1, 'resizing reuses captured patches');
+});
+
+test('docs summary: list order, explicit zeros, distinct pending edits and exact token semantics', () => {
+  const { observatoryRows, summaryDocument } = require('../dist/docs-observatory');
+  const data = summaryFixture();
+  const rows = observatoryRows(data, []);
+  let v = tui.emptyDocsView('Synthetic', '/workspace'); v.store = { copy: null }; v.observatory = rows;
+  v.entries = [{ file: '/workspace/notes.md', ts: 1 }];
+  assert.deepEqual(tui.chooserItems(v).map(i => i.kind), ['store', 'summary', 'summary', 'summary', 'summary', 'file']);
+  assert.equal(tui.homeCursor(v), 5, 'newest file remains the default');
+  assert.match(rows[0].label, /blocked · 1 waiting on you · 1 tasks open · 1 processes running/);
+  assert.equal(rows[1].label, 'Pending edits · 3 in 2 files');
+  assert.deepEqual(rows[1].items[0].action.ids, [1, 2]);
+  assert.equal(rows[2].label, 'Usage · 1.2M tokens · ~$3.40');
+  assert.match(summaryDocument(rows[2], 80).rows.join('\n'), /Cache reads \(separate\): 9000000/);
+  const empty = observatoryRows({ ...data, edits: [], agents: [], attention: null, tasks: [], processes: [] }, []);
+  assert.equal(empty.length, 4); assert.equal(empty[1].label, 'Pending edits · 0 in 0 files');
+  assert.equal(empty[3].label, 'Agents · 0 · 0 working');
+  v.filter = 'pending'; assert.equal(tui.chooserItems(v)[0].summary.id, 'pending');
+});
+
+test('docs summary: enter, item click and jump click share actions; Alt+o leaves text prompts alone', () => {
+  const { observatoryRows, summaryDocument } = require('../dist/docs-observatory');
+  const row = observatoryRows(summaryFixture(), [])[1];
+  let v = tui.emptyDocsView(); v.observatory = [row];
+  assert.deepEqual(tui.docsKey(v, key('enter'), 20, null).effect, { t: 'summary', id: 'pending' });
+  v = tui.showDocsTab(v, { kind: 'summary', id: 'pending', title: 'Pending edits', cursor: 0 });
+  const doc = summaryDocument(row, 70);
+  assert.deepEqual(tui.docsKey(v, key('enter'), 20, doc).effect, { t: 'summary-action', action: row.items[0].action });
+  v = tui.docsKey(v, key('down'), 20, doc).v;
+  assert.deepEqual(tui.docsKey(v, key('enter'), 20, doc).effect.action.ids, [3]);
+  const layout = tui.docsLayout(v, 70, 22, doc, 'none', true);
+  const click = hit => tui.docsMouse(v, { t: 'mouse', kind: 'down', button: 0, row: hit.row, col: hit.from, ctrl: false, alt: false, shift: false }, layout, doc).effect;
+  assert.equal(click(layout.hits.find(h => h.kind === 'jump')).t, 'jump');
+  assert.equal(click(layout.hits.find(h => h.kind === 'summary-action')).t, 'summary-action');
+  assert.equal(tui.docsKey(v, key('o', { alt: true }), 20, doc).effect.t, 'jump');
+  v = tui.docsKey(v, key('f', { ctrl: true }), 20, doc).v;
+  assert.equal(tui.docsKey(v, key('o', { alt: true }), 20, doc).effect, null);
+  const { docsFrameKey } = require('../dist/observatory-docs');
+  assert.equal(docsFrameKey(key('o', { alt: true })), false);
+  assert.equal(docsFrameKey(key('f2')), true);
+});
+
+test('docs summary: compact rail wraps in list order at 12 and 20 cells; click opens the row, embedded has no rail', () => {
+  const { observatoryRows } = require('../dist/docs-observatory');
+  let v = tui.emptyDocsView(); v.observatory = observatoryRows(summaryFixture(), []); v.collapsed = true;
+  v = tui.showDocsTab(v, { kind: 'file', title: 'notes.md', file: '/workspace/notes.md' });
+  v.filter = 'absent';
+  for (const width of [12, 20]) {
+    const layout = tui.docsLayout(v, width, 22, null, '256');
+    const lines = layout.lines.map(stripSgr), text = lines.join('\n');
+    assert.match(text, /⚑ 1\n☑ 1\n▶ 1\n✎ 3\n◔ 1.2M\n⚙ 1/);
+    assert.ok(text.indexOf('⚙ 1') < text.indexOf('notes.md'));
+    assert.ok(lines.every(line => displayWidth(line) <= width)); assert.doesNotMatch(text, /…/);
+    assert.match(layout.lines.join(''), /\x1b\[38;/, 'semantic tone is applied');
+    const hit = layout.hits.find(h => h.kind === 'rail-item' && h.index === 1);
+    const effect = tui.docsMouse(v, { t: 'mouse', kind: 'down', button: 0, row: hit.row, col: 0, ctrl: false, alt: false, shift: false }, layout, null).effect;
+    assert.equal(effect.t, 'rail-item'); assert.equal(effect.item.summary.id, 'pending');
+    assert.ok(!tui.docsLayout(v, width, 22, null, 'none', true).hits.some(h => h.kind === 'rail-item'));
+  }
+  v.observatory[0].rail = { text: '⚑ 12345678901234567890', tone: 'bad' };
+  const wrapped = tui.docsLayout(v, 12, 22, null, 'none').lines.join('\n');
+  assert.match(wrapped.replace(/\s/g, ''), /12345678901234567890/);
+});
+
+test('docs summary: refresh is coalesced, late session reads discarded, caches are reused and rail selects before expand', async t => {
+  const core = require('@oak-observatory/core');
+  const reads = [], jumps = []; let now = 10000, expanded = null;
+  t.mock.method(Date, 'now', () => now);
+  const injected = { ...core, sessionHere: () => true, sessionReplica: () => null, logPath: () => '/missing-synthetic-source',
+    listSessionDocs: () => ({ ok: true, files: [], sources: [], cwd: '/workspace', agent: 'claude' }),
+    listSessionTranscripts: () => ({ subagents: [], sideChats: [] }) };
+  const c = tui.createDocsController({ core: injected, depth: 'none',
+    summaryRead: session => new Promise(resolve => reads.push({ session, resolve })),
+    jump: target => { jumps.push(target); return 'Opened fixture'; }, expand: () => { expanded = tui.activeDocsTab(c.state).view.id; } });
+  t.after(() => c.close());
+  c.retarget({ session: 'summary-old', cwd: '/workspace' }); c.tick(); c.tick(); assert.equal(reads.length, 1);
+  c.retarget({ session: 'summary-new', cwd: '/workspace' });
+  reads[0].resolve(summaryFixture('summary-old')); await new Promise(setImmediate);
+  assert.equal(c.state.observatory.length, 0);
+  reads[1].resolve(summaryFixture('summary-new')); await new Promise(setImmediate);
+  assert.equal(c.state.observatory[0].jump.session, 'summary-new');
+  c.openSummary('usage'); c.prepare(); const snapshot = c.snapshot();
+  t.mock.method(fs, 'readFileSync', () => { throw new Error('read on paint path'); });
+  for (let i = 0; i < 5; i++) { c.prepare(); tui.docsLayout(c.snapshot().view, 80, 24, c.snapshot().doc, 'none'); }
+  assert.equal(c.snapshot().doc, snapshot.doc);
+  c.state = { ...c.state, collapsed: true };
+  const layout = tui.docsLayout(c.state, 80, 24, null, 'none');
+  const hit = layout.hits.find(h => h.kind === 'rail-item' && h.index === 2);
+  c.handle({ t: 'mouse', kind: 'down', row: hit.row, col: 0, button: 0, ctrl: false, alt: false, shift: false });
+  assert.equal(expanded, 'pending');
+  c.state = { ...c.state, collapsed: false }; c.handle(key('o', { alt: true })); await new Promise(setImmediate);
+  assert.equal(jumps.at(-1).tab, 'review'); assert.equal(jumps.at(-1).session, 'summary-new');
+  c.tick(); assert.equal(reads.length, 2);
+  now += 2001; c.tick(); assert.equal(reads.length, 3);
+  reads[2].resolve({ ...summaryFixture('summary-new'), edits: [] }); await new Promise(setImmediate);
+  assert.match(c.state.observatory[1].label, /0 in 0/);
+});
+
 test('docs pane: a document is parsed as markdown; the dashboard\'s line renderer stays exported', () => {
   assert.equal(typeof tui.mdAnsiLine, 'function');
   assert.equal(tui.mdAnsiLine('# Title', '256'), '\x1b[1mTitle\x1b[22m');
@@ -276,6 +515,169 @@ test('docs pane: the header and Codex’s copy key carry the exact absolute path
   assert.deepEqual(effect, { t: 'copy', file });
   assert.match(stripSgr(tui.docsFrame(v, 80, 12, null, '256').join('\n')), /\/w\/文 file\.md/);
   assert.equal(tui.docsPathCopy(file), `\x1b]52;c;${Buffer.from(file).toString('base64')}\x07`);
+});
+
+// --- selecting and copying text (docs-select.ts): synthetic documents only.
+const PLAN = ['# Plan', '', 'Ship the **parser** today, then the formatter once the parser is reviewed.', '', '- first step', '- second `step`'].join('\n');
+const sel = require('../dist/docs-select');
+/** A file tab on `doc` at 30×20 and a mouse at the document's row and cell (below the tab bar and its path). */
+function selecting(doc, cols = 30) {
+  const s = { v: fileView(view([]), '/w/plan.md') };
+  s.layout = () => tui.docsLayout(s.v, cols, 20, doc, '256');
+  s.mouse = (kind, row, col, button = 0) => {
+    const r = tui.docsMouse(s.v, { t: 'mouse', kind, row: s.layout().body + row, col, button, ctrl: false, alt: false, shift: false }, s.layout(), doc);
+    s.v = r.v;
+    return r.effect;
+  };
+  s.press = (k, mods) => { const r = tui.docsKey(s.v, key(k, mods), s.layout().page, doc); s.v = r.v; return r.effect; };
+  s.text = () => sel.selectionText(doc, tui.activeDocsTab(s.v).select);
+  return s;
+}
+
+test('docs pane: a drag selects text and copies the markdown behind it on release; a click selects nothing', () => {
+  const doc = tui.renderDoc(PLAN, 30, { markdown: true, depth: '256' });
+  const s = selecting(doc);
+  assert.equal(s.layout().body, 2, 'the rows start under the tab bar and the path');
+  assert.equal(s.mouse('down', 2, 9), null);
+  assert.equal(s.mouse('up', 2, 9), null);
+  assert.equal(tui.activeDocsTab(s.v).select, undefined, 'a click leaves no selection');
+  // From the heading's first cell to "parser" on the paragraph's second row, which the drag ends on.
+  s.mouse('down', 0, 0);
+  assert.equal(s.mouse('move', 1, 3), null);
+  assert.equal(s.mouse('move', 3, 28), null);
+  assert.deepEqual(s.mouse('up', 3, 28), { t: 'copy-select' }, 'let go: the drag copies');
+  assert.equal(s.text(), '# Plan\n\nShip the **parser** today, then the formatter once the parser');
+  // The band covers the cells selected, in reverse video, and the footer names the selection's keys.
+  const lines = tui.docsFrame(s.v, 30, 20, doc, '256');
+  assert.match(lines[2], /\x1b\[7mPlan/);
+  assert.equal(stripSgr(lines[5]), 'the formatter once the parser');
+  assert.match(lines[5], /^\x1b\[7mthe formatter once the parser\x1b\[27m$/);
+  assert.ok(!lines[6].includes('\x1b[7m'), 'nothing past the end');
+  assert.match(stripSgr(lines.slice(-4).join(' ')), /ctrl\+c copy · shift\+arrows extend · esc clear/);
+  // Within a row: a word in bold copies with its stars; a list item from its bullet copies its dash; right-click copies.
+  s.mouse('down', 2, 9); s.mouse('move', 2, 14); s.mouse('up', 2, 14);
+  assert.equal(s.text(), '**parser**');
+  assert.deepEqual(s.mouse('down', 2, 9, 2), { t: 'copy-select' }, 'right-click copies the selection');
+  s.mouse('down', 6, 0); s.mouse('up', 7, 12);
+  assert.equal(s.text(), '- first step\n- second `step`');
+  // Dragged up and left of the press: the press's cell is still in it.
+  s.mouse('down', 2, 14); s.mouse('up', 2, 9);
+  assert.equal(s.text(), '**parser**');
+});
+
+test('docs pane: a drag that loses its release ends where it was; a selection of another rendering is neither shown nor copied', () => {
+  const doc = tui.renderDoc(PLAN, 30, { markdown: true, depth: '256' });
+  const s = selecting(doc);
+  s.mouse('down', 4, 0); s.mouse('move', 4, 11);
+  // Motion with no button held: the release went elsewhere (outside the pane).
+  assert.deepEqual(s.mouse('move', 9, 1, 3), { t: 'copy-select' });
+  assert.equal(s.text(), 'is reviewed.');
+  assert.equal(tui.activeDocsTab(s.v).select.drag, undefined);
+  // A press below the document's last row is at its end; one on the tab bar is not a selection's.
+  s.mouse('down', 7, 4); s.mouse('up', 12, 0);
+  assert.equal(s.text(), 'cond `step`');
+  // The file changed (or the width did): a new rendering leaves the selection behind.
+  const again = tui.renderDoc(PLAN, 30, { markdown: true, depth: '256' });
+  assert.ok(!tui.docsFrame(s.v, 30, 20, again, '256').some((line) => line.includes('\x1b[7m')));
+  assert.equal(tui.docsKey(s.v, key('c', { ctrl: true }), 10, again).effect.t, 'hide', 'Ctrl+C has nothing to copy, so it hides');
+});
+
+test('docs pane: Shift+arrows select from the page\'s top left and the page follows; Ctrl+C copies once, then hides; Esc clears', () => {
+  const lines = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`);
+  const doc = tui.renderDoc(lines.join('\n'), 30, { markdown: false, depth: '256' });
+  const s = selecting(doc);
+  s.press('j'); s.press('j');
+  s.press('down', { shift: true }); s.press('right', { shift: true }); s.press('right', { shift: true });
+  const page = s.layout().page;
+  assert.equal(s.text(), 'line 3\nli');
+  assert.equal(tui.activeDocsTab(s.v).view.kind, 'file', 'shift+right selects, it does not change tab');
+  for (let i = 0; i < page; i++) s.press('down', { shift: true });
+  const tab = tui.activeDocsTab(s.v);
+  assert.equal(tab.select.head.row, 3 + page);
+  assert.ok(tab.scroll + page > tab.select.head.row && tab.scroll > 2, 'the page followed the selection\'s end');
+  s.press('left', { shift: true }); s.press('left', { shift: true }); s.press('left', { shift: true });
+  assert.equal(s.text().split('\n').at(-1), `line ${3 + page}`, 'left over a row\'s start goes to the end of the row before');
+  assert.deepEqual(s.press('c', { ctrl: true }), { t: 'copy-select', consume: true });
+  // Esc clears a selection and is spent on it: the tab stays.
+  s.press('up', { shift: true });
+  assert.equal(s.press('escape'), null);
+  assert.equal(tui.activeDocsTab(s.v).select, undefined);
+  assert.equal(tui.activeDocsTab(s.v).view.kind, 'file');
+  assert.deepEqual(s.press('c', { ctrl: true }), { t: 'hide' }, 'with nothing selected Ctrl+C hides the pane, as before');
+  // Any other key clears it and does what it does.
+  s.press('up', { shift: true });
+  const before = tui.activeDocsTab(s.v).scroll;
+  s.press('j');
+  assert.equal(tui.activeDocsTab(s.v).select, undefined);
+  assert.equal(tui.activeDocsTab(s.v).scroll, before + 1);
+});
+
+test('docs pane: a copy is the source: wrapped rows joined, tabs kept, no colour code, control sequence or padding', () => {
+  const text = ['plain words that wrap across the narrow pane width here', '\tindented\twith tabs', 'a \x1b[31mred\x1b[0m word and a bell\x07', '', '```js', 'const answer = 42;', '```'].join('\n');
+  const plain = tui.renderDoc(text, 20, { markdown: false, depth: '256' });
+  const all = (doc) => sel.selectionText(doc, { anchor: { row: 0, col: 0 }, head: { row: doc.rows.length - 1, col: 99 }, doc });
+  assert.equal(all(plain), ['plain words that wrap across the narrow pane width here', '\tindented\twith tabs', 'a red word and a bell ', '', '```js', 'const answer = 42;', '```'].join('\n'));
+  // Part of a wrapped line: from its second row into its third, the space the wrap dropped included.
+  assert.deepEqual(plain.rows.slice(1, 3).map(stripSgr), ['wrap across the', 'narrow pane width']);
+  assert.equal(sel.selectionText(plain, { anchor: { row: 1, col: 12 }, head: { row: 2, col: 6 }, doc: plain }), 'the narrow');
+  // Within a tabbed line, columns as drawn (a tab is four cells) map back to the line's own characters.
+  const tabRow = plain.src[1];
+  assert.equal(stripSgr(plain.rows[tabRow]), '    indented    with');
+  assert.equal(sel.selectionText(plain, { anchor: { row: tabRow, col: 4 }, head: { row: tabRow, col: 20 }, doc: plain }), 'indented\twith');
+  // Markdown with colour: the copy holds no escape at all.
+  const md = tui.renderDoc(text, 20, { markdown: true, depth: 'truecolor' });
+  assert.ok(md.rows.join('').includes('\x1b['), 'the rows carry colour');
+  assert.doesNotMatch(all(md), /[\x00-\x08\x0b-\x1f\x7f]/);
+  assert.match(all(md), /^plain words that wrap across the narrow pane width here\n\tindented\twith tabs\n/);
+  // Rows with no source behind them (a diff, a transcript) copy as shown, each row's padding and a picture's cells left off.
+  const rows = { rows: ['\x1b[32m+added line\x1b[0m   ', 'kept \u{10EEEE}\u0305\u0305 text', ''], src: [] };
+  assert.equal(sel.selectionText(rows, { anchor: { row: 0, col: 0 }, head: { row: 2, col: 0 }, doc: rows }), '+added line\nkept  text\n');
+  assert.equal(sel.copiedWhat('a\nb\nc'), 'copied 3 lines');
+  assert.equal(sel.copiedWhat('one line\n'), 'copied 1 line');
+  assert.equal(sel.copiedWhat('héllo'), 'copied 5 chars');
+});
+
+test('docs pane: a pointer\'s column less the gutter a host paints left of the rows is the row\'s cell', () => {
+  const doc = { ...tui.renderDoc('alpha beta gamma', 30, { markdown: false, depth: '256' }), gutter: 4 };
+  const s = selecting(doc);
+  s.mouse('down', 0, 10); s.mouse('up', 0, 13);
+  assert.equal(s.text(), 'beta', 'cells 10–13 of the pane are 6–9 of the row');
+  s.mouse('down', 0, 1); s.mouse('up', 0, 8);
+  assert.equal(s.text(), 'alpha', 'a press in the gutter is at the row\'s start');
+});
+
+test('docs pane: the clipboard door it shares with OAK: OSC 52 within its ceiling, the local tools past it, a refusal remotely', () => {
+  const { createClipboard } = require('../dist/clipboard');
+  const { OSC52_MAX } = require('../dist/frame');
+  const run = (o) => {
+    const said = { written: [], toast: [], refused: [], spawned: [] };
+    const { EventEmitter } = require('node:events');
+    const copy = createClipboard({ write: (t) => said.written.push(t), toast: (t) => said.toast.push(t), refused: (t) => said.refused.push(t), tmux: () => false,
+      platform: 'linux', remote: false, ...o, spawn: (cmd, args) => {
+        said.spawned.push(cmd);
+        const child = new EventEmitter();
+        child.stdin = Object.assign(new EventEmitter(), { end: () => queueMicrotask(() => child.emit('exit', 0)) });
+        child.kill = () => {};
+        return child;
+      } });
+    return { said, copy };
+  };
+  const small = run({});
+  small.copy('# Plan', 'copied 6 chars');
+  assert.deepEqual(small.said.written, [`\x1b]52;c;${Buffer.from('# Plan').toString('base64')}\x07`]);
+  assert.deepEqual(small.said.toast, ['copied 6 chars']);
+  const big = 'x'.repeat(OSC52_MAX);
+  const local = run({});
+  local.copy(big, 'copied 1 line');
+  assert.deepEqual(local.said.written, []);
+  assert.deepEqual(local.said.spawned, ['wl-copy']);
+  const remote = run({ remote: true });
+  remote.copy(big, 'copied 1 line');
+  assert.deepEqual(remote.said.spawned, []);
+  assert.match(remote.said.refused[0], /too large to copy through the terminal.*select less/);
+  const tmux = run({ tmux: () => true });
+  tmux.copy('# Plan', 'copied 6 chars');
+  assert.deepEqual(tmux.said.spawned, ['tmux'], 'inside tmux its buffer, as in OAK');
 });
 
 test('docs pane: diff includes staged, unstaged and untracked changes, with a literal per-file scope', { skip: process.platform === 'win32' && 'POSIX paths' }, async (t) => {
@@ -1231,18 +1633,18 @@ setInterval(() => {
     const screen = () => (fs.readFileSync(output, 'utf8').split('\x1b[1;1H').at(-1) ?? '').split(/\x1b\[\d+;1H/).map((row) => stripSgr(row.replace(/\x1b\[K/g, '')));
     const until = async (what, ok) => { for (let i = 0; i < 250 && !ok(); i++) await wait(40); assert.ok(ok(), `${what}. Screen:\n${screen().join('\n')}`); };
     const type = async (bytes) => { fs.writeFileSync(input, bytes); await until('the pane read the input', () => !fs.existsSync(input)); };
-    return { exited: require('node:events').once(pane, 'exit'), screen, until, type };
+    return { exited: require('node:events').once(pane, 'exit'), screen, until, type, raw: () => fs.readFileSync(output, 'utf8') };
   };
   // The first pane: a.txt and b.txt open, a.txt active and scrolled down five rows.
   const first = start('frames-1', { OAK_DOCS_FILE: path.join(work, 'a.txt') });
   await first.until('a.txt is shown', () => first.screen()[0]?.includes('a.txt ×'));
   fs.writeFileSync(core.docsLockFile(state, 'w1:t1').replace(/\.lock$/, '.request'), JSON.stringify({ kind: 'show', file: path.join(work, 'b.txt') }));
-  await first.until('b.txt is shown', () => first.screen()[0]?.includes('b.txt ×') && first.screen().includes('b only'));
+  await first.until('b.txt is shown', () => first.screen()[0]?.includes('b.txt ×') && first.screen().includes('1 b only'));
   await first.type('\x1b[<0;3;1M\x1b[<0;3;1m');
   await first.type('jjjjj');
-  // The first line of the body, below a header that a long path may wrap.
-  const top = (screen) => screen.find((row) => /^line \d+$/.test(row));
-  await first.until('a.txt is scrolled', () => top(first.screen()) === 'line 5');
+  // The first line of the body, below a header that a long path may wrap. Its 100-line gutter has three digits.
+  const top = (screen) => screen.find((row) => /^ *\d+ line \d+$/.test(row));
+  await first.until('a.txt is scrolled', () => top(first.screen()) === '  6 line 5');
   // The frame is 80 columns (output is a file): › is in column 79.
   await first.type('\x1b[<0;79;1M\x1b[<0;79;1m');
   assert.deepEqual(await first.exited, [0, null], 'the pane ends: herdr closes it');
@@ -1251,10 +1653,24 @@ setInterval(() => {
   assert.ok(fs.existsSync(saved), 'its tabs are kept');
   // The next pane for the session ("Show session docs") opens them again, a.txt active where it was read.
   const second = start('frames-2');
-  await second.until('the tabs are back', () => /a\.txt ×.*b\.txt ×/.test(second.screen()[0] ?? '') && top(second.screen()) === 'line 5');
+  await second.until('the tabs are back', () => /a\.txt ×.*b\.txt ×/.test(second.screen()[0] ?? '') && top(second.screen()) === '  6 line 5');
   assert.match(second.screen()[1], /a\.txt(?: {2}1\/| *$)/, 'a.txt is the active tab, its header on the row below the tabs (a long path wraps it)');
   assert.ok(!fs.existsSync(saved), 'once: the saved tabs are used up');
   await second.type('\x1b[<0;3;1M\x1b[<0;3;1m');
+  // A drag over two lines copies them through OSC 52 (herdr, the pane's terminal, takes it on) and says so.
+  const osc = (text) => `\x1b]52;c;${Buffer.from(text).toString('base64')}\x07`;
+  // The text starts after the line-number gutter: the drag goes from its first column to the third, a row down.
+  const index = second.screen().findIndex((r) => /^ *\d+ line 5$/.test(r));
+  const row = index + 1, from = second.screen()[index].indexOf('line 5') + 1;
+  await second.type(`\x1b[<0;${from};${row}M\x1b[<32;${from + 2};${row + 1}M\x1b[<0;${from + 2};${row + 1}m`);
+  await second.until('the copy is said', () => second.screen().some((r) => r.includes('copied 2 lines')));
+  assert.ok(second.raw().includes(osc('line 5\nlin')), 'the two lines, the second to the drag\'s end');
+  // With a selection Ctrl+C copies it and ends it, and the pane stays; Shift+Down extended it first.
+  await second.type('\x1b[1;2B');
+  await second.type('\x03');
+  await second.until('Ctrl+C copied', () => second.raw().includes(osc('line 5\nline 6\nlin')));
+  await second.until('the copy is said', () => second.screen().some((r) => r.includes('copied 3 lines')));
+  // Without one, Ctrl+C hides the pane, as before.
   await second.type('\x03');
   assert.deepEqual(await second.exited, [0, null]);
 });
@@ -1348,7 +1764,7 @@ setInterval(() => {
   const first = start('frames-1', { OAK_DOCS_FILE: path.join(work, 'a.txt') });
   await first.until('a.txt is shown', () => first.screen()[0]?.includes('a.txt ×'));
   request({ kind: 'show', file: path.join(work, 'b.txt') });
-  await first.until('b.txt is shown', () => bar(first.screen()) && first.screen().includes('b only'));
+  await first.until('b.txt is shown', () => bar(first.screen()) && first.screen().includes('1 b only'));
   // › (column 79 of the 80 a file's frame has): the agent's pane grows right over it, as far as herdr lets it.
   await first.type('\x1b[<0;79;1M\x1b[<0;79;1m');
   await first.until('the rail is shown', () => rail(first.screen()));
@@ -1361,7 +1777,7 @@ setInterval(() => {
   assert.ok(rail(first.screen()) && logged().length === 1, 'other keys, ctrl+c among them, are not read on the rail');
   // A tab's name (row 3, 1-based 4): back to where the split was, on that tab.
   await first.type('\x1b[<0;3;4M\x1b[<0;3;4m');
-  await first.until('the pane is back on b.txt', () => bar(first.screen()) && first.screen().includes('b only'));
+  await first.until('the pane is back on b.txt', () => bar(first.screen()) && first.screen().includes('1 b only'));
   assert.deepEqual(logged()[1].pane_id + ' ' + logged()[1].direction, 'w1:p2 left');
   assert.ok(Math.abs(logged()[1].amount - 0.4) < 1e-9 && Math.abs(ratio() - 0.5) < 1e-9, `back to 0.5: ${JSON.stringify(logged())} ${ratio()}`);
   // > hides it and < shows it again; > pressed twice at once, the second waits on the first rather than closing the pane.
@@ -1379,7 +1795,7 @@ setInterval(() => {
   await first.type('>');
   await first.until('the rail a third time', () => rail(first.screen()));
   request({ kind: 'show', file: path.join(work, 'a.txt') });
-  await first.until('back on a.txt', () => bar(first.screen()) && first.screen().includes('a only'));
+  await first.until('back on a.txt', () => bar(first.screen()) && first.screen().includes('1 a only'));
   assert.ok(Math.abs(ratio() - 0.5) < 1e-9);
   // Ended on the rail (here a newer pane took over): hidden by hand, its tabs kept.
   await first.type('>');

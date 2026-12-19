@@ -11,6 +11,26 @@ the release notes.
 ### Added
 - The session docs pane draws a `.patch` or `.diff` file, and a `diff` or `patch` code block in markdown, in its diff
   tab's colours: file headers bold, hunk headers cyan, additions green and removals red. Both were plain text.
+- Docs in herdr and the Observatory draw bounded Mermaid sequence, flat state, class and ER diagrams as text.
+  Messages keep their order and endpoints; class members, ER attributes, relationship kinds and cardinalities stay
+  visible. Labels wrap to the pane. Unsupported syntax, size limits or a diagram that cannot fit retain the source
+  under a reason. Existing flowchart layouts and keys are unchanged.
+- Source files in both Docs hosts now have syntax colours selected by extension, including pretty-printed JSON.
+  Text files have dim line numbers when the pane is wider than 40 columns plus the number of digits; wrapped rows
+  leave the gutter blank. Rendered Markdown stays unnumbered, and unknown or large sources stay plain.
+- Docs lists Session, Pending edits, Usage and Agents after Tracelet, with live status labels and separate tabs.
+  Pending files open OAK's captured edit diffs. Alt+o or the jump link opens the pinned session or agent in the
+  Observatory (Review for pending edits). In herdr, a private local handoff addresses one matching OAK app;
+  missing or ambiguous apps are reported without starting one. The collapsed rail shows compact, coloured
+  summaries above its tabs; clicking one expands it on that summary.
+- Text in a docs pane document can be selected and copied, in the herdr docs pane and the Observatory's Docs view.
+  Drag over it to select it; letting go copies it, and a right-click copies it again. Shift+arrows start a selection
+  at the page's top left or extend it, Ctrl+C copies it, and Esc clears it. A markdown or text file copies its source
+  lines: the markdown's own marks (`#`, `**`, a list's `-`), tabs, and wrapped rows joined back into their line, never
+  colour codes or padding. A diff, transcript or trace copies its rows as shown. The copy goes through OAK's clipboard
+  path (OSC 52, or tmux's buffer or the local clipboard tools for large copies), and the status line says what was
+  copied. In the herdr docs pane, Ctrl+C with no selection still hides the pane; in the Observatory, Ctrl+C copies
+  the Docs selection before it arms quit.
 - On the herdr tab, F2 opens the Observatory on the session in herdr's focused pane and F3 opens Review on it, as herdr's
   prefix then `M` or `V` does. The tab is raised at once and shows the session when herdr answers. A pane with no session
   (a shell) leaves the tab as it was, and from the other tabs F2 and F3 switch as before.
@@ -18,6 +38,14 @@ the release notes.
   file list, previews, tabs, diffs, terminal editor, Tracelet and trace. It follows each new pin, gives an attach
   command for another machine, and refreshes only while visible. Existing saved layouts gain it once, and closing
   it keeps it closed on later starts. OAK’s pane, tab, palette and quit keys take precedence while it has focus, except over text typed into it.
+- The session docs pane and the Observatory's Docs view list five Git and GitHub rows after *Tracelet* when the
+  session's folder is in a Git work tree: **Changes**, **Commits & edits**, **Worktrees**, **CI** and **PRs**. Each
+  label carries its live status (for example `Changes · 3 modified · 1 untracked · 2 ahead` or `CI · 1 running · 1
+  failed`), and each row opens a tab: Enter opens a file's diff, a commit's patch, a run's jobs with its failed step's
+  log, or a pull request's checks and description, and `w` opens the item on GitHub in the browser. The rows only read:
+  Git runs with `--no-optional-locks`, never takes `index.lock`, and is read every two seconds while the list or a Git
+  tab is shown; CI and PRs use `gh` about every 30 seconds (10 while a run is in progress), only while their row or tab
+  is shown, and say so in one line when `gh` is missing or signed out or the remote is not on GitHub.
 - In VS Code, **Show Tracelet** opens a session’s activity, edits, logs, file versions and sync details together.
   It refreshes while you read, labels fetched copies and lets you open the trace, export it or open the folder.
   The old **Clean store** and **Store location** commands now appear as **Clean tracelets…** and **Tracelets folder**.
