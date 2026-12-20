@@ -403,6 +403,11 @@ the release notes.
   ended the build's pass and discarded its work on that session. A reader now never takes the lease from a process
   that is still running; the build renews it between parses, and a background build takes it over only from one that
   has renewed nothing for 10 minutes. `oak doctor` reports such a build as running until then.
+- Background builds of the local database no longer pile up until the machine runs out of memory (issue #179). A build
+  stuck in one long step did not stop the next: one started every minute, each holding about 1 GB and a core. Now one
+  build runs at a time. It holds `build.lock` beside the database while it runs, and a build started meanwhile exits at
+  once. A status line, listing or capture hook that would have started another asks the running build for one more
+  pass instead. The lock of a build that crashed is broken, and so is one still held after six hours.
 - Listings and `oak query` no longer stall for seconds after an agent writes to a large session. A reader of the
   local database re-parsed the whole transcript to bring the session's tool calls up to date, about 4 seconds on a
   420 MB transcript against its 2-second budget. It now leaves that parse to the background build, which it starts,

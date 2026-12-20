@@ -14,7 +14,7 @@ import * as path from 'path';
 import { createHash } from 'crypto';
 import { claudeConfigDir } from '../paths';
 import { oakFolder, OAK_FOLDERS } from '../data-dir';
-import { rootDir } from '../store';
+import { rootDir, tryLockFile, lockFileHeld } from '../store';
 import { spawnTool, noBackgroundChildren } from '../spawn';
 import { oakCliEntry } from '../cli-entry';
 
@@ -46,10 +46,34 @@ function kickClaim(): string {
   return path.join(indexDir(), 'build.kick');
 }
 
+/** How long the build lock holds builds off whatever its pid says (the store's staleLock `abandonedMs`); a dead build's
+ *  lock is broken once ten seconds old. A build is one process of five passes at most, each with a wait of 95 s at most
+ *  for a permission prompt, so one still running after six hours is stuck in one long call, and a pid that answers that
+ *  late may be another process that reused it. Shorter, and a stuck build would have company again, one more each
+ *  horizon. */
+export const BUILD_LOCK_ABANDONED_MS = 6 * 3600_000;
+
+/** The lock a running build holds beside the index (`oak __index-build`): one build at a time. */
+function buildLock(): string {
+  return path.join(indexDir(), 'build.lock');
+}
+
+/** Take the build lock for as long as this process runs, without waiting: its release, or null while a live build holds
+ *  it (or no lock can be made here), and this build then does nothing. */
+export function takeIndexBuildLock(): (() => void) | null {
+  try {
+    fs.mkdirSync(indexDir(), { recursive: true, mode: 0o700 });
+  } catch {
+    return null;
+  }
+  return tryLockFile(buildLock(), BUILD_LOCK_ABANDONED_MS);
+}
+
 /** Start `oak __index-build` detached, at most once a minute (`build.kick` beside the index is the claim every caller
  *  shares: a reader whose catch-up was left undone, the usage readout, a machine asked to publish, and the capture
  *  hooks), never under OAK_NO_BACKGROUND or OAK_INDEX=off, nor from a Node that cannot run the index, nor while a build
- *  that could not open the index holds the next off (KICK_BACKOFF_MS). One stat when none is due, and nothing else
+ *  that could not open the index holds the next off (KICK_BACKOFF_MS). While a live build holds the build lock, the
+ *  claim is all a kick writes: that build takes another pass for it. One stat when none is due, and nothing else
  *  loaded. `hook`: the capture hooks' kick, which publishes what they recorded to this machine's record log for the
  *  other machines, so it starts nothing until oak sync has run here (`sync/status.json`), as their background sync. */
 export function kickIndexBuild(cli: string | undefined = oakCliEntry(), opts: { hook?: boolean; now?: boolean } = {}): boolean {
@@ -69,6 +93,10 @@ export function kickIndexBuild(cli: string | undefined = oakCliEntry(), opts: { 
     if (opts.hook && !fs.existsSync(path.join(rootDir(), 'sync', 'status.json'))) return false;
     fs.mkdirSync(indexDir(), { recursive: true, mode: 0o700 });
     fs.writeFileSync(claim, String(process.pid), { mode: 0o600 });
+    // One build at a time (issue #179): a running build takes another pass for this claim (`claimTouchedSince`), or
+    // starts one successor for it as it exits. The claim is written before the lock is read here, and a build lets the
+    // lock go before it reads the claim a last time, so one of the two sees the other.
+    if (lockFileHeld(buildLock(), BUILD_LOCK_ABANDONED_MS)) return false;
     const child = spawnTool(process.execPath, [cli, '__index-build'], { detached: true, stdio: 'ignore', windowsHide: true });
     child.on('error', () => {
       /* the next kick tries again */
@@ -81,11 +109,12 @@ export function kickIndexBuild(cli: string | undefined = oakCliEntry(), opts: { 
 }
 
 /** Whether a kick claimed a build after `since` (and not into a backoff): a build that began at `since` then takes
- *  another pass, for what the kick was for. */
+ *  another pass, for what the kick was for. A claim dated up to a second ahead was written a moment ago (a file's time
+ *  is finer than Date.now's millisecond); a backoff is dated an hour ahead. */
 export function claimTouchedSince(since: number): boolean {
   try {
     const at = fs.statSync(kickClaim()).mtimeMs;
-    return at > since && at <= Date.now();
+    return at > since && at <= Date.now() + 1000;
   } catch {
     return false;
   }
