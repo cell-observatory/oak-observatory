@@ -1288,6 +1288,26 @@ function releaseLockFile(p: string, token: string): void {
 }
 
 /**
+ * Take the lock file `p` once, without waiting (the index build's, index/location.ts): its release, or null while a
+ * live holder has it (staleLock, on the horizon `abandonedMs`) or when it cannot be created at all. A dead holder's
+ * lock is broken and taken, as the session lock's is.
+ */
+export function tryLockFile(p: string, abandonedMs: number): (() => void) | null {
+  const token = lockToken();
+  try {
+    if (!takeLockFile(p, token, Date.now(), abandonedMs)) return null;
+  } catch {
+    return null;
+  }
+  return () => releaseLockFile(p, token);
+}
+
+/** Whether a holder that may still be working has the lock file `p`, on the horizon `abandonedMs` (staleLock). */
+export function lockFileHeld(p: string, abandonedMs: number): boolean {
+  return staleLock(p, abandonedMs) === null;
+}
+
+/**
  * Acquire an exclusive advisory lock for a session (O_EXCL create of `.lock`). Return a release
  * function, or null after the bounded wait; the caller refuses the mutation if acquisition fails.
  */
