@@ -1761,6 +1761,9 @@ setInterval(() => {
   };
   const rail = (s) => s[0] === ' ‹';
   const bar = (s) => /a\.txt ×.*b\.txt ×/.test(s[0] ?? '');
+  // Widened: the bar is drawn as the key or click is read, before herdr has moved the split, so a widen is waited on until
+  // both are done. The split's file can be read while it is written, which reads as not yet.
+  const widened = (s) => { try { return bar(s) && Math.abs(ratio() - 0.5) < 1e-9; } catch { return false; } };
   const first = start('frames-1', { OAK_DOCS_FILE: path.join(work, 'a.txt') });
   await first.until('a.txt is shown', () => first.screen()[0]?.includes('a.txt ×'));
   request({ kind: 'show', file: path.join(work, 'b.txt') });
@@ -1777,7 +1780,7 @@ setInterval(() => {
   assert.ok(rail(first.screen()) && logged().length === 1, 'other keys, ctrl+c among them, are not read on the rail');
   // A tab's name (row 3, 1-based 4): back to where the split was, on that tab.
   await first.type('\x1b[<0;3;4M\x1b[<0;3;4m');
-  await first.until('the pane is back on b.txt', () => bar(first.screen()) && first.screen().includes('1 b only'));
+  await first.until('the pane is back on b.txt', () => widened(first.screen()) && first.screen().includes('1 b only'));
   assert.deepEqual(logged()[1].pane_id + ' ' + logged()[1].direction, 'w1:p2 left');
   assert.ok(Math.abs(logged()[1].amount - 0.4) < 1e-9 && Math.abs(ratio() - 0.5) < 1e-9, `back to 0.5: ${JSON.stringify(logged())} ${ratio()}`);
   // > hides it and < shows it again; > pressed twice at once, the second waits on the first rather than closing the pane.
@@ -1789,13 +1792,13 @@ setInterval(() => {
   await wait(200);
   assert.ok(rail(first.screen()), 'ctrl+q is not read on the rail: OAK takes it to quit');
   await first.type('<');
-  await first.until('back again', () => bar(first.screen()));
+  await first.until('back again', () => widened(first.screen()));
   assert.ok(Math.abs(ratio() - 0.5) < 1e-9);
   // A file asked for (a link, `oak docs open`) brings it back from the rail.
   await first.type('>');
   await first.until('the rail a third time', () => rail(first.screen()));
   request({ kind: 'show', file: path.join(work, 'a.txt') });
-  await first.until('back on a.txt', () => bar(first.screen()) && first.screen().includes('1 a only'));
+  await first.until('back on a.txt', () => widened(first.screen()) && first.screen().includes('1 a only'));
   assert.ok(Math.abs(ratio() - 0.5) < 1e-9);
   // Ended on the rail (here a newer pane took over): hidden by hand, its tabs kept.
   await first.type('>');
@@ -1809,7 +1812,7 @@ setInterval(() => {
   const second = start('frames-2', { OAK_DOCS_RAIL: JSON.stringify({ split: 'split_0_root', ratio: 0.5 }) });
   await second.until('the rail, with the tabs back', () => rail(second.screen()) && second.screen().slice(2, 4).map((r) => r.trim()).join(' ') === 'a.txt b.txt');
   await second.type('\x1b[<0;2;1M\x1b[<0;2;1m');
-  await second.until('the pane is back', () => bar(second.screen()));
+  await second.until('the pane is back', () => widened(second.screen()));
   assert.ok(Math.abs(ratio() - 0.5) < 1e-9, `back to 0.5: ${ratio()}`);
   await second.type('>');
   await second.until('the rail', () => rail(second.screen()));

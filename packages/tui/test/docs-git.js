@@ -252,8 +252,10 @@ test('git tabs: enter opens a file\'s diff, a commit\'s patch, a run\'s jobs wit
   s.key('enter');
   assert.equal(tui.activeDocsTab(s.c.state).view.kind, 'git', 'enter on a worktree opens nothing');
   await s.wait(() => fs.existsSync(s.gh.opened) && fs.readFileSync(s.gh.opened, 'utf8').trim().split('\n').length === 4, 'the browser opener');
-  assert.deepEqual(fs.readFileSync(s.gh.opened, 'utf8').trim().split('\n').map((u) => u.replace(/commit\/[0-9a-f]{40}$/, 'commit/<sha>')), [
-    `https://github.com/${fx.REPO}/actions/runs/1002`, `https://github.com/${fx.REPO}/pull/12`, `https://github.com/${fx.REPO}/commit/<sha>`, `https://github.com/${fx.REPO}/tree/feature/synthetic`]);
+  // Each page once. The order they reach the log is the openers' (each w starts one, and two can finish in either
+  // order); the order of the presses is checked above, by the message each one left.
+  assert.deepEqual(fs.readFileSync(s.gh.opened, 'utf8').trim().split('\n').map((u) => u.replace(/commit\/[0-9a-f]{40}$/, 'commit/<sha>')).sort(), [
+    `https://github.com/${fx.REPO}/actions/runs/1002`, `https://github.com/${fx.REPO}/pull/12`, `https://github.com/${fx.REPO}/commit/<sha>`, `https://github.com/${fx.REPO}/tree/feature/synthetic`].sort());
   // Every gh call was a read, and none could prompt.
   for (const call of s.gh.env()) {
     assert.ok(['run list', 'run view', 'pr list', 'pr view'].includes(call.args.slice(0, 2).join(' ')), call.args.join(' '));
