@@ -1559,6 +1559,8 @@ test('bounded diff: a summary, an inline placement and a workflow agent\'s count
   };
   const [before, after] = [numbered('old', 8000).join(''), numbered('new', 8000).join('')];
   const rec = core.findRecord('rewrite', seedEdit('rewrite', path.join(tmpWork(), 'plot.svg'), before, after));
+  // A cold delta is timed independently of the summary's own line count.
+  assert.deepEqual(timed('lineDelta', () => core.lineDelta('rewrite', rec)), { added: 8000, removed: 8000 });
   assert.equal(timed('summarize', () => core.summarize('rewrite', rec)), 'edited plot.svg (+8000 −8000)');
   assert.equal(timed('the edit\'s own lines', () => core.locateEditInCurrent(before, after, after)).length, 8000);
   assert.deepEqual(timed('its place in a file rewritten since', () => core.locateEditInCurrent('', after, before)), []);

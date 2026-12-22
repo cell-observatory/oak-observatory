@@ -398,13 +398,16 @@ test('index build lock: a dead build\'s lock is broken; a live one\'s holds for 
 
 // What a kick finds: the lock of a build that runs holds it off, one left behind does not; and a claim dated a moment
 // ahead (a file server whose clock runs ahead) is a kick, one dated further ahead a backoff.
-test('index build lock: a kick starts a build past a lock left behind, and past a claim dated a moment ahead', { skip }, (t) => {
+test('index build lock: a kick starts a build past a lock left behind, and past a claim dated a moment ahead', { skip }, async (t) => {
   const f = indexFixture(t, core);
   fs.mkdirSync(core.indexDir(), { recursive: true });
   const lock = path.join(core.indexDir(), 'build.lock');
   const claim = path.join(core.indexDir(), 'build.kick');
   const stub = path.join(f.dir, 'oak-stub.js');
-  fs.writeFileSync(stub, '');
+  // Each build a kick starts says who it is, so the test waits for it to end: Windows will not remove the folder of a
+  // script a process still has open.
+  const started = path.join(f.dir, 'started');
+  fs.writeFileSync(stub, `require('fs').appendFileSync(${JSON.stringify(started)}, process.pid + '\\n');\n`);
   delete process.env.OAK_NO_BACKGROUND;
   t.after(() => { process.env.OAK_NO_BACKGROUND = '1'; });
   const locked = (pid, ageMs) => {
@@ -428,6 +431,11 @@ test('index build lock: a kick starts a build past a lock left behind, and past 
   assert.equal(claimed(900), true, 'a claim just written');
   assert.equal(claimed(60_000), false, 'a backoff that ends in a minute');
   assert.equal(claimed(3_600_000), false, 'and a new one');
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+  const pids = () => (fs.existsSync(started) ? fs.readFileSync(started, 'utf8').split('\n').filter(Boolean).map(Number) : []);
+  for (let i = 0; i < 200 && (pids().length < 3 || pids().some(alive)); i++) await new Promise((done) => setTimeout(done, 50));
+  assert.equal(pids().length, 3, 'the three kicks that start a build each started one');
+  assert.ok(!pids().some(alive), 'and each has ended');
 });
 
 // Issue #179, bug 2: a session that regenerated a large file (a plot a script rewrites), every line changed each time, held
