@@ -960,7 +960,8 @@ export function taskEditIds(cwd: string, session: string, taskId: string): numbe
 //    read the Claude way — and a build still on 7 must not share (and rebuild) the same files (2026-09-24).
 // 9: summary.title is plain text — no markdown heading markers, no line breaks (`plainTitle`) (2026-09-24).
 // Human queued deliveries are asks; replay blobs and meta notes are not.
-export const MAP_CACHE_VERSION = 10;
+// 11: units, line counts, flags and placements past the diff's bound keep the lines both sides share (line-diff.ts).
+export const MAP_CACHE_VERSION = 11;
 
 /** (mtimeMs:size) for a file, or '' when it can't be stat'd. */
 /**

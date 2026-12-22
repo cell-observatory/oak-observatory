@@ -1,24 +1,15 @@
 import { diffArrays, structuredPatch, type StructuredPatch } from 'diff';
 
-// Bound Myers' quadratic search by edit distance, independent of machine speed. Beyond
-// this, count and display the same conservative replacement that merge sees.
+// Bound Myers' quadratic search by edit distance, independent of machine speed. A pair further apart is split at
+// the lines both sides hold once, and each piece between two of them is searched within the same bound (`split`).
 const maxEditLength = 512;
+// What those pieces may cost together, in line comparisons and lines scanned: about eight searches that find nothing.
+// What is left when it is spent is replaced, so no pair takes longer than that, however its lines repeat.
+const maxWork = 4 * maxEditLength ** 2;
 
 /** Keep line terminators (including CRLF) so join('') round-trips. */
 export function tokenizeLines(s: string): string[] {
   return s.match(/[^\n]*\n|[^\n]+$/g) || [];
-}
-
-function replacement(a: string[], b: string[]) {
-  let start = 0;
-  let endA = a.length;
-  let endB = b.length;
-  while (start < endA && start < endB && a[start] === b[start]) start++;
-  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
-    endA--;
-    endB--;
-  }
-  return { start, endA, endB };
 }
 
 interface LinePart {
@@ -28,15 +19,91 @@ interface LinePart {
 }
 
 export function lineParts(a: string[], b: string[]): LinePart[] {
-  const parts = diffArrays(a, b, { maxEditLength });
-  if (parts) return parts;
-  const { start, endA, endB } = replacement(a, b);
-  return [
-    { value: a.slice(0, start) },
-    { value: a.slice(start, endA), removed: true },
-    { value: b.slice(start, endB), added: true },
-    { value: a.slice(endA) },
-  ].filter((part) => part.value.length);
+  return diffArrays(a, b, { maxEditLength }) ?? split(a, b).parts;
+}
+
+/** The lines `a` and `b` each hold exactly once, in the longest run that keeps their order: patience diff's anchors. */
+function anchorsOf(a: string[], b: string[]): { a: number; b: number }[] {
+  const inB = new Map<string, number>();
+  b.forEach((line, i) => inB.set(line, inB.has(line) ? -1 : i));
+  const inA = new Map<string, number>();
+  a.forEach((line, i) => {
+    if (inB.has(line)) inA.set(line, inA.has(line) ? -1 : i);
+  });
+  interface Anchor { a: number; b: number; prev?: Anchor }
+  const ends: Anchor[] = []; // ends[n]: the run of n + 1 anchors that ends earliest in b
+  for (const [line, i] of inA) {
+    const j = inB.get(line)!;
+    if (i < 0 || j < 0) continue;
+    let lo = 0;
+    let hi = ends.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (ends[mid].b < j) lo = mid + 1;
+      else hi = mid;
+    }
+    ends[lo] = { a: i, b: j, prev: ends[lo - 1] };
+  }
+  const run: Anchor[] = [];
+  for (let at = ends.at(-1); at; at = at.prev) run.push(at);
+  return run.reverse();
+}
+
+/** The parts of a pair past the bound, and whether any of them replaces a span the search gave up on. */
+function split(before: string[], after: string[]): { parts: LinePart[]; simplified: boolean } {
+  const parts: LinePart[] = [];
+  let simplified = false;
+  let work = maxWork;
+  const comparator = (x: string, y: string) => {
+    work--;
+    return x === y;
+  };
+  function put(value: string[], kind?: 'added' | 'removed') {
+    if (!value.length) return;
+    const last = parts.at(-1);
+    if (last && (kind ? last[kind] : !last.added && !last.removed)) for (const line of value) last.value.push(line);
+    else parts.push(kind ? { value, [kind]: true } : { value });
+  }
+  /** One piece between two anchors: searched, or split again where that gives up. */
+  function search(a: string[], b: string[]) {
+    const found = work > 0 && a.length && b.length ? diffArrays(a, b, { maxEditLength, comparator }) : undefined;
+    if (found) for (const part of found) put(part.value, part.added ? 'added' : part.removed ? 'removed' : undefined);
+    else cut(a, b);
+  }
+  /** What a search gave up on: its common ends, and between them the pieces its anchors leave, or one replacement. */
+  function cut(a: string[], b: string[]) {
+    let start = 0;
+    let endA = a.length;
+    let endB = b.length;
+    while (start < endA && start < endB && a[start] === b[start]) start++;
+    while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+      endA--;
+      endB--;
+    }
+    put(a.slice(0, start));
+    const restA = a.slice(start, endA);
+    const restB = b.slice(start, endB);
+    const anchors = work > 0 ? anchorsOf(restA, restB) : [];
+    work -= restA.length + restB.length;
+    if (anchors.length) {
+      let i = 0;
+      let j = 0;
+      for (const at of anchors) {
+        search(restA.slice(i, at.a), restB.slice(j, at.b));
+        put([restA[at.a]]);
+        i = at.a + 1;
+        j = at.b + 1;
+      }
+      search(restA.slice(i), restB.slice(j));
+    } else {
+      put(restA, 'removed');
+      put(restB, 'added');
+      if (restA.length && restB.length) simplified = true;
+    }
+    put(a.slice(endA));
+  }
+  cut(before, after);
+  return { parts, simplified };
 }
 
 export function lineCounts(before: string, after: string): { added: number; removed: number } {
@@ -52,23 +119,37 @@ export function lineCounts(before: string, after: string): { added: number; remo
 export function boundedPatch(file: string, before: string, after: string, context = 4): StructuredPatch {
   const patch = structuredPatch(file, file, before, after, '', '', { context, maxEditLength });
   if (patch) return patch;
-  const a = tokenizeLines(before);
-  const b = tokenizeLines(after);
-  const { start, endA, endB } = replacement(a, b);
-  const lines: string[] = [];
-  function emit(tokens: string[], end: number, sign: string) {
-    for (let i = start; i < end; i++) {
-      const line = tokens[i];
-      if (line.endsWith('\n')) lines.push(sign + line.slice(0, -1));
-      else lines.push(sign + line, '\\ No newline at end of file');
+  const { parts, simplified } = split(tokenizeLines(before), tokenizeLines(after));
+  // The hunks jsdiff makes of the same parts: runs of changes no more than twice the context apart are one.
+  const hunks: StructuredPatch['hunks'] = [];
+  let hunk: StructuredPatch['hunks'][number] | null = null;
+  let oldLine = 1;
+  let newLine = 1;
+  function emit(tokens: string[], sign: ' ' | '-' | '+') {
+    for (const line of tokens) {
+      if (line.endsWith('\n')) hunk!.lines.push(sign + line.slice(0, -1));
+      else hunk!.lines.push(sign + line, '\\ No newline at end of file');
     }
+    if (sign !== '+') hunk!.oldLines += tokens.length;
+    if (sign !== '-') hunk!.newLines += tokens.length;
   }
-  emit(a, endA, '-');
-  emit(b, endB, '+');
-  // A creation or deletion already consists of precisely this one hunk.
-  const header = before && after ? 'simplified' : '';
-  return {
-    oldFileName: file, newFileName: file, oldHeader: header, newHeader: header,
-    hunks: [{ oldStart: start + 1, newStart: start + 1, oldLines: endA - start, newLines: endB - start, lines }],
-  };
+  parts.forEach(({ value, added, removed }, i) => {
+    if (added || removed) {
+      if (!hunk) {
+        const lead = i ? parts[i - 1].value.slice(Math.max(0, parts[i - 1].value.length - context)) : [];
+        hunk = { oldStart: oldLine - lead.length, newStart: newLine - lead.length, oldLines: 0, newLines: 0, lines: [] };
+        hunks.push(hunk);
+        emit(lead, ' ');
+      }
+      emit(value, added ? '+' : '-');
+    } else if (hunk) {
+      const joins = value.length <= context * 2 && i < parts.length - 1;
+      emit(joins ? value : value.slice(0, context), ' ');
+      if (!joins) hunk = null;
+    }
+    if (!added) oldLine += value.length;
+    if (!removed) newLine += value.length;
+  });
+  const header = simplified ? 'simplified' : '';
+  return { oldFileName: file, newFileName: file, oldHeader: header, newHeader: header, hunks };
 }

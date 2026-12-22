@@ -1325,18 +1325,24 @@ function ingestLog(r: Run, machine: string, id: string, f: SessionListingFacts |
     });
   }
   syncRows(r, 'units', ['machine_id', 'session_id', 'rep_id'], ['machine_id', 'session_id', 'rep_id', 'members', 'file', 'status', 'cancelled', 'added', 'removed'], machine, id, units, true, 'rep_id > 0');
-  const facts = r.db.prepare('INSERT INTO edit_facts (machine_id, before_blob, after_blob, added, removed) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING');
-  const known = r.db.prepare('SELECT 1 FROM edit_facts WHERE machine_id = ? AND before_blob = ? AND after_blob = ?');
+  const FACT_COLS = ['machine_id', 'before_blob', 'after_blob', 'added', 'removed'];
+  const facts = r.db.prepare(upsertSql('edit_facts', FACT_COLS.slice(0, 3), FACT_COLS));
+  const known = r.db.prepare('SELECT added, removed FROM edit_facts WHERE machine_id = ? AND before_blob = ? AND after_blob = ?');
   const blobDir = path.join(storeDir(id), 'blobs');
   // A record with no snapshot named (null, or a field a writer left out) has nothing to look for.
   const has = (sha: string | null | undefined): boolean => sha == null || (typeof sha === 'string' && fs.existsSync(path.join(blobDir, sha)));
   begin(r);
   for (const rec of records) {
     if (rec.binary || !has(rec.beforeBlob) || !has(rec.afterBlob)) continue;
-    if (known.get(machine, rec.beforeBlob ?? '', rec.afterBlob ?? '')) continue;
+    // Compared, not skipped, when the index holds the pair: an earlier OAK may have counted it (schema version 14), or a
+    // new index file read that count back from this machine's log. The counts are kept per pair (derived.ts), so asking
+    // again is a lookup.
     const d = lineDelta(id, rec);
-    facts.run(machine, rec.beforeBlob ?? '', rec.afterBlob ?? '', d.added, d.removed);
-    pubValues(r, 'edit_facts', machine, ['before_blob', 'after_blob', 'added', 'removed'], [rec.beforeBlob ?? '', rec.afterBlob ?? '', d.added, d.removed]);
+    const was = known.get(machine, rec.beforeBlob ?? '', rec.afterBlob ?? '') as { added: number; removed: number } | undefined;
+    if (was?.added === d.added && was.removed === d.removed) continue;
+    const values = [machine, rec.beforeBlob ?? '', rec.afterBlob ?? '', d.added, d.removed];
+    facts.run(...values);
+    pubValues(r, 'edit_facts', machine, FACT_COLS, values);
     count(r);
     if (r.txRows >= TX_ROWS) { commit(r); keepLease(r); begin(r); }
   }

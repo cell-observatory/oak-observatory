@@ -41,6 +41,10 @@ const KICK_MS = 60_000;
  *  far ahead, and a kick within it starts nothing. */
 export const KICK_BACKOFF_MS = 60 * 60_000;
 
+/** How far ahead of this clock a claim may be dated and still be a kick, not a backoff (a file's time is finer than
+ *  Date.now's millisecond, and a file server's clock may run ahead). */
+const CLAIM_AHEAD_MS = 1000;
+
 /** The claim every kick shares, beside the index: when one was last started, or how long builds are held off. */
 function kickClaim(): string {
   return path.join(indexDir(), 'build.kick');
@@ -84,9 +88,10 @@ export function kickIndexBuild(cli: string | undefined = oakCliEntry(), opts: { 
       // Within a minute of the last start, or inside a backoff (a claim dated ahead, no further than the backoff: one
       // further ahead than that is a clock that was stepped back). `now` (a hook that moved a hand) is held off by a
       // backoff alone: the build a minute's claim stands for may have read the hand before it moved, and one running
-      // then takes the new claim for another pass (`claimTouchedSince`).
+      // then takes the new claim for another pass (`claimTouchedSince`). A claim up to a second ahead is no backoff, as
+      // there: a kick just written, on a file server whose clock runs ahead.
       const age = Date.now() - fs.statSync(claim).mtimeMs;
-      if (age < KICK_MS && age > -KICK_BACKOFF_MS - KICK_MS && (!opts.now || age < 0)) return false;
+      if (age < KICK_MS && age > -KICK_BACKOFF_MS - KICK_MS && (!opts.now || age < -CLAIM_AHEAD_MS)) return false;
     } catch {
       /* never kicked */
     }
@@ -109,12 +114,12 @@ export function kickIndexBuild(cli: string | undefined = oakCliEntry(), opts: { 
 }
 
 /** Whether a kick claimed a build after `since` (and not into a backoff): a build that began at `since` then takes
- *  another pass, for what the kick was for. A claim dated up to a second ahead was written a moment ago (a file's time
- *  is finer than Date.now's millisecond); a backoff is dated an hour ahead. */
+ *  another pass, for what the kick was for. A claim dated up to CLAIM_AHEAD_MS ahead was written a moment ago; a backoff
+ *  is dated an hour ahead. */
 export function claimTouchedSince(since: number): boolean {
   try {
     const at = fs.statSync(kickClaim()).mtimeMs;
-    return at > since && at <= Date.now() + 1000;
+    return at > since && at <= Date.now() + CLAIM_AHEAD_MS;
   } catch {
     return false;
   }

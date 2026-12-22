@@ -396,6 +396,40 @@ test('index build lock: a dead build\'s lock is broken; a live one\'s holds for 
   assert.equal(fs.existsSync(lock), false);
 });
 
+// What a kick finds: the lock of a build that runs holds it off, one left behind does not; and a claim dated a moment
+// ahead (a file server whose clock runs ahead) is a kick, one dated further ahead a backoff.
+test('index build lock: a kick starts a build past a lock left behind, and past a claim dated a moment ahead', { skip }, (t) => {
+  const f = indexFixture(t, core);
+  fs.mkdirSync(core.indexDir(), { recursive: true });
+  const lock = path.join(core.indexDir(), 'build.lock');
+  const claim = path.join(core.indexDir(), 'build.kick');
+  const stub = path.join(f.dir, 'oak-stub.js');
+  fs.writeFileSync(stub, '');
+  delete process.env.OAK_NO_BACKGROUND;
+  t.after(() => { process.env.OAK_NO_BACKGROUND = '1'; });
+  const locked = (pid, ageMs) => {
+    fs.rmSync(claim, { force: true });
+    fs.writeFileSync(lock, `${pid}:planted:${Number(process.hrtime.bigint() / 1_000_000n) - ageMs}`);
+    fs.utimesSync(lock, new Date(Date.now() - ageMs), new Date(Date.now() - ageMs));
+    return core.kickIndexBuild(stub);
+  };
+  // This process stands for a build that runs.
+  assert.equal(locked(process.pid, 60_000), false, 'control: a build that runs');
+  assert.equal(locked(process.pid, core.BUILD_LOCK_ABANDONED_MS - 60_000), false, 'and one that has for almost six hours');
+  assert.equal(locked(cp.spawnSync(process.execPath, ['-e', '']).pid, 11_000), true, 'a build that died');
+  assert.equal(locked(process.pid, core.BUILD_LOCK_ABANDONED_MS + 60_000), true, 'a pid that is another process by now');
+  fs.rmSync(lock);
+  const claimed = (aheadMs) => {
+    const at = (Date.now() + aheadMs) / 1000;
+    fs.writeFileSync(claim, '');
+    fs.utimesSync(claim, at, at);
+    return core.kickIndexBuild(stub, { now: true });
+  };
+  assert.equal(claimed(900), true, 'a claim just written');
+  assert.equal(claimed(60_000), false, 'a backoff that ends in a minute');
+  assert.equal(claimed(3_600_000), false, 'and a new one');
+});
+
 // Issue #179, bug 2: a session that regenerated a large file (a plot a script rewrites), every line changed each time, held
 // a background build in one diff for hours (units.ts hopShape, through the session's review units and counts), until the
 // line diffs were bounded (line-diff.ts). Its catch-up now finishes promptly, and counts each rewrite as the replacement
@@ -414,6 +448,62 @@ test('index: a session that regenerated a large file, every line changed, catche
   });
   assert.deepEqual(core.reviewUnits(id).map((u) => u.recordIds), [[1, 2, 3]], 'each rewrite replaced every line the one before it wrote');
   assert.deepEqual(core.lineDelta(id, core.findRecord(id, 2)), { added: lines, removed: lines }, 'a rewrite counts as the replacement');
+});
+
+// Schema version 14: an earlier OAK counted a pair past the diff's bound as one replaced span, and merged the edits made
+// inside it into one unit. Its rows would have stayed: a session with nothing new is not read again.
+test('index: counts and units a schema 13 index holds of edits past the diff\'s bound are worked out again, once, and published', { skip }, (t) => {
+  const f = indexFixture(t, core);
+  const id = 'fixture-coarse', gone = 'fixture-files-gone', day = Date.parse('2026-10-01T10:00:00Z');
+  const from = Array.from({ length: 3000 }, (_, i) => `line ${i}\n`);
+  const formatted = from.map((l, i) => (i % 10 ? l : `formatted ${i}\n`));
+  const second = formatted.with(1505, 'two\n');
+  f.store(id, f.work, [['app.py', from.join(''), formatted.join(''), day], ['app.py', formatted.join(''), second.join(''), day + 1000]]);
+  f.store(gone, f.work, [['gone.py', from.join(''), formatted.join(''), day]]);
+  f.claude(id, f.work, [ask('Format it'), reply('x1', [text('Done.')])]);
+  const run = path.join(core.projectDir(f.work), id, 'subagents', 'workflows', 'wf_format');
+  f.write(path.join(run, 'journal.jsonl'), [{ type: 'started', key: 'p', agentId: 'a1111111' }]);
+  f.write(path.join(run, 'agent-a1111111.jsonl'), [reply('w1', [{ type: 'tool_use', id: 'e1', name: 'Edit', input: { file_path: '/app.py', old_string: from.join(''), new_string: formatted.join('') } }])]);
+  const held = (db, sid = id) => ({
+    session: { ...one(db, 'SELECT edits, pending, added, removed FROM sessions WHERE session_id = ?', sid) },
+    units: rows(db, 'SELECT members, added, removed FROM units WHERE session_id = ? ORDER BY rep_id', sid).map((r) => [r.members, r.added, r.removed]),
+    runs: rows(db, 'SELECT record FROM workflow_runs WHERE session_id = ?', sid).map((r) => JSON.parse(r.record)).map((r) => [r.added, r.removed]),
+  });
+  const facts = (db) => rows(db, 'SELECT added, removed FROM edit_facts ORDER BY added DESC').map((r) => [r.added, r.removed]);
+  const right = { session: { edits: 2, pending: 2, added: 301, removed: 301 }, units: [['[1]', 300, 300], ['[2]', 1, 1]], runs: [[300, 300]] };
+  withIndex((db) => {
+    assert.deepEqual(held(db), right);
+    assert.deepEqual(facts(db), [[300, 300], [1, 1]]);
+    // As a schema 13 index held them.
+    db.exec(`UPDATE edit_facts SET added = 2991, removed = 2991 WHERE added = 300;
+      DELETE FROM units WHERE rep_id = 1;
+      UPDATE units SET members = '[1,2]', added = 2991, removed = 2991 WHERE session_id = '${id}';
+      UPDATE sessions SET edits = 1, pending = 1, added = 2991, removed = 2991;
+      UPDATE workflow_runs SET record = json_set(record, '$.added', 2991, '$.removed', 2991);`);
+  });
+  const log = () => {
+    const dir = path.join(core.recordsRoot(), core.machineHostTag());
+    return fs.readdirSync(dir).filter((n) => n.endsWith('.jsonl')).sort().flatMap((n) => fs.readFileSync(path.join(dir, n), 'utf8').trim().split('\n')).map((l) => JSON.parse(l));
+  };
+  const before = log().length;
+  withIndex((db) => {
+    assert.equal(held(db).session.added, 2991, 'control: a session with nothing new is not read again');
+    db.exec('PRAGMA user_version = 13');
+  });
+  fs.rmSync(core.storeDir(gone), { recursive: true });
+  withIndex((db) => {
+    assert.deepEqual(held(db), right);
+    assert.deepEqual(facts(db), [[300, 300], [1, 1]]);
+    assert.deepEqual({ ...held(db, gone).session }, { edits: 1, pending: 1, added: 2991, removed: 2991 }, 'a session whose files are gone keeps what it has');
+  });
+  // The other machines read these from this one's record log.
+  const again = log().slice(before);
+  assert.deepEqual(again.filter((r) => r.t === 'edit_facts').map((r) => [r.r.added, r.r.removed]), [[300, 300]]);
+  assert.deepEqual(again.filter((r) => r.t === 'workflow_runs').map((r) => JSON.parse(r.r.record).added), [300]);
+  assert.ok(again.some((r) => r.t === 'units' && r.r?.members === '[1]' && r.r.added === 300));
+  const settled = log().length;
+  withIndex((db) => assert.deepEqual(held(db), right));
+  assert.equal(log().length, settled, 'once');
 });
 
 // --- the listings, with parity ------------------------------------------------------------------------------------
