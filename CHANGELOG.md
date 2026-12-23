@@ -466,6 +466,10 @@ the release notes.
 - A session deleted with `oak sessions --delete` no longer stays in the Overview's change map, the Workers view and
   the multitask view as a sibling of the sessions beside it; it already left the session listing. The session in view
   stays even if it is deleted.
+- A session deleted with `oak sessions --delete` after the local database failed to add it no longer keeps the database
+  from catching up. The failure stayed on record after the delete, so the database never counted as up to date:
+  listings read the files directly, and `oak doctor` kept saying the session could not be added to the database. A
+  catch-up now drops the failure of a deleted session.
 - Inside WSL, when the only VS Code-family editor is Windows' own `code` reached through interop, `oak install-extensions`
   no longer says every detected editor is already current. Unscoped it says no editor was detected and exits 0;
   `--vscode-only` exits 1, as when no editor is found.
