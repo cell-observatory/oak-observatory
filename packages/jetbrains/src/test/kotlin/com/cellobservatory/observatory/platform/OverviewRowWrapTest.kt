@@ -125,6 +125,7 @@ class OverviewRowWrapTest : ObservatoryPlatformTestCase() {
                     val bounds = tree.getRowBounds(i)
                     val c = tree.cellRenderer.getTreeCellRendererComponent(tree, node, false, tree.isExpanded(i), node.isLeaf, i, false)
                     if (i == 1 && !text(c).contains(workers.workers!![0].subagents[0].currentTask!!)) failures += "$width/Workers/$i lost task text"
+                    if (i == 1 && Regex("\\bworking\\b").findAll(text(c)).count() != 1) failures += "$width/Workers/$i names its state other than once: ${text(c)}"
                     measure(width, "Workers", i, c, bounds, viewport(tree).extentSize.width, failures)
                     val selected = tree.cellRenderer.getTreeCellRendererComponent(tree, node, true, tree.isExpanded(i), node.isLeaf, i, true)
                     measure(width, "Workers-selected", i, selected, bounds, viewport(tree).extentSize.width, failures)

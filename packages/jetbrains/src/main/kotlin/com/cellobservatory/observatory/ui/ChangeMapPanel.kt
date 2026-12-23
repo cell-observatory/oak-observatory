@@ -2716,13 +2716,14 @@ class ChangeMapPanel(private val project: Project) : SimpleToolWindowPanel(true,
         }
 
         private fun renderSubagent(s: MtSubagent) {
-            val (glyph, _) = phaseBadge(s.phase)
+            // The icon shows the phase, so the text names the state once, as renderAgent does: phaseBadge's
+            // glyph already holds the word ("▶ working"), and putting it first said "working working".
             icon = phaseIcon(s.phase)
             val heuristic = s.phaseConfidence == "heuristic"
             val title = s.description ?: s.agentType ?: s.agentId.take(12)
             // Subagent identity in PURPLE — the VS Code webview's --mt-agent accent.
             append(title, SimpleTextAttributes(SimpleTextAttributes.STYLE_BOLD, MT_AGENT))
-            append("  $glyph ${s.state ?: s.phase}${if (heuristic) "~" else ""} · ${s.machine.ifBlank { "this machine" }} · ${s.kind} · ${fmtTok(s.tokens)} tok · ${relTime(s.lastActiveMs)}", SimpleTextAttributes.GRAYED_ATTRIBUTES)
+            append("  ${s.state ?: s.phase}${if (heuristic) "~" else ""} · ${s.machine.ifBlank { "this machine" }} · ${s.kind} · ${fmtTok(s.tokens)} tok · ${relTime(s.lastActiveMs)}", SimpleTextAttributes.GRAYED_ATTRIBUTES)
             s.currentTask?.takeIf { it.isNotBlank() }?.let { append("  · $it", SimpleTextAttributes.GRAYED_ATTRIBUTES) }
             if (s.edits > 0 || s.added > 0 || s.removed > 0) {
                 append("  +${s.added}", MT_ADD)
