@@ -29,7 +29,7 @@ import type { Check } from '../diagnose';
 import { canonPath } from '../paths';
 
 export { INDEX_NODE_FLOOR, INDEX_NODES, nodeRunsIndex, indexRuntime, resetIndexRuntime } from './runtime';
-export { INDEX_FORMAT, indexDir, indexFile, indexFiles, removeIndexFile, storeKey, kickIndexBuild, backOffIndexBuild, claimTouchedSince, takeIndexBuildLock, BUILD_LOCK_ABANDONED_MS } from './location';
+export { INDEX_FORMAT, indexDir, indexFile, indexFiles, removeIndexFile, storeKey, kickIndexBuild, backOffIndexBuild, indexBuildClaim, claimChangedFrom, takeIndexBuildLock, BUILD_LOCK_ABANDONED_MS } from './location';
 export { SCHEMA_VERSION, INGEST_VERSION, SESSION_TABLES } from './schema';
 export { QUERY_CONTRACT_VERSION, NAMED_QUERIES, QueryError, queryFailure, failureExitCode, parseTime, ftsQuery } from './query';
 export type { QueryAnswer, QueryFailure, QueryFreshness, QueryErrorCode } from './query';

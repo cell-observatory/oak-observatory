@@ -6,6 +6,8 @@ const maxEditLength = 512;
 // What those pieces may cost together, in line comparisons and lines scanned: about eight searches that find nothing.
 // What is left when it is spent is replaced, so no pair takes longer than that, however its lines repeat.
 const maxWork = 4 * maxEditLength ** 2;
+// Thrown by a deeper search's comparator once the pair's work is spent, and caught as nothing found.
+const workSpent = new Error('line-diff: work spent');
 
 /** Keep line terminators (including CRLF) so join('') round-trips. */
 export function tokenizeLines(s: string): string[] {
@@ -96,9 +98,39 @@ function split(before: string[], after: string[]): { parts: LinePart[]; simplifi
       }
       search(restA.slice(i), restB.slice(j));
     } else {
-      put(restA, 'removed');
-      put(restB, 'added');
-      if (restA.length && restB.length) simplified = true;
+      // No line here occurs once on each side (a data file of repeated values): one deeper search, as deep as the work
+      // left allows, and stopped when that work is spent. Lines one side holds more often than the other each need an
+      // edit, so a span with more of them than that depth is not searched; nor is one whose sides share no line, which
+      // replacing is then the exact answer for.
+      const left = new Map<string, number>();
+      for (const line of restA) left.set(line, (left.get(line) ?? 0) + 1);
+      let shared = 0;
+      for (const line of restB) {
+        const n = left.get(line);
+        if (n) {
+          shared++;
+          left.set(line, n - 1);
+        }
+      }
+      work -= restA.length + restB.length;
+      const depth = Math.floor(Math.sqrt(2 * Math.max(0, work)));
+      let found: LinePart[] | undefined;
+      if (shared && depth > maxEditLength && restA.length + restB.length - 2 * shared <= depth) {
+        try {
+          found = diffArrays(restA, restB, { maxEditLength: depth, comparator: (x, y) => {
+            if (work <= 0) throw workSpent;
+            return comparator(x, y);
+          } });
+        } catch (e) {
+          if (e !== workSpent) throw e;
+        }
+      }
+      if (found) for (const part of found) put(part.value, part.added ? 'added' : part.removed ? 'removed' : undefined);
+      else {
+        put(restA, 'removed');
+        put(restB, 'added');
+        if (shared) simplified = true;
+      }
     }
     put(a.slice(endA));
   }

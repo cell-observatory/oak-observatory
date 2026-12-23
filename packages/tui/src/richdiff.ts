@@ -114,8 +114,10 @@ const BAND = {
 export function markIntraline(lines: DiffLine[]): DiffLine[] {
   const out = lines.slice();
   // Myers work grows quadratically in edit distance. Share that cost across all
-  // pairs so a rewrite cannot spend the entire budget on every line.
-  let budget = 512 ** 2;
+  // pairs so a rewrite cannot spend the entire budget on every line. Four searches of
+  // the line bound, as line-diff's work budget: one long paragraph with many changed
+  // words must not take the marks off the small edits after it.
+  let budget = 4 * 512 ** 2;
   let i = 0;
   while (i < out.length) {
     if (out[i].kind !== 'del') { i++; continue; }

@@ -312,26 +312,29 @@ test('index: the upgrade to schema 10 marks Claude\'s messages unclaimed and Cod
   db.close();
 });
 
-// A background build takes another pass when a kick claimed one after it began (a kick while it holds the build lock
-// starts no build of its own); a claim dated ahead, a backoff, is no such kick.
-test('index: a build takes another pass for a kick claimed after it began, never for a backoff', { skip }, (t) => {
+// A background build takes another pass when a kick claimed one after it read the claim (a kick while it holds the build
+// lock starts no build of its own); a claim dated ahead, a backoff, is no such kick. The claim is compared with itself,
+// never with this clock: a file server whose clock runs ahead dates the claim that started a build after the build began.
+test('index: a build takes another pass for a kick claimed after it read the claim, never for a backoff', { skip }, (t) => {
   indexFixture(t, core);
   fs.mkdirSync(core.indexDir(), { recursive: true });
   const claim = path.join(core.indexDir(), 'build.kick');
-  const began = Date.now() - 5000;
-  const at = (ms) => { fs.writeFileSync(claim, 'x'); fs.utimesSync(claim, new Date(ms), new Date(ms)); };
-  at(began - 1000);
-  assert.equal(core.claimTouchedSince(began), false, 'claimed before it began');
-  at(Date.now());
-  assert.equal(core.claimTouchedSince(began), true, 'claimed since');
-  // A file's time is finer than Date.now's millisecond: a claim written this millisecond reads a fraction of one ahead,
-  // and is a kick, which a running build's last look must see (one build at a time: the kick started none).
-  fs.utimesSync(claim, (Date.now() + 500) / 1000, (Date.now() + 500) / 1000);
-  assert.equal(core.claimTouchedSince(began), true, 'claimed a moment ago');
-  at(Date.now() + 3_600_000);
-  assert.equal(core.claimTouchedSince(began), false, 'a backoff');
+  const write = (token, ms) => { fs.writeFileSync(claim, token); fs.utimesSync(claim, ms / 1000, ms / 1000); };
+  assert.equal(core.indexBuildClaim(), '', 'none yet');
+  write('a', Date.now() - 1000);
+  let mark = core.indexBuildClaim();
+  assert.equal(core.claimChangedFrom(mark), false, 'the claim it read');
+  write('b', Date.now());
+  assert.equal(core.claimChangedFrom(mark), true, 'claimed since');
+  write('c', Date.now() + 900);
+  mark = core.indexBuildClaim();
+  assert.equal(core.claimChangedFrom(mark), false, 'the claim it read, dated a moment ahead');
+  write('d', Date.now() + 900);
+  assert.equal(core.claimChangedFrom(mark), true, 'another kick, dated a moment ahead');
+  write('e', Date.now() + 3_600_000);
+  assert.equal(core.claimChangedFrom(mark), false, 'a backoff');
   fs.rmSync(claim);
-  assert.equal(core.claimTouchedSince(began), false, 'none');
+  assert.equal(core.claimChangedFrom(mark), false, 'none');
 });
 
 // One build at a time (issue #179): builds stuck in one long call piled up, one a minute, until memory ran out. While a
@@ -351,9 +354,18 @@ test('index build lock: a kick while a live build holds the lock claims a build 
   assert.equal(core.takeIndexBuildLock(), null, 'a second build finds it held');
   const before = Date.now() - 1;
   assert.equal(fs.existsSync(claim), false, 'no claim yet');
+  const mark = core.indexBuildClaim();
   assert.equal(core.kickIndexBuild(stub), false, 'no build is started');
   assert.ok(fs.statSync(claim).mtimeMs >= before - 1000, 'but the claim is written');
-  assert.equal(core.claimTouchedSince(before - 1000), true, 'which the running build takes another pass for');
+  assert.equal(core.claimChangedFrom(mark), true, 'which the running build takes another pass for');
+  // A hook's kick right after it is another claim, though dated the same by the file's time: each kick writes its own
+  // token.
+  const tick = new Date(Math.floor(Date.now() / 1000) * 1000);
+  fs.utimesSync(claim, tick, tick);
+  const first = core.indexBuildClaim();
+  assert.equal(core.kickIndexBuild(stub, { now: true }), false, 'no build is started');
+  fs.utimesSync(claim, tick, tick);
+  assert.equal(core.claimChangedFrom(first), true, 'and the build takes another pass for it too');
   // Control: with the lock let go, a kick starts one, and the stub logs it.
   release();
   assert.equal(fs.existsSync(path.join(core.indexDir(), 'build.lock')), false, 'released');

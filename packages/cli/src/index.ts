@@ -10257,7 +10257,7 @@ function main(): void {
         const core = require('@oak-observatory/core') as Core;
         const release = core.takeIndexBuildLock();
         if (!release) return;
-        let began = Date.now();
+        let mark = core.indexBuildClaim();
         let leftDue = false;
         try {
           let res = core.buildIndex();
@@ -10267,23 +10267,23 @@ function main(): void {
               return;
             }
             const due = res.handsDueAt;
-            if (!core.claimTouchedSince(began)) {
+            if (!core.claimChangedFrom(mark)) {
               if (due === undefined) return;
               const until = Date.now() + Math.min(Math.max(0, due - Date.now()) + 250, 95_000);
               const waited = res.handsDue ?? [];
               for (let left = until - Date.now(); left > 0; left = until - Date.now()) {
                 await new Promise((done) => setTimeout(done, Math.min(left, 1000)));
-                if (core.claimTouchedSince(began)) break;
+                if (core.claimChangedFrom(mark)) break;
                 if (waited.length && !waited.some((h) => core.handStillUp(h.id, { kind: 'permission', ts: h.ts }))) return;
               }
             }
-            began = Date.now();
+            mark = core.indexBuildClaim();
             res = core.buildIndex();
           }
           leftDue = !('ok' in res) && res.handsDueAt !== undefined;
         } finally {
           release();
-          if (leftDue || core.claimTouchedSince(began)) core.kickIndexBuild(undefined, { now: true });
+          if (leftDue || core.claimChangedFrom(mark)) core.kickIndexBuild(undefined, { now: true });
         }
       })();
       break;

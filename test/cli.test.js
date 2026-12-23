@@ -5604,6 +5604,20 @@ test('CLI __index-build: one build at a time: a second exits at once, a kick whi
   assert.deepEqual(f.starts(), [{ pid: child.pid, detached: true }], 'no kick started a build; the build started one successor');
 });
 
+// A file server whose clock runs ahead dates the claim that starts a build after the build began. The build compares the
+// claim with what it read before its pass, so it takes one pass and starts no successor; one that compared the claim with
+// its own clock took every pass and started a successor, which did the same, without end.
+test('CLI __index-build: the claim that started it, dated ahead by a file server, is no new kick: one pass, no successor', { skip: indexSkip }, t => {
+  const f = buildFixture(t);
+  assert.equal(f.kick(), 'true', 'a kick starts a build');
+  const ahead = (Date.now() + 900) / 1000;
+  fs.utimesSync(f.claim, ahead, ahead);
+  const ran = f.build();
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.equal(f.passes(ran.pid), 1, 'one pass');
+  assert.deepEqual(f.starts().filter((s) => s.pid === ran.pid), [], 'and no successor');
+});
+
 test('CLI __index-build: a dead build\'s lock is broken and the build runs; a live one\'s holds until six hours old', { skip: indexSkip }, t => {
   const f = buildFixture(t);
   fs.mkdirSync(f.index, { recursive: true });

@@ -1361,6 +1361,10 @@ test('capture: a root spelled with trailing separators still finds its own snaps
   assert.ok(core.readBashManifest(S, '/'), 'the filesystem root is still a root');
 });
 
+// The bounded-diff tests time CPU, not the wall clock: an unbounded search costs seconds of CPU wherever it runs, and a
+// runner that lends this process a fraction of a core stretches the wall clock alone.
+const cpuMs = (since) => { const used = process.cpuUsage(since); return (used.user + used.system) / 1000; };
+
 test('bounded diff: ordinary patches keep jsdiff output byte for byte', () => {
   freshHome();
   const file = path.join(tmpWork(), 'ordinary.txt');
@@ -1376,9 +1380,9 @@ test('bounded diff: scattered edits finish promptly and the patch applies exactl
   const before = Array.from({ length: 8000 }, (_, i) => 'line ' + i).join('\n');
   const after = before.replace(/^line (\d*[02468])$/gm, 'edit $1') + '\n';
   const rec = core.findRecord('scattered', seedEdit('scattered', file, before, after));
-  const start = performance.now();
+  const start = process.cpuUsage();
   const patch = core.coloredDiff('scattered', rec, false);
-  const elapsed = performance.now() - start;
+  const elapsed = cpuMs(start);
   assert.ok(elapsed < 1500, 'scattered patch took ' + elapsed + ' ms');
   assert.equal(require('diff').applyPatch(before, patch), after);
   // Every other line changed, and the last, whose terminator is new: 4,001 replaced, not all 8,000.
@@ -1444,14 +1448,15 @@ test('bounded diff: past the bound, scattered edits in a file of different lines
     assert.deepEqual(patch, diff.structuredPatch('f', 'f', before, after, '', '', { context: 3 }), `run ${run}: jsdiff's own hunks, and no mark`);
     assert.equal(applyAsWritten(before, patch), after);
   }
-  // Lines that repeat (blank lines, closing braces), rewrites, files created and emptied.
+  // Lines that repeat (blank lines, closing braces), rewrites, files created and emptied: odd runs are too far apart for
+  // the deeper search, so some spans are replaced.
   let simplified = 0;
   for (let run = 0; run < 30; run++) {
     const kinds = [3, 40, 3000][run % 3];
     const line = () => (upTo(5) ? `w${upTo(kinds)}` : upTo(2) ? '' : '}') + (upTo(8) ? '\n' : '\r\n');
-    const from = Array.from({ length: 500 + upTo(900) }, line);
+    const from = Array.from({ length: (run % 2 ? 2000 : 500) + upTo(900) }, line);
     const to = from.slice();
-    for (let e = 400 + upTo(500); e > 0; e--) to.splice(upTo(to.length + 1), upTo(2), ...(upTo(2) ? [line()] : []));
+    for (let e = (run % 2 ? 1500 : 400) + upTo(500); e > 0; e--) to.splice(upTo(to.length + 1), upTo(2), ...(upTo(2) ? [line()] : []));
     const before = run % 10 === 1 ? '' : cutEnd(from.join(''));
     const after = run % 10 === 2 ? '' : run % 10 === 3 ? cutEnd(Array.from({ length: 900 }, line).join('')) : cutEnd(to.join(''));
     const parts = lineParts(tokenizeLines(before), tokenizeLines(after));
@@ -1472,29 +1477,42 @@ test('bounded diff: only a span with nothing to hold on to is replaced, and only
   const { formatPatch } = require('diff');
   const { boundedPatch, lineParts, lineCounts, tokenizeLines } = require('../dist/line-diff.js');
   const head = 'h1\nh2\nh3\n';
-  const rewrite = boundedPatch('f', `${head}${numbered('old', 700).join('')}t1\nt2\n`, `${head}${numbered('new', 705).join('')}t1\nt2\n`);
-  assert.match(formatPatch(rewrite), /^--- f\tsimplified\n\+\+\+ f\tsimplified\n@@ -1,705 \+1,710 @@$/m, 'three lines above, 700 replaced by 705, two below');
-  assert.deepEqual(lineParts(tokenizeLines(`${head}${numbered('old', 700).join('')}t1\nt2\n`), tokenizeLines(`${head}${numbered('new', 705).join('')}t1\nt2\n`)).at(-1),
+  // A rewrite whose sides share no line: replacing it is the exact answer, so the patch is not marked.
+  const rewrite = boundedPatch('f', `${head}${numbered('old', 2000).join('')}t1\nt2\n`, `${head}${numbered('new', 2005).join('')}t1\nt2\n`);
+  assert.match(formatPatch(rewrite), /^--- f\n\+\+\+ f\n@@ -1,2005 \+1,2010 @@$/m, 'three lines above, 2000 replaced by 2005, two below');
+  assert.deepEqual(lineParts(tokenizeLines(`${head}${numbered('old', 2000).join('')}t1\nt2\n`), tokenizeLines(`${head}${numbered('new', 2005).join('')}t1\nt2\n`)).at(-1),
     { value: ['t1\n', 't2\n'] }, 'the lines below it keep their place');
+  // Shared lines too far apart for the search that is left: the span is replaced, and the patch says so.
+  const values = (n) => Array.from({ length: n }, (_, i) => `${i % 7}\n`);
+  const heavy = values(20000).map((v, i) => (i % 2 === 0 || i === 19999 ? `x${i % 5}\n` : v));
+  assert.match(formatPatch(boundedPatch('f', `${head}${values(20000).join('')}t1\nt2\n`, `${head}${heavy.join('')}t1\nt2\n`)),
+    /^--- f\tsimplified\n\+\+\+ f\tsimplified\n@@ -1,20005 \+1,20005 @@$/m, 'three lines above, 20000 replaced, two below');
   // Blank lines above and below a rewrite are kept, though no line of the pair occurs once on both sides.
-  const [old, now] = [numbered('old', 700), numbered('new', 700)];
+  const [old, now] = [numbered('old', 2000), numbered('new', 2000)];
   assert.deepEqual(lineParts(['\n', '\n', ...old, '\n', '\n'], ['\n', '\n', ...now, '\n', '\n']),
     [{ value: ['\n', '\n'] }, { value: old, removed: true }, { value: now, added: true }, { value: ['\n', '\n'] }]);
   // A line one side holds twice says nothing about which of the two it is: the pair is not split there.
-  const [once, twice] = [old.with(10, '}\n'), now.with(5, '}\n').with(690, '}\n')];
+  const [once, twice] = [old.with(10, '}\n'), now.with(5, '}\n').with(1990, '}\n')];
   assert.deepEqual(lineParts(once, twice), [{ value: once, removed: true }, { value: twice, added: true }]);
   assert.deepEqual(lineParts(twice, once), [{ value: twice, removed: true }, { value: once, added: true }]);
+  // A span with no such line is searched once more before it is replaced: a data file of repeated values keeps its
+  // scattered edits, at any length the search can pay for.
+  for (const n of [3000, 10000]) {
+    const edited = values(n).map((v, i) => (i % 33 ? v : `changed ${i}\n`));
+    const changed = Math.floor((n - 1) / 33) + 1;
+    assert.deepEqual(lineCounts(values(n).join(''), edited.join('')), { added: changed, removed: changed }, `${n} lines`);
+    assert.equal(boundedPatch('f', values(n).join(''), edited.join('')).oldHeader, '', `${n} lines`);
+  }
   // One such span among others: the rest of the file keeps its lines.
-  const file = numbered('line ', 3000);
-  const mixed = file.slice();
-  mixed.splice(1000, 600, ...numbered('regenerated ', 600));
-  for (let i = 0; i < 3000; i += 10) if (i < 1000 || i >= 1600) mixed[i] = `edited ${i}\n`;
-  assert.deepEqual(lineCounts(file.join(''), mixed.join('')), { added: 840, removed: 840 });
+  const file = numbered('line ', 6000).map((l, i) => (i >= 1000 && i < 4000 ? `${i % 7}\n` : l));
+  const mixed = file.map((l, i) => (i >= 1000 && i < 4000 ? (i % 2 === 0 ? `x${i % 5}\n` : l) : i % 10 === 0 ? `edited ${i}\n` : l));
+  assert.deepEqual(lineCounts(file.join(''), mixed.join('')), { added: 3300, removed: 3300 }, '299 edited lines, and the span with the edited line below it');
   const patch = boundedPatch('f', file.join(''), mixed.join(''), 0);
   assert.equal(patch.oldHeader, 'simplified');
-  assert.equal(patch.hunks.length, 240, '100 lines above the span, the span with the edited line below it, and 139 more');
+  assert.equal(patch.hunks.length, 300, '100 lines above the span, the span with the edited line below it, and 199 more');
   // Without the span, 300 scattered edits are not marked.
-  assert.equal(boundedPatch('f', file.join(''), file.map((l, i) => (i % 10 ? l : `edited ${i}\n`)).join('')).oldHeader, '');
+  const plain = numbered('line ', 3000);
+  assert.equal(boundedPatch('f', plain.join(''), plain.map((l, i) => (i % 10 ? l : `edited ${i}\n`)).join('')).oldHeader, '');
 });
 
 test('bounded diff: a pair past the bound stays quick however its lines repeat', () => {
@@ -1510,9 +1528,9 @@ test('bounded diff: a pair past the bound stays quick however its lines repeat',
     'one more anchor at each split': ['a', 'b'].map((side) => Array.from({ length: 60000 }, (_, k) => [`x${k + 1}\n`, `${side}${k}\n`, `x${k}\n`]).flat()),
   };
   for (const [name, [from, to]] of Object.entries(pairs)) {
-    const start = performance.now();
+    const start = process.cpuUsage();
     const parts = lineParts(from, to);
-    const elapsed = performance.now() - start;
+    const elapsed = cpuMs(start);
     assert.ok(elapsed < 1500, `${name}: ${Math.round(elapsed)} ms`);
     assert.equal(parts.filter((p) => !p.added).flatMap((p) => p.value).length, from.length);
   }
@@ -1551,9 +1569,9 @@ test('bounded diff: a change is merged, placed and taken off the baseline across
 test('bounded diff: a summary, an inline placement and a workflow agent\'s counts of a rewritten file are prompt', () => {
   freshHome();
   const timed = (what, fn) => {
-    const start = performance.now();
+    const start = process.cpuUsage();
     const value = fn();
-    const elapsed = performance.now() - start;
+    const elapsed = cpuMs(start);
     assert.ok(elapsed < 1500, `${what}: ${Math.round(elapsed)} ms`);
     return value;
   };
@@ -1561,6 +1579,7 @@ test('bounded diff: a summary, an inline placement and a workflow agent\'s count
   const rec = core.findRecord('rewrite', seedEdit('rewrite', path.join(tmpWork(), 'plot.svg'), before, after));
   // A cold delta is timed independently of the summary's own line count.
   assert.deepEqual(timed('lineDelta', () => core.lineDelta('rewrite', rec)), { added: 8000, removed: 8000 });
+  assert.equal(timed('a 20-line preview', () => core.previewPair('rewrite', rec, 20)).omittedLines, 15980);
   assert.equal(timed('summarize', () => core.summarize('rewrite', rec)), 'edited plot.svg (+8000 −8000)');
   assert.equal(timed('the edit\'s own lines', () => core.locateEditInCurrent(before, after, after)).length, 8000);
   assert.deepEqual(timed('its place in a file rewritten since', () => core.locateEditInCurrent('', after, before)), []);
@@ -1637,19 +1656,26 @@ test('bounded diff: a long line with scattered word changes keeps plain bands', 
   const a = Array.from({ length: 6000 }, (_, i) => 'word' + i).join(' ');
   const b = a.replace(/word(\d*[02468])\b/g, 'edit$1');
   const lines = [{ kind: 'del', text: a }, { kind: 'add', text: b }];
-  const start = performance.now();
+  const start = process.cpuUsage();
   const marked = tui.markIntraline(lines);
-  const elapsed = performance.now() - start;
+  const elapsed = cpuMs(start);
   assert.ok(elapsed < 1500, 'word diff took ' + elapsed + ' ms');
   assert.ok(marked.every((line) => !line.spans));
+});
+
+test('bounded diff: a long paragraph with many changed words leaves the marks on a small edit after it', () => {
+  const paragraph = Array.from({ length: 600 }, (_, i) => 'word' + i).join(' ');
+  const edited = paragraph.replace(/word(\d*[02468])\b/g, 'edit$1');
+  const marked = tui.markIntraline([{ kind: 'del', text: paragraph }, { kind: 'del', text: 'const n = 1;' }, { kind: 'add', text: edited }, { kind: 'add', text: 'const n = 2;' }]);
+  assert.deepEqual([marked[1], marked[3]].map((line) => (line.spans ?? []).map(([from, to]) => line.text.slice(from, to))), [['1'], ['2']]);
 });
 
 test('bounded diff: many expensive line pairs share one word search budget', () => {
   const lines = ['del', 'add'].flatMap((kind) =>
     Array.from({ length: 2000 }, () => ({ kind, text: (kind + ' ').repeat(65) })));
-  const start = performance.now();
+  const start = process.cpuUsage();
   tui.markIntraline(lines);
-  const elapsed = performance.now() - start;
+  const elapsed = cpuMs(start);
   assert.ok(elapsed < 1500, 'paired word diffs took ' + elapsed + ' ms');
 });
 

@@ -303,8 +303,9 @@ interface EditRecord {
 The single structure both editors render, built by
 `buildEditTree(session, { root?, filter? }): EditTree`. Folder-chain compaction (`src/utils/…`),
 class grouping (line geometry from `ranges.ts` + `classes.ts`), `added`/`removed` line deltas (`line-diff.ts`:
-exact up to 512 added and removed lines; a larger change is split at the lines that occur once on each side, and a span
-with none that is still over the limit counts as replaced), and
+exact up to 512 added and removed lines; a larger change is split at the lines that occur once on each side. A span
+with none is searched once more, as deep as the work left allows; one still too far apart, or left when the whole
+pair's work budget runs out, counts as replaced), and
 Search filtering are **all computed here** so neither editor reimplements them:
 
 ```ts
@@ -714,9 +715,11 @@ new file is built.
   starts `oak __index-build` detached (at most once a minute, never under `OAK_NO_BACKGROUND`), which builds newest
   sessions first and can be stopped and resumed. One build runs at a time: it holds `build.lock` beside the database,
   and a second exits at once. The lock of a build that died is broken, and any lock after six hours, by when its process
-  id may be another process's. While a build runs, a start only writes the claim (`build.kick`), and the build takes
-  another pass for it, five passes at most; as it ends it lets the lock go and starts one successor for a claim its last
-  look missed, or a prompt still due once its passes ran out. The hooks never write SQLite: once oak sync has run on the machine
+  id may be another process's. While a build runs, a start only writes the claim (`build.kick`, a token of its own), and
+  the build takes another pass for it, five passes at most; as it ends it lets the lock go and starts one successor for a
+  claim its last look missed, or a prompt still due once its passes ran out. A build compares the claim with what it
+  read before its pass, never with its own clock: a file server whose clock runs ahead dates the claim that started a
+  build after the build began. The hooks never write SQLite: once oak sync has run on the machine
   (`sync/status.json`), each hook starts that same build, under the same once-a-minute claim (`build.kick`, one stat
   when none is due, nothing that reads SQLite loaded), so what the agents do is published to the record log while they
   work, whether or not anything reads there. A hook that raised, changed or lowered a hand asks for one whatever the claim
