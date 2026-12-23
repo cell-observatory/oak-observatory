@@ -24,7 +24,9 @@ function indexFixture(t, core) {
     core.clearRootMemo();
     core.clearFsCache();
     core.resetIndexRuntime();
-    fs.rmSync(dir, { recursive: true, force: true });
+    // Windows refuses (EPERM) to remove a file a process still holds open, such as a build a test kicked that has just
+    // ended: retry as the other test files' cleanups do.
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   });
   const lines = (records) => records.map((r) => JSON.stringify(r)).join('\n') + '\n';
   const write = (file, records) => {
