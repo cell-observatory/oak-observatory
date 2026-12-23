@@ -13,7 +13,7 @@ import { EditRecord, EditStatus, readLog, blobText as storeBlobText, logPath, ma
 import { lineDelta, plainTitle } from './format';
 import { spawnToolSync } from './spawn';
 import { graphemeHead } from './graphemes';
-import { contentGet, contentNote, flushPairDeltas, pairDelta, pairKeyOf, derivedInventory } from './derived';
+import { contentGet, contentNote, flushPairDeltas, pairDelta, pairKeyOf, derivedInventory, STORE_VERSION } from './derived';
 import { projectDir, resolveSessionId, listWorkspaces, claudeSessionTranscript, isBridgePointer, isMirroredTranscript, workspaceLabel, SESSION_BUSY_MS } from './session';
 import { readAttention, readTabLink, captureMutex } from './capture';
 import { claudeConfigDir, canonPath } from './paths';
@@ -1409,11 +1409,12 @@ export interface SessionCounts {
   lastEdit: number;
 }
 
+// 9: line counts and units past the diff's bound keep the lines both sides share (line-diff.ts);
 // 7: added `lastEdit`, the newest record id the counts saw; 6: chains that cancel out are not counted
 // (a file created then deleted is not an edit to review); 5: counts are over DISPLAY units (same-code
 // collapsed), matching the change map; 4: line deltas moved to the per-blob-pair cache (deltaCache);
 // 2: added `files`.
-const COUNTS_SIDECAR_VERSION = 8;
+const COUNTS_SIDECAR_VERSION = 9;
 
 /**
  * A session's captured-edit counts, cached in the same sidecar the title uses and keyed to the LOG's
@@ -1701,9 +1702,6 @@ export function reapSessionCaches(opts: { all?: boolean } = {}): { sessions: num
   return out;
 }
 
-/** Bump when the stored shape changes. */
-const DELTA_CACHE_VERSION = 1;
-
 /**
  * A session's line deltas, cached per BLOB PAIR on disk.
  *
@@ -1723,7 +1721,7 @@ function deltaCache(sessionId: string): { get(r: EditRecord): { added: number; r
   if (file) {
     try {
       const j = JSON.parse(fs.readFileSync(file, 'utf8')) as { version?: number; pairs?: Record<string, [number, number]> };
-      if (j && j.version === DELTA_CACHE_VERSION && j.pairs) for (const [k, v] of Object.entries(j.pairs)) map.set(k, v);
+      if (j && j.version === STORE_VERSION.deltas && j.pairs) for (const [k, v] of Object.entries(j.pairs)) map.set(k, v);
     } catch {
       /* absent or unreadable — recompute */
     }

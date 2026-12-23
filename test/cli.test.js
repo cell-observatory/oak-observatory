@@ -4173,6 +4173,59 @@ process.stdout.write = (chunk, encoding, callback) => { setImmediate(() => write
   }
 });
 
+// A diff past its bound (line-diff.ts, 512 changed lines) once read as one replaced span: edits made inside it were undone
+// with it, and an edit was refused for the lines written around it since.
+test('CLI undo: a large edit and the edits made between its changes are undone apart', t => {
+  const b = fixture(t);
+  b.env.CLAUDE_OBSERVATORY_NO_UPDATE_CHECK = '1';
+  const file = path.join(b.home, 'app.py');
+  // Edit #1 changes every tenth line of 3,000; #2 and #3 each change one it left alone.
+  const original = Array.from({ length: 3000 }, (_, i) => `line ${i}\n`);
+  const formatted = original.map((line, i) => (i % 10 ? line : `formatted ${i}\n`));
+  const states = [original, formatted, formatted.with(1505, 'two\n'), formatted.with(1505, 'two\n').with(2505, 'three\n')].map((x) => x.join(''));
+  const undo = (args, session) => {
+    const store = path.join(b.env.CLAUDE_CONFIG_DIR, 'oak', session);
+    fs.mkdirSync(path.join(store, 'blobs'), { recursive: true });
+    const blob = (text) => { const sha = realCore.sha256(Buffer.from(text)); fs.writeFileSync(path.join(store, 'blobs', sha), text); return sha; };
+    fs.writeFileSync(path.join(store, 'log.jsonl'), [1, 2, 3].map((id) => JSON.stringify({ id, ts: id * 1000, tool: 'Edit', file,
+      beforeBlob: blob(states[id - 1]), afterBlob: blob(states[id]), status: 'pending' })).join('\n') + '\n');
+    fs.writeFileSync(file, states[3]);
+    const r = run(b, process.execPath, [cli, 'undo', ...args, '--session', session]);
+    assert.equal(r.status, 0, r.stderr);
+    return { out: r.stdout, now: fs.readFileSync(file, 'utf8') };
+  };
+  const last = undo(['3'], 'fixture-undo-last');
+  assert.equal(last.now, states[2], 'undo 3 takes back edit #3 alone');
+  assert.match(last.out, /undid edit #3/);
+  const without = original.with(1505, 'two\n').with(2505, 'three\n').join('');
+  assert.equal(undo(['1'], 'fixture-undo-first').now, without, 'undo 1 takes back its 300 lines and keeps the two edits between them');
+  assert.equal(undo(['--ids', '1', '--json'], 'fixture-undo-ids').now, without, 'and so does undo --ids 1');
+});
+
+test('CLI undo: an edit is undone though more than the diff\'s bound of lines went in around it since', t => {
+  const b = fixture(t);
+  b.env.CLAUDE_OBSERVATORY_NO_UPDATE_CHECK = '1';
+  const file = path.join(b.home, 'app.py');
+  const session = 'fixture-undo-drift';
+  const store = path.join(b.env.CLAUDE_CONFIG_DIR, 'oak', session);
+  fs.mkdirSync(path.join(store, 'blobs'), { recursive: true });
+  const blob = (text) => { const sha = realCore.sha256(Buffer.from(text)); fs.writeFileSync(path.join(store, 'blobs', sha), text); return sha; };
+  // Edit #1 changes line 750 of 1,500; twenty later ones add 30 lines each near the top and the bottom.
+  let lines = Array.from({ length: 1500 }, (_, i) => `line ${i}\n`);
+  const log = [];
+  const edit = (next) => {
+    log.push({ id: log.length + 1, ts: 1000 * (log.length + 1), tool: 'Edit', file, beforeBlob: blob(lines.join('')), afterBlob: blob(next.join('')), status: 'pending' });
+    lines = next;
+  };
+  edit(lines.with(750, 'edit one\n'));
+  for (let k = 0; k < 20; k++) edit(lines.toSpliced(k % 2 ? lines.length - 10 : 10, 0, ...Array.from({ length: 30 }, (_, i) => `added ${k} ${i}\n`)));
+  fs.writeFileSync(path.join(store, 'log.jsonl'), log.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  fs.writeFileSync(file, lines.join(''));
+  const r = run(b, process.execPath, [cli, 'undo', '1', '--session', session]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(fs.readFileSync(file, 'utf8'), lines.join('').replace('edit one\n', 'line 750\n'), 'the twenty later edits stay');
+});
+
 /** This build laid out as an install, outside any checkout. `oak update` leaves a CLI that runs from a
  *  checkout alone, as the one under test does, so a test of the update itself runs this copy. One per
  *  test process, which nothing writes to. */
@@ -5549,6 +5602,20 @@ test('CLI __index-build: one build at a time: a second exits at once, a kick whi
   assert.equal(fs.existsSync(f.lock), false, 'the lock is let go as the build ends');
   // The claim made in its last pass got no pass of its own: as it ended, the build started one successor for it.
   assert.deepEqual(f.starts(), [{ pid: child.pid, detached: true }], 'no kick started a build; the build started one successor');
+});
+
+// A file server whose clock runs ahead dates the claim that starts a build after the build began. The build compares the
+// claim with what it read before its pass, so it takes one pass and starts no successor; one that compared the claim with
+// its own clock took every pass and started a successor, which did the same, without end.
+test('CLI __index-build: the claim that started it, dated ahead by a file server, is no new kick: one pass, no successor', { skip: indexSkip }, t => {
+  const f = buildFixture(t);
+  assert.equal(f.kick(), 'true', 'a kick starts a build');
+  const ahead = (Date.now() + 900) / 1000;
+  fs.utimesSync(f.claim, ahead, ahead);
+  const ran = f.build();
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.equal(f.passes(ran.pid), 1, 'one pass');
+  assert.deepEqual(f.starts().filter((s) => s.pid === ran.pid), [], 'and no successor');
 });
 
 test('CLI __index-build: a dead build\'s lock is broken and the build runs; a live one\'s holds until six hours old', { skip: indexSkip }, t => {

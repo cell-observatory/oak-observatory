@@ -41,6 +41,11 @@ const KICK_MS = 60_000;
  *  far ahead, and a kick within it starts nothing. */
 export const KICK_BACKOFF_MS = 60 * 60_000;
 
+/** How far ahead of this clock a claim may be dated and still be a kick, not a backoff (a file's time is finer than
+ *  Date.now's millisecond, and a file server's clock may run ahead). A build compares the claim with what it read before
+ *  its pass, never with this clock (claimChangedFrom): the claim that started it may be dated after it began. */
+const CLAIM_AHEAD_MS = 1000;
+
 /** The claim every kick shares, beside the index: when one was last started, or how long builds are held off. */
 function kickClaim(): string {
   return path.join(indexDir(), 'build.kick');
@@ -84,16 +89,18 @@ export function kickIndexBuild(cli: string | undefined = oakCliEntry(), opts: { 
       // Within a minute of the last start, or inside a backoff (a claim dated ahead, no further than the backoff: one
       // further ahead than that is a clock that was stepped back). `now` (a hook that moved a hand) is held off by a
       // backoff alone: the build a minute's claim stands for may have read the hand before it moved, and one running
-      // then takes the new claim for another pass (`claimTouchedSince`).
+      // then takes the new claim for another pass (`claimChangedFrom`). A claim up to a second ahead is no backoff, as
+      // there: a kick just written, on a file server whose clock runs ahead.
       const age = Date.now() - fs.statSync(claim).mtimeMs;
-      if (age < KICK_MS && age > -KICK_BACKOFF_MS - KICK_MS && (!opts.now || age < 0)) return false;
+      if (age < KICK_MS && age > -KICK_BACKOFF_MS - KICK_MS && (!opts.now || age < -CLAIM_AHEAD_MS)) return false;
     } catch {
       /* never kicked */
     }
     if (opts.hook && !fs.existsSync(path.join(rootDir(), 'sync', 'status.json'))) return false;
     fs.mkdirSync(indexDir(), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(claim, String(process.pid), { mode: 0o600 });
-    // One build at a time (issue #179): a running build takes another pass for this claim (`claimTouchedSince`), or
+    // Each kick's own token: two kicks within one tick of the file's time still differ (claimChangedFrom).
+    fs.writeFileSync(claim, `${process.pid} ${Date.now()} ${Math.random()}`, { mode: 0o600 });
+    // One build at a time (issue #179): a running build takes another pass for this claim (`claimChangedFrom`), or
     // starts one successor for it as it exits. The claim is written before the lock is read here, and a build lets the
     // lock go before it reads the claim a last time, so one of the two sees the other.
     if (lockFileHeld(buildLock(), BUILD_LOCK_ABANDONED_MS)) return false;
@@ -108,16 +115,24 @@ export function kickIndexBuild(cli: string | undefined = oakCliEntry(), opts: { 
   }
 }
 
-/** Whether a kick claimed a build after `since` (and not into a backoff): a build that began at `since` then takes
- *  another pass, for what the kick was for. A claim dated up to a second ahead was written a moment ago (a file's time
- *  is finer than Date.now's millisecond); a backoff is dated an hour ahead. */
-export function claimTouchedSince(since: number): boolean {
+/** The claim as a build reads it before a pass: its time and its kick's token, or '' while there is none. */
+export function indexBuildClaim(): string {
   try {
-    const at = fs.statSync(kickClaim()).mtimeMs;
-    return at > since && at <= Date.now() + 1000;
+    const claim = kickClaim();
+    return `${fs.statSync(claim).mtimeMs} ${fs.readFileSync(claim, 'utf8')}`;
   } catch {
-    return false;
+    return '';
   }
+}
+
+/** Whether a kick claimed a build since a build read `mark` (indexBuildClaim), and not into a backoff: that build then
+ *  takes another pass, for what the kick was for. The claim is compared with itself, never with this clock: on a file
+ *  server whose clock runs ahead, the claim that started a build is dated after the build began, and a build that took
+ *  it for a new kick took every pass and then started a successor, which did the same, without end. A claim dated up to
+ *  CLAIM_AHEAD_MS ahead is a kick; a backoff is dated an hour ahead. */
+export function claimChangedFrom(mark: string): boolean {
+  const now = indexBuildClaim();
+  return now !== '' && now !== mark && Number(now.slice(0, now.indexOf(' '))) <= Date.now() + CLAIM_AHEAD_MS;
 }
 
 /** A build that could not open the index (this Node cannot run it, a newer OAK wrote it, its file is damaged): the next

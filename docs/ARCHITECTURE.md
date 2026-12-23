@@ -112,7 +112,10 @@ Two rules keep these honest, both learned the hard way in 0.9.0:
 
 `placements.json` and `deltas.json` are safe to persist only because their keys are fully
 content-identified — the current file text is hashed, and blobs are immutable and content-addressed — so
-there is no staleness window, and changed content is simply a different key rather than a stale hit.
+there is no staleness window, and changed content is simply a different key rather than a stale hit. No key names the
+diff itself: a change to what `line-diff.ts` answers bumps the version of every store that holds its results
+(`derived.ts`, `tree.ts`, `observe.ts`, `changemap.ts`, `prompts.ts`) and works the database's counts out again in a
+migration.
 
 - **Never persist a derived total you cannot check.** A running line-delta total was tried and removed in
   0.9.0: resuming from it means inheriting it, so a single wrong entry survives every later pass and no
@@ -299,7 +302,10 @@ interface EditRecord {
 
 The single structure both editors render, built by
 `buildEditTree(session, { root?, filter? }): EditTree`. Folder-chain compaction (`src/utils/…`),
-class grouping (line geometry from `ranges.ts` + `classes.ts`), exact `added`/`removed` deltas, and
+class grouping (line geometry from `ranges.ts` + `classes.ts`), `added`/`removed` line deltas (`line-diff.ts`:
+exact up to 512 added and removed lines; a larger change is split at the lines that occur once on each side. A span
+with none is searched once more, as deep as the work left allows; one still too far apart, or left when the whole
+pair's work budget runs out, counts as replaced), and
 Search filtering are **all computed here** so neither editor reimplements them:
 
 ```ts
@@ -631,7 +637,7 @@ ExperimentalWarning as `node:sqlite` loads, which would land on the terminal app
 dropped while the module loads. Where the database is unavailable (no `node:sqlite`, no FTS5, or `OAK_INDEX=off`), every
 reader lists the way it did before the database existed.
 
-**Schema** (version 13, `PRAGMA user_version`). Ordinary tables are STRICT. Session records carry the source machine
+**Schema** (version 14, `PRAGMA user_version`). Ordinary tables are STRICT. Session records carry the source machine
 (machineHostTag), so a session id can repeat across machines; usage messages are deduplicated by message id. Times are epoch milliseconds; every field a query filters or
 sorts on is a typed column with an index; text is searched through FTS5, and a row's whole record rides beside its
 columns for display only.
@@ -707,16 +713,22 @@ new file is built.
   would take it past 64 MB, which parses the whole transcript: it reads the rest, and is caught up when it is a listing,
   which shows none of them. For what it leaves, it
   starts `oak __index-build` detached (at most once a minute, never under `OAK_NO_BACKGROUND`), which builds newest
-  sessions first and can be stopped and resumed. The hooks never write SQLite: once oak sync has run on the machine
+  sessions first and can be stopped and resumed. One build runs at a time: it holds `build.lock` beside the database,
+  and a second exits at once. The lock of a build that died is broken, and any lock after six hours, by when its process
+  id may be another process's. While a build runs, a start only writes the claim (`build.kick`, a token of its own), and
+  the build takes another pass for it, five passes at most; as it ends it lets the lock go and starts one successor for a
+  claim its last look missed, or a prompt still due once its passes ran out. A build compares the claim with what it
+  read before its pass, never with its own clock: a file server whose clock runs ahead dates the claim that started a
+  build after the build began. The hooks never write SQLite: once oak sync has run on the machine
   (`sync/status.json`), each hook starts that same build, under the same once-a-minute claim (`build.kick`, one stat
   when none is due, nothing that reads SQLite loaded), so what the agents do is published to the record log while they
-  work, whether or not anything reads there. A hook that raised, changed or lowered a hand starts one whatever the claim
-  (the build the claim stands for may have read the hand before it moved), and a build running then takes another pass
-  for the claim that hook wrote. None starts under `OAK_INDEX=off`, and a build that cannot open the database
+  work, whether or not anything reads there. A hook that raised, changed or lowered a hand asks for one whatever the claim
+  (the build the claim stands for may have read the hand before it moved): it starts one, or the build running then
+  takes another pass. None starts under `OAK_INDEX=off`, and a build that cannot open the database
   (this Node cannot run it, a newer OAK wrote it, its file is damaged) dates the claim an hour ahead, which holds the next
   ones off. A permission prompt still inside its wait is published by a later pass (the build waits it out, 95 seconds
-  at most, and ends once the prompt is down, whose hook started a build of its own; any catch-up after it publishes it
-  too): `ingestAttention` marks its unit deferred until then.
+  at most, and ends once the prompt is down: the hook that lowered it asked for a pass, which this build or a new one
+  takes; any catch-up after it publishes it too): `ingestAttention` marks its unit deferred until then.
 - A catch-up that finds nothing to do (every file's stamp the one it recorded, no record log to read, nothing to
   publish, archive or compact; a session's tool calls a listing's catch-up put off count as read) writes nothing and
   takes no lease. It records when it caught up (`caught_up_ms`) at most every 30 seconds, and is not taken while

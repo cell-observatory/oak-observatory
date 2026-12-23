@@ -822,7 +822,19 @@ const V13 = `INSERT OR REPLACE INTO meta (key, value) SELECT 'reread_bill_days',
   WHERE EXISTS (SELECT 1 FROM account_bill_days WHERE synced_ms IS NOT NULL AND updated_ms = synced_ms);
 DELETE FROM account_bill_days WHERE synced_ms IS NULL;`;
 
-export const MIGRATIONS: readonly string[] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13];
+/**
+ * Schema version 14: line counts and review units past the diff's bound keep the lines both sides share (line-diff.ts). An
+ * earlier OAK counted every line between a large edit's first and last change as replaced, and merged the edits made
+ * there into one unit. Each session that holds edits has its counts, units and line counts derived again from its
+ * snapshots, once, and each with workflow runs those runs' counts; what differs is published again. A session whose
+ * files are gone keeps what it has.
+ */
+const V14 = `
+UPDATE sessions SET inputs = '' WHERE origin <> 'synced' AND EXISTS (SELECT 1 FROM edits e WHERE e.machine_id = sessions.machine_id AND e.session_id = sessions.session_id);
+DELETE FROM ingest_state WHERE source IN (SELECT 'unit:log:' || machine_id || ':' || session_id FROM edits UNION SELECT 'unit:work:' || machine_id || ':' || session_id FROM workflow_runs);
+`;
+
+export const MIGRATIONS: readonly string[] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
 

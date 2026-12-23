@@ -205,7 +205,8 @@ const LINE_MEMO_CAP = 2000; // one entry per FILE now, not per edit
 type Placements = (number | undefined)[];
 
 /** Bump when the stored shape or the key's meaning changes. */
-const PLACEMENT_VERSION = 1;
+// 2: a line diff past its bound keeps the lines both sides share, so an edit with much written after it is placed.
+const PLACEMENT_VERSION = 2;
 
 /**
  * The disk tier behind `lineMemo` — the same memo, surviving the process.

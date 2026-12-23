@@ -402,8 +402,9 @@ which asks it to catch up first, for up to five seconds (`oak __sync-inventory -
 none), so that run takes what it published, and what that leaves, such as a first build too large for it, goes on in
 the background (`oak __index-build`), for a later run; as its agents work, once oak sync has run there, through the
 background catch-up each capture hook starts at most once a minute, and at once when it raised, changed or lowered a
-hand (none under `OAK_NO_BACKGROUND` or `OAK_INDEX=off`, and none for an hour after a build that could not open the
-database; a hook never opens the database itself); and whenever OAK lists, searches or queries there. A first run therefore
+hand; while one runs, the hook asks it for another pass instead (none starts under `OAK_NO_BACKGROUND` or
+`OAK_INDEX=off`, or for an hour after a build that could not open the database; a hook never opens the database itself);
+and whenever OAK lists, searches or queries there. A first run therefore
 brings every machine's sessions, with nothing listed anywhere first. The record log carries each session's raised hand
 with what it waits on (a question as a question, by its header): at once, but a permission prompt only once it has
 stood its wait there (5 seconds, or 90 under Codex's Auto-review), as that machine announces it, so a prompt answered
