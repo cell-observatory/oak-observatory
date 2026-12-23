@@ -1340,10 +1340,12 @@ test('Observations mocks match the rows and Sessions keeps Auto above session ro
     ['local', 'build-box', 'local', 'laptop', 'local', 'local'], 'remote rows carry badges in the merged list');
   assert.doesNotMatch(sessions, /grouped by workspace|~\/projects\/[^<]+ · \d+ sessions?/);
   assert.match(sessionRows[1][1], /~\/projects\/training/);
-  assert.doesNotMatch(sessionRows[1][1], /conversation|resolve|🗑/, 'indexed rows offer no local actions');
+  // The row's text, not its markup: the webview's Open workspace window button carries the class mt-resolve.
+  const shown = (row) => row.replace(/<[^>]*>/g, '');
+  assert.doesNotMatch(shown(sessionRows[1][1]), /conversation|resolve|🗑/, 'indexed rows offer no local actions');
   assert.match(sessionRows[3][1], /~\/projects\/data-tools/);
-  assert.match(sessionRows[3][1], /resolve/);
-  assert.doesNotMatch(sessionRows[3][1], /conversation|🗑/, 'saved-machine rows offer no local actions');
+  assert.match(shown(sessionRows[3][1]), /resolve/);
+  assert.doesNotMatch(shown(sessionRows[3][1]), /conversation|🗑/, 'saved-machine rows offer no local actions');
   for (const file of ['docs/_content/sessions-agents.html', 'docs/sessions-agents.html', 'docs/showcase.html', 'docs/DEMO.md']) {
     const figure = read(file).split('\n').find(line => line.includes('media/sessions.png'));
     assert.match(figure, /one list.*newest.*machine.*badge/i);

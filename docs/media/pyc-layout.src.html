@@ -89,7 +89,8 @@
   .split{flex:1;display:flex;min-height:0;border-top:1px solid var(--border)}
   .nav{flex:0 0 73%;min-width:0;display:flex;flex-direction:column}
   .navtabs{display:flex;align-items:center;height:32px;flex:none;border-bottom:1px solid var(--border);padding-right:4px}
-  /* five columns by the shipped dividers: Sessions 20%, Workers 25% of the rest, and Processes what the two rails leave */
+  /* five columns by the shipped dividers (GROUP_SPLIT_DEFAULTS 0.34/0.5): Sessions 34%, Workers half of the rest, and
+     Processes what the two rails leave (ColumnLayout.dividerProportion pins a divider to its all-rail side) */
   .cols{flex:1;display:flex;min-height:0}
   .rest{flex:1;display:flex;min-width:0}
   .col{min-width:0;display:flex;flex-direction:column;overflow:hidden;border-right:1px solid var(--border)}
@@ -100,6 +101,14 @@
   .srow.grp{padding-left:21px}
   .trow{display:flex;align-items:center;height:22px;padding-left:6px;gap:4px;white-space:nowrap;flex:none}
   .trow.sub{padding-left:42px}
+  /* Workers and Processes rows (WrappingColoredText): the fragments reflow at word breaks, continuation lines start
+     under the icon, and an agent's sparkline (SparklineIcon, 58x11) sits at the row's right edge */
+  .wrow{display:flex;align-items:center;gap:6px;padding:2px 6px;line-height:17px;flex:none}
+  .wrow.sub{padding-left:42px}
+  .wrow .txt{flex:0 1 auto;min-width:0}
+  .wrow .txt>.i{vertical-align:-3px;margin-right:4px}
+  .att{color:#d9822b}
+  .spark{flex:none;width:58px;height:11px;fill:rgba(76,139,245,.667)}
   .rail{width:26px;flex:none;border-right:1px solid var(--border);display:flex;flex-direction:column;align-items:center;gap:8px;padding-top:4px;color:var(--dim)}
   .rail span{writing-mode:vertical-rl}
   .map{flex:1;min-width:0;border-left:1px solid var(--border);display:flex;flex-direction:column;padding:2px 4px}
@@ -229,7 +238,7 @@
           <div class="nav">
             <div class="navtabs"><span class="tab on">Sessions · Workers · Processes · Tasks · Workflows</span><span class="tools"><span class="btn on"><svg class="i"><use href="#i-split"/></svg></span></span></div>
             <div class="cols">
-          <div class="col" style="flex:0 0 20%">
+          <div class="col" style="flex:0 0 34%">
             <div class="col-h"><b>Sessions 2/2</b><svg class="i"><use href="#i-collapse"/></svg></div>
             <div class="desc">Sessions from every machine, newest activity first. Search, Active and Sort cover the whole list; select a session to review it.</div>
             <div class="srow"><span class="b">●</span><span>Auto — newest session in this workspace</span><span class="s dim">following</span></div>
@@ -237,19 +246,21 @@
             <div class="srow sel"><span class="b">●</span><span>Extend the training pipeline</span><span class="s dim">Opus 5</span><span class="g">+30</span><span class="r">−4</span><span class="s dim">5 edits</span><span class="y">3 pending</span><span class="s dim">190k tok · 22m</span><span class="s dim">xhigh effort</span><span class="s dim">14:43:36 · active</span><span class="s dim">48KB</span><span class="s link">conversation</span><span class="s r">delete</span><span class="s link">resolve</span></div>
             <div class="srow grp"><span class="s dim">▸ 1 worker</span><span class="s b">1 working</span></div>
           </div><div class="rest">
-          <div class="col" style="flex:0 0 25%">
+          <div class="col" style="flex:0 0 50%">
             <div class="col-h"><b>Workers 2</b><svg class="i"><use href="#i-collapse"/></svg></div>
             <div class="desc">Every Claude agent working in this repo’s worktrees — live phase, tokens, and risk. Select one to map just its edits.</div>
             <div class="trow"><svg class="i"><use href="#i-filter"/></svg><span class="dim">Active only — showing 2 of 3 agents</span></div>
             <div class="trow"><svg class="i"><use href="#i-filter"/></svg><span class="dim">Findings · 0 · oak finding list</span></div>
-            <div class="trow"><span class="tw">▾</span><svg class="i"><use href="#i-run"/></svg><span>Validate the dataset&nbsp;<span class="dim">(you)</span>&nbsp; <b class="b">working · lab · claude</b><span class="dim">&nbsp;· 14:43:36 · 190k tok</span></span></div>
-            <div class="trow sub"><svg class="i"><use href="#i-run"/></svg><span><b class="v">Map the models layer</b><span class="dim">&nbsp; ▶ working · lab · claude · 3k tok</span></span></div>
-            <div class="trow"><span class="tw"></span><svg class="i"><use href="#i-warn"/></svg><span>Check model inputs&nbsp; <b class="o">blocked · lab · codex</b><span class="dim">&nbsp;· 14:42:40 · 58k tok</span></span></div>
+            <!-- renderAgent: title, (you), state · machine · kind, last active · tokens, ± lines, ⚠ risk, ⛒ collision; renderSubagent:
+                 title, state · machine · kind · tokens · last active, current task, ± lines (the icon shows the phase) -->
+            <div class="wrow"><span class="tw">▾</span><span class="txt"><svg class="i"><use href="#i-run"/></svg>Validate the dataset <span class="dim">(you)</span>&nbsp; <b class="b">working · lab · claude</b><span class="dim"> · 14:43:36 · 190k tok</span>&nbsp; <span class="g">+30</span> <span class="r">−4</span>&nbsp; <span class="att">⚠ 1</span>&nbsp; <span class="att">⛒ collision</span></span><svg class="spark" viewBox="0 0 58 11"><rect x="0" y="8" width="5" height="3"/><rect x="7" y="5" width="5" height="6"/><rect x="14" y="7" width="5" height="4"/><rect x="21" y="3" width="5" height="8"/><rect x="29" y="6" width="5" height="5"/><rect x="36" y="2" width="5" height="9"/><rect x="43" y="4" width="5" height="7"/><rect x="50" y="0" width="5" height="11"/></svg></div>
+            <div class="wrow sub"><span class="txt"><svg class="i"><use href="#i-run"/></svg><b class="v">Map the models layer</b><span class="dim">&nbsp; working · lab · claude · 3k tok · 14:43:33&nbsp; · reading src/models/*.py</span></span></div>
+            <div class="wrow"><span class="tw"></span><span class="txt"><svg class="i"><use href="#i-warn"/></svg>Check model inputs&nbsp; <b class="att">blocked · lab · codex</b><span class="dim"> · 14:42:40 · 58k tok</span>&nbsp; <span class="g">+42</span> <span class="r">−7</span>&nbsp; <span class="att">⚠ 2</span>&nbsp; <span class="att">⛒ collision</span></span><svg class="spark" viewBox="0 0 58 11"><rect x="0" y="5" width="5" height="6"/><rect x="7" y="2" width="5" height="9"/><rect x="14" y="7" width="5" height="4"/><rect x="21" y="3" width="5" height="8"/><rect x="29" y="0" width="5" height="11"/><rect x="36" y="6" width="5" height="5"/><rect x="43" y="3" width="5" height="8"/><rect x="50" y="5" width="5" height="6"/></svg></div>
           </div>
           <div class="col" style="flex:1">
             <div class="col-h"><b>Processes 1/2</b><svg class="i"><use href="#i-collapse"/></svg></div>
             <div class="desc">Background shells the agent launched with run_in_background and left running — state, runtime, and how much output each has produced.</div>
-            <div class="trow"><svg class="i"><use href="#i-run"/></svg><span><b class="g">▶ running</b>&nbsp; <span class="s dim">demo-serve</span>&nbsp; Serve the docs preview&nbsp; <span class="s dim">5s · 62 B out</span></span></div>
+            <div class="wrow"><span class="txt"><svg class="i"><use href="#i-run"/></svg><b class="g">▶ running</b>&nbsp; <span class="s dim">demo-serve</span>&nbsp; Serve the docs preview&nbsp; <span class="s dim">5s · 62 B out</span></span></div>
           </div>
           <div class="rail"><svg class="i"><use href="#i-expand"/></svg><span>Tasks 2/3</span></div>
           <div class="rail"><svg class="i"><use href="#i-expand"/></svg><span>Workflows 2</span></div></div></div>
