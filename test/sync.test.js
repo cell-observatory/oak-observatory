@@ -1976,6 +1976,39 @@ test('index build: a build waiting for a permission prompt ends once the prompt 
   assert.ok(Date.now() - raised < 4500, `it ended once the prompt was down (${Date.now() - raised} ms after it went up)`);
 });
 
+// One build at a time (issue #179): a kick while a build runs only claims a build, and the running build takes the pass,
+// in its wait for a prompt too, at once rather than once the prompt is due. Its node:sqlite logs each open of the index,
+// one a pass (fixtures/index-open-gate.cjs).
+test('index build: a build waiting for a permission prompt takes another pass at once for a kick claimed in its wait', { skip: POSIX }, async (t) => {
+  const w = world(t);
+  const s = seed(w);
+  const S = ID(58);
+  const onMac = conversation(s.M, s.appM, S, 'Claim a pass');
+  const opens = path.join(w.io, 'opens.log');
+  const log = () => (fs.existsSync(opens) ? fs.readFileSync(opens, 'utf8').split('\n').filter(Boolean) : []);
+  const until = async (what, ok, by) => {
+    while (!ok()) {
+      if (Date.now() > by) assert.fail(`no ${what} by ${by - raised} ms after the prompt went up: ${log().join(', ')}`);
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  };
+  const raised = hookOn(w, 'mac', S, 'PermissionRequest', { tool_name: 'Bash', tool_input: { command: 'npm run lint' }, transcript_path: onMac });
+  const build = w.startAs('mac', ['__index-build'], { OAK_INDEX_TEST_MODULE: path.join(__dirname, 'fixtures/index-open-gate.cjs'), INDEX_GATE_LOG: opens });
+  // Its first pass finds the prompt inside its wait (5 s) and waits.
+  await until('first pass', () => log().some((l) => /^close \d+ 1$/.test(l)), raised + 4000);
+  // A kick while it runs only writes the claim (the build holds the lock beside the index).
+  const claim = path.join(w.homes.mac, '.claude', 'claude-observatory-index', 'build.kick');
+  assert.ok(fs.existsSync(path.join(path.dirname(claim), 'build.lock')), 'the build holds the lock');
+  fs.writeFileSync(claim, '');
+  const claimed = Date.now();
+  // Its next pass comes within a second or so of the claim, well before the prompt is due (5 s after it went up).
+  await until('second pass', () => log().some((l) => /^open \d+ 2$/.test(l)), raised + 4500);
+  assert.ok(Date.now() - claimed < 2500, `the pass followed the claim (${Date.now() - claimed} ms)`);
+  hookOn(w, 'mac', S, 'UserPromptSubmit', { prompt: 'go on', transcript_path: onMac });
+  const done = await build;
+  assert.equal(done.status, 0, done.stderr);
+});
+
 // The capture hooks start that catch-up in the background (a hook never opens the index), at most once a minute.
 test('capture hooks start a background catch-up of the local index, detached, at most once a minute, never under OAK_NO_BACKGROUND', { skip: POSIX }, (t) => {
   const w = world(t);

@@ -312,22 +312,162 @@ test('index: the upgrade to schema 10 marks Claude\'s messages unclaimed and Cod
   db.close();
 });
 
-// A background build takes another pass when a kick claimed one after it began (a hook that moved a hand, whose own build
-// found this one holding the lease); a claim dated ahead, a backoff, is no such kick.
-test('index: a build takes another pass for a kick claimed after it began, never for a backoff', { skip }, (t) => {
+// A background build takes another pass when a kick claimed one after it read the claim (a kick while it holds the build
+// lock starts no build of its own); a claim dated ahead, a backoff, is no such kick. The claim is compared with itself,
+// never with this clock: a file server whose clock runs ahead dates the claim that started a build after the build began.
+test('index: a build takes another pass for a kick claimed after it read the claim, never for a backoff', { skip }, (t) => {
   indexFixture(t, core);
   fs.mkdirSync(core.indexDir(), { recursive: true });
   const claim = path.join(core.indexDir(), 'build.kick');
-  const began = Date.now() - 5000;
-  const at = (ms) => { fs.writeFileSync(claim, 'x'); fs.utimesSync(claim, new Date(ms), new Date(ms)); };
-  at(began - 1000);
-  assert.equal(core.claimTouchedSince(began), false, 'claimed before it began');
-  at(Date.now());
-  assert.equal(core.claimTouchedSince(began), true, 'claimed since');
-  at(Date.now() + 3_600_000);
-  assert.equal(core.claimTouchedSince(began), false, 'a backoff');
+  const write = (token, ms) => { fs.writeFileSync(claim, token); fs.utimesSync(claim, ms / 1000, ms / 1000); };
+  assert.equal(core.indexBuildClaim(), '', 'none yet');
+  write('a', Date.now() - 1000);
+  let mark = core.indexBuildClaim();
+  assert.equal(core.claimChangedFrom(mark), false, 'the claim it read');
+  write('b', Date.now());
+  assert.equal(core.claimChangedFrom(mark), true, 'claimed since');
+  write('c', Date.now() + 900);
+  mark = core.indexBuildClaim();
+  assert.equal(core.claimChangedFrom(mark), false, 'the claim it read, dated a moment ahead');
+  write('d', Date.now() + 900);
+  assert.equal(core.claimChangedFrom(mark), true, 'another kick, dated a moment ahead');
+  write('e', Date.now() + 3_600_000);
+  assert.equal(core.claimChangedFrom(mark), false, 'a backoff');
   fs.rmSync(claim);
-  assert.equal(core.claimTouchedSince(began), false, 'none');
+  assert.equal(core.claimChangedFrom(mark), false, 'none');
+});
+
+// One build at a time (issue #179): builds stuck in one long call piled up, one a minute, until memory ran out. While a
+// live build holds the lock beside the index, a kick only claims a build, which that build takes another pass for.
+test('index build lock: a kick while a live build holds the lock claims a build and starts none', { skip }, async (t) => {
+  const f = indexFixture(t, core);
+  const claim = path.join(core.indexDir(), 'build.kick');
+  // The kick's CLI: a stub that logs each start.
+  const starts = path.join(f.dir, 'starts.log');
+  const stub = path.join(f.dir, 'oak-stub.js');
+  fs.writeFileSync(stub, `require('fs').appendFileSync(${JSON.stringify(starts)}, process.argv.slice(2).join(' ') + '\\n');`);
+  const started = () => (fs.existsSync(starts) ? fs.readFileSync(starts, 'utf8').trim().split('\n').filter(Boolean) : []);
+  delete process.env.OAK_NO_BACKGROUND;
+  t.after(() => { process.env.OAK_NO_BACKGROUND = '1'; });
+  const release = core.takeIndexBuildLock();
+  assert.ok(release, 'the lock was free');
+  assert.equal(core.takeIndexBuildLock(), null, 'a second build finds it held');
+  const before = Date.now() - 1;
+  assert.equal(fs.existsSync(claim), false, 'no claim yet');
+  const mark = core.indexBuildClaim();
+  assert.equal(core.kickIndexBuild(stub), false, 'no build is started');
+  assert.ok(fs.statSync(claim).mtimeMs >= before - 1000, 'but the claim is written');
+  assert.equal(core.claimChangedFrom(mark), true, 'which the running build takes another pass for');
+  // A hook's kick right after it is another claim, though dated the same by the file's time: each kick writes its own
+  // token.
+  const tick = new Date(Math.floor(Date.now() / 1000) * 1000);
+  fs.utimesSync(claim, tick, tick);
+  const first = core.indexBuildClaim();
+  assert.equal(core.kickIndexBuild(stub, { now: true }), false, 'no build is started');
+  fs.utimesSync(claim, tick, tick);
+  assert.equal(core.claimChangedFrom(first), true, 'and the build takes another pass for it too');
+  // Control: with the lock let go, a kick starts one, and the stub logs it.
+  release();
+  assert.equal(fs.existsSync(path.join(core.indexDir(), 'build.lock')), false, 'released');
+  fs.rmSync(claim);
+  assert.equal(core.kickIndexBuild(stub), true, 'control: a kick with no build running starts one');
+  for (const end = Date.now() + 20_000; started().length < 1 && Date.now() < end;) await new Promise((r) => setTimeout(r, 25));
+  await new Promise((r) => setTimeout(r, 300));
+  assert.deepEqual(started(), ['__index-build'], 'one start: the control\'s, none for the kick while the lock was held');
+});
+
+// The build lock is broken as the store's session lock is (a dead holder's), and on a horizon of its own whatever its pid
+// says: a live build's lock outlasts the session lock's 15 minutes, and one past six hours is a pid another process reused.
+test('index build lock: a dead build\'s lock is broken; a live one\'s holds for six hours, and is broken after', { skip }, (t) => {
+  indexFixture(t, core);
+  fs.mkdirSync(core.indexDir(), { recursive: true });
+  const lock = path.join(core.indexDir(), 'build.lock');
+  const mono = () => Number(process.hrtime.bigint() / 1_000_000n);
+  const plant = (pid, ageMs) => {
+    fs.writeFileSync(lock, `${pid}:planted:${mono() - ageMs}`);
+    const at = new Date(Date.now() - ageMs);
+    fs.utimesSync(lock, at, at);
+  };
+  const dead = cp.spawnSync(process.execPath, ['-e', '']).pid;
+  assert.equal(core.BUILD_LOCK_ABANDONED_MS, 6 * 3600_000);
+  plant(dead, 11_000);
+  const took = core.takeIndexBuildLock();
+  assert.ok(took, 'a dead holder\'s lock, past the stale age, is broken');
+  assert.match(fs.readFileSync(lock, 'utf8'), new RegExp(`^${process.pid}:`), 'and taken');
+  took();
+  // This process stands for a live build.
+  plant(process.pid, 60 * 60_000);
+  assert.equal(core.takeIndexBuildLock(), null, 'a live build\'s lock, an hour old, past the session lock\'s horizon, holds');
+  assert.equal(fs.readFileSync(lock, 'utf8').split(':')[1], 'planted', 'untouched');
+  plant(process.pid, core.BUILD_LOCK_ABANDONED_MS - 60_000);
+  assert.equal(core.takeIndexBuildLock(), null, 'and still a minute inside its horizon');
+  plant(process.pid, core.BUILD_LOCK_ABANDONED_MS + 60_000);
+  const late = core.takeIndexBuildLock();
+  assert.ok(late, 'past its horizon it is broken, whatever its pid says');
+  late();
+  assert.equal(fs.existsSync(lock), false);
+});
+
+// What a kick finds: the lock of a build that runs holds it off, one left behind does not; and a claim dated a moment
+// ahead (a file server whose clock runs ahead) is a kick, one dated further ahead a backoff.
+test('index build lock: a kick starts a build past a lock left behind, and past a claim dated a moment ahead', { skip }, async (t) => {
+  const f = indexFixture(t, core);
+  fs.mkdirSync(core.indexDir(), { recursive: true });
+  const lock = path.join(core.indexDir(), 'build.lock');
+  const claim = path.join(core.indexDir(), 'build.kick');
+  const stub = path.join(f.dir, 'oak-stub.js');
+  // Each build a kick starts says who it is, so the test waits for it to end: Windows will not remove the folder of a
+  // script a process still has open.
+  const started = path.join(f.dir, 'started');
+  fs.writeFileSync(stub, `require('fs').appendFileSync(${JSON.stringify(started)}, process.pid + '\\n');\n`);
+  delete process.env.OAK_NO_BACKGROUND;
+  t.after(() => { process.env.OAK_NO_BACKGROUND = '1'; });
+  const locked = (pid, ageMs) => {
+    fs.rmSync(claim, { force: true });
+    fs.writeFileSync(lock, `${pid}:planted:${Number(process.hrtime.bigint() / 1_000_000n) - ageMs}`);
+    fs.utimesSync(lock, new Date(Date.now() - ageMs), new Date(Date.now() - ageMs));
+    return core.kickIndexBuild(stub);
+  };
+  // This process stands for a build that runs.
+  assert.equal(locked(process.pid, 60_000), false, 'control: a build that runs');
+  assert.equal(locked(process.pid, core.BUILD_LOCK_ABANDONED_MS - 60_000), false, 'and one that has for almost six hours');
+  assert.equal(locked(cp.spawnSync(process.execPath, ['-e', '']).pid, 11_000), true, 'a build that died');
+  assert.equal(locked(process.pid, core.BUILD_LOCK_ABANDONED_MS + 60_000), true, 'a pid that is another process by now');
+  fs.rmSync(lock);
+  const claimed = (aheadMs) => {
+    const at = (Date.now() + aheadMs) / 1000;
+    fs.writeFileSync(claim, '');
+    fs.utimesSync(claim, at, at);
+    return core.kickIndexBuild(stub, { now: true });
+  };
+  assert.equal(claimed(900), true, 'a claim just written');
+  assert.equal(claimed(60_000), false, 'a backoff that ends in a minute');
+  assert.equal(claimed(3_600_000), false, 'and a new one');
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+  const pids = () => (fs.existsSync(started) ? fs.readFileSync(started, 'utf8').split('\n').filter(Boolean).map(Number) : []);
+  for (let i = 0; i < 200 && (pids().length < 3 || pids().some(alive)); i++) await new Promise((done) => setTimeout(done, 50));
+  assert.equal(pids().length, 3, 'the three kicks that start a build each started one');
+  assert.ok(!pids().some(alive), 'and each has ended');
+});
+
+// Issue #179, bug 2: a session that regenerated a large file (a plot a script rewrites), every line changed each time, held
+// a background build in one diff for hours (units.ts hopShape, through the session's review units and counts), until the
+// line diffs were bounded (line-diff.ts). Its catch-up now finishes promptly, and counts each rewrite as the replacement
+// it is. Unbounded, this pair of rewrites took about 11 s each on a 2026 workstation; a 92,000-line pair, hours.
+test('index: a session that regenerated a large file, every line changed, catches up promptly and counts the replacement', { skip }, (t) => {
+  const f = indexFixture(t, core);
+  const id = 'fixture-regenerated';
+  const lines = 8000;
+  const plot = (run) => Array.from({ length: lines }, (_, i) => `<path d="M${i} ${(i * 7) % 13}" data-run="${run}"/>\n`).join('');
+  f.store(id, f.work, [['plot.svg', null, plot(0), 1000], ['plot.svg', plot(0), plot(1), 2000], ['plot.svg', plot(1), plot(2), 3000]]);
+  const started = performance.now();
+  withIndex((db) => {
+    const ms = performance.now() - started;
+    assert.ok(ms < 6000, `the catch-up took ${Math.round(ms)} ms`);
+    assert.deepEqual({ ...one(db, 'SELECT edits, pending, added, removed FROM sessions WHERE session_id = ?', id) }, { edits: 1, pending: 1, added: lines, removed: 0 }, 'one unit: the file as the session left it, created');
+  });
+  assert.deepEqual(core.reviewUnits(id).map((u) => u.recordIds), [[1, 2, 3]], 'each rewrite replaced every line the one before it wrote');
+  assert.deepEqual(core.lineDelta(id, core.findRecord(id, 2)), { added: lines, removed: lines }, 'a rewrite counts as the replacement');
 });
 
 // --- the listings, with parity ------------------------------------------------------------------------------------
@@ -2546,6 +2686,8 @@ test('account usage: a bill day another machine\'s record log brings keeps the t
   // B's user sets the 26th; later A's user sets the 22nd, which ranks first on both machines.
   core.setAccountBillDay('claude', 26);
   p.as(p.homeA);
+  // Later by the clock too: two days set in the same millisecond rank by machine id.
+  for (const at = Date.now(); Date.now() === at;);
   core.setAccountBillDay('claude', 22);
   p.carry();
   assert.equal(core.billDay(), 22);

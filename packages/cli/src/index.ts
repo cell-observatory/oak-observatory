@@ -9595,33 +9595,49 @@ function main(): void {
     case '__index-build':
       // Internal, hidden: started detached (by a reader whose catch-up was left undone, a capture hook, or a machine asked
       // to publish) to build or catch up the local index without waiting for it. A build that cannot open the index holds
-      // the next off (core backOffIndexBuild). Another pass follows while a kick claimed a build since this pass began (a
-      // hook that moved a hand, whose own build found this one holding the lease), and once a permission prompt it left
-      // unpublished in its wait (5 s, or Codex Auto-review's 90) is due; four more passes at most. The wait ends, and the
-      // build with it, once every such prompt is down (answered, or the reviewer's verdict came): the hook that lowered
-      // it started a build of its own. One build a prompt slept out the whole wait, and they piled up (a Codex session
-      // under Auto-review, a tool call every 2 s: 30 asleep at once, 2 GB).
+      // the next off (core backOffIndexBuild). Another pass follows while a kick claimed a build since this pass began
+      // (a hook that moved a hand, or any kick while this build runs), and once a permission prompt it left unpublished
+      // in its wait (5 s, or Codex Auto-review's 90) is due; four more passes at most. The wait ends, and the build
+      // with it, once every such prompt is down (answered, or the reviewer's verdict came): the hook that lowered it
+      // kicked a build, which this one or a new one runs. One build a prompt slept out the whole wait, and they piled
+      // up (a Codex session under Auto-review, a tool call every 2 s: 30 asleep at once, 2 GB).
+      //
+      // One build at a time (issue #179): builds stuck in one long call piled up, one a minute, until memory ran out.
+      // This one holds `build.lock` beside the index while it runs (core takeIndexBuildLock), and one started meanwhile
+      // exits at once. A kick meanwhile only claims a build, and this one takes the pass, in its wait too. As it ends,
+      // it lets the lock go, then starts one successor for a claim its last look missed, or for a prompt still due once
+      // its passes ran out.
       void (async () => {
         const core = require('@oak-observatory/core') as Core;
-        let began = Date.now();
-        let res = core.buildIndex();
-        for (let pass = 0; pass < 4; pass++) {
-          if ('ok' in res) {
-            core.backOffIndexBuild();
-            return;
-          }
-          const due = res.handsDueAt;
-          if (!core.claimTouchedSince(began)) {
-            if (due === undefined) return;
-            const until = Date.now() + Math.min(Math.max(0, due - Date.now()) + 250, 95_000);
-            const waited = res.handsDue ?? [];
-            for (let left = until - Date.now(); left > 0; left = until - Date.now()) {
-              await new Promise((done) => setTimeout(done, Math.min(left, 1000)));
-              if (waited.length && !waited.some((h) => core.handStillUp(h.id, { kind: 'permission', ts: h.ts }))) return;
+        const release = core.takeIndexBuildLock();
+        if (!release) return;
+        let mark = core.indexBuildClaim();
+        let leftDue = false;
+        try {
+          let res = core.buildIndex();
+          for (let pass = 0; pass < 4; pass++) {
+            if ('ok' in res) {
+              core.backOffIndexBuild();
+              return;
             }
+            const due = res.handsDueAt;
+            if (!core.claimChangedFrom(mark)) {
+              if (due === undefined) return;
+              const until = Date.now() + Math.min(Math.max(0, due - Date.now()) + 250, 95_000);
+              const waited = res.handsDue ?? [];
+              for (let left = until - Date.now(); left > 0; left = until - Date.now()) {
+                await new Promise((done) => setTimeout(done, Math.min(left, 1000)));
+                if (core.claimChangedFrom(mark)) break;
+                if (waited.length && !waited.some((h) => core.handStillUp(h.id, { kind: 'permission', ts: h.ts }))) return;
+              }
+            }
+            mark = core.indexBuildClaim();
+            res = core.buildIndex();
           }
-          began = Date.now();
-          res = core.buildIndex();
+          leftDue = !('ok' in res) && res.handsDueAt !== undefined;
+        } finally {
+          release();
+          if (leftDue || core.claimChangedFrom(mark)) core.kickIndexBuild(undefined, { now: true });
         }
       })();
       break;

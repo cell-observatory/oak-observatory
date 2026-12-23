@@ -1029,6 +1029,37 @@ test('groups: a block moved to EOF still matches — the missing final newline i
   assert.equal(core.pendingGroups(S).size, 1, 'the EOF form of the block is the same block');
 });
 
+test('groups: a binary record is a whole-file change — its blobs are never read as text, and rewrites of one image in one ask stay ONE unit', () => {
+  // Read as text, a Codex render run's 12 MB image writes cost a full read + diff each, and every move
+  // check memoized the whole image: `oak fleet` on that store grew past any heap (4 GB in 16 s, 30 GB in 190 s).
+  freshHome();
+  const S = 'binunits';
+  const dir = tmpWork();
+  const F = path.join(dir, 'frame.png');
+  const png = (n) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, n), Buffer.from('\nrow\n')]);
+  core.ensureStore(S);
+  const a1 = core.writeBlob(S, png(1));
+  const a2 = core.writeBlob(S, png(2));
+  core.appendLog(S, { id: core.nextId(S), ts: 1000, tool: 'Bash', file: F, beforeBlob: null, afterBlob: a1, status: 'pending', binary: true });
+  core.appendLog(S, { id: core.nextId(S), ts: 2000, tool: 'Bash', file: F, beforeBlob: a1, afterBlob: a2, status: 'pending', binary: true });
+  seedEdit(S, path.join(dir, 'notes.txt'), null, 'hello\n'); // #3, text: its blob IS read
+  const read = new Set();
+  const readFileSync = fs.readFileSync;
+  fs.readFileSync = function (p, ...rest) {
+    if (typeof p === 'string' && path.basename(path.dirname(p)) === 'blobs') read.add(path.basename(p));
+    return readFileSync.call(this, p, ...rest);
+  };
+  let units;
+  try {
+    units = core.reviewUnits(S, 'pending');
+  } finally {
+    fs.readFileSync = readFileSync;
+  }
+  assert.ok(read.size > 0, 'the probe sees blob reads (the text record\'s)');
+  assert.ok(!read.has(a1) && !read.has(a2), `no binary blob was read (read: ${[...read].join(', ')})`);
+  assert.deepEqual(units.map((u) => u.recordIds.join('.')).sort(), ['1.2', '3'], 'the image written twice in one ask is one decision');
+});
+
 test('groups: a moved block whose boundary line repeats — the diff attributes a ROTATED window — still collapses', () => {
   freshHome();
   const S = 'mv5';
@@ -1328,6 +1359,284 @@ test('capture: a root spelled with trailing separators still finds its own snaps
   // …and the root separator itself is never trimmed away into an empty string.
   core.writeBashManifest(S, { files: { '/f.txt': blob }, ts: Date.now(), root: '/' });
   assert.ok(core.readBashManifest(S, '/'), 'the filesystem root is still a root');
+});
+
+// The bounded-diff tests time CPU, not the wall clock: an unbounded search costs seconds of CPU wherever it runs, and a
+// runner that lends this process a fraction of a core stretches the wall clock alone.
+const cpuMs = (since) => { const used = process.cpuUsage(since); return (used.user + used.system) / 1000; };
+
+test('bounded diff: ordinary patches keep jsdiff output byte for byte', () => {
+  freshHome();
+  const file = path.join(tmpWork(), 'ordinary.txt');
+  const before = 'same\n'.repeat(8) + 'old\n';
+  const after = 'same\n'.repeat(8) + 'new';
+  const rec = core.findRecord('ordinary', seedEdit('ordinary', file, before, after));
+  assert.equal(core.coloredDiff('ordinary', rec, false), require('diff').createPatch(file, before, after));
+});
+
+test('bounded diff: scattered edits finish promptly and the patch applies exactly', () => {
+  freshHome();
+  const file = path.join(tmpWork(), 'scattered.txt');
+  const before = Array.from({ length: 8000 }, (_, i) => 'line ' + i).join('\n');
+  const after = before.replace(/^line (\d*[02468])$/gm, 'edit $1') + '\n';
+  const rec = core.findRecord('scattered', seedEdit('scattered', file, before, after));
+  const start = process.cpuUsage();
+  const patch = core.coloredDiff('scattered', rec, false);
+  const elapsed = cpuMs(start);
+  assert.ok(elapsed < 1500, 'scattered patch took ' + elapsed + ' ms');
+  assert.equal(require('diff').applyPatch(before, patch), after);
+  // Every other line changed, and the last, whose terminator is new: 4,001 replaced, not all 8,000.
+  assert.doesNotMatch(patch, /simplified/);
+  assert.deepEqual(core.lineDelta('scattered', rec), { added: 4001, removed: 4001 });
+  assert.equal(core.previewPair('scattered', rec, 20).omittedLines, 7982);
+});
+
+test('bounded diff: a large replacement preserves the edges for merge and missing final newlines', () => {
+  const { threeWayMerge, lineChanges } = require('../dist/merge.js');
+  const before = 'head\n' + 'old\n'.repeat(2000) + 'tail';
+  const after = 'head\n' + 'new\n'.repeat(2000) + 'tail';
+  const scattered = 'head\n' + 'new\nold\n'.repeat(1000) + 'tail';
+  const changes = lineChanges(before, scattered);
+  assert.equal(changes.length, 1);
+  assert.equal(changes[0].start, 1);
+  assert.equal(changes[0].del, 1999);
+  assert.equal(threeWayMerge(before, before.replace('tail', 'end'), after), after.replace('tail', 'end'));
+  assert.equal(threeWayMerge(before, before.replace('old', 'other'), after), null);
+});
+
+/** `n` different lines. */
+const numbered = (prefix, n) => Array.from({ length: n }, (_, i) => `${prefix}${i}\n`);
+
+/** What a structured patch makes of `before`, taken at its word: every hunk at the lines its header names (jsdiff's own
+ *  applyPatch looks for a place that fits). */
+function applyAsWritten(before, patch) {
+  const from = before.match(/[^\n]*\n|[^\n]+$/g) || [];
+  const to = [];
+  let at = 0;
+  for (const h of patch.hunks) {
+    while (at < h.oldStart - 1) to.push(from[at++]);
+    const start = [at, to.length];
+    assert.deepEqual(start, [h.oldStart - 1, h.newStart - 1], 'the hunk starts where its header says');
+    h.lines.forEach((line, i) => {
+      if (line[0] === '\\') return;
+      const text = line.slice(1) + (h.lines[i + 1]?.[0] === '\\' ? '' : '\n');
+      if (line[0] !== '+') assert.equal(from[at++], text);
+      if (line[0] !== '-') to.push(text);
+    });
+    assert.deepEqual([at - start[0], to.length - start[1]], [h.oldLines, h.newLines], 'and holds the lines its header counts');
+  }
+  return to.concat(from.slice(at)).join('');
+}
+
+test('bounded diff: past the bound, scattered edits in a file of different lines give the exact diff, and any pair a patch that applies', () => {
+  const diff = require('diff');
+  const { lineParts, lineCounts, boundedPatch, tokenizeLines } = require('../dist/line-diff.js');
+  let seed = 7;
+  const upTo = (n) => Math.floor(((seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) / 0x80000000) * n);
+  const plain = (parts) => parts.map(({ value, added, removed }) => ({ value, added: !!added, removed: !!removed })); // less jsdiff's counts
+  const changed = (parts) => parts.reduce((n, p) => n + (p.added || p.removed ? p.value.length : 0), 0);
+  const cutEnd = (s) => (upTo(3) ? s : s.replace(/\r?\n$/, ''));
+  for (let run = 0; run < 8; run++) {
+    const eol = run % 3 ? '\n' : '\r\n';
+    const from = Array.from({ length: 2000 + upTo(600) }, (_, i) => `line ${i}${eol}`);
+    const to = from.flatMap((line, i) => (upTo(6) ? [line] : [[], [`new ${i}${eol}`], [`new ${i}${eol}`, `and ${i}${eol}`], [line, `then ${i}${eol}`]][upTo(4)]));
+    const [before, after] = [cutEnd(from.join('')), cutEnd(to.join(''))];
+    const exact = diff.diffArrays(tokenizeLines(before), tokenizeLines(after));
+    assert.ok(changed(exact) > 512, `run ${run} is past the bound: ${changed(exact)}`);
+    assert.deepEqual(plain(lineParts(tokenizeLines(before), tokenizeLines(after))), plain(exact), `run ${run}`);
+    const patch = boundedPatch('f', before, after, 3);
+    assert.deepEqual(patch, diff.structuredPatch('f', 'f', before, after, '', '', { context: 3 }), `run ${run}: jsdiff's own hunks, and no mark`);
+    assert.equal(applyAsWritten(before, patch), after);
+  }
+  // Lines that repeat (blank lines, closing braces), rewrites, files created and emptied: odd runs are too far apart for
+  // the deeper search, so some spans are replaced.
+  let simplified = 0;
+  for (let run = 0; run < 30; run++) {
+    const kinds = [3, 40, 3000][run % 3];
+    const line = () => (upTo(5) ? `w${upTo(kinds)}` : upTo(2) ? '' : '}') + (upTo(8) ? '\n' : '\r\n');
+    const from = Array.from({ length: (run % 2 ? 2000 : 500) + upTo(900) }, line);
+    const to = from.slice();
+    for (let e = (run % 2 ? 1500 : 400) + upTo(500); e > 0; e--) to.splice(upTo(to.length + 1), upTo(2), ...(upTo(2) ? [line()] : []));
+    const before = run % 10 === 1 ? '' : cutEnd(from.join(''));
+    const after = run % 10 === 2 ? '' : run % 10 === 3 ? cutEnd(Array.from({ length: 900 }, line).join('')) : cutEnd(to.join(''));
+    const parts = lineParts(tokenizeLines(before), tokenizeLines(after));
+    assert.equal(parts.filter((p) => !p.added).flatMap((p) => p.value).join(''), before, `run ${run}`);
+    assert.equal(parts.filter((p) => !p.removed).flatMap((p) => p.value).join(''), after, `run ${run}`);
+    const { added, removed } = lineCounts(before, after);
+    assert.equal(added - removed, tokenizeLines(after).length - tokenizeLines(before).length, `run ${run}: the counts net out`);
+    const patch = boundedPatch('f', before, after);
+    if (patch.oldHeader) simplified++;
+    assert.equal(applyAsWritten(before, patch), after, `run ${run}`);
+    assert.equal(diff.applyPatch(before, diff.formatPatch(patch), { autoConvertLineEndings: false }), after, `run ${run}`);
+    if (!before || !after) assert.equal(diff.formatPatch(patch), diff.createPatch('f', before, after), 'a file created or emptied is jsdiff\'s patch');
+  }
+  assert.ok(simplified > 0, 'control: some pairs were given up on');
+});
+
+test('bounded diff: only a span with nothing to hold on to is replaced, and only then does the patch say so', () => {
+  const { formatPatch } = require('diff');
+  const { boundedPatch, lineParts, lineCounts, tokenizeLines } = require('../dist/line-diff.js');
+  const head = 'h1\nh2\nh3\n';
+  // A rewrite whose sides share no line: replacing it is the exact answer, so the patch is not marked.
+  const rewrite = boundedPatch('f', `${head}${numbered('old', 2000).join('')}t1\nt2\n`, `${head}${numbered('new', 2005).join('')}t1\nt2\n`);
+  assert.match(formatPatch(rewrite), /^--- f\n\+\+\+ f\n@@ -1,2005 \+1,2010 @@$/m, 'three lines above, 2000 replaced by 2005, two below');
+  assert.deepEqual(lineParts(tokenizeLines(`${head}${numbered('old', 2000).join('')}t1\nt2\n`), tokenizeLines(`${head}${numbered('new', 2005).join('')}t1\nt2\n`)).at(-1),
+    { value: ['t1\n', 't2\n'] }, 'the lines below it keep their place');
+  // Shared lines too far apart for the search that is left: the span is replaced, and the patch says so.
+  const values = (n) => Array.from({ length: n }, (_, i) => `${i % 7}\n`);
+  const heavy = values(20000).map((v, i) => (i % 2 === 0 || i === 19999 ? `x${i % 5}\n` : v));
+  assert.match(formatPatch(boundedPatch('f', `${head}${values(20000).join('')}t1\nt2\n`, `${head}${heavy.join('')}t1\nt2\n`)),
+    /^--- f\tsimplified\n\+\+\+ f\tsimplified\n@@ -1,20005 \+1,20005 @@$/m, 'three lines above, 20000 replaced, two below');
+  // Blank lines above and below a rewrite are kept, though no line of the pair occurs once on both sides.
+  const [old, now] = [numbered('old', 2000), numbered('new', 2000)];
+  assert.deepEqual(lineParts(['\n', '\n', ...old, '\n', '\n'], ['\n', '\n', ...now, '\n', '\n']),
+    [{ value: ['\n', '\n'] }, { value: old, removed: true }, { value: now, added: true }, { value: ['\n', '\n'] }]);
+  // A line one side holds twice says nothing about which of the two it is: the pair is not split there.
+  const [once, twice] = [old.with(10, '}\n'), now.with(5, '}\n').with(1990, '}\n')];
+  assert.deepEqual(lineParts(once, twice), [{ value: once, removed: true }, { value: twice, added: true }]);
+  assert.deepEqual(lineParts(twice, once), [{ value: twice, removed: true }, { value: once, added: true }]);
+  // A span with no such line is searched once more before it is replaced: a data file of repeated values keeps its
+  // scattered edits, at any length the search can pay for.
+  for (const n of [3000, 10000]) {
+    const edited = values(n).map((v, i) => (i % 33 ? v : `changed ${i}\n`));
+    const changed = Math.floor((n - 1) / 33) + 1;
+    assert.deepEqual(lineCounts(values(n).join(''), edited.join('')), { added: changed, removed: changed }, `${n} lines`);
+    assert.equal(boundedPatch('f', values(n).join(''), edited.join('')).oldHeader, '', `${n} lines`);
+  }
+  // One such span among others: the rest of the file keeps its lines.
+  const file = numbered('line ', 6000).map((l, i) => (i >= 1000 && i < 4000 ? `${i % 7}\n` : l));
+  const mixed = file.map((l, i) => (i >= 1000 && i < 4000 ? (i % 2 === 0 ? `x${i % 5}\n` : l) : i % 10 === 0 ? `edited ${i}\n` : l));
+  assert.deepEqual(lineCounts(file.join(''), mixed.join('')), { added: 3300, removed: 3300 }, '299 edited lines, and the span with the edited line below it');
+  const patch = boundedPatch('f', file.join(''), mixed.join(''), 0);
+  assert.equal(patch.oldHeader, 'simplified');
+  assert.equal(patch.hunks.length, 300, '100 lines above the span, the span with the edited line below it, and 199 more');
+  // Without the span, 300 scattered edits are not marked.
+  const plain = numbered('line ', 3000);
+  assert.equal(boundedPatch('f', plain.join(''), plain.map((l, i) => (i % 10 ? l : `edited ${i}\n`)).join('')).oldHeader, '');
+});
+
+// A span not worth searching leaves the pair's work for the spans after it: one whose unpaired lines need more edits
+// than the search can afford, and one whose sides share no line.
+test('bounded diff: a span not worth searching leaves the work for the spans after it', () => {
+  const { lineCounts, boundedPatch } = require('../dist/line-diff.js');
+  const values = (n, prefix) => Array.from({ length: n }, (_, i) => `${prefix}${i % 7}\n`);
+  const second = values(3000, 'second');
+  const before = [...values(1500, 'first'), 'divider\n', ...second].join('');
+  const after = [...values(1500, 'first').map((v, i) => (i % 2 ? v : `x${i % 5}\n`)), 'divider\n', ...second.map((v, i) => (i % 10 ? v : `changed ${i}\n`))].join('');
+  assert.deepEqual(lineCounts(before, after), { added: 1799, removed: 1799 }, 'the first span replaced (1499 lines, its last one kept), the second\'s 300 edits kept');
+  assert.equal(boundedPatch('f', before, after).oldHeader, 'simplified');
+  const third = values(6000, 'third');
+  const before2 = [...values(600, 'old'), 'divider\n', ...third].join('');
+  const after2 = [...values(600, 'new'), 'divider\n', ...third.map((v, i) => (i % 20 ? v : `changed ${i}\n`))].join('');
+  assert.deepEqual(lineCounts(before2, after2), { added: 900, removed: 900 }, 'the rewrite replaced exactly, the 300 edits after it kept');
+  assert.equal(boundedPatch('f', before2, after2).oldHeader, '');
+});
+
+test('bounded diff: a pair past the bound stays quick however its lines repeat', () => {
+  const { lineParts } = require('../dist/line-diff.js');
+  let seed = 3;
+  const upTo = (n) => Math.floor(((seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) / 0x80000000) * n);
+  const pairs = {
+    'every line different': [numbered('old', 92000), numbered('new', 92000)],
+    // Each gap between two anchors is a search that finds nothing: 180 of them, where the budget pays for about eight.
+    'anchors with nothing shared between them': ['a', 'b'].map((side) => numbered('anchor ', 180).flatMap((line, i) => [line, ...numbered(`${side}${i} `, 1000)])),
+    'a few lines repeated between anchors': ['a', 'b'].map(() => numbered('anchor ', 180).flatMap((line) => [line, ...Array.from({ length: 1000 }, () => `${upTo(50)}\n`)])),
+    // Every split makes one more line unique, so the split goes as deep as the budget lets it.
+    'one more anchor at each split': ['a', 'b'].map((side) => Array.from({ length: 60000 }, (_, k) => [`x${k + 1}\n`, `${side}${k}\n`, `x${k}\n`]).flat()),
+  };
+  for (const [name, [from, to]] of Object.entries(pairs)) {
+    const start = process.cpuUsage();
+    const parts = lineParts(from, to);
+    const elapsed = cpuMs(start);
+    assert.ok(elapsed < 1500, `${name}: ${Math.round(elapsed)} ms`);
+    assert.equal(parts.filter((p) => !p.added).flatMap((p) => p.value).length, from.length);
+  }
+});
+
+test('bounded diff: a change is merged, placed and taken off the baseline across more than the bound of later lines', () => {
+  freshHome();
+  const { threeWayMerge } = require('../dist/merge.js');
+  // Two machines changed one file: this one line 4 and 520 lines at its end, the other line 5,001 (sync-engine.ts).
+  const shared = numbered('line ', 10000);
+  const [here, there] = [shared.slice(), shared.slice()];
+  here[3] = 'mine\n';
+  here.push(...numbered('appended ', 520));
+  there[5000] = 'theirs\n';
+  const both = here.slice();
+  both[5000] = 'theirs\n';
+  assert.equal(threeWayMerge(shared.join(''), here.join(''), there.join('')), both.join(''));
+  there[3] = 'also theirs\n';
+  assert.equal(threeWayMerge(shared.join(''), here.join(''), there.join('')), null, 'control: one line changed on both is still a conflict');
+  // Pending edit #1, then 600 lines above and below it, kept.
+  const S = 'drift';
+  const file = path.join(tmpWork(), 'app.py');
+  const first = numbered('line ', 1500);
+  const edited = first.slice();
+  edited[750] = 'edit one\n';
+  const above = [...edited.slice(0, 10), ...numbered('top ', 300), ...edited.slice(10)];
+  const now = [...above.slice(0, -10), ...numbered('bottom ', 300), ...above.slice(-10)];
+  const texts = [first, edited, above, now].map((x) => x.join(''));
+  for (let i = 1; i < 4; i++) seedEdit(S, file, texts[i - 1], texts[i]);
+  core.setStatus(S, 2, 'kept');
+  core.setStatus(S, 3, 'kept');
+  assert.equal(core.fileBaseline(S, file, texts[3]), texts[3].replace('edit one\n', 'line 750\n'), 'the gutter\'s baseline: the file less the pending edit');
+  assert.deepEqual(core.locateEditsInCurrent(1, () => ({ before: texts[0], after: texts[1] }), texts[3]), [{ lines: [1050], removed: [] }], 'where edit #1 is now');
+});
+
+test('bounded diff: a summary, an inline placement and a workflow agent\'s counts of a rewritten file are prompt', () => {
+  freshHome();
+  const timed = (what, fn) => {
+    const start = process.cpuUsage();
+    const value = fn();
+    const elapsed = cpuMs(start);
+    assert.ok(elapsed < 1500, `${what}: ${Math.round(elapsed)} ms`);
+    return value;
+  };
+  const [before, after] = [numbered('old', 8000).join(''), numbered('new', 8000).join('')];
+  const rec = core.findRecord('rewrite', seedEdit('rewrite', path.join(tmpWork(), 'plot.svg'), before, after));
+  // A cold delta is timed independently of the summary's own line count.
+  assert.deepEqual(timed('lineDelta', () => core.lineDelta('rewrite', rec)), { added: 8000, removed: 8000 });
+  assert.equal(timed('a 20-line preview', () => core.previewPair('rewrite', rec, 20)).omittedLines, 15980);
+  assert.equal(timed('summarize', () => core.summarize('rewrite', rec)), 'edited plot.svg (+8000 −8000)');
+  assert.equal(timed('the edit\'s own lines', () => core.locateEditInCurrent(before, after, after)).length, 8000);
+  assert.deepEqual(timed('its place in a file rewritten since', () => core.locateEditInCurrent('', after, before)), []);
+  // The index build reads this one (index/ingest.ts ingestWork).
+  const cwd = tmpWork(), S = 'wf-rewrite', proj = core.projectDir(cwd);
+  const run = path.join(proj, S, 'subagents', 'workflows', 'wf_rewrite');
+  fs.mkdirSync(run, { recursive: true });
+  fs.writeFileSync(path.join(proj, S + '.jsonl'), '');
+  fs.writeFileSync(path.join(run, 'journal.jsonl'), JSON.stringify({ type: 'started', key: 'p', agentId: 'a1111111' }));
+  fs.writeFileSync(path.join(run, 'agent-a1111111.jsonl'), JSON.stringify({ timestamp: '2026-07-15T10:00:00.000Z', message: { role: 'assistant', id: 'm1',
+    usage: { input_tokens: 1, output_tokens: 1 }, content: [{ type: 'tool_use', id: 'e1', name: 'Edit', input: { file_path: '/plot.svg', old_string: before, new_string: after } }] } }));
+  const [w] = timed('parseWorkflows', () => core.parseWorkflows(cwd, S));
+  assert.deepEqual([w.added, w.removed], [8000, 8000]);
+});
+
+test('bounded diff: a long line with scattered word changes keeps plain bands', () => {
+  const a = Array.from({ length: 6000 }, (_, i) => 'word' + i).join(' ');
+  const b = a.replace(/word(\d*[02468])\b/g, 'edit$1');
+  const lines = [{ kind: 'del', text: a }, { kind: 'add', text: b }];
+  const start = process.cpuUsage();
+  const marked = tui.markIntraline(lines);
+  const elapsed = cpuMs(start);
+  assert.ok(elapsed < 1500, 'word diff took ' + elapsed + ' ms');
+  assert.ok(marked.every((line) => !line.spans));
+});
+
+test('bounded diff: a long paragraph with many changed words leaves the marks on a small edit after it', () => {
+  const paragraph = Array.from({ length: 600 }, (_, i) => 'word' + i).join(' ');
+  const edited = paragraph.replace(/word(\d*[02468])\b/g, 'edit$1');
+  const marked = tui.markIntraline([{ kind: 'del', text: paragraph }, { kind: 'del', text: 'const n = 1;' }, { kind: 'add', text: edited }, { kind: 'add', text: 'const n = 2;' }]);
+  assert.deepEqual([marked[1], marked[3]].map((line) => (line.spans ?? []).map(([from, to]) => line.text.slice(from, to))), [['1'], ['2']]);
+});
+
+test('bounded diff: many expensive line pairs share one word search budget', () => {
+  const lines = ['del', 'add'].flatMap((kind) =>
+    Array.from({ length: 2000 }, () => ({ kind, text: (kind + ' ').repeat(65) })));
+  const start = process.cpuUsage();
+  tui.markIntraline(lines);
+  const elapsed = cpuMs(start);
+  assert.ok(elapsed < 1500, 'paired word diffs took ' + elapsed + ' ms');
 });
 
 test('preview: a huge diff is bounded to the budget, and says what it left out', () => {

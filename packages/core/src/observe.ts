@@ -8,7 +8,7 @@ import { workspaceDirectoryExists } from './workspace-window';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { diffArrays } from 'diff';
+import { lineParts, tokenizeLines } from './line-diff';
 import { EditRecord, EditStatus, readLog, blobText as storeBlobText, logPath, maxOf, listSessions, SessionInfo, allStoreSessionIds, rootDir, isSafeSessionId, hasInflightCapture, hasBlob, storeBytes, storeDir, hiddenSessions, hideSession, removeSession, withFileMutation, FileBusyError, outsideStoreMoves, isReservedStoreDir, storeIndexHooks, earlierGenerationOf } from './store';
 import { lineDelta, plainTitle } from './format';
 import { spawnToolSync } from './spawn';
@@ -2066,10 +2066,9 @@ function blobText(sessionId: string, sha: string | null): string | null {
 }
 
 function addedLines(before: string, after: string): string[] {
-  const tok = (s: string) => s.match(/[^\n]*\n|[^\n]+$/g) || [];
   const out: string[] = [];
   // Loop, never out.push(...p.value): a whole-file Write of a >65k-line file would blow the arg limit.
-  for (const p of diffArrays(tok(before), tok(after))) {
+  for (const p of lineParts(tokenizeLines(before), tokenizeLines(after))) {
     if (p.added) for (const v of p.value) out.push(v);
   }
   return out;

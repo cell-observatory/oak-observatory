@@ -4,29 +4,14 @@
  * CodeLenses. Purely positional (diffArrays line alignment), never a text search — so duplicated
  * content can't misplace a highlight, and later edits that shift lines are followed correctly.
  */
-import { diffArrays } from 'diff';
-
-/** Split into lines keeping the trailing "\n" (last line may lack one); join('') round-trips. */
-function tokenizeLines(s: string): string[] {
-  return s.match(/[^\n]*\n|[^\n]+$/g) || [];
-}
-
-/** One run of the line alignment — the shape `diffArrays` returns, and all this file consumes. */
-interface LinePart {
-  value: string[];
-  added?: boolean;
-  removed?: boolean;
-}
+import { lineParts, tokenizeLines } from './line-diff';
 
 /** Positional map: a-line index → b-line index, over the lines the two texts have in common. */
 function alignMap(a: string[], b: string[]): Map<number, number> {
   const m = new Map<number, number>();
   let ai = 0;
   let bi = 0;
-  // Plain diffArrays: jsdiff already seeds its search with `extractCommon` at edit length 0 and returns
-  // immediately on identity, and Myers' band is already bounded by the true edit distance — so a manual
-  // common-prefix/suffix trim in front of it measured a flat 0 ms across every size and drift tested.
-  for (const part of diffArrays(a, b) as LinePart[]) {
+  for (const part of lineParts(a, b)) {
     if (part.added) {
       bi += part.value.length; // b-only lines
     } else if (part.removed) {
@@ -78,7 +63,7 @@ export interface EditPlacement {
 function editShape(beforeT: string[], afterT: string[]): { introduced: Set<number>; hunks: { at: number; lines: string[] }[] } {
   const introduced = new Set<number>();
   const hunks: { at: number; lines: string[] }[] = [];
-  const parts = diffArrays(beforeT, afterT) as LinePart[];
+  const parts = lineParts(beforeT, afterT);
   let aIdx = 0; // index into afterT
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i];
