@@ -20774,6 +20774,52 @@ test('install-extensions: installs a LOCAL artifact into a bare JetBrains IDE (0
   assert.doesNotMatch(out, /VS Code family/, '--jetbrains-only left VS Code out; no --vsix was missing');
 });
 
+test('install-extensions: a local .vsix or plugin zip reports its own version, never the CLI\'s (2026-12-23)', { skip: process.platform !== 'linux' && 'a fake editor CLI on PATH; the host\'s editors are hidden on Linux only' }, () => {
+  // `--check --jetbrains-zip` said it was installing the CLI's version, and so did the `--vsix` install; the editor
+  // recorded the real one. Both now read the artifact: a .vsix's extension/package.json, a plugin zip's lib jar.
+  const home = freshHome();
+  const bin = path.join(home, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.mkdirSync(path.join(home, '.vscode', 'extensions'), { recursive: true });
+  const ran = path.join(home, 'code-ran');
+  fs.writeFileSync(path.join(bin, 'code'), `#!/bin/sh\necho "$*" >> '${ran}'\nexit 0\n`, { mode: 0o755 });
+  const stage = tmpDir('cc-artifacts-');
+  const vsix = path.join(stage, 'oak.vsix');
+  writeStoredZip(vsix, [['extension.vsixmanifest', Buffer.from('<PackageManifest/>')], ['extension/package.json', Buffer.from(JSON.stringify({ name: 'oak-observatory', version: '9.9.8' })), true]]);
+  const zip = path.join(stage, 'oak-jb.zip');
+  // The searchable-options jar comes first and carries the version too, with a suffix: it is not the plugin's jar.
+  writeStoredZip(zip, [
+    ['oak-observatory-jetbrains/lib/oak-observatory-jetbrains-9.9.7-searchableOptions.jar', Buffer.from('x')],
+    ['oak-observatory-jetbrains/lib/oak-observatory-jetbrains-9.9.7.jar', Buffer.from('x')],
+  ]);
+  const env = { ...process.env, HOME: home, USERPROFILE: home, PATH: [bin, path.dirname(process.execPath), '/usr/bin', '/bin'].join(':'),
+    CLAUDE_OBSERVATORY_RELEASES_API: 'http://127.0.0.1:1/offline', CLAUDE_OBSERVATORY_NO_UPDATE_CHECK: '1' };
+  delete env.CLAUDE_CONFIG_DIR;
+  const cli = (...a) => cp.spawnSync(process.execPath, ['--require', HIDE_HOST_EDITORS, CLI, 'install-extensions', ...a], { env, encoding: 'utf8' });
+  const cliVersion = /(\d+\.\d+\.\d+[^\s]*)/.exec(cp.execFileSync(process.execPath, [CLI, '--version'], { env, encoding: 'utf8' }))[1];
+  assert.ok(!['9.9.7', '9.9.8'].includes(cliVersion), 'the artifacts are not at the CLI\'s version');
+  let r = cli('--check', '--vsix', vsix, '--jetbrains-zip', zip);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /installing: VS Code 9\.9\.8 from oak\.vsix · JetBrains 9\.9\.7 from oak-jb\.zip\n/);
+  r = cli('--check', '--json', '--vsix', vsix, '--jetbrains-zip', zip);
+  let json = JSON.parse(r.stdout);
+  assert.equal(json.version, null, 'two artifacts at two versions: no one version');
+  assert.deepEqual(json.artifacts, { vsix: '9.9.8', jetbrains: '9.9.7' });
+  json = JSON.parse(cli('--check', '--json', '--vscode-only', '--vsix', vsix).stdout);
+  assert.equal(json.version, '9.9.8');
+  r = cli('--vscode-only', '--vsix', vsix);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /VS Code extension \(new\) → 9\.9\.8\n/);
+  assert.equal(fs.readFileSync(ran, 'utf8'), `--install-extension ${vsix} --force\n`);
+  // A file OAK cannot read is named, never given the CLI's version.
+  const bad = path.join(stage, 'bad.vsix');
+  fs.writeFileSync(bad, 'not a zip');
+  r = cli('--vscode-only', '--vsix', bad);
+  assert.match(r.stdout, /VS Code extension \(new\) → bad\.vsix\n/);
+  assert.ok(!(r.stdout + r.stderr).includes(cliVersion), r.stdout + r.stderr);
+  assert.match(cli('--check', '--vscode-only', '--vsix', bad).stdout, /installing: VS Code version unknown from bad\.vsix\n/);
+});
+
 test('installers: every install path goes through the CLI, and offers both channels (0.10.0)', () => {
   // These scripts are not exercised by any test run (e2e is skipped on Windows and none of them run
   // here), so their CONTENT is the only thing that can be pinned. Each assertion below corresponds to a
@@ -20929,37 +20975,47 @@ function writeStoredZip(dest, entries) {
   const chunks = [];
   const central = [];
   let offset = 0;
-  for (const [name, body] of entries) {
+  // An entry given a third element `true` is deflated, as vsce writes one, with its sizes and crc in a data descriptor
+  // after the data (flag bit 3) and 0 in its local header: only the central directory has them up front.
+  for (const [name, raw, deflate] of entries) {
     const nameBuf = Buffer.from(name, 'utf8');
-    const crc = zlib.crc32 ? zlib.crc32(body) : crc32(body);
+    const crc = zlib.crc32 ? zlib.crc32(raw) : crc32(raw);
+    const body = deflate ? zlib.deflateRawSync(raw) : raw;
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0); // local file header
     local.writeUInt16LE(20, 4); // version needed
-    local.writeUInt16LE(0, 6); // flags
-    local.writeUInt16LE(0, 8); // method 0 = stored
+    local.writeUInt16LE(deflate ? 8 : 0, 6); // flags: bit 3 = sizes in a data descriptor
+    local.writeUInt16LE(deflate ? 8 : 0, 8); // method 0 = stored, 8 = deflated
     local.writeUInt16LE(0, 10); // time
     local.writeUInt16LE(0x21, 12); // date (1980-01-01 is invalid; use a real one)
-    local.writeUInt32LE(crc, 14);
-    local.writeUInt32LE(body.length, 18);
-    local.writeUInt32LE(body.length, 22);
+    local.writeUInt32LE(deflate ? 0 : crc, 14);
+    local.writeUInt32LE(deflate ? 0 : body.length, 18);
+    local.writeUInt32LE(deflate ? 0 : raw.length, 22);
     local.writeUInt16LE(nameBuf.length, 26);
     local.writeUInt16LE(0, 28);
-    chunks.push(local, nameBuf, body);
+    const descriptor = Buffer.alloc(deflate ? 16 : 0);
+    if (deflate) {
+      descriptor.writeUInt32LE(0x08074b50, 0);
+      descriptor.writeUInt32LE(crc, 4);
+      descriptor.writeUInt32LE(body.length, 8);
+      descriptor.writeUInt32LE(raw.length, 12);
+    }
+    chunks.push(local, nameBuf, body, descriptor);
     const cd = Buffer.alloc(46);
     cd.writeUInt32LE(0x02014b50, 0);
     cd.writeUInt16LE(20, 4);
     cd.writeUInt16LE(20, 6);
-    cd.writeUInt16LE(0, 8);
-    cd.writeUInt16LE(0, 10);
+    cd.writeUInt16LE(deflate ? 8 : 0, 8);
+    cd.writeUInt16LE(deflate ? 8 : 0, 10);
     cd.writeUInt16LE(0, 12);
     cd.writeUInt16LE(0x21, 14);
     cd.writeUInt32LE(crc, 16);
     cd.writeUInt32LE(body.length, 20);
-    cd.writeUInt32LE(body.length, 24);
+    cd.writeUInt32LE(raw.length, 24);
     cd.writeUInt16LE(nameBuf.length, 28);
     cd.writeUInt32LE(offset, 42);
     central.push(cd, nameBuf);
-    offset += local.length + nameBuf.length + body.length;
+    offset += local.length + nameBuf.length + body.length + descriptor.length;
   }
   const cdBuf = Buffer.concat(central);
   const end = Buffer.alloc(22);

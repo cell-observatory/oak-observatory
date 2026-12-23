@@ -857,6 +857,30 @@ test('index: a catch-up takes the sessions it finds up to date off the failed li
   }
 });
 
+// A session that failed once and was then deleted stayed on the failed list for good: a catch-up passes deleted sessions
+// over, so none found it up to date, and the index never said it had caught up again. Readers that need a caught-up index
+// served every listing the old way, and `oak doctor` warned of a session it would never add (2026-12-23, on a machine
+// whose failure dated from 12-11).
+test('index: a deleted session comes off the failed list', { skip }, (t) => {
+  const f = indexFixture(t, core);
+  f.claude('fixture-kept', f.work, [ask('Kept'), reply('k1', [text('ok')])]);
+  f.claude('fixture-deleted', f.work, [ask('Deleted later'), reply('d1', [text('ok')])]);
+  caughtUp().close();
+  core.hideSession('fixture-deleted');
+  const o = core.openIndex();
+  assert.ok(o.ok, o.reason);
+  try {
+    assert.equal(core.catchUp(o.db).caughtUp, true, 'control: the delete itself leaves the index caught up');
+    o.db.prepare("INSERT INTO meta (key, value) VALUES ('failed_sessions', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .run(JSON.stringify([{ id: 'fixture-deleted', problem: 'Session transcript changed while reading its listing', at: Date.now() - 60_000 }]));
+    assert.deepEqual(core.failedSessions(o.db).map((x) => x.id), ['fixture-deleted'], 'control: listed');
+    assert.ok(fs.existsSync(path.join(core.projectDir(f.work), 'fixture-deleted.jsonl')), 'control: its transcript is still on disk');
+    const again = core.catchUp(o.db);
+    assert.deepEqual(core.failedSessions(o.db), [], 'the deleted session is off the failed list');
+    assert.equal(again.caughtUp, true);
+  } finally { o.close(); }
+});
+
 test('index: a copy listed as failed comes off the list once a catch-up finds it as it was', { skip }, (t) => {
   const f = indexFixture(t, core);
   f.claude('fixture-own', f.work, [ask('Own work here'), reply('o1', [text('ok')])]);

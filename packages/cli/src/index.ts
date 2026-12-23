@@ -8357,6 +8357,58 @@ function extractZip(zip: string, destDir: string): boolean {
 
 const JB_VERSION_JAR = /^oak-observatory-jetbrains-(\d+\.\d+\.\d+(?:[-.+][0-9A-Za-z.-]+)?)\.jar$/;
 
+/** A zip's entries, from its central directory: name, method (0 stored, 8 deflated), compressed size and where each starts.
+ *  Null for a file that is not a zip OAK can read (no end record in its last 64 KiB, or zip64). */
+function zipEntries(file: string): { name: string; method: number; size: number; at: number; buf: Buffer }[] | null {
+  try {
+    const buf: Buffer = require('fs').readFileSync(file);
+    let end = -1;
+    for (let i = buf.length - 22; i >= Math.max(0, buf.length - 22 - 0xffff); i--) if (buf.readUInt32LE(i) === 0x06054b50) { end = i; break; }
+    if (end < 0) return null;
+    const count = buf.readUInt16LE(end + 10);
+    let at = buf.readUInt32LE(end + 16);
+    const out = [];
+    for (let n = 0; n < count; n++) {
+      if (buf.readUInt32LE(at) !== 0x02014b50) return null;
+      const nameLen = buf.readUInt16LE(at + 28), extra = buf.readUInt16LE(at + 30), comment = buf.readUInt16LE(at + 32);
+      out.push({ name: buf.toString('utf8', at + 46, at + 46 + nameLen), method: buf.readUInt16LE(at + 10), size: buf.readUInt32LE(at + 20), at: buf.readUInt32LE(at + 42), buf });
+      at += 46 + nameLen + extra + comment;
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+/** The version a local artifact holds, read from the file rather than taken from the CLI: a .vsix's
+ *  `extension/package.json`, or a plugin zip's `lib/oak-observatory-jetbrains-<version>.jar`. Null when it cannot be read. */
+function artifactVersion(file: string, kind: 'vsix' | 'jetbrains'): string | null {
+  const entries = zipEntries(file);
+  if (!entries) return null;
+  if (kind === 'jetbrains') {
+    for (const e of entries) {
+      const m = /(?:^|\/)lib\/([^/]+)$/.exec(e.name);
+      const v = m && !m[1].includes('searchableOptions') ? JB_VERSION_JAR.exec(m[1]) : null;
+      if (v) return v[1];
+    }
+    return null;
+  }
+  const e = entries.find((x) => x.name === 'extension/package.json');
+  if (!e || (e.method !== 0 && e.method !== 8)) return null;
+  try {
+    const { buf } = e;
+    if (buf.readUInt32LE(e.at) !== 0x04034b50) return null;
+    const start = e.at + 30 + buf.readUInt16LE(e.at + 26) + buf.readUInt16LE(e.at + 28);
+    // The central directory's size: a zip written with data descriptors leaves the local header's at 0.
+    const data = buf.subarray(start, start + e.size);
+    const text = (e.method === 8 ? require('zlib').inflateRawSync(data) : data).toString('utf8');
+    const v = JSON.parse(text)?.version;
+    return typeof v === 'string' && /^\d+\.\d+\.\d+/.test(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The installed JetBrains plugin version, read from its own jar (`lib/oak-observatory-jetbrains-
  *  <version>.jar`, laid down by every install method — `install-jetbrains.sh`, the IDE's "Install Plugin
  *  from Disk", and `update`), falling back to the `.observatory-version` sentinel that `update` also
@@ -8568,8 +8620,12 @@ async function cmdInstallExtensions(args: string[]): Promise<void> {
   const doVscode = only === 'vscode' || (only === 'both' && (!local || vsixArg !== null));
   const doJetbrains = only === 'jetbrains' || (only === 'both' && (!local || zipArg !== null));
 
+  // A local artifact installs its own version, which need not be the CLI's: say that one, never the CLI's.
+  const vsixVersion = vsixArg !== null && doVscode ? artifactVersion(vsixArg, 'vsix') : null;
+  const zipVersion = zipArg !== null && doJetbrains ? artifactVersion(zipArg, 'jetbrains') : null;
+  const localVersions = [...new Set([vsixVersion, zipVersion].filter((v): v is string => v !== null))];
   // Resolve the release only when we actually need to download something.
-  let latest: string | null = local ? version() : null;
+  let latest: string | null = local ? (localVersions.length === 1 ? localVersions[0] : null) ?? version() : null;
   let assets: ReleaseAsset[] = [];
   if (!local) {
     // `--check` is a DETECTION report, and the thing it reports (which editors are here) needs no
@@ -8594,15 +8650,19 @@ async function cmdInstallExtensions(args: string[]): Promise<void> {
     // --check honours the scope flags too, or `--check --vscode-only` would report a surface the real
     // run is about to skip — the kind of mismatch an installer script would then act on.
     const payload = {
-      version: latest,
+      version: local ? (localVersions.length === 1 ? localVersions[0] : null) : latest,
+      ...(local ? { artifacts: { vsix: vsixArg !== null && doVscode ? vsixVersion : undefined, jetbrains: zipArg !== null && doJetbrains ? zipVersion : undefined } } : {}),
       channel,
       vscode: only === 'jetbrains' ? [] : editors.map((e) => ({ label: e.label, present: true, cli: e.cli, installed: e.version, actionable: e.cli !== null })),
       jetbrains: only === 'vscode' ? [] : jbDirs.map((d) => ({ dir: d, installed: jbInstalledVersion(path.join(d, JB_PLUGIN_DIRNAME)), actionable: true })),
     };
     if (asJson) return emitJson(payload);
-    process.stdout.write(
-      `channel: ${CHANNEL_LABEL[channel]}   installing: ${latest ?? '(release feed unavailable)'}\n`
-    );
+    const fromFile = (file: string, v: string | null) => `${v ?? 'version unknown'} from ${path.basename(file)}`;
+    const installing = local
+      ? [vsixArg !== null && doVscode ? `VS Code ${fromFile(vsixArg, vsixVersion)}` : '', zipArg !== null && doJetbrains ? `JetBrains ${fromFile(zipArg, zipVersion)}` : '']
+          .filter(Boolean).join(' · ') || 'nothing (no artifact for the families in scope)'
+      : latest ?? '(release feed unavailable)';
+    process.stdout.write(`channel: ${CHANNEL_LABEL[channel]}   installing: ${installing}\n`);
     if (only !== 'jetbrains' && !editors.length) process.stdout.write(c.dim('VS Code family: no editor detected\n'));
     for (const e of only === 'jetbrains' ? [] : editors)
       process.stdout.write(
@@ -8676,7 +8736,7 @@ async function cmdInstallExtensions(args: string[]): Promise<void> {
         if (!vsix) fail(`release v${target} has no .vsix asset to install.`);
         src = await downloadAsset(vsix!);
       }
-      const n = applyVsix(actionable, src, target).length;
+      const n = applyVsix(actionable, src, vsixArg !== null ? vsixVersion ?? path.basename(vsixArg) : target).length;
       did += n;
       blocked += actionable.length - n;
     }

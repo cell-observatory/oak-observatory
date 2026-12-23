@@ -2,12 +2,12 @@
 
 <h2>Feed</h2>
 <p>The <a href="feed.html">Feed</a> tab is the selected conversation as it happened: your prompts on grey bands, the agent's replies as prose, its thinking folded until you open it, every tool call with the diff it produced, and the permissions it asked for — read from the native transcript and followed as it grows. Picking a worker, a workflow run, a task or a background shell in the Overview points the same tab at that thing's own activity; when the source finishes, the same view becomes its audit log. Scrolling back holds that position and offers a <kbd>↓ newest</kbd> control — shown only while the view is away from the tail — to return to it. New Session starts an agent through herdr. Review comments and quotes prepare a draft; an explicit Send submits it to a matching live pane.</p>
-<figure><img src="media/feed.png" loading="lazy" alt="The Feed tab showing a demo prompt on a grey band, the agent’s reply, a folded thought, a shell call and an edit with its diff as background bands"><figcaption>The Feed tab: the prompt, the agent's words, and what it did — one surface.</figcaption></figure>
+<figure><img src="media/feed.png" loading="lazy" alt="The Timeline as it first opens: the Feed column showing a demo prompt on a grey band, the agent’s reply, a folded thought, a shell call and an edit with its diff as background bands; the Prompts column beside it; Observations and Actions folded to rails"><figcaption>The Timeline as it first opens. Feed, on the left: the prompt, the agent's words, and what it did — one surface. Prompts is beside it, and Observations and Actions are folded to rails.</figcaption></figure>
 
 <h2>Prompts</h2>
 <p><a href="prompts.html">Prompts</a> is one row per thing you asked, in order, each printed whole with its edits, files, tokens, and duration. Selecting a prompt scopes the Overview beside it — the fleet, the tasks, and the whole change map narrow to the work that prompt caused.</p>
 
-<figure><img src="media/prompts.png" loading="lazy" alt="The Prompts tab: one row per prompt with its response"><figcaption>Prompts — the session as the conversation you had.</figcaption></figure>
+<figure><img src="media/prompts.png" loading="lazy" alt="The Timeline with a prompt selected: the Prompts column, right of the Feed, has one row per prompt, the selected one with its response"><figcaption>Prompts, right of the Feed — the session as the conversation you had.</figcaption></figure>
 
 <h2>Observations</h2>
 <p><a href="observations.html">Observations</a> pairs each edit with the reasoning the agent recorded near it, flags notable content (debug statements, possible secrets, large deletions), and names what shaped the session in its Context section — each entry labeled by whether the transcript proves it or the file is merely present.</p>
