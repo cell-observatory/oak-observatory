@@ -1,9 +1,11 @@
 # OAK — feature walkthrough
 
 This walkthrough uses the bundled demo simulator, which exercises the real capture and review
-pipeline. Every `console` block below is the output of one `oak demo --fast` run in a git
-repository at `/tmp/obs-demo/ws`, with `HOME` at `/tmp/obs-demo/home`, and every command ran from the
-repository root. Sections 4 and 5 act on the session in the order shown; every other block shows
+pipeline. Every `console` block below comes from one `oak demo --fast` run in a private git
+repository. The paths are normalized to `/tmp/obs-demo/ws` and `/tmp/obs-demo/home`, including wrapping
+within paths; `HOME`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` all point into that private fixture. Commands
+run from its repository root. Session ids, timestamps, durations and byte counts vary by run.
+Sections 4 and 5 act on the session in the order shown; every other block shows
 the session as the demo left it. The `text` blocks sketch editor surfaces and are illustrative. To
 regenerate the output, run the same commands in a temporary configuration and workspace; never
 publish output from a personal agent session.
@@ -34,7 +36,8 @@ oak demo          # run it in an open workspace and watch every panel update liv
 oak demo --tour   # the guided tour's steps, as prose
 ```
 
-Open the Overview while it runs: the **Tasks** tab works through six numbered tasks, the last still in progress when the replay ends (live statuses and
+Open the Overview while it runs and turn **Active only** off to see the simulated workers and completed tasks.
+The **Tasks** tab works through six numbered tasks, the last still in progress when the replay ends (live statuses and
 per-task edit counts), the Folders strip and the Files ledger fill in as each edit lands, the **Workers**
 tab gains a second agent on `demo/hotfix` and flags the file both agents are holding, the **Workflows**
 tab shows a three-phase run, and the **Processes** tab picks up three background shells — one that exits
@@ -60,7 +63,7 @@ once, which is what the test suite uses; `--no-fleet` leaves out the second agen
 
 ## The guided tour
 
-The tour walks **forty-two steps** covering every panel the product ships and every named feature —
+The tour walks **forty-two steps** through the review panels and their main controls —
 including revision navigation, Spotlight, search, the chat handoff, export, the status
 bar, the Explorer badges, the Timeline's session selector, context sources and file memory. It lives in core, so the terminal and both
 editors show the same steps: a step added to a panel reaches every editor at once, and none of them can
@@ -108,7 +111,7 @@ Closing the tour window ends the tour. Read the whole script at any time with
 
 ## The demo session
 
-The scenario is three of your asks, six numbered tasks — the last still under way when it ends — and **nine captured edits** across two agents:
+The main session contains three of your asks, six numbered tasks — the last still under way when it ends — and **nine captured edits**:
 
 | # | File | Tool | Prompt · task | Change |
 | --- | --- | --- | --- | --- |
@@ -149,9 +152,9 @@ capture hooks:   installed
 hook script:     oak (on PATH) [ok]
 oak server:      not running — starts with oak tui
 codex hooks:     not installed (`oak init --codex` to capture codex sessions)
-active session:  demo-ba9da914
-tracelet:        /tmp/obs-demo/home/.claude/oak/demo-ba9da914
-last capture:    21:43:43
+active session:  demo-7f87d39b
+tracelet:        /tmp/obs-demo/home/.claude/oak/demo-7f87d39b
+last capture:    19:43:25
 edits:           9  (9 pending · 0 kept · 0 undone)
 ```
 
@@ -168,29 +171,29 @@ that `#3` fixed, which is why `status` counts nine edits and the list eight:
 
 ```console
 $ oak list
-8 edit(s)  ·  8 pending  ·  session demo-ba9da914
+8 edit(s)  ·  8 pending  ·  session demo-7f87d39b
 
 observatory-demo/src/train.py
-  #2  pending  +3 -2  Edit  21:43:43
+  #2  pending  +3 -2  Edit  19:43:25
 
 observatory-demo/src/features.py
-  #3  pending  +8 -1  Edit  21:43:43
-  #8  pending  +8 -0  Edit  21:43:43
+  #3  pending  +8 -1  Edit  19:43:25
+  #8  pending  +8 -0  Edit  19:43:25
 
 observatory-demo/src/models/dataset.py
-  #4  pending  +7 -0  Edit  21:43:43
+  #4  pending  +7 -0  Edit  19:43:25
 
 observatory-demo/tests/test_pipeline.py
-  #5  pending  +12 -0  Write  21:43:43
+  #5  pending  +12 -0  Write  19:43:25
 
 observatory-demo/docs/USAGE.md
-  #6  pending  +12 -0  Write  21:43:43
+  #6  pending  +12 -0  Write  19:43:25
 
 observatory-demo/src/legacy_scaler.py
-  #7  pending  +0 -7  Bash  21:43:43
+  #7  pending  +0 -7  Bash  19:43:25
 
-/tmp/obs-demo/home/.claude/oak/.demo-scratch/demo-ba9da914/profile-report.md
-  #9  pending  +9 -0  Write  21:43:43
+/tmp/obs-demo/home/.claude/oak/.demo-scratch/demo-7f87d39b/profile-report.md
+  #9  pending  +9 -0  Write  19:43:25
 
 diff <id> · keep <id> · undo <id>
 ```
@@ -204,12 +207,11 @@ for your current directory:
 
 ```console
 $ oak sessions
-
 /tmp/obs-demo/ws · 1 session
-● Pipeline: scaling, validation, tests  demo-ba9da914  8 edits · 9k tok · 0s · Opus 4.8 · 21:43:43
+● Pipeline: scaling, validation, tests  demo-7f87d39b  8 edits · 9k tok · 0s · Opus 4.8 · 19:43:25
 
 /tmp/obs-demo/ws/observatory-demo · 1 session
-  Hotfix: clamp scale() so a constant column cannot divide by zer…  demo-6841aa10  1 edit · 435 tok · 0s · Opus 4.8 · 21:43:43
+  Hotfix: clamp scale() so a constant column cannot divide by zer…  demo-01d24ed9  1 edit · 435 tok · 0s · Opus 4.8 · 19:43:25
 
 ● = resolves for this workspace · sessions on this machine, grouped by workspace
 use `--session <id>` to target another
@@ -307,10 +309,10 @@ Then the session-wide form clears the rest, and plain `clean` collects orphaned 
 $ oak clean --resolved --ids 5,6,7
 ✓ cleared 2 resolved edit(s)
 
-$ oak clean --resolved     # drop kept/undone edits, keep pending
+$ oak clean --resolved
 ✓ cleared 3 resolved edit(s)
 
-$ oak clean                # GC orphaned blobs across all sessions
+$ oak clean
 ✓ garbage-collected 0 orphaned blob(s), freed 0 B
 ```
 
@@ -355,6 +357,10 @@ always a click away — open the edit's inline diff from its ✨ star / lens.
 
 ## 7 · The editor observatories — VS Code & PyCharm/JetBrains
 
+The default layout opens Review with File History folded beneath it in VS Code; JetBrains selects
+Review. Stats starts folded in Dashboards. Overview opens grouped, and Timeline gives Feed the widest
+column with Observations and Actions folded. Your saved layout choices stay in place.
+
 Both editor front-ends read the **same tracelets** as the CLI, so a Keep/Undo in any surface shows up
 in the others instantly. The layout is deliberately identical; only the host chrome differs:
 
@@ -398,7 +404,7 @@ lens and the gutter star now anchor on the surviving line a deletion follows.
 Beside each tab strip — the Overview's and the Timeline's, in both editors — sits a **Group tabs** toggle.
 It replaces the tabs with one group of side-by-side columns: all four in the Timeline, and all five in the
 Overview — **Sessions · Workers · Processes · Tasks · Workflows** — so which conversation, who is working in
-it and what the work is doing are on screen together. Off by default. A divider between two columns drags
+it and what the work is doing are on screen together. Grouping is on by default; saved choices stay in place. A divider between two columns drags
 to trade width (double-click resets the pair), and each column has a fold button that collapses it to a
 narrow **rail** carrying its name and its badge sideways; the rail is itself the button that brings the
 column back at the width you set. The last expanded column will not fold, because a group with every
@@ -438,7 +444,7 @@ One row per change (same-code edits arrive combined into one unit), grouped by f
 the editor; resolved rows stay listed greyed — an undone row offers **redo**, a kept row can still be
 reverted. The view's own toolbar carries Search edits, previous/next edit, Keep all, Undo all, Redo
 all, Clear resolved, Switch session, Refresh, Toggle inline review, and an overflow with the exports,
-Doctor and Clean store.
+Setup check (doctor), Show Tracelet, Open Trace File and Clean tracelets.
 
 A file that was deleted and re-created is **one** row showing the real before→after: absence is not a
 state anyone can review, so it is not a boundary between two decisions. A chain that ends where it
@@ -538,7 +544,8 @@ actions **Accept All · Reject All · Clear Resolved · Export**, and on the rig
 documents: the shareable **review summary** (kept / reverted per file, markdown), or the **full session
 trace** — everything the observatory recorded for the session, as one JSON document (every edit with its
 diff, capture skips, prompts, every action, tasks, subagents, egress, outside writes, observations, and
-token usage; also `oak export [--out <file>]`). **Active only** —
+token usage; also `oak export [--out <file>]`). **Export Trace** previews section counts, size, omissions
+and likely secrets, then saves to a file you choose. The saved trace retains flagged text. **Active only** —
 which hides finished agents, finished runs, exited shells and fully reviewed work — is **on by default**
 and is remembered across panel hides and restarts, in both editors. The **bottom row**
 steps the pending edits on **four review axes**, each a coarser grain than the last:
@@ -611,15 +618,15 @@ editors render the grouped-by-category view above from the same data. Filtered t
 
 ```console
 $ oak actions --category exec
-Actions  41 total · 23 todo · 7 exec · 6 edit · 1 read · 1 web · 1 mcp · 1 compact · 1 agent · 1 error(s) · session demo-ba9da914
+Actions  41 total · 23 todo · 7 exec · 6 edit · 1 read · 1 web · 1 mcp · 1 compact · 1 agent · 1 error(s) · session demo-7f87d39b
 
-21:43:43    ✗ [exec]    Bash       python src/train.py  (Run the training entrypoint)
-21:43:43      [exec]    Bash       python src/train.py  (Re-run the training entrypoint)
-21:43:43      [exec]    Bash       pytest -q --watch  (Watch the test suite)
-21:43:43      [exec]    Bash       ruff check src/  (Lint the package)
-21:43:43      [exec]    Bash       python -m http.server 8000  (Serve the docs preview)
-21:43:43      [exec]    Bash       rm -rf build/  (Clear the build directory)
-21:43:43      [exec]    Bash       rm src/legacy_scaler.py  (Remove the superseded scaler)
+19:43:25    ✗ [exec]    Bash       python src/train.py  (Run the training entrypoint)
+19:43:25      [exec]    Bash       python src/train.py  (Re-run the training entrypoint)
+19:43:25      [exec]    Bash       pytest -q --watch  (Watch the test suite)
+19:43:25      [exec]    Bash       ruff check src/  (Lint the package)
+19:43:25      [exec]    Bash       python -m http.server 8000  (Serve the docs preview)
+19:43:25      [exec]    Bash       rm -rf build/  (Clear the build directory)
+19:43:25      [exec]    Bash       rm src/legacy_scaler.py  (Remove the superseded scaler)
 ```
 
 The verb is aliased as `trace`. `--json` emits the structured form (`{ session, summary, actions, groups,
@@ -693,16 +700,16 @@ what was appended since the last refresh — so the UI never blocks.
 
 ### Overview — the master-detail multi-agent panel
 
-The flagship 0.8.0 surface, and the one that replaces both the old **Change Map** window and the old
-multi-agent window. **Overview** is a **master-detail** panel (both editors): a **left nav**
-(~25%) that lists every agent and every workflow, and a **right detail** (~75%) that shows the selected
-one's **change-map**. The left nav groups its rows under five tabs — **Sessions**, **Workers**,
-**Tasks** (the session's numbered tasks or background Agent runs), **Processes** (the background shells
-it started with `run_in_background`), and **Workflows** (multi-agent runs) — each of which
+**Overview** lists sessions and agents beside the selected scope's **change map**. In the 0.13 default
+layout, the lists occupy 73% of the panel width. **Sessions**, **Workers** and **Processes** open side
+by side, while **Tasks** and **Workflows** start folded to rails. Your saved layout choices stay in place.
+The left nav groups its rows under five tabs — **Sessions**, **Workers**, **Processes** (the background
+shells it started), **Tasks** (the session's numbered tasks or background Agent runs), and **Workflows**
+(multi-agent runs) — each of which
 opens with a one-line description of what it lists; every tab and change-map section also carries a
-hover description. A **Group tabs** toggle beside the tab strip puts all five side by side as the
-columns of one group instead — **Sessions · Workers · Processes · Tasks · Workflows** — each resizable by dragging
-the divider between two of them and foldable to a named rail. Selecting a Workers, Processes, Tasks or Workflows row opens that thing's **feed** below the change-map
+hover description. The **Group tabs** toggle switches between individual tabs and the default
+columns of one group — **Sessions · Workers · Processes · Tasks · Workflows** — each resizable by dragging
+the divider between two of them and foldable to a named rail. Selecting a Workers, Processes, Tasks or Workflows row opens that thing's **feed** in the Timeline
 (see [Feed](#feed--what-one-thing-is-doing-right-now)); selecting a **Sessions** row pins what the whole
 observatory reviews. A **title bar** across the top carries a **session
 label** (the session by its name — a label, not a control: the Sessions tab and the Timeline's selector
@@ -737,10 +744,17 @@ share the existing session cache and 45-second deadline. The panels never wait f
 
 ```console
 $ oak fleet --json | jq -c '.workers[] | {title, machine, kind, state}'
-{"title":"Validate the dataset","machine":"lab","kind":"claude","state":"working"}
-{"title":"Check model inputs","machine":"lab","kind":"codex","state":"blocked"}
+{"title":"Pipeline: scaling, validation, tests","machine":"workstation","kind":"claude","state":"gone"}
+{"title":"Hotfix: clamp scale() so a constant column cannot divide by zer…","machine":"workstation","kind":"claude","state":"gone"}
+```
 
-$ oak sessions --json --workers --machine lab
+The simulator creates transcripts and edits without native agent processes, so these workers read
+`gone`. The tour turns **Active only** off to keep their rows visible.
+
+For a saved machine named `lab`, run:
+
+```sh
+oak sessions --json --workers --machine lab
 ```
 
 `oak multitask --json` continues to provide the change maps, workflow runs, tasks and collision data.
@@ -807,28 +821,31 @@ task was in progress, along with the agent's replies:
 
 ```console
 $ oak feed --kind task --id 57e216e743ae
-Add feature scaling to the pipeline  ▣ audit log · 21:43:43 · task
+Add feature scaling to the pipeline  ▣ audit log · 19:43:25 · task
 
-21:43:43   TodoWrite Add feature scaling to the pipeline
-21:43:43   TaskCreate Add feature scaling to the pipeline
-21:43:43   TaskCreate Validate the training dataset
-21:43:43   TaskCreate Tests and docs
-21:43:43   TaskCreate Retire the legacy scaler
-21:43:43   TaskCreate Profile the pipeline
-21:43:43   TaskCreate Tune the scaler for sparse columns
-21:43:43   TaskUpdate 1
-21:43:43   said — Adding scale() — z-score standardization so features share a range before
+19:43:25   TodoWrite Add feature scaling to the pipeline
+19:43:25   TaskCreate Add feature scaling to the pipeline
+19:43:25   TaskCreate Validate the training dataset
+19:43:25   TaskCreate Tests and docs
+19:43:25   TaskCreate Retire the legacy scaler
+19:43:25   TaskCreate Profile the pipeline
+19:43:25   TaskCreate Tune the scaler for sparse columns
+19:43:25   TaskUpdate 1
+19:43:25   said — Adding scale() — z-score standardization so features share a range before
 training.
-21:43:43   Edit /tmp/obs-demo/ws/observatory-demo/src/features.py
-21:43:43   said — Scaling the features in the training entrypoint before they reach the model.
-21:43:43   Edit /tmp/obs-demo/ws/observatory-demo/src/train.py
-21:43:43   said — Quick sanity run of the pipeline before moving on.
-21:43:43 ✗ Bash python src/train.py
-21:43:43   said — Guarding scale() against a column with fewer than two points, which made stdev()
+19:43:25   Edit
+/tmp/obs-demo/ws/observatory-demo/src/features.py
+19:43:25   said — Scaling the features in the training entrypoint before they reach the model.
+19:43:25   Edit
+/tmp/obs-demo/ws/observatory-demo/src/train.py
+19:43:25   said — Quick sanity run of the pipeline before moving on.
+19:43:25 ✗ Bash python src/train.py
+19:43:25   said — Guarding scale() against a column with fewer than two points, which made stdev()
 raise.
-21:43:43   Edit /tmp/obs-demo/ws/observatory-demo/src/features.py
-21:43:43   Bash python src/train.py
-21:43:43   TodoWrite Validate the training dataset
+19:43:25   Edit
+/tmp/obs-demo/ws/observatory-demo/src/features.py
+19:43:25   Bash python src/train.py
+19:43:25   TodoWrite Validate the training dataset
 ```
 
 #### Right detail → the change-map
@@ -920,9 +937,14 @@ ready-to-paste** prompt about one action, edit, subagent, or task — the observ
 context and hands it to *your own* agent; it **never calls a model itself**:
 
 ```console
-$ oak chat-context --edit 2 --json                # → { "prompt": "…before/after + reasoning…" }
+$ oak chat-context --edit 2 --json
+{"prompt":"I'm reviewing a Edit action Claude Code took in this session: /tmp/obs-demo/ws/observatory-demo/src/train.py\n\nClaude's own reasoning for this:\nScaling the features in the training entrypoint before they reach the model.\n\n--- before ---\nfrom features import summarize\n\nprint(summarize([1.0, 2.0, 3.0]))\n\n--- after ---\nfrom features import summarize, scale\n\nfeatures = scale([1.0, 2.0, 3.0])\nprint(summarize(features))\n\n\nPlease explain what this does and whether it looks correct."}
+
 $ oak chat-context --task 57e216e743ae --json
+{"prompt":"I'm reviewing the task \"Add feature scaling to the pipeline\" in this Claude Code session.\n\nPlease explain what this does and whether it looks correct."}
+
 $ oak chat-context --agent demosub1 --json
+{"prompt":"I'm reviewing the work of subagent general-purpose: Write pipeline tests in this Claude Code session.\n\nPlease explain what this does and whether it looks correct."}
 ```
 
 Both `tasklog` and `chat-context` are **additive** — mined from the transcript + the local tracelet, they
@@ -979,16 +1001,16 @@ flagged command, a read outside the workspace, a web fetch and an MCP call:
 
 ```console
 $ oak risk
-Risk  1 flagged · 1 high · session demo-ba9da914
+Risk  1 flagged · 1 high · session demo-7f87d39b
 
 ● HIGH  rm -rf build/
        recursive/forced delete (rm -rf)
 
 Outside the workspace  1 edit(s) across 1 file(s)
-  ↗ ~/.claude/oak/.demo-scratch/demo-ba9da914/profile-report.md
+  ↗ ~/.claude/oak/.demo-scratch/demo-7f87d39b/profile-report.md
 
 $ oak egress
-Egress  3 destination(s) · 1 remote · session demo-ba9da914
+Egress  3 destination(s) · 1 remote · session demo-7f87d39b
 
 remote   web   docs.pytest.org
 unknown  mcp   linear
@@ -1001,7 +1023,7 @@ lifts the eight-row cap):
 
 ```console
 $ oak risk --root observatory-demo/src/models
-Risk  1 flagged · 1 high · session demo-ba9da914
+Risk  1 flagged · 1 high · session demo-7f87d39b
 
 ● HIGH  rm -rf build/
        recursive/forced delete (rm -rf)
@@ -1009,7 +1031,7 @@ Risk  1 flagged · 1 high · session demo-ba9da914
 Outside the workspace  5 edit(s) across 3 file(s)
   ↗ /tmp/obs-demo/ws/observatory-demo/src/features.py ×3
   ↗ /tmp/obs-demo/ws/observatory-demo/src/train.py
-  ↗ ~/.claude/oak/.demo-scratch/demo-ba9da914/profile-report.md
+  ↗ ~/.claude/oak/.demo-scratch/demo-7f87d39b/profile-report.md
 ```
 
 Both audits report what was **exercised, never what was approved**. Claude Code writes **nothing** to the
@@ -1030,14 +1052,14 @@ caused. One row per turn you took, in order, each carrying what that ask produce
 
 ```console
 $ oak prompts
-Prompts  3 asked · 3 produced edits · 8 edit(s) total · session demo-ba9da914
+Prompts  3 asked · 3 produced edits · 8 edit(s) total · session demo-7f87d39b
 
 #1  Add feature scaling and dataset validation to the training pipeline.
-       107ms  3e 3f 2fo · 7k tok · 2t · ⤺
+       115ms  3e 3f 2fo · 7k tok · 2t · ⤺
 #2  Now the tests and the usage docs, and drop the legacy scaler.
-        68ms  3e 3f 3fo · 1k tok · 3t · 1a · 1w
+        72ms  3e 3f 3fo · 1k tok · 3t · 1a · 1w
 #3  Profile it and leave me the report somewhere outside the tree.
-        30ms  2e 2f 2fo · 1k tok · 2t
+        33ms  2e 2f 2fo · 1k tok · 2t
 
 work is attributed to the prompt that STARTED it — a shell launched here belongs here even if it exits later
 ```
@@ -1050,7 +1072,7 @@ you actually said. `--id <n>` prints one ask with everything it caused:
 
 ```console
 $ oak prompts --id 1
-#1  21:43:43 · 107ms
+#1  19:43:25 · 115ms
 
 Add feature scaling and dataset validation to the training pipeline.
 
@@ -1068,8 +1090,8 @@ Add feature scaling and dataset validation to the training pipeline.
 stripped, the log you expand to review. `--json` emits the same rows as
 `{ session, summary, prompts[] }`, and the change map carries them under its own `prompts[]` key.
 
-In both editors this is a **window of its own**, in the bottom dock immediately left of the Overview —
-so the list of asks stays visible while you read what one of them produced. Each row **expands to show
+In both editors, **Prompts** is a tab in the Timeline. The default grouped layout shows it beside Feed,
+so the asks stay visible while you read what they produced. Each row **expands to show
 the agent's response** to that ask. Selecting a row **scopes the Overview beside it**: its fleet (only the
 subagents that ask spawned), its workflow runs, its background shells, and the whole change map —
 folders and files. The bulk actions retarget to it ("Accept All in #1"), and any pane that
@@ -1091,9 +1113,9 @@ be at the bottom of a narrow pane:
 
 ```console
 $ oak processes
-Processes  1 running · 3 total · 1 failed · session demo-ba9da914
+Processes  1 running · 3 total · 1 failed · session demo-7f87d39b
 
-running  demo-serve    125ms · 62B out
+running  demo-serve    133ms · 62B out
              Serve the docs preview
 exit 0   demo-tests      2ms · 51B out
              Watch the test suite
@@ -1108,7 +1130,7 @@ that tail is the only view of what it is actually doing:
 
 ```console
 $ oak processes --id demo-serve
-demo-serve  running · 125ms
+demo-serve  running · 133ms
 
 Serve the docs preview
 
@@ -1132,7 +1154,7 @@ One workspace accumulates many Claude Code sessions, and the work you want to re
 one running now. The **Sessions** tab — the first tab of the Overview's left nav in both editors — lists
 the sessions of this machine and of every saved machine in one list, newest activity first, each other
 machine's rows naming it; one line per machine above the rows says when it was read, or why it could not be.
-Search, Active and Sort cover the whole list. Active only retains live sessions, sessions whose workers are
+Search, Active only and Sort cover the whole list. Active only retains live sessions, sessions whose workers are
 still at it, pending work and the review pin. Under a session whose workers are still at it, one row counts them by state; a click
 opens it into a group per state, those waiting on a person first, and a click on a worker reviews its
 session.
@@ -1178,7 +1200,7 @@ title scan cached in a small on-disk sidecar per session. Each row shows the ses
 
 ```console
 $ oak sessions --json
-{"active":"demo-ba9da914","sessions":[{"id":"demo-ba9da914","workspace":"/tmp/obs-demo/ws","origin":"local","machine":"this machine","title":"Pipeline: scaling, validation, tests","lastActiveMs":1790473423902.68,"lastTurnMs":1790473423907,"liveMs":1790473423902.68,"attention":null,"tab":null,"current":true,"edits":8,"pending":8,"files":7,"added":59,"removed":10,"lastEdit":9,"tokens":9280,"cached":0,"durationMs":207,"storeBytes":7149,"storePath":"/tmp/obs-demo/home/.claude/oak/demo-ba9da914","model":"Opus 4.8","effort":"high","agent":"claude","phase":"working","phaseConfidence":"high","activeWorkers":[]},{"id":"demo-6841aa10","workspace":"/tmp/obs-demo/ws/observatory-demo","origin":"local","machine":"this machine","title":"Hotfix: clamp scale() so a constant column cannot divide by zer…","lastActiveMs":1790473423787.7693,"lastTurnMs":1790473423789,"liveMs":1790473423787.7693,"attention":null,"tab":null,"current":false,"edits":1,"pending":1,"files":1,"added":2,"removed":0,"lastEdit":1,"tokens":435,"cached":0,"durationMs":5,"storeBytes":1094,"storePath":"/tmp/obs-demo/home/.claude/oak/demo-6841aa10","model":"Opus 4.8","effort":"high","agent":"claude","phase":"working","phaseConfidence":"high","activeWorkers":[]}]}
+{"active":"demo-7f87d39b","sessions":[{"id":"demo-7f87d39b","workspace":"/tmp/obs-demo/ws","origin":"local","machine":"this machine","title":"Pipeline: scaling, validation, tests","lastActiveMs":1798055005602.711,"lastTurnMs":1798055005607,"liveMs":1798055005602.711,"attention":null,"tab":null,"current":true,"edits":8,"pending":8,"files":7,"added":59,"removed":10,"lastEdit":9,"tokens":9280,"cached":0,"durationMs":222,"storeBytes":7530,"storePath":"/tmp/obs-demo/home/.claude/oak/demo-7f87d39b","model":"Opus 4.8","effort":"high","agent":"claude","phase":"working","phaseConfidence":"high","activeWorkers":[],"workspacePath":"/tmp/obs-demo/ws","workspaceExists":true},{"id":"demo-01d24ed9","workspace":"/tmp/obs-demo/ws/observatory-demo","origin":"local","machine":"this machine","title":"Hotfix: clamp scale() so a constant column cannot divide by zer…","lastActiveMs":1798055005480.6777,"lastTurnMs":1798055005482,"liveMs":1798055005480.6777,"attention":null,"tab":null,"current":false,"edits":1,"pending":1,"files":1,"added":2,"removed":0,"lastEdit":1,"tokens":435,"cached":0,"durationMs":5,"storeBytes":1138,"storePath":"/tmp/obs-demo/home/.claude/oak/demo-01d24ed9","model":"Opus 4.8","effort":"high","agent":"claude","phase":"working","phaseConfidence":"high","activeWorkers":[],"workspacePath":"/tmp/obs-demo/ws/observatory-demo","workspaceExists":true}]}
 ```
 
 `active` is the session that resolves for the current directory. Each row carries its `id`,
@@ -1213,13 +1235,14 @@ live. Its title is the worker's own description, and its id is the full one the 
 
 ```console
 $ oak feed --kind agent --id demosub1 --limit 4
-Write pipeline tests  ● live · 21:43:43 · agent
+Write pipeline tests  ● live · 19:43:25 · agent
 Following worker log; no completion recorded yet.
 
-21:43:43   TodoWrite Write tests for scale/summarize/validate
-21:43:43   said — Covering scale, summarize, and both validate branches.
-21:43:43   Write /tmp/obs-demo/ws/observatory-demo/tests/test_pipeline.py
-21:43:43   said — Tests written and passing locally.
+19:43:25   TodoWrite Write tests for scale/summarize/validate
+19:43:25   said — Covering scale, summarize, and both validate branches.
+19:43:25   Write
+/tmp/obs-demo/ws/observatory-demo/tests/test_pipeline.py
+19:43:25   said — Tests written and passing locally.
 ```
 
 A recorded completion makes the worker's feed an **audit log** with its exact end time. Add `--follow`
@@ -1245,7 +1268,7 @@ output, so they carry no timestamp of their own:
 
 ```console
 $ oak feed --kind process --id demo-serve
-Serve the docs preview  ● live · 21:43:43 · process
+Serve the docs preview  ● live · 19:43:25 · process
 
 Serve the docs preview
 … running python -m http.server 8000
@@ -1261,7 +1284,7 @@ metrics** — duration, tokens, tool-use count, status — which is what makes t
 Task call via the transcript's `toolUseResult` block (which conveniently carries the `agentId`,
 `totalDurationMs`, `totalTokens`, `totalToolUseCount`, and `status`).
 
-It lands as a **Subagents** node in the sidebar **Actions** view of both editors — each subagent expands
+It lands as a **Subagents** node in the Timeline's **Actions** tab in both editors — each subagent expands
 into its own reads / edits / bash / web calls:
 
 ```text
@@ -1275,17 +1298,12 @@ into its own reads / edits / bash / web calls:
         ✓  WebFetch  docs.python.org/3/library/statistics.html
 ```
 
-The same view is one command away — each subagent as a `▸` row (its `agentType` with its action and
-edit counts), followed by its description and its own timeline (`--all` expands every action):
+The same view is one command away. `oak subagents` prints each subagent as a `▸` row, followed by its
+description and timeline. For complete action targets without the text listing's width limit, use JSON:
 
 ```console
-$ oak subagents
-Subagents  1 subagent(s) · 2 action(s) · 1 edit(s) · session demo-ba9da914
-
-▸ general-purpose  2 action(s) · 1 edit(s)
-   Write pipeline tests
-     [todo]    TodoWrite Write tests for scale/summarize/validate
-     [edit]    Write /tmp/obs-demo/ws/observatory-demo/tests/test_pipeline.py
+$ oak subagents --json | jq -c '.subagents[] | {agentId, agentType, description, actions: [.actions[] | {tool, target}]}'
+{"agentId":"demosub1","agentType":"general-purpose","description":"Write pipeline tests","actions":[{"tool":"TodoWrite","target":"Write tests for scale/summarize/validate"},{"tool":"Write","target":"/tmp/obs-demo/ws/observatory-demo/tests/test_pipeline.py"}]}
 ```
 
 The verb is aliased as `agents`, and `--all` expands past the 8-action-per-subagent cap. Expand a
@@ -1305,7 +1323,7 @@ leak into another. The demo runs one session in its project, so the digest says 
 
 ```console
 $ oak siblings
-no sibling sessions in this project (only demo-ba9da914).
+no sibling sessions in this project (only demo-7f87d39b).
 ```
 
 With siblings, it opens with a `Fleet` line counting the sessions, the active ones and the pending
@@ -1313,7 +1331,7 @@ edits across siblings, then gives each session one row — `●` active or `○`
 characters of its id (`(you)` marks the caller), its edits, pending count, last activity and high-risk
 count — with the files it touched indented below.
 
-The verb is aliased as `fleet`. `--json` defaults to **siblings only** (excludes the calling session);
+`oak fleet` lists named workers; `oak siblings` supplies this separate digest. `--json` defaults to **siblings only** (excludes the calling session);
 `--all` folds self back in; and **`--repo`** widens the digest to **every git worktree** of the repo, adding each session's **worktree /
 branch / phase** and a cross-agent **conflicts** count — the same live-conflict data the **Actions** view leads with,
 git-free. With `oak sync`, `--repo` also lists your other machines' sessions of the repository from the local database,
@@ -1328,13 +1346,13 @@ each `tool_use → tool_result` timestamp gap):
 
 ```console
 $ oak metrics
-Metrics  session demo-ba9da914
+Metrics  session demo-7f87d39b
 
   edits         8  +59 -10  8 pending · 0 kept · 0 undone
   actions       41  1 error(s)
   subagents     1  2 action(s) · 1 edit(s)
-  tool latency  median 1ms · p95 1ms · max 8ms (40 call(s))
-  span          197ms
+  tool latency  median 1ms · p95 1ms · max 10ms (40 call(s))
+  span          212ms
 ```
 
 `subagents`, `siblings` and `metrics` are all **additive** — like the Actions timeline they're mined from
@@ -1343,6 +1361,64 @@ fields — **`subagents`**, **`subagentsSummary`**, **`fleet`**, **`fleetSummary
 unchanged `{ session, summary, actions, groups }`; every existing shape stays as it was.
 
 ---
+
+### Tracelets and shared traces
+
+**Show Tracelet** in either editor opens the session's activity, edits, logs, file versions and sync
+state. The view refreshes while visible and identifies fetched copies. **Open Trace** builds a
+read-only trace; **Export Trace** previews it before saving, and the folder button opens its files.
+The CLI exposes the same record:
+
+```console
+$ oak tracelet --session demo-7f87d39b --section edits --limit 2
+tracelet demo-7f87d39b
+  /tmp/obs-demo/home/.claude/oak/demo-7f87d39b
+
+edits   the newest 2 of 9
+  19:43:25  #8     Edit         pending /tmp/obs-demo/ws/observatory-demo/src/features.py
+  19:43:25  #9     Write        pending /tmp/obs-demo/home/.claude/oak/.demo-scratch/demo-7f87d39b/profile-report.md
+
+$ oak export --preview
+Trace preview · 43675 bytes
+  summary  1
+  edits  9
+  skips  0
+  prompts  3
+  actions  41
+  tasks  7
+  subagents  1
+  egress  2
+  outsideWrites  1
+  observations  1
+  usage  1
+
+$ oak export --out trace.json
+✓ wrote the full session trace to trace.json (9 edit(s), 41 action(s))
+
+$ oak open trace.json
+Pipeline: scaling, validation, tests
+Session demo-7f87d39b
+Exported 2026-12-23T19:43:30.984Z by oak 0.13.0-dev.0
+Root /tmp/obs-demo/ws
+
+9 edits · 7 files · 3 prompts · 41 actions · 1 subagents
+  /tmp/obs-demo/ws/observatory-demo/src/features.py  +16 −1
+  /tmp/obs-demo/ws/observatory-demo/src/train.py  +3 −2
+  /tmp/obs-demo/ws/observatory-demo/src/models/dataset.py  +7 −0
+  /tmp/obs-demo/ws/observatory-demo/tests/test_pipeline.py  +12 −0
+  /tmp/obs-demo/ws/observatory-demo/docs/USAGE.md  +12 −0
+  /tmp/obs-demo/ws/observatory-demo/src/legacy_scaler.py  +0 −7
+  /tmp/obs-demo/home/.claude/oak/.demo-scratch/demo-7f87d39b/profile-report.md  +9 −0
+```
+
+The trace contains raw captured edits; the review list combines edits to the same code into review
+units, which is why this export has nine edits while `oak list` has eight rows. The preview counts
+sections, reports omissions and masks flags for likely secrets. The saved file retains flagged text.
+
+Use **Open Trace File…** in either editor, `oak tui --open trace.json`, or the terminal palette's
+`open trace.json` to read the file without the original workspace. The viewer offers files, diffs,
+prompts and actions, with no Keep or Undo. `oak open --session <id>` reads the same view live from
+the tracelet. These controls are available independently of the 42-step tour.
 
 ## 8 · The terminal: herdr, Observatory and Review
 
@@ -1367,6 +1443,12 @@ pane in herdr; `Tab` goes to its review. The demo has no live pane, so it remain
 A pinned conversation opens at its newest message and follows the tail; after scrolling back,
 `End` or the `↓ newest` control returns to it.
 
+Pin the demo session and open **Docs** beside its conversation. Its **Tracelet** row shows the session
+record; **Session**, **Pending edits**, **Usage** and **Agents** summarize it. The Files section includes
+`docs/USAGE.md` and the outside profiling report. Open a file, search with Ctrl+F, and drag over its text
+to copy it. The Git rows inspect the temporary repository; CI and PRs explain when no GitHub remote
+or signed-in `gh` is available. Press `T` in Observatory to inspect the same tracelet without Docs.
+
 For a live session, press `c` to focus the reply box. Review comments and quoted replies prepare an
 editable draft there. Enter explicitly submits it through herdr, and a failed send keeps the draft.
 A blocked agent, an agent with a question waiting, or a session with no live pane, offers no reply
@@ -1375,7 +1457,8 @@ box: those drafts are copied to the clipboard, and permission prompts are answer
 While herdr owns the keyboard, herdr’s own prefix (`ctrl+b` unless its config sets another) then `m`
 returns to OAK’s tabs, the prefix then `M` selects and pins herdr’s focused conversation in Observatory,
 and the prefix then `V` opens Review on it. `F1`, `F2` and `F3` raise the herdr, Observatory and Review
-tabs from any tab, this one included, before herdr sees them, unless herdr’s config binds one. The
+tabs from any tab, this one included, before herdr sees them, unless herdr’s config binds one. From
+herdr, `F2` and `F3` also select its focused pane’s session, like prefix then `M` or `V`. The
 plugin’s **Open in OAK** action does the same as `M` from herdr: it selects the focused pane’s
 conversation in Observatory. Pane split (`|`, `-`), zoom (`z`) and the view picker (`v`) are plain keys
 on the Observatory; `?` lists every binding.

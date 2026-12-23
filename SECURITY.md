@@ -278,7 +278,34 @@ connection and permissions. OAK’s network paths are:
   `"remoteTitles": false` in `~/.claude/oak/prefs.json`) turns it off
   and deletes the cache; `oak titles --on` turns it back on.
 
+The Docs pane adds read-only Git and GitHub views for a session's repository. Git runs with
+`--no-optional-locks`, and diff reads disable `diff.autoRefreshIndex`, so these reads do not take
+`index.lock`. CI and PRs use the signed-in GitHub CLI's credentials. They read while their row or tab
+is visible, about every 30 seconds, or every 10 seconds while a run is active. They neither change
+the repository nor submit GitHub actions. Remote images in Markdown show their alt text and URL;
+Docs does not fetch them.
+
 herdr has its own update check at `herdr.dev`; OAK does not configure it.
+
+## Sharing traces
+
+`oak export` writes a session trace containing recorded text and diffs. The preview reports section
+counts, size, omitted content and masked flags for likely secrets. Detection is heuristic; a missing
+flag does not establish that the trace contains no secrets. The saved trace retains flagged text.
+Review it before sharing. Export limits the whole JSON document to 64 MiB and records omissions in `errors`.
+
+`oak open`, **Open Trace File…** in either editor, and the terminal trace viewer read the supplied file
+without opening the workspace paths it names. They show text and diffs read-only, remove terminal controls,
+and offer no Keep, Undo, comment or send actions. A fetched session copy also refuses decisions and
+comment changes; review it on the machine that owns it.
+
+## Agents started from briefs
+
+Before starting a delegated agent, OAK trusts its folder in the native CLI's configuration.
+Claude Code starts in auto mode, falling back to `dontAsk` when auto mode is unavailable.
+Codex starts with approval never inside its sandbox unless its configured arguments override that policy.
+OAK fails the start if a prompt still requires a person. These settings govern the agent's actions;
+they are separate from OAK's read-only trace viewers.
 
 Because the tracelets folder holds whole-file snapshots (often of secret-bearing files), we
 take its handling seriously and welcome reports of anything that weakens it.

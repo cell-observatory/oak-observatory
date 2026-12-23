@@ -132,7 +132,7 @@ Every edit is recorded automatically. Review it in the terminal app's **Review**
 homepage, nothing to install. In your editor, run **Start Demo Mode** from the VS Code command palette or JetBrains Find Action, use
 the buttons at the end of the Overview's nav bar, or click **Try the demo** in an empty panel. It replays a scripted
 session through the real pipeline in an isolated `demo-*` session and an `observatory-demo/` folder it
-creates in the current directory, then walks you through every panel. In the terminal the same replay is
+creates in the current directory, then walks you through the review panels. In the terminal the same replay is
 `oak demo`, and `oak demo --tour` prints the tour as prose. Starting it
 again resets it; **Exit Demo Mode** (or `oak demo --clean`) removes every trace.
 
@@ -160,6 +160,15 @@ session and its sync state, in the tracelets folder (`~/.claude/oak/`; `oak trac
 `oak tracelet --move <dir>` moves it). `oak tracelet --session <id>` shows one in sections, each in time order:
 activity, edits, logs, versions and sync. `--section <name>` shows one of them, `--limit <n>` the newest n entries
 of each (200 by default), and `--json` all of it.
+
+In either editor, **Show Tracelet** opens these sections, with controls to open the session trace,
+export it, or open its folder. In the terminal Observatory, press `T` or click **↗ tracelet**.
+The views refresh while visible and label a fetched copy with its source machine.
+
+OAK 0.13.0 renames the default folders to `~/.claude/oak/`, `oak-index/` and `oak-move/`.
+It leaves links at the old names so older processes keep working. A tracelets folder you moved stays
+where it is. If Windows cannot rename an open folder, OAK keeps using it and retries on a later start.
+See [the upgrade guide](https://cell-observatory.github.io/oak-observatory/install.html#upgrading-to-0-13-0) for project preferences and conflicting folders.
 
 ### Share a session trace
 
@@ -217,6 +226,9 @@ tab, or from OAK's own tabs when herdr's prefix is `ctrl+q`; pressed once on the
 after the two seconds OAK waits for the second, or before the next key you press there. `:` opens the palette (every
 command, and find anything); `?` lists every key from your own keymap.
 
+From herdr, `F2` pins the focused pane's session in Observatory and `F3` opens its Review, like prefix then
+`M` or `V`. A shell pane with no session leaves the selected tab's session unchanged.
+
 **herdr.** OAK uses **herdr** as its required terminal backend. **Install oak, get herdr**: the
 installers install the version pinned in `herdr.lock` (currently 0.9.5), verify its checksum, install
 the Claude and Codex integrations, and link OAK’s herdr plugin. A newer installed herdr is preserved.
@@ -244,23 +256,28 @@ whenever it is missing, and OAK types the monitor's command only into the monito
 herdr's server restarts, so OAK's herdr plugin starts the monitor again as the server starts, wherever
 the installers, `oak update` or `oak doctor --fix` linked it ([herdr tab](https://cell-observatory.github.io/oak-observatory/tui-herdr.html#tab-names-and-the-btop-tab)).
 
-**Session docs.** On Linux and macOS, OAK's herdr plugin shows the markdown files an agent's session wrote in a pane
-beside that agent's pane. The pane opens on its own when an agent pane at least 120 columns wide takes focus and its
-session has written markdown, or when the session writes its first markdown file; it takes half the agent pane,
-leaves focus on the agent, follows focus to another agent with markdown, and closes on anything else. It draws
-markdown as Codex's sidebar does (headings, lists and task lists, quotes, code with syntax colour, footnotes, tables
-fitted to the pane, math and Mermaid flowcharts) and PNG, JPEG, GIF and WebP images; a click on a local file link
-opens that file in the pane. `e` edits the shown file in a terminal editor, and the pane reloads a file that changes
-on disk. `prefix+f` opens a path selected
-in herdr's copy mode (prefix, `[`, move, `v`, extend, `prefix+f`), or without a selection offers the paths on the
-agent's screen; a mouse selection does not reach herdr plugins. Ctrl+click opens `file://` links where a program
-prints them. `oak docs auto-open off` stops it opening on its own; herdr's **Show session docs** action opens it on
-demand. Last in its list, under **Store**, the session's trace opens rendered as `oak open` renders an exported one,
-built live from its tracelet in a separate process: `enter` on an edit shows its diff, `v` switches to the raw JSON, `x`
-exports it after a preview, `o` shows the tracelet's folder and `r` builds it again. A listed or opened `.json` file that
-is an exported trace renders the same way; any other `.json` file is pretty-printed. Not in the VS Code or JetBrains
-extensions, or on Windows
-([plugin README](packages/herdr-plugin/README.md#session-docs-pane)).
+**Session docs.** On Linux and macOS, OAK's herdr plugin opens session files beside the agent.
+The Observatory's **Docs** view offers the same tabs beside the pinned conversation.
+The list starts with **Tracelet**, then **Session**, **Pending edits**, **Usage** and **Agents**.
+Git workspaces add **Changes**, **Commits & edits**, **Worktrees**, **CI** and **PRs**.
+Files, subagents and Codex side chats follow. Git and GitHub rows only read; CI and PRs need a signed-in `gh`.
+
+Docs discovers files written, read or cited by the session, including Markdown written through shell commands.
+It renders Markdown, local images, math and supported Mermaid diagrams, colors source code and diffs, and
+shows line numbers for text in wide panes. Drag to select and copy text, or use Shift+arrows and Ctrl+C.
+`e` opens a file in your terminal editor; `oak docs open <path>[:L[-M]]` opens one beside the current agent.
+In herdr, `prefix+f` opens a path selected in copy mode, or offers paths from the screen and the session.
+
+The herdr pane opens automatically for Markdown in an agent pane at least 120 columns wide.
+`oak docs auto-open off` disables that behavior; **Show session docs** opens it manually.
+`›` hides it to a rail and `‹` restores it, keeping its tabs across an update.
+The Observatory view follows the pinned session and uses OAK's pane controls instead.
+
+In **Tracelet**, `t` opens the session trace read-only: files, edit diffs, masked secret flags, prompts and actions.
+In that trace, `r` rebuilds it, `x` previews and exports it, and `o` opens the tracelet folder.
+`v` shows raw JSON in herdr; use `V` in Observatory's Docs, where `v` opens the view picker.
+An exported trace file opens in the same reader. The session docs pane is separate from the editors'
+**Show Tracelet** and **Open Trace File…** commands. See [Session docs](https://cell-observatory.github.io/oak-observatory/tui-herdr.html#session-docs) for keys, rendering limits and platform support.
 
 **Other machines.** From a plain terminal, `oak attach [machine]` hands the terminal to herdr the way
 `tmux attach` does (detach with `ctrl+b` then `q`), `oak agent start --kind claude|codex [--machine <label>]`
@@ -337,6 +354,10 @@ each message of the account once across the machines whose usage the local datab
 
 ## In the editors
 
+Review opens first; File History and Stats start folded. Overview groups Sessions, Workers and
+Processes beside the change map, with Tasks and Workflows folded to rails. Timeline starts grouped
+with Feed widest. Your saved layout choices stay in place.
+
 Both editors retain Review, Overview, and the **Feed**, which reads the
 conversation. The editors' **Review** tab lists the session's pending changes — scoped to one ask when
 a prompt is selected — and opens them in the editor: one unit's net diff per row, or everything listed
@@ -346,10 +367,10 @@ comments, and quote actions prepare a draft and ask for an explicit send. If its
 pane, the clipboard draft remains available. Comments are marked sent only after an acknowledged
 submission. The herdr jump (`↗ herdr`, `t`) and live machine → workspace → pane → session tree are
 TUI-only. Editors read transcripts and submit replies through herdr via `oak prompt`; herdr's **Open in
-OAK** action requires an attached `oak` terminal. Overview → Sessions in VS Code and JetBrains lists
-sessions on the workspace's machine, grouped by project with this workspace first; each row shows its
-title, tokens, duration, model and edit count, and remote editor windows list sessions on their remote
-host.
+OAK** action requires an attached `oak` terminal. Overview → Sessions in VS Code and JetBrains merges
+sessions from every machine, newest activity first, with machine badges on remote rows. Each row shows
+its title, tokens, duration, model and edit count. Remote editor windows read their own host as the
+local machine. Fetched copies remain readable offline, with decisions disabled.
 
 ## The local database and `oak sync`
 

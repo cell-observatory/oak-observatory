@@ -9506,6 +9506,10 @@ function usage(): void {
       `                       Its Tracelet row opens the session's tracelet as oak tracelet shows it, read again\n` +
       `                       every 2 s; there t opens its trace as oak open --session shows it (r builds it again,\n` +
       `                       v raw JSON, x export, o tracelet folder); a listed .json trace file renders alike\n` +
+      `                       The Observatory's Docs view follows the pinned session with the same tabs;\n` +
+      `                       there V shows raw JSON. Session, Pending edits, Usage and Agents summarize\n` +
+      `                       the session; Git workspaces add Changes, Commits & edits, Worktrees, CI and PRs.\n` +
+      `                       Drag to select and copy text, or use Shift+arrows and Ctrl+C.\n` +
       `                       docs auto-open on|off controls automatic opening\n` +
       `  docs open <path>[:L[-M]]  open a file beside the current agent from inside its herdr pane\n` +
       `  server start|stop|status [--json]  local focus endpoint; herdr owns terminals and agents\n` +
@@ -9747,12 +9751,14 @@ function usage(): void {
       `                       herdr · Observatory · Review; --tab herdr|observatory|review selects a tab\n` +
       `                       Observatory: arrows preview (Review follows), Enter pins, c replies,\n` +
       `                       t focuses herdr, R resolves and X stops (both ask first), B includes\n` +
-      `                       archived sessions.\n` +
+      `                       archived sessions; T opens the tracelet and y copies the session id or path.\n` +
       `                       Review: a keep, u undo, U redo, A keep all, D undo all.\n` +
       `                       : opens the palette: every command, and find anything.\n` +
-      `                       Tab / shift+Tab switch OAK tabs. herdr's tab bar starts agents; on the\n` +
+      `                       F1/F2/F3 select herdr/Observatory/Review. From herdr, F2 and F3 follow its\n` +
+      `                       focused session, unless herdr binds the key. Tab / shift+Tab switch OAK tabs.\n` +
+      `                       herdr's tab bar starts agents; on the\n` +
       `                       herdr tab, herdr's prefix (ctrl+b unless its config sets another) then m\n` +
-      `                       returns to OAK and M pins herdr's focused session in the Observatory.\n` +
+      `                       returns to OAK, M pins herdr's focused session in Observatory, and V opens Review.\n` +
       `                       Ctrl+q twice quits OAK on every tab (repeat within two seconds); when\n` +
       `                       herdr's prefix is ctrl+q, the herdr tab passes it to herdr and OAK quits\n` +
       `                       from its own tabs.\n` +
