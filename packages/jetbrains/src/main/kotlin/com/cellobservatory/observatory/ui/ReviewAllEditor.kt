@@ -306,11 +306,19 @@ class ReviewAllEditor(private val project: Project, private val file: ReviewAllV
     private data class PreviewLine(val kind: Char, val before: String, val after: String)
     private data class PageBlock(val spec: ReviewAllSpec, val before: String?, val after: String?, val local: String? = null, val lines: List<PreviewLine>? = null)
 
-    /** Compare off the EDT and retain only a bounded hunk preview for large reviews. */
+    /** Compare off the EDT and retain only a bounded hunk preview for large reviews. A block too large to compare
+     *  here, by size or because the platform's comparison gives up on it, previews as one line that points to its
+     *  full diff, so the rest of its page still loads. */
     private fun previewLines(before: String, after: String): List<PreviewLine> {
+        val tooLarge = listOf(PreviewLine('@', "This block is too large to preview here; open its full diff from Review", ""))
+        if (before.length + after.length > DiffPreviews.MAX_COMPARE_CHARS) return tooLarge
         val left = before.split('\n'); val right = after.split('\n')
-        val fragments = com.intellij.diff.comparison.ComparisonManager.getInstance().compareLines(before, after,
-            com.intellij.diff.comparison.ComparisonPolicy.DEFAULT, com.intellij.openapi.progress.EmptyProgressIndicator())
+        val fragments = try {
+            com.intellij.diff.comparison.ComparisonManager.getInstance().compareLines(before, after,
+                com.intellij.diff.comparison.ComparisonPolicy.DEFAULT, com.intellij.openapi.progress.EmptyProgressIndicator())
+        } catch (_: com.intellij.diff.comparison.DiffTooBigException) {
+            return tooLarge
+        }
         val rows = mutableListOf<PreviewLine>()
         var count = 0
         fun add(kind: Char, a: String, b: String) { count++; if (rows.size < 100) rows.add(PreviewLine(kind, a, b)) }

@@ -15,6 +15,9 @@ import com.cellobservatory.observatory.model.EditRecord
  */
 internal object DiffPreviews {
     private const val MAX = 120
+    /** Past this many characters (before and after together) a block is not compared for a preview: a rewrite this
+     *  big is the diff door's job. */
+    const val MAX_COMPARE_CHARS = 400_000
     private val EMPTY: Pair<List<String>, Int> = emptyList<String>() to 0
     // access-order LinkedHashMap → eldest (least-recently-used) entry falls out past MAX.
     private val cache = object : LinkedHashMap<String, Pair<List<String>, Int>>(16, 0.75f, true) {
@@ -34,7 +37,7 @@ internal object DiffPreviews {
             val rec = (if (byId != null) byId[id] else StoreReader.findRecord(session, id)) ?: return@runCatching EMPTY
             val before = StoreReader.readBlobOrNull(session, rec.beforeBlob) ?: ""
             val after = StoreReader.readBlobOrNull(session, rec.afterBlob) ?: ""
-            if (before.length + after.length > 400_000) return@runCatching EMPTY // a rewrite this big is the diff door's job
+            if (before.length + after.length > MAX_COMPARE_CHARS) return@runCatching EMPTY
             val frags = com.intellij.diff.comparison.ComparisonManager.getInstance().compareLines(
                 before, after, com.intellij.diff.comparison.ComparisonPolicy.DEFAULT,
                 com.intellij.openapi.progress.DumbProgressIndicator.INSTANCE,
