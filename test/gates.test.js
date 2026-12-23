@@ -1340,8 +1340,9 @@ test('Observations mocks match the rows and Sessions keeps Auto above session ro
     ['local', 'build-box', 'local', 'laptop', 'local', 'local'], 'remote rows carry badges in the merged list');
   assert.doesNotMatch(sessions, /grouped by workspace|~\/projects\/[^<]+ · \d+ sessions?/);
   assert.match(sessionRows[1][1], /~\/projects\/training/);
-  // The row's text, not its markup: the webview's Open workspace window button carries the class mt-resolve.
-  const shown = (row) => row.replace(/<[^>]*>/g, '');
+  // The row's text, not its markup: the webview's Open workspace window button carries the class mt-resolve. Each
+  // piece after a '<' is a tag, then the text up to the next tag.
+  const shown = (row) => row.split('<').map((piece, i) => (i === 0 ? piece : piece.slice(piece.indexOf('>') + 1))).join('');
   assert.doesNotMatch(shown(sessionRows[1][1]), /conversation|resolve|🗑/, 'indexed rows offer no local actions');
   assert.match(sessionRows[3][1], /~\/projects\/data-tools/);
   assert.match(shown(sessionRows[3][1]), /resolve/);
