@@ -11702,6 +11702,62 @@ test('demo: the sibling agent makes a fleet — two rows of one repo, one live c
   assert.equal(core.listSessions().length, 0, 'nothing left in the store');
 });
 
+test('tour: the four trace stops sit beside the steps they extend, act only on the demo, and both editors drive them', () => {
+  const ids = core.demoTour().map((s) => s.id);
+  const step = (id) => core.demoTour().find((s) => s.id === id);
+  // Show Tracelet and the copy stop follow the Timeline's session selector; Export Trace and Open follow the summary export.
+  assert.deepEqual(ids.slice(ids.indexOf('timeline-session'), ids.indexOf('timeline-session') + 3), ['timeline-session', 'tracelet', 'session-copy']);
+  assert.deepEqual(ids.slice(ids.indexOf('export'), ids.indexOf('export') + 3), ['export', 'export-trace', 'open-trace']);
+  // The remainder track, as their neighbours are: the short track keeps its review story and its size.
+  for (const id of ['tracelet', 'session-copy', 'export-trace', 'open-trace']) assert.ok(!step(id).essential, `${id} is not on the short track`);
+  assert.deepEqual(core.demoTrackSizes(), { essentials: 14, remainder: 32, everything: 46 });
+  assert.match(core.demoTrackBlurb('essentials'), /^That is the short track\. 32 more steps/);
+  // Each opening or writing stop is an AUTO action the editor performs, with a past-tense line that says what it did.
+  assert.deepEqual(
+    ['tracelet', 'export-trace', 'open-trace'].map((id) => [step(id).action.mode, step(id).action.kind]),
+    [['auto', 'show-tracelet'], ['auto', 'export-trace'], ['auto', 'open-trace-file']]
+  );
+  // A write names where it went and that Exit Demo removes it; a view it opens says the tour closes it.
+  assert.match(step('export-trace').action.done, /scratch folder/);
+  assert.match(step('export-trace').action.done, /Exit Demo removes it/);
+  for (const id of ['tracelet', 'open-trace']) assert.match(step(id).action.done, /closes it when you move on/);
+  // The copy stop writes nothing: no action, and its text says the tour copies nothing itself.
+  assert.equal(step('session-copy').action, undefined, 'the tour performs no copy');
+  assert.equal(step('session-copy').anchor, 'session-picker');
+  assert.match(step('session-copy').tryIt, /The tour copies nothing itself\./);
+  // Both drivers implement every action kind the script uses. A kind one editor drops reads as "nothing left here to
+  // do it to" there, which no other test would notice.
+  const root = path.resolve(__dirname, '../../..');
+  const vs = fs.readFileSync(path.join(root, 'packages/vscode/src/extension.ts'), 'utf8');
+  const jb = fs.readFileSync(path.join(root, 'packages/jetbrains/src/main/kotlin/com/cellobservatory/observatory/ui/tour/TourController.kt'), 'utf8');
+  const runTour = /const runTourAction = async[\s\S]*?\n {2}\};\n/.exec(vs)?.[0] ?? '';
+  assert.ok(runTour, "VS Code's runTourAction is findable");
+  for (const kind of new Set(core.demoTour().filter((s) => s.action).map((s) => s.action.kind))) {
+    if (kind === 'open-demo-file' || kind === 'toggle-spotlight') continue; // the editor view's own branches
+    assert.ok(runTour.includes(`kind === '${kind}'`), `VS Code's runTourAction performs ${kind}`);
+    assert.ok(jb.includes(`"${kind}" ->`), `JetBrains' TourController performs ${kind}`);
+  }
+});
+
+test('demo: the tour saves its trace inside the demo scratch folder, and Exit Demo removes it', async () => {
+  freshHome();
+  delete process.env.CLAUDE_CONFIG_DIR;
+  const ws = fs.realpathSync(tmpWork());
+  const res = await core.runDemo({ fast: true, cwd: ws });
+  const file = core.demoTracePath(res.session);
+  assert.equal(file, path.join(res.scratch, `oak-trace-${res.session}.json`), "inside the demo session's own scratch folder");
+  // A real session, or a demo id with no marked scratch folder, gets no path: a file there would outlive Exit Demo.
+  assert.equal(core.demoTracePath('11111111-2222-3333-4444-555555555555'), null);
+  assert.equal(core.demoTracePath('demo-00000000'), null);
+  // What the editors write there: the demo session's trace, as Export Trace builds it.
+  const trace = core.buildSessionTrace(ws, res.session, { toolVersion: 'test' });
+  fs.writeFileSync(file, [...core.traceJsonChunks(trace)].join(''));
+  assert.equal(core.tracePreview(trace).secrets.length, 0, 'the demo holds no likely secrets, as the export step says');
+  const removed = core.cleanDemo({ cwd: ws });
+  assert.ok(removed.scratch.includes(res.scratch), 'Exit Demo removed the scratch folder');
+  assert.ok(!fs.existsSync(file), 'and the trace the tour saved in it');
+});
+
 test('demo: starting again RESETS — a replay replaces the previous demo, it does not stack on it', async () => {
   freshHome();
   delete process.env.CLAUDE_CONFIG_DIR;
@@ -11903,7 +11959,10 @@ test('tour: demoTour is a complete, well-formed script for both editors', () => 
   for (const view of VIEWS) assert.ok(steps.some((s) => s.view === view), `the ${view} surface is explained`);
 
   // Action steps: the shape rules that keep the two labels honest.
-  const KINDS = new Set(['keep-edit', 'undo-edit', 'keep-prompt', 'keep-task', 'open-demo-file', 'toggle-spotlight']);
+  const KINDS = new Set([
+    'keep-edit', 'undo-edit', 'keep-prompt', 'keep-task', 'open-demo-file', 'toggle-spotlight',
+    'show-tracelet', 'export-trace', 'open-trace-file',
+  ]);
   const acts = steps.filter((s) => s.action);
   assert.ok(acts.length >= 4, 'the tour asks the reader to do things');
   for (const s of acts) {
@@ -14015,8 +14074,9 @@ test('statusline: in a herdr pane it starts `oak __tab-sync` in the background o
   const calls = path.join(home, 'oak-calls.log');
   const slow = path.join(home, 'slow-sync');
   fs.mkdirSync(bin);
-  // With `slow-sync` present its tab sync takes 4 s, as a sync waiting on herdr can.
-  fs.writeFileSync(path.join(bin, 'oak'), `#!/bin/sh\n[ "$1" = __tab-sync ] && [ -f '${slow}' ] && sleep 4\nprintf '%s\\n' "$*" >> '${calls}'\n`, { mode: 0o755 });
+  // With `slow-sync` present its tab sync takes 10 s, as a sync waiting on herdr can: far longer than a render
+  // takes even on Windows, where starting bash alone has taken 3.5 s, so a line that waited on it cannot pass.
+  fs.writeFileSync(path.join(bin, 'oak'), `#!/bin/sh\n[ "$1" = __tab-sync ] && [ -f '${slow}' ] && sleep 10\nprintf '%s\\n' "$*" >> '${calls}'\n`, { mode: 0o755 });
   const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: cdir, PATH: statuslinePath(bin) };
   delete env.HERDR_PANE_ID;
   const inst = cp.spawnSync('bash', [path.resolve(__dirname, '../../cli/statusline/install-statusline.sh'), '--force'], { env, encoding: 'utf8' });
@@ -14034,7 +14094,7 @@ test('statusline: in a herdr pane it starts `oak __tab-sync` in the background o
   const syncs = () => (fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8') : '').split('\n').filter((l) => l.startsWith('__tab-sync'));
   // The sync runs in the background: wait for `n` of them, then a little longer for any extra one.
   const settle = async (n) => {
-    for (let i = 0; i < 160 && syncs().length < n; i++) await new Promise((r) => setTimeout(r, 50));
+    for (let i = 0; i < 260 && syncs().length < n; i++) await new Promise((r) => setTimeout(r, 50));
     await new Promise((r) => setTimeout(r, 400));
     return syncs();
   };
@@ -14048,7 +14108,7 @@ test('statusline: in a herdr pane it starts `oak __tab-sync` in the background o
   } finally {
     process.umask(umask);
   }
-  assert.ok(ms < 3500, `the line rendered without waiting for its 4 s sync (${ms} ms)`);
+  assert.ok(ms < 7000, `the line rendered without waiting for its 10 s sync (${ms} ms)`);
   assert.deepEqual(await settle(1), ['__tab-sync fixture-sl'], 'the first title seen in a herdr pane starts one sync');
   if (process.platform !== 'win32') {
     // A title is conversation content: the record is private whatever the umask.

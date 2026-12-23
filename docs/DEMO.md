@@ -63,14 +63,15 @@ once, which is what the test suite uses; `--no-fleet` leaves out the second agen
 
 ## The guided tour
 
-The tour walks **forty-two steps** through the review panels and their main controls —
+The tour walks **forty-six steps** through the review panels and their main controls —
 including revision navigation, Spotlight, search, the chat handoff, export, the status
-bar, the Explorer badges, the Timeline's session selector, context sources and file memory. It lives in core, so the terminal and both
+bar, the Explorer badges, the Timeline's session selector, context sources and file memory, and the
+trace features (Show Tracelet, copying a session's id and tracelet path, Export Trace, Open Trace File…). It lives in core, so the terminal and both
 editors show the same steps: a step added to a panel reaches every editor at once, and none of them can
 drift into its own wording.
 
 It opens with a choice of **two tracks**: **Essentials** (14 steps — the review model, the agents, the
-audits) or **Everything** (all 42). Finishing the short one offers the other 28 as its own track, in both
+audits) or **Everything** (all 46). Finishing the short one offers the other 32 as its own track, in both
 editors and in the terminal (`demo --tour --remainder`). The short track is a filter over the same list, in the same order, so
 the two can never tell different stories. In the terminal, `demo --tour --essentials` prints the short one.
 
@@ -92,6 +93,12 @@ not own (the activity bar, the tab strip, the status bar), so for those the step
 instead. JetBrains rings some controls more coarsely than VS Code: four of the Overview's toolbar anchors
 resolve to the toolbar row rather than the button, and the two token anchors in Stats both resolve to the
 token strip. A step whose control this build cannot resolve rings nothing and still reads.
+
+The trace steps act on the demo session only and open no file chooser or save dialog. Show Tracelet and
+the saved trace open beside the tour (a window of their own in JetBrains) and close when the tour moves on.
+Export Trace saves the demo session's trace into the demo's scratch folder, without its preview, and Exit
+Demo removes that folder. The step on copying a session's id and tracelet path names the controls and
+copies nothing itself.
 
 While the tour runs, the Overview's **Active only** filter is held open so the rows a step describes are
 actually on screen — five of the demo's six tasks are completed, and the filter hides completed tasks by
@@ -1414,7 +1421,8 @@ sections, reports omissions and masks flags for likely secrets. The saved file r
 Use **Open Trace File…** in either editor, `oak tui --open trace.json`, or the terminal palette's
 `open trace.json` to read the file without the original workspace. The viewer offers files, diffs,
 prompts and actions, with no Keep or Undo. `oak open --session <id>` reads the same view live from
-the tracelet. These controls are available independently of the 42-step tour.
+the tracelet. The guided tour shows Show Tracelet, Export Trace and Open Trace File… on the demo
+session; the controls work on any session.
 
 ## 8 · The terminal: herdr, Observatory and Review
 

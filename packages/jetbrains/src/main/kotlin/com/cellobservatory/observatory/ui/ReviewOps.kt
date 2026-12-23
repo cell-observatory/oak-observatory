@@ -1022,20 +1022,29 @@ object ReviewOps {
         }
     }
 
-    private fun saveTrace(project: Project, session: String, machine: String?, target: File, preview: com.cellobservatory.observatory.model.TracePreview) {
+    /** The guided tour's Export Trace: [session] (a demo's) saved straight to [target] in the demo's scratch folder, with no
+     *  preview dialog and no save dialog, as [saveTrace] saves an export; [onDone] says whether it was saved. */
+    fun exportDemoTrace(project: Project, session: String, target: File, onDone: (Boolean) -> Unit) {
+        if (!ObservatoryCli.isDemoSession(session)) return onDone(false)
+        saveTrace(project, session, null, target, null, onDone)
+    }
+
+    private fun saveTrace(project: Project, session: String, machine: String?, target: File, preview: com.cellobservatory.observatory.model.TracePreview?,
+        onDone: ((Boolean) -> Unit)? = null) {
         val from = machine?.let { " from $it" } ?: ""
         runBgCancellable(project, "Saving the session trace$from…") { indicator ->
             val r = ObservatoryCli.runCancellable(ObservatoryCli.exportArgs(session, machine, target.path), project.basePath, indicator)
             ApplicationManager.getApplication().invokeLater {
                 if (project.isDisposed) return@invokeLater
+                onDone?.invoke(r.ok && !indicator.isCanceled)
                 if (indicator.isCanceled) return@invokeLater notify(project, "Stopped: the session trace was not saved.")
                 if (!r.ok) return@invokeLater notify(project, "Could not save the session trace$from — ${cliReason(r, "the oak CLI wrote nothing")}", NotificationType.ERROR)
                 // The second run builds the trace again: a session still running may have gained a flag since the preview.
                 val flagged = r.stderr.lines().count { it.contains("likely secret:") }
-                val more = flagged > preview.secrets.size
+                val more = preview != null && flagged > preview.secrets.size
                 NotificationGroupManager.getInstance().getNotificationGroup("OAK").createNotification(
                     "Saved the session trace$from to ${target.path}." +
-                        (if (more) " The session ran on after the preview: the saved trace holds $flagged likely secrets, ${preview.secrets.size} when previewed." else ""),
+                        (if (more) " The session ran on after the preview: the saved trace holds $flagged likely secrets, ${preview?.secrets?.size} when previewed." else ""),
                     if (more) NotificationType.WARNING else NotificationType.INFORMATION,
                 ).addAction(com.intellij.notification.NotificationAction.createSimpleExpiring("Open") {
                     LocalFileSystem.getInstance().refreshAndFindFileByPath(target.path)?.let { FileEditorManager.getInstance(project).openFile(it, true) }
@@ -1050,14 +1059,22 @@ object ReviewOps {
         val vf = com.intellij.openapi.fileChooser.FileChooser.chooseFile(
             com.intellij.openapi.fileChooser.FileChooserDescriptorFactory.createSingleFileDescriptor("json").withTitle("Open Trace File"), project, null,
         ) ?: return
-        val file = com.intellij.openapi.vfs.VfsUtilCore.virtualToIoFile(vf)
+        openTraceFile(project, com.intellij.openapi.vfs.VfsUtilCore.virtualToIoFile(vf))
+    }
+
+    /** [openTraceFile] of [file], with no chooser (the guided tour opens the trace it saved). [onShown] gets the dialog, or
+     *  null when the CLI refused the file. */
+    fun openTraceFile(project: Project, file: File, onShown: ((com.intellij.openapi.ui.DialogWrapper?) -> Unit)? = null) {
         runBgCancellable(project, "Reading ${file.name}…") { indicator ->
             val r = ObservatoryCli.runCancellable(ObservatoryCli.openTraceArgs(file.path), null, indicator)
             val view = if (r.ok) com.cellobservatory.observatory.model.TraceParser.file(r.stdout) else null
             ApplicationManager.getApplication().invokeLater {
-                if (project.isDisposed || indicator.isCanceled) return@invokeLater
-                if (view != null) TraceFileDialog(project, view).show()
-                else notify(project, "Could not open ${file.name} — ${if (r.ok) "the oak CLI gave no trace view" else cliReason(r, "the oak CLI could not read it")}", NotificationType.ERROR)
+                if (project.isDisposed || indicator.isCanceled) { onShown?.invoke(null); return@invokeLater }
+                if (view != null) TraceFileDialog(project, view).also { it.show(); onShown?.invoke(it) }
+                else {
+                    onShown?.invoke(null)
+                    notify(project, "Could not open ${file.name} — ${if (r.ok) "the oak CLI gave no trace view" else cliReason(r, "the oak CLI could not read it")}", NotificationType.ERROR)
+                }
             }
         }
     }
@@ -1078,7 +1095,7 @@ object ReviewOps {
 
     /** Show Tracelet: [session]'s tracelet (the reviewed session's when null) in [TraceletDialog], read off the EDT by
      *  `oak tracelet --session <id> --json`. A session this machine holds nothing of shows the CLI's reason. */
-    fun showTracelet(project: Project, session: String? = null) {
+    fun showTracelet(project: Project, session: String? = null, onShown: ((com.intellij.openapi.ui.DialogWrapper?) -> Unit)? = null) {
         val id = session ?: ObservatoryService.getInstance(project).currentSession()
             ?: return notify(project, "No session is selected, so there is no tracelet to show.", NotificationType.WARNING)
         // A pooled thread, as storeLocation reads it; the read runs on this machine (never --machine).
@@ -1087,8 +1104,11 @@ object ReviewOps {
             val view = if (r.ok) com.cellobservatory.observatory.model.TraceletParser.parse(r.stdout) else null
             ApplicationManager.getApplication().invokeLater {
                 if (project.isDisposed) return@invokeLater
-                if (view != null) TraceletDialog(project, view).show()
-                else notify(project, "Could not show the tracelet of ${id.take(8)} — ${if (r.ok) "the oak CLI gave no tracelet" else cliReason(r, "the oak CLI could not read it")}", NotificationType.ERROR)
+                if (view != null) TraceletDialog(project, view).also { it.show(); onShown?.invoke(it) }
+                else {
+                    onShown?.invoke(null)
+                    notify(project, "Could not show the tracelet of ${id.take(8)} — ${if (r.ok) "the oak CLI gave no tracelet" else cliReason(r, "the oak CLI could not read it")}", NotificationType.ERROR)
+                }
             }
         }
     }

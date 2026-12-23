@@ -117,7 +117,12 @@ export type DemoActionKind =
   | 'keep-prompt' // accept everything one ask produced
   | 'keep-task' // accept one task's strict span
   | 'open-demo-file' // open a file the demo changed, at its edit
-  | 'toggle-spotlight'; // dim the lines Claude did not touch
+  | 'toggle-spotlight' // dim the lines Claude did not touch
+  // The three below act on the demo session only, open nothing modal, and write only inside the demo's scratch
+  // folder (`demoTracePath`), which Exit Demo removes. A view they open closes when the tour moves on.
+  | 'show-tracelet' // open the demo session's tracelet view
+  | 'export-trace' // save the demo session's trace into its scratch folder, with no save dialog
+  | 'open-trace-file'; // open that saved trace read-only, as Open Trace File… does
 
 export interface DemoAction {
   /** `wait` pauses on the step until the reader does it; `auto` does it and narrates. */
@@ -238,7 +243,7 @@ export function demoTrackSizes(): { essentials: number; remainder: number; every
 
 /**
  * The closing sentence for a track. It lives here rather than in the last step's body because that body
- * has to read correctly on all three tracks: "That is the tour" is false when twenty-four steps are
+ * has to read correctly on all three tracks: "That is the tour" is false when thirty-two steps are
  * being offered next. Prose stays in core; the panel just renders it.
  */
 export function demoTrackBlurb(track: DemoTrack): string {
@@ -293,6 +298,30 @@ function allSteps(): DemoStep[] {
       view: 'prompts',
       tip: 'Picking a session here switches every panel; the Overview lists them all.',
       anchor: 'session-picker',
+    },
+    {
+      id: 'tracelet',
+      title: 'Show Tracelet — what OAK holds of one session',
+      body:
+        'Show Tracelet lays one session out in five sections: Activity (its prompts, replies and tool calls), Edits, Logs (OAK\u2019s own records of the session), File versions (the saved copies its edits refer to) and Sync (whether it is a copy oak sync fetched, and from which machine). Each section holds the newest entries and says how many older ones it left out, and the view reads the tracelet again while it is open. Its buttons open the session\u2019s trace, export it, or open the tracelet folder.',
+      view: 'prompts',
+      tip: 'Five sections, the newest entries in each, read again while the view is open.',
+      action: {
+        mode: 'auto',
+        kind: 'show-tracelet',
+        hint: 'Opening the demo session\u2019s tracelet.',
+        done: 'Opened the demo session\u2019s tracelet. The tour closes it when you move on.',
+      },
+    },
+    {
+      id: 'session-copy',
+      title: 'Copying a session\u2019s id and its tracelet path',
+      body:
+        'Each row of the session picker copies the session\u2019s full id, and for a session on this machine, the path of its tracelet folder: the id for commands such as oak tracelet --session, the path for a terminal or a file manager. Another machine\u2019s session, or a copy oak sync fetched, offers the id only, because its tracelet folder is not on this machine.',
+      view: 'prompts',
+      tip: 'Copy a session\u2019s full id, or the path of its tracelet folder on this machine.',
+      anchor: 'session-picker',
+      tryIt: 'Open the picker and copy the demo\u2019s id from its row: a copy button, or the row\u2019s right-click menu. The tour copies nothing itself.',
     },
     {
       id: 'prompt-scope',
@@ -610,6 +639,35 @@ function allSteps(): DemoStep[] {
       tip: 'Open Export in the Overview to save the decisions as Markdown.',
     },
     {
+      id: 'export-trace',
+      title: 'Export Trace — the whole session, for someone else',
+      body:
+        'The review summary records your decisions; Export Trace saves everything recorded of the session as one JSON file: every edit with its diff, the prompts, the actions, the tasks, the subagents and the usage. It shows a preview first: each section\u2019s count, the file\u2019s size, anything left out to fit the 64 MiB limit, and each likely secret it found, such as a key or a token, masked. The saved file keeps flagged text as it was captured, so read that list before you send the file; the demo has none.',
+      view: 'overview',
+      tab: 'sessions',
+      tip: 'In the Overview\u2019s Export menu: a preview first, then a file you choose.',
+      action: {
+        mode: 'auto',
+        kind: 'export-trace',
+        hint: 'Saving a trace of the demo session into the demo\u2019s scratch folder.',
+        done: 'Saved a trace of the demo session in the demo\u2019s scratch folder, without the preview or a save dialog. Exit Demo removes it.',
+      },
+    },
+    {
+      id: 'open-trace',
+      title: 'Opening a trace someone shared',
+      body:
+        'Open Trace File\u2026 reads an exported trace without OAK\u2019s tracelets or the workspace it came from: the session, its files with each edit\u2019s diff, the prompts, the actions, and the likely secrets the file holds, masked. It is read-only: nothing in it can be kept, undone, commented on or sent, and no file it names is opened. Select an edit to read its diff.',
+      view: 'review',
+      tip: 'Read-only: files, diffs, prompts and actions, with nothing to keep or undo.',
+      action: {
+        mode: 'auto',
+        kind: 'open-trace-file',
+        hint: 'Opening the trace the last step saved.',
+        done: 'Opened the saved trace read-only, as Open Trace File\u2026 does. The tour closes it when you move on.',
+      },
+    },
+    {
       id: 'model-effort',
       title: 'What the session actually ran on',
       body:
@@ -676,7 +734,7 @@ function allSteps(): DemoStep[] {
       essential: true,
       title: 'Stats, and how to leave',
       body:
-        'Tokens in and out with the cache hit rate, the model and effort the session ran at, and the saw-tooth of its context filling and being compacted. Exit Demo removes every trace the demo wrote: both sessions, their tracelets, the demo folder, and the report it left outside your workspace.',
+        'Tokens in and out with the cache hit rate, the model and effort the session ran at, and the saw-tooth of its context filling and being compacted. Exit Demo removes every trace the demo wrote: both sessions, their tracelets, the demo folder, and the report and the trace it left outside your workspace.',
       view: 'stats',
       tip: 'Exit Demo removes every trace — both sessions, the folder, and the outside report.',
       tryIt:
