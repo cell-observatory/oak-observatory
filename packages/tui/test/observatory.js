@@ -2498,7 +2498,9 @@ test('the app never relaunches its own host to refresh titles: only an oak CLI e
     const log = path.join(dir, `${name}.jsonl`);
     const result = require('child_process').spawnSync(process.execPath,
       ['--require', path.join(__dirname, 'fixtures/spawn-recorder.cjs'), path.join(__dirname, 'fixtures/observatory-app-probe.cjs')],
-      { encoding: 'utf8', timeout: 10000, env: { ...process.env, NODE_TEST_CONTEXT: '', OAK_APP_FIX_CHECK: '', OAK_SPAWN_LOG: log, OAK_NO_BACKGROUND: '', ...env } });
+      // The whole default probe runs (about 5 s here, past 10 s on a slow Windows runner). The recorder starts no
+      // launch, so this limit only stops a hung run; the launches below are what the test checks.
+      { encoding: 'utf8', timeout: 60000, env: { ...process.env, NODE_TEST_CONTEXT: '', OAK_APP_FIX_CHECK: '', OAK_SPAWN_LOG: log, OAK_NO_BACKGROUND: '', ...env } });
     assert.equal(result.status, 0, result.stderr || result.error?.message);
     const calls = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
     return calls.filter(c => c.args.includes('titles') && c.args.includes('--refresh')).map(c => [c.file === process.execPath, c.args, c.detached]);
