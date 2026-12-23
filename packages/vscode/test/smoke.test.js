@@ -14,6 +14,7 @@ require('./stacked-scale.test');
 require('./workspace-window.test');
 require('./workspace-review.test');
 require('./remote-parity.test');
+require('./column-layout.test');
 
 // Fixtures below own their temporary HOMEs. An inherited custom config root would send the
 // extension and its real CLI children to a different store/registry than the seeded fixtures.

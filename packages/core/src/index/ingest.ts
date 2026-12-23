@@ -2969,7 +2969,11 @@ export function catchUp(db: DatabaseSync, opts: CatchUpOptions = {}): CatchUpRes
     const work: Work[] = [];
     let bytes = 0;
     for (const s of d.sessions.values()) {
-      if (deletes.has(s.id)) continue;
+      // Out of the index on purpose: a failure listed for it is behind it, as for a session up to date.
+      if (deletes.has(s.id)) {
+        if (!opts.only || opts.only.has(s.id)) done.add(s.id);
+        continue;
+      }
       if (opts.only && !opts.only.has(s.id)) continue;
       const prev = stored.get(s.id);
       const stamp = factsStamp(s, d.codexIndex, prev?.titleInputs);

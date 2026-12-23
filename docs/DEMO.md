@@ -10,7 +10,7 @@ the session as the demo left it. The `text` blocks sketch editor surfaces and ar
 regenerate the output, run the same commands in a temporary configuration and workspace; never
 publish output from a personal agent session.
 
-![The observatory layout — the sidebar "Observatory Traces" (Review · File History), the bottom panel "Observatory Dashboards" (Overview · Stats), and the "Observatory Timeline" panel (Feed · Prompts · Observations · Actions)](media/layout.png)
+![The observatory layout as it first opens — the sidebar "Observatory Traces" (Review open, File History folded), the bottom panel "Observatory Dashboards" (the Overview grouped into side-by-side columns, Stats folded), and the "Observatory Timeline" (Feed · Prompts · Observations · Actions) as the next panel tab](media/layout.png)
 
 > The **[visual showcase](https://cell-observatory.github.io/oak-observatory/showcase.html)** presents
 > the same material in the browser (rendered from [showcase.html](showcase.html) via GitHub Pages).
@@ -422,7 +422,7 @@ The **status-bar microscope** shows the pending count in realtime — the moment
 change. Click it (or **Review next pending edit**) to jump straight to the oldest unreviewed edit;
 review, decide, click again. That's the surgical loop, in either editor.
 
-![The observatory in PyCharm — the Review tree, the inline lens with the agent's reasoning + actions, and the Dashboards window](media/pyc-layout.png)
+![The observatory in PyCharm as it first opens — the Review tree, the inline lens and the floating review bar over the edit, and the Dashboards window with the Overview grouped into columns (Tasks and Workflows folded to rails) and Stats hidden](media/pyc-layout.png)
 
 ### Review — the session's changes
 
@@ -724,7 +724,7 @@ are where the session changes), the combined **two-row review nav bar**, and the
 actions. It answers two questions at once — *what is my whole fleet doing right now*
 and *where did the work land, what still needs my eyes*.
 
-![Overview — the master-detail panel: a left nav listing the running agents, workflow runs, tasks and sessions, feeding the right-hand change-map detail (Folders strip, Files ledger, summary bar), under a two-row title bar with the review nav bar and bulk actions](media/overview-tabs.png)
+![Overview — the master-detail panel as it first opens: Sessions, Workers and Processes side by side, Tasks and Workflows folded to rails, feeding the right-hand change-map detail (Folders strip, Files ledger, summary bar), under a title bar with the bulk actions and the review nav bar](media/overview-tabs.png)
 
 #### Left nav → **Workers** — every running agent, live
 
@@ -747,7 +747,7 @@ own log on its owning machine. **Clear completed** dismisses rows from view with
 Both editors consume the same CLI answer. Local reads run in a background CLI; saved-machine reads
 share the existing session cache and 45-second deadline. The panels never wait for SSH.
 
-![Workers leads with agent names and machine, kind, state, tokens and last activity; finished subagents fold into one count](media/multitasking.png)
+![The Workers column, with Active only off, leads with agent names and machine, kind, state, tokens and last activity; finished subagents fold into one count](media/multitasking.png)
 
 ```console
 $ oak fleet --json | jq -c '.workers[] | {title, machine, kind, state}'
@@ -803,7 +803,7 @@ count, pending count**. Each task is keyed by a **stable content-hash `taskId`**
 to-do text), so reordering or inserting to-dos never renumbers one. Selecting a row opens that task's
 feed — the main chain's calls inside its in-progress window.
 
-![The Overview's Tasks tab — the session's numbered plan with live statuses and each task's ±lines, edit count and pending count](media/overview-tasks.png)
+![The Overview's Tasks column, opened from its rail — the session's numbered plan with live statuses and each task's ±lines, edit count and pending count](media/overview-tasks.png)
 
 Attribution is **strict**: an edit belongs to a task only if it was captured while that task was
 actually in progress. Edits made before the first to-do went in progress, or after the last one closed,
@@ -1101,7 +1101,7 @@ subagents that ask spawned), its workflow runs, its background shells, and the w
 folders and files. The bulk actions retarget to it ("Accept All in #1"), and any pane that
 dropped rows says how many and why. Clearing the scope puts everything back.
 
-![The Prompts window — one row per ask, each with the edits, files, folders, tokens, tasks, subagents and runs it produced, and the agent's response expanded under the selected one](media/prompts.png)
+![The Prompts column of the grouped Timeline, right of the Feed — one row per ask, each with the edits, files, folders, tokens, tasks, subagents and runs it produced, and the agent's response expanded under the selected one](media/prompts.png)
 
 Attribution is by what **started** the work, never by what happened to be running when it finished: a
 shell launched by prompt #4 stays #4's even when it exits during #7. Attributing by completion would

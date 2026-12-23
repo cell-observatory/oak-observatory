@@ -318,6 +318,10 @@ the release notes.
 
 ### Fixed
 
+- VS Code's Overview wraps file names, folders, counts and workflow agents within their columns. They
+  overlapped in the default 73/27 layout on ordinary panel widths. Overview and Timeline columns wrap to
+  another row when they cannot fit; Timeline's feed labels, diff lines and action rows wrap too, keeping
+  their full text visible.
 - herdr's prefix then `M` pins a session that runs on a saved machine on that machine. It pinned it on this machine,
   where no copy exists, so the conversation stayed empty.
 - The session docs pane shows a Codex session's files when the session runs on the shared Codex server but OAK did not
@@ -474,12 +478,17 @@ the release notes.
 - A session deleted with `oak sessions --delete` no longer stays in the Overview's change map, the Workers view and
   the multitask view as a sibling of the sessions beside it; it already left the session listing. The session in view
   stays even if it is deleted.
+- A session deleted with `oak sessions --delete` after the local database failed to add it no longer keeps the database
+  from catching up. The failure stayed on record after the delete, so the database never counted as up to date:
+  listings read the files directly, and `oak doctor` kept saying the session could not be added to the database. A
+  catch-up now drops the failure of a deleted session.
 - Inside WSL, when the only VS Code-family editor is Windows' own `code` reached through interop, `oak install-extensions`
   no longer says every detected editor is already current. Unscoped it says no editor was detected and exits 0;
   `--vscode-only` exits 1, as when no editor is found.
-- `oak install-extensions --jetbrains-zip` reports and records the version of the plugin jar in the zip. It used the
-  CLI's own version, so after a zip of another version `--check` and `oak update` disagreed with what the install
-  said. With `--jetbrains-only` or `--vscode-only`, it no longer says the other family was skipped for want of
+- `oak install-extensions --jetbrains-zip` reports and records the version of the plugin jar in the zip, and `--vsix`
+  reports the version in the .vsix's own `package.json`. Both used the CLI's own version, so after a file of another
+  version `--check` and `oak update` disagreed with what the install said. `--check` with either flag names the
+  version each file holds (in `--json`, `artifacts`), or says it is unknown when the file cannot be read. With `--jetbrains-only` or `--vscode-only`, it no longer says the other family was skipped for want of
   `--vsix` or `--jetbrains-zip`.
 - `oak machine add` saves a Windows machine whose SSH login shell is Windows OpenSSH's default, cmd.exe, or
   PowerShell, and every OAK command over SSH reaches it: `--machine`, the usage readings, `oak sync`, `oak update`
