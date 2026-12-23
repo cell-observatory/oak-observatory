@@ -313,6 +313,10 @@ the release notes.
 
 ### Fixed
 
+- VS Code's Overview wraps file names, folders, counts and workflow agents within their columns. They
+  overlapped in the default 73/27 layout on ordinary panel widths. Overview and Timeline columns wrap to
+  another row when they cannot fit; Timeline's feed labels, diff lines and action rows wrap too, keeping
+  their full text visible.
 - herdr's prefix then `M` pins a session that runs on a saved machine on that machine. It pinned it on this machine,
   where no copy exists, so the conversation stayed empty.
 - The session docs pane shows a Codex session's files when the session runs on the shared Codex server but OAK did not
