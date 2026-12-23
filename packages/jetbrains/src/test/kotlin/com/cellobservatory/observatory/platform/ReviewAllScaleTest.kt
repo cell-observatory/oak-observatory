@@ -71,4 +71,50 @@ class ReviewAllScaleTest : ObservatoryPlatformTestCase() {
             assertTrue("page preserves order", keep.first().toolTipText == "Keep #11")
         } finally { pulse.stop(); Disposer.dispose(editor); ClaudePaths.configDirOverride = old; dir.toFile().deleteRecursively() }
     }
+
+    private fun <T : java.awt.Component> all(c: Container, type: Class<T>): List<T> =
+        c.components.flatMap { (if (type.isInstance(it)) listOf(type.cast(it)) else emptyList()) + (if (it is Container) all(it, type) else emptyList()) }
+
+    /** Issue #179's regenerated plot, in a paged review: a block over the size cap, and one under it that the
+     *  platform's comparison gives up on, each preview as a line pointing to the full diff; the page still loads. */
+    fun testBlocksTooLargeToComparePreviewWithoutFailingThePage() {
+        val dir = Files.createTempDirectory("oak-stacked-large")
+        val old = ClaudePaths.configDirOverride
+        ClaudePaths.configDirOverride = dir
+        val session = "synthetic-large"
+        val blobs = mapOf(
+            "a" to (0..69).joinToString("\n") { "const v$it = $it;" },
+            "b" to (0..69).joinToString("\n") { "${if (it < 18) "let" else "const"} v$it = $it;" },
+            // A regenerated SVG: over the cap together.
+            "c" to (0 until 92_000).joinToString("\n") { "<circle cx=\"${it % 1200}\" cy=\"${(it * 7) % 800}\"/>" },
+            "d" to (0 until 92_000).joinToString("\n") { "<circle cx=\"${it % 1200}\" cy=\"${(it * 13) % 800}\"/>" },
+            // Under the cap, but lines drawn from a few values in two orders: too many changes for the comparison.
+            "e" to (0 until 25_000).joinToString("\n") { "v${(it * 7919) % 40}" },
+            "f" to (0 until 25_000).joinToString("\n") { "v${(it * 104_729) % 41}" },
+        ).mapKeys { (k, _) -> k.repeat(64) }
+        Files.createDirectories(ClaudePaths.storeDir(session).resolve("blobs"))
+        blobs.forEach { (h, text) -> Files.writeString(ClaudePaths.blobPath(session, h), text) }
+        val e = "e".repeat(64); val f = "f".repeat(64)
+        assertTrue("control: the hard block is under the cap", blobs.getValue(e).length + blobs.getValue(f).length <= com.cellobservatory.observatory.ui.DiffPreviews.MAX_COMPARE_CHARS)
+        assertTrue("control: the platform's comparison gives up on the hard block", runCatching {
+            com.intellij.diff.comparison.ComparisonManager.getInstance().compareLines(blobs.getValue(e), blobs.getValue(f),
+                com.intellij.diff.comparison.ComparisonPolicy.DEFAULT, com.intellij.openapi.progress.EmptyProgressIndicator())
+        }.exceptionOrNull() is com.intellij.diff.comparison.DiffTooBigException)
+        val pairs = listOf("c" to "d", "e" to "f") + List(10) { "a" to "b" }
+        val specs = pairs.mapIndexed { i, (x, y) ->
+            val file = dir.resolve("files/$i.svg").toString()
+            ReviewAllSpec(EditRecord(i + 1, (i + 1).toLong(), "Edit", file, x.repeat(64), y.repeat(64), "pending"), file, 0)
+        }
+        Files.writeString(ClaudePaths.logPath(session), specs.joinToString("\n") { """{"id":${it.rec.id},"ts":${it.rec.ts},"tool":"Edit","file":"${it.rec.file}","beforeBlob":"${it.rec.beforeBlob}","afterBlob":"${it.rec.afterBlob}","status":"pending"}""" })
+        val editor = ReviewAllEditor(project, ReviewAllVirtualFile(session, specs, "${specs.size} change(s)"))
+        try {
+            pump { buttons(editor.component as Container).count { it.text == "✓ Keep" } == 10 }
+            val root = editor.component as Container
+            val labels = all(root, javax.swing.JLabel::class.java).map { it.text ?: "" }
+            assertFalse("the page loads: $labels", labels.any { it.startsWith("Could not read this page") })
+            val panes = all(root, javax.swing.JEditorPane::class.java).map { it.document.getText(0, it.document.length).replace('\u00a0', ' ') }
+            assertEquals("both large blocks point to their full diff", 2, panes.count { it.contains("too large to preview here") })
+            assertTrue("the other blocks preview their changes", panes.count { it.contains("let v0 = 0;") } >= 8)
+        } finally { Disposer.dispose(editor); ClaudePaths.configDirOverride = old; dir.toFile().deleteRecursively() }
+    }
 }
