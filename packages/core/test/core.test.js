@@ -14015,8 +14015,9 @@ test('statusline: in a herdr pane it starts `oak __tab-sync` in the background o
   const calls = path.join(home, 'oak-calls.log');
   const slow = path.join(home, 'slow-sync');
   fs.mkdirSync(bin);
-  // With `slow-sync` present its tab sync takes 4 s, as a sync waiting on herdr can.
-  fs.writeFileSync(path.join(bin, 'oak'), `#!/bin/sh\n[ "$1" = __tab-sync ] && [ -f '${slow}' ] && sleep 4\nprintf '%s\\n' "$*" >> '${calls}'\n`, { mode: 0o755 });
+  // With `slow-sync` present its tab sync takes 10 s, as a sync waiting on herdr can: far longer than a render
+  // takes even on Windows, where starting bash alone has taken 3.5 s, so a line that waited on it cannot pass.
+  fs.writeFileSync(path.join(bin, 'oak'), `#!/bin/sh\n[ "$1" = __tab-sync ] && [ -f '${slow}' ] && sleep 10\nprintf '%s\\n' "$*" >> '${calls}'\n`, { mode: 0o755 });
   const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: cdir, PATH: statuslinePath(bin) };
   delete env.HERDR_PANE_ID;
   const inst = cp.spawnSync('bash', [path.resolve(__dirname, '../../cli/statusline/install-statusline.sh'), '--force'], { env, encoding: 'utf8' });
@@ -14034,7 +14035,7 @@ test('statusline: in a herdr pane it starts `oak __tab-sync` in the background o
   const syncs = () => (fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8') : '').split('\n').filter((l) => l.startsWith('__tab-sync'));
   // The sync runs in the background: wait for `n` of them, then a little longer for any extra one.
   const settle = async (n) => {
-    for (let i = 0; i < 160 && syncs().length < n; i++) await new Promise((r) => setTimeout(r, 50));
+    for (let i = 0; i < 260 && syncs().length < n; i++) await new Promise((r) => setTimeout(r, 50));
     await new Promise((r) => setTimeout(r, 400));
     return syncs();
   };
@@ -14048,7 +14049,7 @@ test('statusline: in a herdr pane it starts `oak __tab-sync` in the background o
   } finally {
     process.umask(umask);
   }
-  assert.ok(ms < 3500, `the line rendered without waiting for its 4 s sync (${ms} ms)`);
+  assert.ok(ms < 7000, `the line rendered without waiting for its 10 s sync (${ms} ms)`);
   assert.deepEqual(await settle(1), ['__tab-sync fixture-sl'], 'the first title seen in a herdr pane starts one sync');
   if (process.platform !== 'win32') {
     // A title is conversation content: the record is private whatever the umask.
