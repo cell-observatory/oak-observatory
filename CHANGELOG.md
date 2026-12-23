@@ -313,6 +313,9 @@ the release notes.
 
 ### Fixed
 
+- JetBrains' Overview wraps Workers, long session titles and Processes rows within their columns, including after a
+  divider moves. The default layout gives Sessions and Workers more room beside the folded Tasks and Workflows
+  rails; Processes previously took most of that space while worker rows were cut off.
 - herdr's prefix then `M` pins a session that runs on a saved machine on that machine. It pinned it on this machine,
   where no copy exists, so the conversation stayed empty.
 - The session docs pane shows a Codex session's files when the session runs on the shared Codex server but OAK did not

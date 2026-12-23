@@ -211,13 +211,12 @@ private val MEMBER_TIPS = mapOf(
 )
 /**
  * The SHIPPED width of each grouped divider, by group, left to right — what a reader gets before they
- * drag anything and what a double-click on that divider goes back to. Sessions · Fleet split evenly;
- * Workflows keeps about a third and Tasks · Processes share the rest, because a workflow row is one line
- * and a task list is many.
+ * drag anything and what a double-click on that divider goes back to. Sessions and Workers each
+ * take a third; Processes shares the remaining third with the folded Tasks and Workflows rails.
  */
 private val GROUP_SPLIT_DEFAULTS = mapOf(
-    // Five columns, roughly even: each divider is the LEFT pane’s share of what remains.
-    com.cellobservatory.observatory.model.NavGrouping.NAV_ALL to listOf(0.2f, 0.25f, 0.34f, 0.5f),
+    // Each divider is the LEFT pane’s share of what remains; the default has three open columns.
+    com.cellobservatory.observatory.model.NavGrouping.NAV_ALL to listOf(0.34f, 0.5f, 0.34f, 0.5f),
 )
 
 /** Below this width the Overview stacks its master and detail instead of splitting them side by side. */
@@ -481,12 +480,24 @@ class ChangeMapPanel(private val project: Project) : SimpleToolWindowPanel(true,
     // --- LEFT NAV: Fleet (agents + subagents) + Workflows (runs), over multitask --json ---
     private val fleetRoot = DefaultMutableTreeNode()
     private val fleetModel = DefaultTreeModel(fleetRoot)
-    private val fleetTree = Tree(fleetModel).apply {
+    private val fleetTree = object : Tree(fleetModel) {
+        override fun getScrollableTracksViewportWidth() = true
+    }.apply {
         isRootVisible = false
         showsRootHandles = true
         selectionModel.selectionMode = TreeSelectionModel.SINGLE_TREE_SELECTION
         emptyText.text = "No agents yet — this fills in as Claude Code sessions run in this repo's worktrees"
-        cellRenderer = SparklineTreeRenderer(FleetRenderer())
+        cellRenderer = SparklineTreeRenderer(FleetRenderer(), wrap = true)
+        rowHeight = 0
+        addComponentListener(object : ComponentAdapter() {
+            override fun componentResized(e: ComponentEvent) {
+                // JTree caches variable row heights; changing width alone does not discard them.
+                rowHeight = 1
+                rowHeight = 0
+                revalidate()
+                repaint()
+            }
+        })
     }
     private val workflowsRoot = DefaultMutableTreeNode()
     private val workflowsModel = DefaultTreeModel(workflowsRoot)
@@ -525,8 +536,14 @@ class ChangeMapPanel(private val project: Project) : SimpleToolWindowPanel(true,
     // --- LEFT NAV, third tab: the background shells this session launched and left running. The tab is
     //     always visible, including while `processes --json` is reading ---
     private val processesModel = DefaultListModel<BackgroundProcess>()
-    private val processesList = JBList(processesModel).apply {
-        cellRenderer = ProcessRowRenderer()
+    private val processesList = WrappingList(processesModel).apply {
+        val inner = ProcessRowRenderer()
+        val wrapped = WrappingColoredText()
+        cellRenderer = ListCellRenderer { list, value, index, selected, focus ->
+            inner.getListCellRendererComponent(list, value, index, selected, focus)
+            wrapped.configure(inner, rowViewportWidth(list))
+            wrapped
+        }
     }
     // --- LEFT NAV, last tab: every session in this workspace (0.8.8). The only tab whose selection is a
     //     CHOICE OF SUBJECT — clicking a row pins what the whole observatory reviews ---
@@ -556,7 +573,7 @@ class ChangeMapPanel(private val project: Project) : SimpleToolWindowPanel(true,
     private val openWorkerGroups = HashSet<String>()
 
     private val sessionsModel = DefaultListModel<Any>()
-    private val sessionsList = JBList(sessionsModel).apply {
+    private val sessionsList = WrappingList(sessionsModel).apply {
         emptyText.text = "Reading this workspace’s sessions…"
         selectionModel = object : javax.swing.DefaultListSelectionModel() {
             init { selectionMode = javax.swing.ListSelectionModel.SINGLE_SELECTION }
@@ -572,17 +589,6 @@ class ChangeMapPanel(private val project: Project) : SimpleToolWindowPanel(true,
             override fun addSelectionInterval(index0: Int, index1: Int) = setSelectionInterval(index0, index1)
         }
         cellRenderer = SessionRowRenderer { com.cellobservatory.observatory.settings.ObservatorySettings.instance.state.session?.takeIf { s -> s.isNotBlank() } }
-        // The rows are VARIABLE height (they wrap), so a width change must re-measure them or the old
-        // wrap heights stick. Toggling fixedCellHeight invalidates the list UI's cached row sizes; the
-        // next paint re-queries the renderer at the new width and reflows.
-        addComponentListener(object : java.awt.event.ComponentAdapter() {
-            override fun componentResized(e: java.awt.event.ComponentEvent) {
-                fixedCellHeight = 1
-                fixedCellHeight = -1
-                revalidate()
-                repaint()
-            }
-        })
     }
     /** Held so [repaintSessions] can disclose that the pinned session is not in the listing. */
     private val sessionsDesc = descLabel(SESSIONS_DESC)
@@ -1769,7 +1775,8 @@ class ChangeMapPanel(private val project: Project) : SimpleToolWindowPanel(true,
         val shown = all.filter { it.running || it.id !in dismissedProcesses }
         val folded = all.size - shown.size
         processesModel.clear()
-        shown.forEach { processesModel.addElement(it) }
+        // A selected list remeasures on insertion; one event keeps a refresh linear in row count.
+        processesModel.addAll(shown)
         processesList.emptyText.text = when {
             res == null || res.processes.isEmpty() -> processesEmptyText(res)
             rqP != null && scoped.isEmpty() -> "Prompt #${rqP.index} launched no background shell"
@@ -2716,7 +2723,7 @@ class ChangeMapPanel(private val project: Project) : SimpleToolWindowPanel(true,
             // Subagent identity in PURPLE — the VS Code webview's --mt-agent accent.
             append(title, SimpleTextAttributes(SimpleTextAttributes.STYLE_BOLD, MT_AGENT))
             append("  $glyph ${s.state ?: s.phase}${if (heuristic) "~" else ""} · ${s.machine.ifBlank { "this machine" }} · ${s.kind} · ${fmtTok(s.tokens)} tok · ${relTime(s.lastActiveMs)}", SimpleTextAttributes.GRAYED_ATTRIBUTES)
-            s.currentTask?.takeIf { it.isNotBlank() }?.let { append("  · ${clip(it, 48)}", SimpleTextAttributes.GRAYED_ATTRIBUTES) }
+            s.currentTask?.takeIf { it.isNotBlank() }?.let { append("  · $it", SimpleTextAttributes.GRAYED_ATTRIBUTES) }
             if (s.edits > 0 || s.added > 0 || s.removed > 0) {
                 append("  +${s.added}", MT_ADD)
                 append(" −${s.removed}", MT_REM)
@@ -2956,7 +2963,27 @@ class ChangeMapPanel(private val project: Project) : SimpleToolWindowPanel(true,
             }
             // WrapLayout wraps to the container's width, so hand it the list's width up front — the
             // preferred HEIGHT it then reports is what the (variable-height) list uses for this row.
-            panel.size = java.awt.Dimension(list.width.coerceAtLeast(JBUI.scale(48)), 1)
+            val width = rowViewportWidth(list)
+            val room = (width - panel.insets.left - panel.insets.right - JBUI.scale(6)).coerceAtLeast(1)
+            // FlowLayout can move a label but cannot break a label wider than the whole column.
+            // Split only those labels, keeping their colour, font and click target on every part.
+            val labels = panel.components.filterIsInstance<JBLabel>()
+            panel.removeAll()
+            for (label in labels) {
+                val iconWidth = label.icon?.let { it.iconWidth + label.iconTextGap } ?: 0
+                val parts = wrapTextParts(label.text, (room - iconWidth).coerceAtLeast(1)) {
+                    label.getFontMetrics(label.font).stringWidth(it)
+                }
+                if (parts.size == 1) panel.add(label)
+                else for ((i, part) in parts.withIndex()) panel.add(JBLabel(part).apply {
+                    font = label.font
+                    foreground = label.foreground
+                    if (i == 0) icon = label.icon
+                    iconTextGap = label.iconTextGap
+                    putClientProperty(SESSIONS_FRAGMENT_TAG, label.getClientProperty(SESSIONS_FRAGMENT_TAG))
+                })
+            }
+            panel.size = java.awt.Dimension(width, 1)
             return panel
         }
 
@@ -3075,11 +3102,12 @@ class ChangeMapPanel(private val project: Project) : SimpleToolWindowPanel(true,
     /** Wraps a tree cell renderer so rows that carry activity bins — fleet agents, workflow runs + their
      *  agents — get a painted [SparklineIcon] on the row's right edge. The panel stays non-opaque so the
      *  tree's wide-selection background shows through; the inner renderer's tooltip is forwarded. */
-    private class SparklineTreeRenderer(private val inner: ColoredTreeCellRenderer) : TreeCellRenderer {
+    private class SparklineTreeRenderer(private val inner: ColoredTreeCellRenderer, private val wrap: Boolean = false) : TreeCellRenderer {
+        private val wrapped = WrappingColoredText()
         private val spark = JLabel()
         private val panel = JPanel(BorderLayout(JBUI.scale(6), 0)).apply {
             isOpaque = false
-            add(inner, BorderLayout.CENTER)
+            add(if (wrap) wrapped else inner, BorderLayout.CENTER)
             add(spark, BorderLayout.EAST)
         }
 
@@ -3097,6 +3125,15 @@ class ChangeMapPanel(private val project: Project) : SimpleToolWindowPanel(true,
             spark.icon = bins?.takeIf { b -> b.any { it > 0 } }?.let { SparklineIcon(it) }
             spark.isVisible = spark.icon != null
             panel.toolTipText = (c as? JComponent)?.toolTipText
+            if (wrap) {
+                val depth = ((value as? DefaultMutableTreeNode)?.level ?: 1) -
+                    if (!tree.isRootVisible && !tree.showsRootHandles) 1 else 0
+                val ui = tree.ui as? javax.swing.plaf.basic.BasicTreeUI
+                val indent = depth * ((ui?.leftChildIndent ?: 0) + (ui?.rightChildIndent ?: 0))
+                val available = rowViewportWidth(tree) - tree.insets.left - tree.insets.right - indent
+                val sparkWidth = if (spark.isVisible) spark.preferredSize.width + JBUI.scale(6) else 0
+                wrapped.configure(inner, (available - sparkWidth).coerceAtLeast(1))
+            }
             return panel
         }
     }
@@ -3637,12 +3674,12 @@ private class ProcessRowRenderer : com.intellij.ui.ColoredListCellRenderer<Backg
         // The shell id, on the row: it is the only identity this shell has, and it is what you type to
         // read or kill it. (No OS pid exists to print — see the class note.)
         if (p.id.isNotBlank()) append("${p.id}  ", SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES)
-        append(clip((p.description ?: p.command).replace(Regex("\\s+"), " "), 56), SimpleTextAttributes.REGULAR_ATTRIBUTES)
+        append((p.description ?: p.command).replace(Regex("\\s+"), " "), SimpleTextAttributes.REGULAR_ATTRIBUTES)
         append("  ${fmtDur(p.runtimeMs)}", SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES)
         if (p.outputBytes > 0) append(" · ${fmtBytes(p.outputBytes)} out", SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES)
         toolTipText = buildString {
             p.description?.takeIf { it.isNotBlank() }?.let { append(it).append("\n\n") }
-            append(clip(p.command.replace(Regex("\\s+"), " "), 200))
+            append(p.command.replace(Regex("\\s+"), " "))
             append("\n\nshell ${p.id} · ${if (p.running) "running" else p.status.ifBlank { "ended" }}")
             if (code != null) append(" · exit $code")
             append(" · ${fmtDur(p.runtimeMs)}")
@@ -3819,7 +3856,7 @@ internal class WrapLayout(align: Int, hgap: Int, vgap: Int) : FlowLayout(align, 
                 val m = target.getComponent(i)
                 if (!m.isVisible) continue
                 val d = if (preferred) m.preferredSize else m.minimumSize
-                if (rowWidth + d.width > maxWidth) {
+                if (rowWidth + (if (rowWidth > 0) hgap else 0) + d.width > maxWidth) {
                     addRow(dim, rowWidth, rowHeight); rowWidth = 0; rowHeight = 0
                 }
                 if (rowWidth != 0) rowWidth += hgap
