@@ -20816,7 +20816,7 @@ test('install-extensions: a local .vsix or plugin zip reports its own version, n
   fs.writeFileSync(bad, 'not a zip');
   r = cli('--vscode-only', '--vsix', bad);
   assert.match(r.stdout, /VS Code extension \(new\) → bad\.vsix\n/);
-  assert.doesNotMatch(r.stdout + r.stderr, new RegExp(cliVersion.replace(/\./g, '\\.')));
+  assert.ok(!(r.stdout + r.stderr).includes(cliVersion), r.stdout + r.stderr);
   assert.match(cli('--check', '--vscode-only', '--vsix', bad).stdout, /installing: VS Code version unknown from bad\.vsix\n/);
 });
 
