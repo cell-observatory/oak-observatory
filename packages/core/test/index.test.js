@@ -1149,7 +1149,9 @@ test('index: a reader leaves a due re-read of a large transcript\'s tool calls t
     // A query's reader: its tool calls are due, left to the build; the rest is caught up, and it says it is not.
     add('One more');
     fs.rmSync(claim, { force: true });
-    const ix = core.useIndex({ budgetMs: 100, inlineBytes: 1 << 20, kick: true });
+    // inlineBytes is what leaves the tool calls to the build. The budget only has to outlast reading the asks: at 100 ms
+    // a slow Windows runner ran out before reading anything (updated 0), which a 1 ms budget reproduces here.
+    const ix = core.useIndex({ budgetMs: 10000, inlineBytes: 1 << 20, kick: true });
     assert.ok(ix.ok, ix.reason);
     try {
       assert.deepEqual([ix.catchUp.caughtUp, ix.catchUp.workLeft], [false, 1], JSON.stringify(ix.catchUp));
@@ -1163,11 +1165,11 @@ test('index: a reader leaves a due re-read of a large transcript\'s tool calls t
     // A listing's reader, past its interval for them: caught up, since it shows none of them, and a build is started.
     add('And another');
     fs.rmSync(claim, { force: true });
-    const listing = core.catchUp(o.db, { budgetMs: 100, inlineBytes: 1 << 20, workRefreshMs: 1 });
+    const listing = core.catchUp(o.db, { budgetMs: 10000, inlineBytes: 1 << 20, workRefreshMs: 1 });
     assert.deepEqual([listing.caughtUp, listing.workLeft], [true, 1], JSON.stringify(listing));
     assert.deepEqual(work(o.db), before, 'still due');
     assert.equal(asks(o.db).at(-1), 'And another');
-    const kicked = core.useIndex({ budgetMs: 100, inlineBytes: 1 << 20, workRefreshMs: 1, kick: true });
+    const kicked = core.useIndex({ budgetMs: 10000, inlineBytes: 1 << 20, workRefreshMs: 1, kick: true });
     assert.equal(kicked.catchUp.caughtUp, true);
     kicked.close();
     assert.ok(fs.existsSync(claim), 'a build was started for them');
