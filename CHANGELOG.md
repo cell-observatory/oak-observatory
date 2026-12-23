@@ -512,6 +512,32 @@ the release notes.
   build's last write, which took several seconds with a few hundred sessions. It answers at once from the session
   files, as it does during the rest of the build.
 
+## [0.12.1] — 2026-12-23
+
+### Fixed
+
+- Background builds of the local database no longer pile up until the machine runs out of memory (issue #179). A build
+  stuck in one long step did not stop the next: one started every minute, each holding about 1 GB and a core. Now one
+  build runs at a time. It holds `build.lock` beside the database while it runs, and a build started meanwhile exits at
+  once. A status line, listing or capture hook that would have started another asks the running build for one more
+  pass instead. The lock of a build that crashed is broken, and so is one still held after six hours.
+  Builds that 0.12.0 already started keep running after the update: stop them on Linux and macOS with
+  `pkill -f __index-build`, or restart the machine.
+- Reviewing or exporting a file with thousands of scattered changes could stall for seconds per edit. OAK now limits a
+  search for matching lines to 512 added and removed lines. Past the limit it splits the file at the lines that occur
+  once on each side and searches between them, so scattered changes keep their own lines, line counts and undo. A span
+  with no such line, as in a data file of repeated values, is searched once more, as deep as the rest of the limit for
+  the whole file allows. A span still too far apart, or left when that limit is reached, counts as replaced, and undo
+  treats every line of it as changed, so it can take back other edits of the same prompt there, or refuse. The patch
+  `oak diff <id>` prints, and the one in an exported trace, then says `simplified`, unless the span's two sides share
+  no line: replacing it is then the exact change.
+- `oak fleet`, listings and the background database build no longer run out of memory on a machine whose sessions hold
+  many large binary files written by an agent. Review units read each binary file as text and kept every large block
+  in memory: 1,368 image writes of 12 MB each took `oak fleet` past 4 GB in 16 seconds, and a database build died the
+  same way on every attempt. A binary record now counts as a change to the whole file without its contents being read,
+  so writes to one binary file in the same prompt are kept and undone together, and a block over 32 KB is no longer
+  kept in memory between records.
+
 ## [0.12.0] — 2026-12-03
 
 ### Changed
