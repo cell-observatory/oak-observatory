@@ -833,17 +833,14 @@ Add feature scaling to the pipeline  ▣ audit log · 19:43:25 · task
 19:43:25   TaskUpdate 1
 19:43:25   said — Adding scale() — z-score standardization so features share a range before
 training.
-19:43:25   Edit
-/tmp/obs-demo/ws/observatory-demo/src/features.py
+19:43:25   Edit /tmp/obs-demo/ws/observatory-demo/src/features.py
 19:43:25   said — Scaling the features in the training entrypoint before they reach the model.
-19:43:25   Edit
-/tmp/obs-demo/ws/observatory-demo/src/train.py
+19:43:25   Edit /tmp/obs-demo/ws/observatory-demo/src/train.py
 19:43:25   said — Quick sanity run of the pipeline before moving on.
 19:43:25 ✗ Bash python src/train.py
 19:43:25   said — Guarding scale() against a column with fewer than two points, which made stdev()
 raise.
-19:43:25   Edit
-/tmp/obs-demo/ws/observatory-demo/src/features.py
+19:43:25   Edit /tmp/obs-demo/ws/observatory-demo/src/features.py
 19:43:25   Bash python src/train.py
 19:43:25   TodoWrite Validate the training dataset
 ```
@@ -1240,8 +1237,7 @@ Following worker log; no completion recorded yet.
 
 19:43:25   TodoWrite Write tests for scale/summarize/validate
 19:43:25   said — Covering scale, summarize, and both validate branches.
-19:43:25   Write
-/tmp/obs-demo/ws/observatory-demo/tests/test_pipeline.py
+19:43:25   Write /tmp/obs-demo/ws/observatory-demo/tests/test_pipeline.py
 19:43:25   said — Tests written and passing locally.
 ```
 
