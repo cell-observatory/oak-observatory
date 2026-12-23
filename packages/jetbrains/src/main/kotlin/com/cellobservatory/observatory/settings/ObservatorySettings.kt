@@ -35,7 +35,7 @@ class ObservatorySettings : PersistentStateComponent<ObservatorySettings.State> 
 
         /**
          * Which in-editor review chrome a file with pending edits gets: `floating` (a bar over the code,
-         * bottom-right), `banner` (the editor-top notification panel), `both`, or `none`.
+         * top-right), `banner` (the editor-top notification panel), `both`, or `none`.
          *
          * Defaults to `floating` — the banner AND the bar over one file is double chrome for the same
          * verbs, and the bar sits beside the code it is about. `banner` restores the pre-0.10 behaviour.
