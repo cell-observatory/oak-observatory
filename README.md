@@ -27,7 +27,7 @@ per-change keep/undo, but it is standalone, shareable, and git-free.
 
 <a id="the-observatory"></a>
 
-![The observatory in VS Code: the Observatory Traces sidebar (Review · File History), the editor with the inline lens and the compact review bar, the Observatory Dashboards bottom panel (Overview · Stats), the Observatory Timeline panel (Feed · Prompts · Observations · Actions) with its session selector and Group tabs toggle, and the microscope scoreboard in the status bar](docs/media/layout.png)
+![The observatory in VS Code as it first opens: the Observatory Traces sidebar with Review open and File History folded, the editor with the inline lens and the compact review bar, the Observatory Dashboards bottom panel with the Overview grouped (Sessions, Workers and Processes side by side, Tasks and Workflows folded to rails, the change map beside them) and Stats folded, the Observatory Timeline (Feed · Prompts · Observations · Actions) as the next panel tab, and the microscope scoreboard in the status bar](docs/media/layout.png)
 
 Run several agents from briefs with `oak agent start --brief <file>`, here or with `--machine <saved-label>`.
 `oak agent list` tracks those agents and their workers, and `oak agent wait` waits for completion or a blocked turn.
