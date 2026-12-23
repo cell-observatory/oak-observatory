@@ -5,6 +5,8 @@
 <h2>Net diffs, not raw history</h2>
 <p>Each block is the unit's <strong>net</strong> change — repeated revisions of the same lines are already collapsed into one <a href="review-units.html">review unit</a>, so a line the agent rewrote five times appears once, in its final form. Small reviews use the native viewer in JetBrains; large reviews use compact previews with added and removed lines coloured. The block header names the file, the edit number, and its <code>+A −R</code> churn; the diff below is the agent's own.</p>
 
+<p>In JetBrains, a block too large for the IDE's diff engine shows an explanation while the other blocks remain readable. Use <strong>View diff</strong> in Review to open that edit in the IDE's separate diff viewer.</p>
+
 <h2>Decide at any scope</h2>
 <p>The verbs work exactly as they do everywhere else, gathered into one view. <strong>Keep</strong> or <strong>Undo</strong> on a block resolves that one unit and leaves the rest standing; the Review toolbar's <strong>Keep all</strong> / <strong>Undo all</strong> resolve the whole pending scope at once. A decided block keeps its verdict and offers Revert or Redo. A resolved block drops out of the pending set — reflected immediately in the <a href="editors-traces.html">Traces sidebar</a> and the <a href="editors-overview.html">Overview</a>'s counts.</p>
 

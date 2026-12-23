@@ -128,11 +128,16 @@ async function drive(row) {
   for (const [k, v] of Object.entries(env)) if (v === undefined) delete env[k];
   const term = new Terminal({ cols: COLS, rows: ROWS, allowProposedApi: true });
   let child;
-  try {
-    child = pty.spawn(process.execPath, [CLI, 'tui', '--session', fx.session, '--root', fx.ws, '--tab', row.tab ?? 'review'],
-      { cols: COLS, rows: ROWS, cwd: fx.ws, env, name: 'xterm-256color' });
-  } catch (error) {
-    throw new Error(`the app's terminal did not start: ${error.message}\n${spawnState()}`, { cause: error });
+  // A macOS runner has failed a spawn while a new terminal still opened just after (2026-12-23: 200 terminals, 557
+  // descriptors): a moment's shortage, not this row's fault. Two more tries, a second apart, before the row fails.
+  for (let attempt = 1; !child; attempt++) {
+    try {
+      child = pty.spawn(process.execPath, [CLI, 'tui', '--session', fx.session, '--root', fx.ws, '--tab', row.tab ?? 'review'],
+        { cols: COLS, rows: ROWS, cwd: fx.ws, env, name: 'xterm-256color' });
+    } catch (error) {
+      if (attempt >= 3) throw new Error(`the app's terminal did not start (${attempt} tries): ${error.message}\n${spawnState()}`, { cause: error });
+      await new Promise((r) => setTimeout(r, 1000));
+    }
   }
   let raw = '', last = Date.now(), exited = false;
   child.onData((d) => { raw += d; last = Date.now(); term.write(d); });

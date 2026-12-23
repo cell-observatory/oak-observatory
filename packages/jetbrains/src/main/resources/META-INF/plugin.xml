@@ -235,7 +235,7 @@
       <action id="ClaudeObservatory.StartTour"
               class="com.cellobservatory.observatory.actions.StartTourAction"
               text="OAK: Guided Tour"
-              description="Walk every panel of the observatory, step by step"/>
+              description="Walk the review panels and their controls, step by step"/>
       <action id="ClaudeObservatory.TourNext"
               class="com.cellobservatory.observatory.actions.TourNextAction"
               text="OAK: Guided Tour — Next Step"

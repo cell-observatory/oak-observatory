@@ -91,7 +91,7 @@ export interface DemoStep {
   /** What this step asks for, or does. See {@link DemoAction}. */
   action?: DemoAction;
   /**
-   * In the short track. The full tour explains every panel and every named feature, which is more than
+   * In the short track. The full tour explains the review panels and their main controls, which is more than
    * anyone wants when they have five minutes and someone waiting — so the short track is a FILTER over
    * this one list rather than a second script, and the two can never tell different stories.
    */
@@ -117,7 +117,12 @@ export type DemoActionKind =
   | 'keep-prompt' // accept everything one ask produced
   | 'keep-task' // accept one task's strict span
   | 'open-demo-file' // open a file the demo changed, at its edit
-  | 'toggle-spotlight'; // dim the lines Claude did not touch
+  | 'toggle-spotlight' // dim the lines Claude did not touch
+  // The three below act on the demo session only, open nothing modal, and write only inside the demo's scratch
+  // folder (`demoTracePath`), which Exit Demo removes. A view they open closes when the tour moves on.
+  | 'show-tracelet' // open the demo session's tracelet view
+  | 'export-trace' // save the demo session's trace into its scratch folder, with no save dialog
+  | 'open-trace-file'; // open that saved trace read-only, as Open Trace File… does
 
 export interface DemoAction {
   /** `wait` pauses on the step until the reader does it; `auto` does it and narrates. */
@@ -219,8 +224,8 @@ export function demoStepDwellMs(step: DemoStep): number {
 
 /**
  * The tour, in order: what you are looking at, the two groupings of a session (prompts and tasks), the
- * agents, the change map and its parts, every review surface, the audits, and how to leave. Every panel
- * the product ships and every named feature has a step; `essential` marks the short track through them.
+ * agents, the change map and its parts, the review surfaces, the audits, and how to leave.
+ * `essential` marks the short track through the same steps.
  */
 export function demoTour(track: DemoTrack = 'everything'): DemoStep[] {
   const all = allSteps();
@@ -238,7 +243,7 @@ export function demoTrackSizes(): { essentials: number; remainder: number; every
 
 /**
  * The closing sentence for a track. It lives here rather than in the last step's body because that body
- * has to read correctly on all three tracks: "That is the tour" is false when twenty-four steps are
+ * has to read correctly on all three tracks: "That is the tour" is false when thirty-two steps are
  * being offered next. Prose stays in core; the panel just renders it.
  */
 export function demoTrackBlurb(track: DemoTrack): string {
@@ -246,8 +251,8 @@ export function demoTrackBlurb(track: DemoTrack): string {
   if (track === 'essentials') {
     return `That is the short track. ${n} more steps cover the rest of the panels and the features this one skipped.`;
   }
-  if (track === 'remainder') return 'That is the rest of it — you have now seen every panel the observatory ships.';
-  return 'That is the tour — every panel the observatory ships, and every feature it names.';
+  if (track === 'remainder') return 'That completes the remaining review panels and controls in this tour.';
+  return 'That is the tour — the review panels, their controls, and the session behind them.';
 }
 
 function allSteps(): DemoStep[] {
@@ -268,7 +273,7 @@ function allSteps(): DemoStep[] {
       id: 'sessions',
       title: 'Sessions — which one you are reviewing',
       body:
-        'The Overview begins with the question that precedes every other one: which session these panels are showing. Sessions from every machine share one list, newest activity first. Remote rows keep their machine badge, and each machine’s state stays above the rows. Search, Active and Sort cover the whole list; selecting a local row switches the whole observatory. Each row shows its title and statistics.',
+        'Sessions from every machine share one list, newest activity first, with a machine badge on remote rows. The Overview starts with Sessions, Workers and Processes side by side, and Tasks and Workflows folded to rails; your saved layout choices stay in place. Search, Active only and Sort cover the whole list, and selecting a row switches what the observatory reviews.',
       view: 'overview',
       tab: 'sessions',
       tip: 'Selecting a local row switches what the whole observatory reviews.',
@@ -293,6 +298,30 @@ function allSteps(): DemoStep[] {
       view: 'prompts',
       tip: 'Picking a session here switches every panel; the Overview lists them all.',
       anchor: 'session-picker',
+    },
+    {
+      id: 'tracelet',
+      title: 'Show Tracelet — what OAK holds of one session',
+      body:
+        'Show Tracelet lays one session out in five sections: Activity (its prompts, replies and tool calls), Edits, Logs (OAK\u2019s own records of the session), File versions (the saved copies its edits refer to) and Sync (whether it is a copy oak sync fetched, and from which machine). Each section holds the newest entries and says how many older ones it left out, and the view reads the tracelet again while it is open. Its buttons open the session\u2019s trace, export it, or open the tracelet folder.',
+      view: 'prompts',
+      tip: 'Five sections, the newest entries in each, read again while the view is open.',
+      action: {
+        mode: 'auto',
+        kind: 'show-tracelet',
+        hint: 'Opening the demo session\u2019s tracelet.',
+        done: 'Opened the demo session\u2019s tracelet. The tour closes it when you move on.',
+      },
+    },
+    {
+      id: 'session-copy',
+      title: 'Copying a session\u2019s id and its tracelet path',
+      body:
+        'Each row of the session picker copies the session\u2019s full id, and for a session on this machine, the path of its tracelet folder: the id for commands such as oak tracelet --session, the path for a terminal or a file manager. Another machine\u2019s session, or a copy oak sync fetched, offers the id only, because its tracelet folder is not on this machine.',
+      view: 'prompts',
+      tip: 'Copy a session\u2019s full id, or the path of its tracelet folder on this machine.',
+      anchor: 'session-picker',
+      tryIt: 'Open the picker and copy the demo\u2019s id from its row: a copy button, or the row\u2019s right-click menu. The tour copies nothing itself.',
     },
     {
       id: 'prompt-scope',
@@ -321,12 +350,12 @@ function allSteps(): DemoStep[] {
     {
       id: 'fleet',
       essential: true,
-      title: 'Workers — every agent working in this repo',
+      title: 'Workers — agents here and on saved machines',
       body:
-        'Claude running in several git worktrees of one repository unifies here, one row per agent, with a live phase, its branch, an activity sparkline, line counts, and its risk and outside-the-workspace counts. The demo runs two: this session on demo/pipeline, and a hotfix agent on demo/hotfix. The correlation reads git\'s pointer files and never runs git.',
+        'Workers lists native agents, agents OAK started, and recent sessions across this repository, including saved machines. Each row leads with its title and shows its machine, kind, state and activity. The demo supplies two sessions: the pipeline changes and a scaling hotfix that touches the same file.',
       view: 'overview',
       tab: 'fleet',
-      tip: 'Two agents in this repo: this session, and a hotfix agent on demo/hotfix.',
+      tip: 'Two demo sessions: the pipeline changes and a scaling hotfix.',
       anchor: 'nav-tabs',
       tryIt: 'Select the hotfix agent to map its changes instead of this session\'s.',
     },
@@ -604,9 +633,39 @@ function allSteps(): DemoStep[] {
       id: 'export',
       title: 'Handing the review to someone else',
       body:
-        'A session\u2019s decisions export as markdown \u2014 what was accepted, what was reverted, per file. It is a git-free record of what the agent did and what you decided, which is the thing worth attaching to a review.',
-      view: 'observations',
-      tip: 'Export the decisions as markdown, ready to hand over.',
+        'Export review summary saves the session\u2019s decisions as Markdown: what was accepted and what was reverted, per file. Choose it from the Overview\u2019s Export menu to keep a git-free record of the review.',
+      view: 'overview',
+      tab: 'sessions',
+      tip: 'Open Export in the Overview to save the decisions as Markdown.',
+    },
+    {
+      id: 'export-trace',
+      title: 'Export Trace — the whole session, for someone else',
+      body:
+        'The review summary records your decisions; Export Trace saves everything recorded of the session as one JSON file: every edit with its diff, the prompts, the actions, the tasks, the subagents and the usage. It shows a preview first: each section\u2019s count, the file\u2019s size, anything left out to fit the 64 MiB limit, and each likely secret it found, such as a key or a token, masked. The saved file keeps flagged text as it was captured, so read that list before you send the file; the demo has none.',
+      view: 'overview',
+      tab: 'sessions',
+      tip: 'In the Overview\u2019s Export menu: a preview first, then a file you choose.',
+      action: {
+        mode: 'auto',
+        kind: 'export-trace',
+        hint: 'Saving a trace of the demo session into the demo\u2019s scratch folder.',
+        done: 'Saved a trace of the demo session in the demo\u2019s scratch folder, without the preview or a save dialog. Exit Demo removes it.',
+      },
+    },
+    {
+      id: 'open-trace',
+      title: 'Opening a trace someone shared',
+      body:
+        'Open Trace File\u2026 reads an exported trace without OAK\u2019s tracelets or the workspace it came from: the session, its files with each edit\u2019s diff, the prompts, the actions, and the likely secrets the file holds, masked. It is read-only: nothing in it can be kept, undone, commented on or sent, and no file it names is opened. Select an edit to read its diff.',
+      view: 'review',
+      tip: 'Read-only: files, diffs, prompts and actions, with nothing to keep or undo.',
+      action: {
+        mode: 'auto',
+        kind: 'open-trace-file',
+        hint: 'Opening the trace the last step saved.',
+        done: 'Opened the saved trace read-only, as Open Trace File\u2026 does. The tour closes it when you move on.',
+      },
     },
     {
       id: 'model-effort',
@@ -630,7 +689,7 @@ function allSteps(): DemoStep[] {
       id: 'doctor',
       title: 'When something looks wrong',
       body:
-        'Setup Check reports what the observatory can and cannot see \u2014 the hooks, the CLI on PATH, herdr, the config directory, the session it resolved, the status line. Store maintenance sits beside it: reclaim disk, or drop a session entirely without touching a file on disk.',
+        'Setup Check reports what the observatory can and cannot see: the hooks, the CLI on PATH, herdr, the config directory, the session it resolved, and the status line. Clean tracelets reclaims unused snapshots or drops a session\u2019s saved edits without changing its workspace files.',
       view: 'observations',
       tip: 'Setup Check names what is wired and what is not.',
     },
@@ -675,7 +734,7 @@ function allSteps(): DemoStep[] {
       essential: true,
       title: 'Stats, and how to leave',
       body:
-        'Tokens in and out with the cache hit rate, the model and effort the session ran at, and the saw-tooth of its context filling and being compacted. Exit Demo removes every trace the demo wrote: both sessions, their tracelets, the demo folder, and the report it left outside your workspace.',
+        'Tokens in and out with the cache hit rate, the model and effort the session ran at, and the saw-tooth of its context filling and being compacted. Exit Demo removes every trace the demo wrote: both sessions, their tracelets, the demo folder, and the report and the trace it left outside your workspace.',
       view: 'stats',
       tip: 'Exit Demo removes every trace — both sessions, the folder, and the outside report.',
       tryIt:

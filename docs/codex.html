@@ -245,6 +245,11 @@ kbd{font-family:var(--font-mono);font-size:10.5px;background:var(--bg-2);border:
 oak doctor --fix
 oak agent start --kind codex</code></pre>
 <p>Hook installation pre-trusts OAK’s exact hook commands. Codex records that trust by each hook’s position, so when <code>oak update</code> or <code>oak doctor --fix</code> reinstalls herdr’s Codex integration, which moves hooks, OAK carries the trust of every hook Codex trusted before to its new position; a hook that was not trusted stays untrusted. herdr owns the terminal; use its client to answer permissions, select models and resume conversations. Ordinary setup does not start a model turn.</p>
+<h2 id="shared-server-and-delegation"><a class="anchor" href="#shared-server-and-delegation" aria-label="Link to this section"></a>Shared server and delegation</h2>
+<p>On Linux and macOS, OAK starts and resumes Codex sessions through the shared Codex server, so remote control on a phone can follow them. OAK starts the server when needed and reports why it falls back to a Codex process in the tab. Windows keeps the tab's own process.</p>
+<p>For an agent started from a brief, OAK trusts its folder first and uses approval never inside its sandbox unless its configured Codex arguments specify another policy. A prompt that still requires a person fails the start. The parent watches with <code>oak agent wait --until any</code>, answers questions with <code>oak agent tell</code>, and closes finished agents.</p>
+<p>When the server has a thread open, OAK reads its state there: a running turn is working, an idle thread is waiting, and an outstanding approval or question is blocked. A thread opened from the phone remains live without a local Codex process. Without the shared server, OAK uses rollout and hook evidence. Closing a delegated agent stops its turn and background commands; on Linux, it also stops processes carrying both the thread's id and the agent's id.</p>
+
 <h2 id="capture-evidence"><a class="anchor" href="#capture-evidence" aria-label="Link to this section"></a>Capture evidence</h2>
 <ul><li>Paired hooks record before/after file content and native tool identity when available.</li>
 <li>Rollout parsing supplies prompts, replies, reasoning, tool activity and usage.</li>
@@ -255,7 +260,7 @@ oak agent start --kind codex</code></pre>
 <p>Observatory’s conversation detail and the editors’ Feed tab read the selected transcript. Explicit replies and review comments target a live herdr pane; unavailable or blocked targets preserve the draft. Permission prompts stay in the agent terminal.</p>
 <p>Selected-session usage comes from that conversation. Account usage is measured on each machine for itself (<a href="https://github.com/cell-observatory/oak-observatory/blob/main/SECURITY.md">SECURITY.md</a> lists the account reads); missing quota or pricing remains unavailable. See <a href="https://github.com/cell-observatory/oak-observatory/blob/main/docs/CODEX-SUPPORT.md">Codex support</a> for capture limits and historical validation evidence.</p>
 
-<p>Database derivation version 4 defers a rollout that changes while it is being read. OAK retries it on a later catch-up, so a session still being written is not published with partial derived facts.</p>
+<p>The local database records a growing session from the snapshot taken when its read starts, then reads additions on the next catch-up. A disappearing source is still reported. Codex rollouts compressed as <code>.jsonl.zst</code> remain readable; when both forms exist, OAK reads the plain file. Integrity and <code>oak doctor</code> report unreadable compressed rollouts.</p>
 
     </div>
     <nav class="prevnext"><a class="pn prev" href="claude-code.html"><span class="pn-d">← Previous</span><span class="pn-t">Claude Code</span></a><a class="pn next" href="models.html"><span class="pn-d">Next →</span><span class="pn-t">Models</span></a></nav>
@@ -265,7 +270,7 @@ oak agent start --kind codex</code></pre>
     </footer>
   </main>
 
-  <aside class="toc"><div class="toc-h">On this page</div><ul><li class="l2"><a href="#setup">Setup</a></li><li class="l2"><a href="#capture-evidence">Capture evidence</a></li><li class="l2"><a href="#conversation-and-usage">Conversation and usage</a></li></ul></aside>
+  <aside class="toc"><div class="toc-h">On this page</div><ul><li class="l2"><a href="#setup">Setup</a></li><li class="l2"><a href="#shared-server-and-delegation">Shared server and delegation</a></li><li class="l2"><a href="#capture-evidence">Capture evidence</a></li><li class="l2"><a href="#conversation-and-usage">Conversation and usage</a></li></ul></aside>
 </div>
 
 <div class="kmodal" id="kmodal" hidden>

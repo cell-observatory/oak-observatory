@@ -50,6 +50,8 @@ class TourController(private val project: Project) : com.intellij.openapi.Dispos
 
     companion object {
         const val TOOL_WINDOW_ID = "OAK Tour"
+        /** The `auto` kinds [runTraceStop] performs: core's trace stops, each finishing after a CLI run. */
+        internal val TRACE_STOPS = setOf("show-tracelet", "export-trace", "open-trace-file")
         fun getInstance(project: Project): TourController = project.service()
     }
 
@@ -64,6 +66,13 @@ class TourController(private val project: Project) : com.intellij.openapi.Dispos
      *  store change, and the verdict itself is core's, so both editors reach the same one. */
     private var watch: Watch? = null
     private var litSpotlight = false
+    /** An `auto` step's verdict, held so the 1 Hz countdown and a pause re-render it rather than "✓ done": the trace
+     *  stops finish after a CLI run, and a step whose action did nothing must keep saying so. */
+    private var autoState: String? = null
+    /** The windows a trace stop opened (the demo's tracelet, its saved trace), closed when the step is left. */
+    private val tourDialogs = mutableListOf<com.intellij.openapi.ui.DialogWrapper>()
+    /** Bumped by every step shown, so a window that opens after the reader moved on is closed rather than kept. */
+    private var shown = 0
     private val watchListener = Runnable { checkWatch() }
 
     /**
@@ -90,7 +99,7 @@ class TourController(private val project: Project) : com.intellij.openapi.Dispos
         playing = false
         stopAutoplay()
         playBtn.text = "▸"
-        renderAction(steps.getOrNull(index)?.action, watch?.state)
+        renderAction(steps.getOrNull(index)?.action, watch?.state ?: autoState)
     }
 
     private fun armAutoplay() {
@@ -104,7 +113,7 @@ class TourController(private val project: Project) : com.intellij.openapi.Dispos
         playBtn.text = "❚❚"
         val sched = com.intellij.util.concurrency.EdtScheduledExecutorService.getInstance()
         tickFuture = sched.scheduleWithFixedDelay(
-            { if (!project.isDisposed) renderAction(step.action, watch?.state) }, 1, 1, java.util.concurrent.TimeUnit.SECONDS
+            { if (!project.isDisposed) renderAction(step.action, watch?.state ?: autoState) }, 1, 1, java.util.concurrent.TimeUnit.SECONDS
         )
         stepFuture = sched.schedule({ if (!project.isDisposed) expire(step) }, ms, java.util.concurrent.TimeUnit.MILLISECONDS)
     }
@@ -240,7 +249,7 @@ class TourController(private val project: Project) : com.intellij.openapi.Dispos
         playing = play
         // The tour narrates rows Active only hides; hand the reader's own filter back in stop().
         ChangeMapPanel.of(project)?.setShowAll(true)
-        // Unfold the dock's side panes for the duration. Seven of the forty-one steps ring a control
+        // Unfold the dock's side panes for the duration. Nine of the forty-six steps ring a control
         // inside Prompts or Stats — `prompts` and `finish` are on the Essentials track — and a folded
         // pane is not showing, so `ring()` bails and the step narrates a panel the reader cannot see.
         // Restored in stop(), exactly like the Active-only filter above.
@@ -259,6 +268,13 @@ class TourController(private val project: Project) : com.intellij.openapi.Dispos
     @org.jetbrains.annotations.TestOnly
     internal fun driveForTest(script: List<DemoStep>) =
         begin(script, rest = emptyList(), isEssentials = false, play = false)
+
+    /** Test seam: the current `auto` step's verdict, and the windows the trace stops hold open. */
+    @org.jetbrains.annotations.TestOnly
+    internal fun autoStateForTest(): String? = autoState
+
+    @org.jetbrains.annotations.TestOnly
+    internal fun dialogsForTest(): List<com.intellij.openapi.ui.DialogWrapper> = tourDialogs.toList()
 
     // Every manual control hands over the wheel: autoplay stops and only the transport restarts it.
     fun next() {
@@ -280,8 +296,8 @@ class TourController(private val project: Project) : com.intellij.openapi.Dispos
     }
 
     /** Jump straight to a step — the counterpart of the VS Code panel's dot row, so neither editor can
-     *  only be walked forwards. Offered as a chooser rather than dots because forty-one dots in a Swing
-     *  strip say less than forty-one titles. */
+     *  only be walked forwards. Offered as a chooser rather than dots because forty-six dots in a Swing
+     *  strip say less than forty-six titles. */
     private fun chooseStep(anchor: JComponent) {
         if (!running) return
         val labels = steps.mapIndexed { i, s -> "${i + 1}. ${s.title}" }
@@ -320,6 +336,39 @@ class TourController(private val project: Project) : com.intellij.openapi.Dispos
             litSpotlight = false
             com.cellobservatory.observatory.ui.inline.InlineOverlay.getInstance(project).toggleHeatmap()
         }
+        autoState = null
+        // …and close the windows a trace stop opened, for the same reason.
+        tourDialogs.toList().also { tourDialogs.clear() }.forEach { if (!it.isDisposed) it.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE) }
+    }
+
+    /**
+     * The trace stops, through the handlers Show Tracelet, Export Trace and Open Trace File… use, minus their dialogs: the
+     * demo session only, a file only in the demo's scratch folder (which Exit Demo removes), and no clipboard. Each runs the
+     * CLI off the EDT, so the step shows its hint and "waiting" until the run lands, then its verdict.
+     */
+    private fun runTraceStop(a: com.cellobservatory.observatory.model.DemoAction) {
+        val at = shown
+        val session = service().currentSession()?.takeIf { ObservatoryCli.isDemoSession(it) }
+        fun land(ok: Boolean) {
+            if (project.isDisposed || at != shown) return // the reader moved on; that step's verdict is not this one's
+            autoState = if (ok) "satisfied" else "vacated"
+            renderAction(a, autoState)
+        }
+        /** Keep a window the stop opened, or close it at once when its step is no longer the one shown. */
+        fun keep(d: com.intellij.openapi.ui.DialogWrapper?) {
+            if (d != null && at == shown) tourDialogs += d
+            else d?.takeIf { !it.isDisposed }?.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE)
+            land(d != null)
+        }
+        val file = session?.let { com.cellobservatory.observatory.core.ClaudePaths.demoTracePath(it)?.toFile() }
+        when (a.kind) {
+            "show-tracelet" -> if (session == null) land(false) else com.cellobservatory.observatory.ui.ReviewOps.showTracelet(project, session) { keep(it) }
+            "export-trace" -> if (session == null || file == null) land(false)
+                else com.cellobservatory.observatory.ui.ReviewOps.exportDemoTrace(project, session, file) { land(it) }
+            "open-trace-file" -> if (file == null || !file.isFile) land(false)
+                else com.cellobservatory.observatory.ui.ReviewOps.openTraceFile(project, file) { keep(it) }
+            else -> land(false)
+        }
     }
 
     /**
@@ -331,6 +380,12 @@ class TourController(private val project: Project) : com.intellij.openapi.Dispos
     private fun armOrRun(step: DemoStep) {
         val a = step.action ?: return
         if (a.mode == "auto") {
+            if (a.kind in TRACE_STOPS) {
+                autoState = "waiting"
+                renderAction(a, autoState)
+                runTraceStop(a)
+                return
+            }
             // Did it actually run? An auto step that no-ops (nothing pending, no demo pinned, the panel
             // not built yet) must not print its past-tense line — the reader can see nothing happened.
             var ran = false
@@ -351,7 +406,8 @@ class TourController(private val project: Project) : com.intellij.openapi.Dispos
                 "open-demo-file" -> ran = openedDemoFile
                 else -> {}
             }
-            renderAction(a, if (ran) "satisfied" else "vacated")
+            autoState = if (ran) "satisfied" else "vacated"
+            renderAction(a, autoState)
             return
         }
         val log = service().log()
@@ -416,13 +472,16 @@ class TourController(private val project: Project) : com.intellij.openapi.Dispos
         // An auto step that did NOT run says so, and drops the past-tense line with it: claiming
         // "accepted a task — its files went green" over a screen where nothing moved is worse than silence.
         val ranNothing = auto && state == "vacated"
+        // A trace stop still running its CLI: the present-tense hint, and no "done" until it lands.
+        val running = auto && state == "waiting"
         actionLabel.isVisible = true; actionHint.isVisible = true; actionState.isVisible = true
         actionLabel.text = if (auto) "THE TOUR DID THIS" else "YOUR TURN"
-        actionHint.text = wrapHtml(if (!auto) a.hint else if (ranNothing) a.hint else (a.done ?: a.hint))
+        actionHint.text = wrapHtml(if (!auto || ranNothing || running) a.hint else (a.done ?: a.hint))
         val waiting = !auto && state != "satisfied" && state != "vacated"
         val secs = secsLeft()
         actionState.text = when {
             ranNothing -> "— nothing left here to do it to"
+            running -> "◌ waiting…"
             auto || state == "satisfied" -> "✓ done"
             state == "vacated" -> "✓ nothing left to review here"
             // Under autoplay, say plainly that it will apply itself: a reader who does nothing is not
@@ -437,6 +496,7 @@ class TourController(private val project: Project) : com.intellij.openapi.Dispos
     /** End the tour and take its window away. Safe to call when no tour is running. */
     fun stop() {
         index = -1
+        shown++ // a trace stop's window that opens after this closes at once
         stopAutoplay()
         lastRing = null
         windowShown = false
@@ -611,6 +671,7 @@ class TourController(private val project: Project) : com.intellij.openapi.Dispos
     private fun applyStep(i: Int) {
         if (i < 0 || i >= steps.size) return
         disarm()
+        shown++
         index = i
         val step = steps[i]
         // Keep the fleet inside its 60s active window while the tour explains it. On STEP ADVANCE only:

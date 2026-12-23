@@ -38,7 +38,7 @@ function load(names, sandbox) {
   return sandbox.__x;
 }
 const EXPORT = ['TRACE_EXPORT_DEADLINE_MS', 'SUMMARY_DEADLINE_MS', 'oakWithProgress', 'oakFailure', 'exportSummary', 'exportTrace', 'writeTraceFile', 'confirmTracePreview'];
-const OPEN = ['oakFailure', 'traceFileDiffs', 'TRACE_FILE_SCHEME', 'traceFileViews', 'openTraceFile', 'showTraceFileView', 'escHtml', 'TRACE_FILE_SCRIPT', 'traceFileHtml', 'getNonce'];
+const OPEN = ['oakFailure', 'traceFileDiffs', 'TRACE_FILE_SCHEME', 'traceFileViews', 'openTraceFile', 'openTraceFileAt', 'showTraceFileView', 'escHtml', 'TRACE_FILE_SCRIPT', 'traceFileHtml', 'getNonce'];
 
 /** A `vscode` that records what the code asked of it. `pick` chooses the confirm list's row; `saveTo` answers the save
  *  dialog; `open` answers the open dialog. */
