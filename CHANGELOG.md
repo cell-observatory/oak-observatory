@@ -361,6 +361,9 @@ the release notes.
   floating review bar, Review tab and stacked review, and said the session was a copy only after the click. Each is
   now disabled there, and its tooltip says the session is a copy from its machine, to be decided on that machine. The
   refusal stays for any path that reaches one without asking.
+- JetBrains' Review All opens a page holding a block too large for the IDE to compare, such as a regenerated file of
+  tens of thousands of lines. The page said it could not be read, and none of its blocks showed. Such a block now says
+  it is too large to preview there, and the others show as before; Review's View diff still opens it in the IDE's diff.
 - An open session docs pane kept running the OAK it started with after `oak update`, so it lacked what the update
   brought until it was closed and opened again. It now starts the new version in its place, beside the same agent, once
   the new version answers `--version` and nothing in the pane is under way.
