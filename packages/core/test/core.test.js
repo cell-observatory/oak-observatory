@@ -1515,6 +1515,23 @@ test('bounded diff: only a span with nothing to hold on to is replaced, and only
   assert.equal(boundedPatch('f', plain.join(''), plain.map((l, i) => (i % 10 ? l : `edited ${i}\n`)).join('')).oldHeader, '');
 });
 
+// A span not worth searching leaves the pair's work for the spans after it: one whose unpaired lines need more edits
+// than the search can afford, and one whose sides share no line.
+test('bounded diff: a span not worth searching leaves the work for the spans after it', () => {
+  const { lineCounts, boundedPatch } = require('../dist/line-diff.js');
+  const values = (n, prefix) => Array.from({ length: n }, (_, i) => `${prefix}${i % 7}\n`);
+  const second = values(3000, 'second');
+  const before = [...values(1500, 'first'), 'divider\n', ...second].join('');
+  const after = [...values(1500, 'first').map((v, i) => (i % 2 ? v : `x${i % 5}\n`)), 'divider\n', ...second.map((v, i) => (i % 10 ? v : `changed ${i}\n`))].join('');
+  assert.deepEqual(lineCounts(before, after), { added: 1799, removed: 1799 }, 'the first span replaced (1499 lines, its last one kept), the second\'s 300 edits kept');
+  assert.equal(boundedPatch('f', before, after).oldHeader, 'simplified');
+  const third = values(6000, 'third');
+  const before2 = [...values(600, 'old'), 'divider\n', ...third].join('');
+  const after2 = [...values(600, 'new'), 'divider\n', ...third.map((v, i) => (i % 20 ? v : `changed ${i}\n`))].join('');
+  assert.deepEqual(lineCounts(before2, after2), { added: 900, removed: 900 }, 'the rewrite replaced exactly, the 300 edits after it kept');
+  assert.equal(boundedPatch('f', before2, after2).oldHeader, '');
+});
+
 test('bounded diff: a pair past the bound stays quick however its lines repeat', () => {
   const { lineParts } = require('../dist/line-diff.js');
   let seed = 3;

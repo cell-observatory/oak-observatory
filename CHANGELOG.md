@@ -350,9 +350,10 @@ the release notes.
   search for matching lines to 512 added and removed lines. Past the limit it splits the file at the lines that occur
   once on each side and searches between them, so scattered changes keep their own lines, line counts and undo. A span
   with no such line, as in a data file of repeated values, is searched once more, as deep as the rest of the limit for
-  the whole file allows. A span still too far apart, or left when that limit is reached, counts as replaced: the patch
-  `oak diff <id>` prints, and the one in an exported trace, then says `simplified`, and undo treats every line of the
-  span as changed, so it can take back other edits of the same prompt there, or refuse. Line counts, warnings and
+  the whole file allows. A span still too far apart, or left when that limit is reached, counts as replaced, and undo
+  treats every line of it as changed, so it can take back other edits of the same prompt there, or refuse. The patch
+  `oak diff <id>` prints, and the one in an exported trace, then says `simplified`, unless the span's two sides share
+  no line: replacing it is then the exact change. Line counts, warnings and
   review units that earlier dev builds stored are worked out again.
 - JetBrains disables its decisions on a copy `oak sync fetch` brought. Keep, undo, redo, accept and reject (an edit, a
   file, a folder, a prompt or the session), rewind, clear resolved, the task decisions, an Overview file row's ✓ and ✗,
