@@ -258,12 +258,16 @@ const toOption = (label) => async (child, { lines }) => {
   // One key at a time, each answered on screen before the next: on a loaded machine keys sent faster than the app paints
   // arrive together and the cursor jumps past the row in one frame. Down to the end, then back up: a section that
   // appears while the window is open (sync's, once its status is read) can land above the cursor.
+  // A frame arrives in pieces (small ones on macOS), and the app paints top-down: halfway through a ↓ the old row's
+  // marker is gone and the new one not yet drawn. No selected row is not an answer, or a second ↓ goes out and the
+  // cursor ends a row past the label (a macOS runner, 2026-12-23: Enter toggled "Sync this project", not Sync now).
+  const moved = (before) => { const now = selected(); return now !== undefined && now !== before; };
   for (const key of [K.down, K.up]) {
     for (let i = 0; i < 80 && !on(); i++) {
       const before = selected();
       child.write(key);
-      for (const end = Date.now() + 3000; Date.now() < end && selected() === before;) await new Promise((r) => setTimeout(r, 30));
-      if (selected() === before) break; // the end of the list; unrelated redraws do not acknowledge the key
+      for (const end = Date.now() + 3000; Date.now() < end && !moved(before);) await new Promise((r) => setTimeout(r, 30));
+      if (!moved(before)) break; // the end of the list; unrelated redraws do not acknowledge the key
     }
   }
   assert.ok(on(), `the options reach ${label}:\n${lines().join('\n')}`);
@@ -1008,6 +1012,23 @@ it('options navigation waits for the selected row despite unrelated redraws', as
   await toOption('Sync now')(child, { lines });
   await new Promise(setImmediate);
   assert.equal(labels[cursor], 'Sync now', 'no extra arrow is still in flight when Enter follows');
+});
+
+it('options navigation does not take a half-drawn frame for the answer to its key', async () => {
+  // The app paints top-down and a frame arrives in pieces: a ↓ moves the app's cursor at once, and its frame, after
+  // the frames before it, shows first the old row's marker erased and the new one not yet drawn, then the new row.
+  const labels = ['Colour', 'Backup', 'Sync now', 'Sync this project'];
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  let cursor = 0, shown = { marker: true, row: 0 }, frames = Promise.resolve();
+  const lines = () => [`  ${shown.marker ? '▸' : ' '} ${labels[shown.row]}    value`];
+  const child = { write: (key) => {
+    cursor = Math.max(0, Math.min(labels.length - 1, cursor + (key === K.down ? 1 : -1)));
+    const row = cursor;
+    frames = frames.then(async () => { shown = { marker: false, row: shown.row }; await sleep(60); shown = { marker: true, row }; await sleep(60); });
+  } };
+  await toOption('Sync now')(child, { lines });
+  await frames;
+  assert.equal(labels[cursor], 'Sync now', 'one ↓ per row, so Enter lands on the row it was meant for');
 });
 
 describe('every terminal-app key, pressed in a real PTY', { skip, concurrency: Math.min(8, Math.max(4, os.cpus().length - 1)) }, () => {
