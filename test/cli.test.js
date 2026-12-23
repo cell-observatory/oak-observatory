@@ -3855,6 +3855,59 @@ process.stdout.write = (chunk, encoding, callback) => { setImmediate(() => write
   }
 });
 
+// A diff past its bound (line-diff.ts, 512 changed lines) once read as one replaced span: edits made inside it were undone
+// with it, and an edit was refused for the lines written around it since.
+test('CLI undo: a large edit and the edits made between its changes are undone apart', t => {
+  const b = fixture(t);
+  b.env.CLAUDE_OBSERVATORY_NO_UPDATE_CHECK = '1';
+  const file = path.join(b.home, 'app.py');
+  // Edit #1 changes every tenth line of 3,000; #2 and #3 each change one it left alone.
+  const original = Array.from({ length: 3000 }, (_, i) => `line ${i}\n`);
+  const formatted = original.map((line, i) => (i % 10 ? line : `formatted ${i}\n`));
+  const states = [original, formatted, formatted.with(1505, 'two\n'), formatted.with(1505, 'two\n').with(2505, 'three\n')].map((x) => x.join(''));
+  const undo = (args, session) => {
+    const store = path.join(b.env.CLAUDE_CONFIG_DIR, 'claude-observatory', session);
+    fs.mkdirSync(path.join(store, 'blobs'), { recursive: true });
+    const blob = (text) => { const sha = realCore.sha256(Buffer.from(text)); fs.writeFileSync(path.join(store, 'blobs', sha), text); return sha; };
+    fs.writeFileSync(path.join(store, 'log.jsonl'), [1, 2, 3].map((id) => JSON.stringify({ id, ts: id * 1000, tool: 'Edit', file,
+      beforeBlob: blob(states[id - 1]), afterBlob: blob(states[id]), status: 'pending' })).join('\n') + '\n');
+    fs.writeFileSync(file, states[3]);
+    const r = run(b, process.execPath, [cli, 'undo', ...args, '--session', session]);
+    assert.equal(r.status, 0, r.stderr);
+    return { out: r.stdout, now: fs.readFileSync(file, 'utf8') };
+  };
+  const last = undo(['3'], 'fixture-undo-last');
+  assert.equal(last.now, states[2], 'undo 3 takes back edit #3 alone');
+  assert.match(last.out, /undid edit #3/);
+  const without = original.with(1505, 'two\n').with(2505, 'three\n').join('');
+  assert.equal(undo(['1'], 'fixture-undo-first').now, without, 'undo 1 takes back its 300 lines and keeps the two edits between them');
+  assert.equal(undo(['--ids', '1', '--json'], 'fixture-undo-ids').now, without, 'and so does undo --ids 1');
+});
+
+test('CLI undo: an edit is undone though more than the diff\'s bound of lines went in around it since', t => {
+  const b = fixture(t);
+  b.env.CLAUDE_OBSERVATORY_NO_UPDATE_CHECK = '1';
+  const file = path.join(b.home, 'app.py');
+  const session = 'fixture-undo-drift';
+  const store = path.join(b.env.CLAUDE_CONFIG_DIR, 'claude-observatory', session);
+  fs.mkdirSync(path.join(store, 'blobs'), { recursive: true });
+  const blob = (text) => { const sha = realCore.sha256(Buffer.from(text)); fs.writeFileSync(path.join(store, 'blobs', sha), text); return sha; };
+  // Edit #1 changes line 750 of 1,500; twenty later ones add 30 lines each near the top and the bottom.
+  let lines = Array.from({ length: 1500 }, (_, i) => `line ${i}\n`);
+  const log = [];
+  const edit = (next) => {
+    log.push({ id: log.length + 1, ts: 1000 * (log.length + 1), tool: 'Edit', file, beforeBlob: blob(lines.join('')), afterBlob: blob(next.join('')), status: 'pending' });
+    lines = next;
+  };
+  edit(lines.with(750, 'edit one\n'));
+  for (let k = 0; k < 20; k++) edit(lines.toSpliced(k % 2 ? lines.length - 10 : 10, 0, ...Array.from({ length: 30 }, (_, i) => `added ${k} ${i}\n`)));
+  fs.writeFileSync(path.join(store, 'log.jsonl'), log.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  fs.writeFileSync(file, lines.join(''));
+  const r = run(b, process.execPath, [cli, 'undo', '1', '--session', session]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(fs.readFileSync(file, 'utf8'), lines.join('').replace('edit one\n', 'line 750\n'), 'the twenty later edits stay');
+});
+
 /** This build laid out as an install, outside any checkout. `oak update` leaves a CLI that runs from a
  *  checkout alone, as the one under test does, so a test of the update itself runs this copy. One per
  *  test process, which nothing writes to. */
@@ -5158,4 +5211,120 @@ test('CLI multitask --only-session and diff --ids --patch: the trimmed reads car
     assert.equal(one.status, 0, one.stderr);
     assert.equal(batch.patches[id], one.stdout, `#${id}`);
   }
+});
+
+// --- `oak __index-build`: one build at a time (issue #179) ---------------------------------------------------------
+// Builds stuck in one long call piled up, one a minute, about 1 GB and a core each, until the machine ran out of memory.
+// A build holds `build.lock` beside the index while it runs. The index's own node:sqlite is swapped for one that logs each
+// open of the index (one a pass) and can hold a build inside a pass (fixtures/index-open-gate.cjs); detached starts are
+// recorded and never made (the spawn recorder).
+const indexSkip = !realCore.indexRuntime().ok && `no node:sqlite with FTS5 in ${process.version}`;
+const spawnRecorder = path.join(root, 'packages/tui/test/fixtures/spawn-recorder.cjs');
+
+function buildFixture(t) {
+  const b = fixture(t);
+  const io = path.join(b.home, 'io');
+  fs.mkdirSync(io);
+  const opens = path.join(io, 'opens.log');
+  const spawns = path.join(io, 'spawns.jsonl');
+  const env = { ...b.env, OAK_INDEX_TEST_MODULE: path.join(__dirname, 'fixtures/index-open-gate.cjs'), INDEX_GATE_LOG: opens, OAK_SPAWN_LOG: spawns, OAK_NO_BACKGROUND: '' };
+  delete env.OAK_INDEX;
+  const lines = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean) : []);
+  const index = path.join(b.env.CLAUDE_CONFIG_DIR, 'claude-observatory-index');
+  return {
+    b, io, env, index,
+    lock: path.join(index, 'build.lock'),
+    claim: path.join(index, 'build.kick'),
+    /** The passes process `pid` opened the index for. */
+    passes: (pid) => lines(opens).filter((l) => l.startsWith(`open ${pid} `)).length,
+    /** The builds started detached, with the pid of the process that started each. */
+    starts: () => lines(spawns).map((l) => JSON.parse(l)).filter((x) => x.args.at(-1) === '__index-build').map((x) => ({ pid: x.pid, detached: x.detached })),
+    /** `oak __index-build`, and wait for it. */
+    build: (extra = {}) => run(b, process.execPath, ['--require', spawnRecorder, cli, '__index-build'], { env: { ...env, ...extra }, timeout: 60000 }),
+    /** A kick, as a reader or a capture hook makes one: whether it started a build. */
+    kick: (now = false) => {
+      const r = run(b, process.execPath, ['--require', spawnRecorder, '-e',
+        `process.stdout.write(String(require(${JSON.stringify(path.join(root, 'packages/core/dist/index.js'))}).kickIndexBuild(${JSON.stringify(path.join(root, 'packages/cli/dist/cli.js'))}, { now: ${now} })))`], { env });
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout;
+    },
+  };
+}
+
+const until = async (what, ok, ms = 30000) => {
+  for (const end = Date.now() + ms; !ok(); await new Promise((r) => setTimeout(r, 20))) if (Date.now() > end) assert.fail(`timed out waiting for ${what}`);
+};
+
+test('CLI __index-build: one build at a time: a second exits at once, a kick while one runs only claims a build, the running build takes another pass for each, and one successor for a claim its last pass left', { skip: indexSkip }, async t => {
+  const f = buildFixture(t);
+  const gates = path.join(f.io, 'gates');
+  fs.mkdirSync(gates);
+  const child = cp.spawn(process.execPath, ['--require', spawnRecorder, cli, '__index-build'], { env: { ...f.env, INDEX_GATE_DIR: gates }, stdio: 'ignore' });
+  t.after(() => child.kill('SIGKILL'));
+  const ended = new Promise((resolve) => child.on('exit', (status) => resolve(status)));
+  await until('the build\'s first pass', () => f.passes(child.pid) === 1);
+  assert.match(fs.readFileSync(f.lock, 'utf8'), new RegExp(`^${child.pid}:`), 'the running build holds the lock');
+  // A second build, started while the first holds the lock, exits at once: it never opens the index.
+  const second = f.build();
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(f.passes(second.pid), 0, 'the second build did nothing');
+  assert.match(fs.readFileSync(f.lock, 'utf8'), new RegExp(`^${child.pid}:`), 'and the lock is still the first build\'s');
+  // A kick claims a build and starts none; the running build takes another pass for each claim, five passes at most.
+  assert.equal(fs.existsSync(f.claim), false);
+  for (let pass = 1; pass <= 5; pass++) {
+    const claimed = Date.now();
+    assert.equal(f.kick(pass > 1), 'false', `kick ${pass}: no build started`);
+    assert.ok(fs.statSync(f.claim).mtimeMs >= claimed - 1000, `kick ${pass}: the claim is written`);
+    fs.writeFileSync(path.join(gates, `go.${pass}`), '');
+    if (pass < 5) await until(`pass ${pass + 1}`, () => f.passes(child.pid) === pass + 1);
+  }
+  assert.equal(await ended, 0);
+  assert.equal(f.passes(child.pid), 5, 'one pass, and four more for the claims');
+  assert.equal(fs.existsSync(f.lock), false, 'the lock is let go as the build ends');
+  // The claim made in its last pass got no pass of its own: as it ended, the build started one successor for it.
+  assert.deepEqual(f.starts(), [{ pid: child.pid, detached: true }], 'no kick started a build; the build started one successor');
+});
+
+// A file server whose clock runs ahead dates the claim that starts a build after the build began. The build compares the
+// claim with what it read before its pass, so it takes one pass and starts no successor; one that compared the claim with
+// its own clock took every pass and started a successor, which did the same, without end.
+test('CLI __index-build: the claim that started it, dated ahead by a file server, is no new kick: one pass, no successor', { skip: indexSkip }, t => {
+  const f = buildFixture(t);
+  assert.equal(f.kick(), 'true', 'a kick starts a build');
+  const ahead = (Date.now() + 900) / 1000;
+  fs.utimesSync(f.claim, ahead, ahead);
+  const ran = f.build();
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.equal(f.passes(ran.pid), 1, 'one pass');
+  assert.deepEqual(f.starts().filter((s) => s.pid === ran.pid), [], 'and no successor');
+});
+
+test('CLI __index-build: a dead build\'s lock is broken and the build runs; a live one\'s holds until six hours old', { skip: indexSkip }, t => {
+  const f = buildFixture(t);
+  fs.mkdirSync(f.index, { recursive: true });
+  const mono = () => Number(process.hrtime.bigint() / 1_000_000n);
+  const plant = (pid, ageMs) => {
+    fs.writeFileSync(f.lock, `${pid}:planted:${mono() - ageMs}`);
+    const at = new Date(Date.now() - ageMs);
+    fs.utimesSync(f.lock, at, at);
+  };
+  // A build that died (killed, or the machine went down) holding the lock.
+  plant(cp.spawnSync(process.execPath, ['-e', '']).pid, 11_000);
+  const ran = f.build();
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.equal(f.passes(ran.pid), 1, 'the build ran: one pass, as nothing claimed another');
+  assert.ok(fs.readdirSync(f.index).some((n) => /^index-v\d+-[0-9a-f]{16}\.sqlite$/.test(n)), 'and built the index');
+  assert.equal(fs.existsSync(f.lock), false, 'then let the lock go');
+  assert.deepEqual(f.starts(), [], 'with no successor: nothing claimed a build');
+  // This test's own process stands for a live build: an hour into its run, the lock holds a new build off…
+  plant(process.pid, 60 * 60_000);
+  const held = f.build();
+  assert.equal(held.status, 0, held.stderr);
+  assert.equal(f.passes(held.pid), 0, 'a live build\'s lock holds');
+  // …and past six hours it is a pid another process reused, whatever it answers: broken.
+  plant(process.pid, 6 * 3600_000 + 60_000);
+  const late = f.build();
+  assert.equal(late.status, 0, late.stderr);
+  assert.equal(f.passes(late.pid), 1, 'a lock past its horizon is broken');
+  assert.equal(fs.existsSync(f.lock), false);
 });

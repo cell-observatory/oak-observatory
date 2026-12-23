@@ -9,7 +9,9 @@ function fixture(t) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-workers-'));
   const env = { ...process.env };
   Object.assign(process.env, { HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex'), OAK_INDEX: 'off' });
-  t.after(() => { process.env = env; fs.rmSync(home, { recursive: true, force: true }); });
+  // Restore in place: since Node 24.23 a replaced process.env object no longer reaches child processes, so a later
+  // test's HOME and CLAUDE_CONFIG_DIR would not reach the CLI and the readers it spawns.
+  t.after(() => { for (const k of Object.keys(process.env)) if (!(k in env)) delete process.env[k]; Object.assign(process.env, env); fs.rmSync(home, { recursive: true, force: true }); });
   const cwd = path.join(home, 'repo'), wt = path.join(home, 'sibling');
   const git = path.join(cwd, '.git');
   fs.mkdirSync(path.join(git, 'objects'), { recursive: true });

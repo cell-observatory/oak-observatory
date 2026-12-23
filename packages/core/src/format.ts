@@ -2,7 +2,8 @@
  * Presentation helpers shared by front-ends: per-edit line deltas and a colored unified diff.
  * Uses the `diff` package, so it is loaded only by review commands — never by the capture hook.
  */
-import { createPatch, diffLines, structuredPatch } from 'diff';
+import { formatPatch } from 'diff';
+import { boundedPatch, lineCounts } from './line-diff';
 import { EditRecord, blobText as storeBlobText, hasBlob, readBlob } from './store';
 import { notePairDelta, pairDelta, pairKeyOf } from './derived';
 
@@ -164,21 +165,14 @@ export function lineDelta(sessionId: string, rec: EditRecord): { added: number; 
   const intact = hasBlob(sessionId, rec.beforeBlob) && hasBlob(sessionId, rec.afterBlob);
   const before = blobText(sessionId, rec.beforeBlob);
   const after = blobText(sessionId, rec.afterBlob);
-  let added = 0;
-  let removed = 0;
-  for (const part of diffLines(before, after)) {
-    const lines = part.count ?? part.value.split('\n').length - 1;
-    if (part.added) added += lines;
-    else if (part.removed) removed += lines;
-  }
-  const out = { added, removed };
+  const out = lineCounts(before, after);
   if (intact) {
     if (deltaMemo.size >= DELTA_MEMO_CAP) deltaMemo.clear(); // simple bound; refills from the same blobs
     deltaMemo.set(key, out);
     // Only an INTACT pair is published. A blob that cannot be read yields '' from `blobText`, and
     // this would happily file "the whole file was removed" under the healthy sha — an entry nothing
     // could ever heal, because the key never changes.
-    notePairDelta(sessionId, pk, [added, removed]);
+    notePairDelta(sessionId, pk, [out.added, out.removed]);
   }
   return out;
 }
@@ -233,7 +227,7 @@ export function previewPair(sessionId: string, rec: EditRecord, maxLines = 200):
   }
   const before = blobText(sessionId, rec.beforeBlob);
   const after = blobText(sessionId, rec.afterBlob);
-  const hunks = structuredPatch(rec.file, rec.file, before, after, '', '', { context: 3 }).hunks;
+  const hunks = boundedPatch(rec.file, before, after, 3).hunks;
   const changed = (h: { lines: string[] }) => h.lines.filter((l) => l.startsWith('+') || l.startsWith('-')).length;
   const total = hunks.reduce((n, h) => n + changed(h), 0);
   if (total <= maxLines) {
@@ -302,7 +296,7 @@ export function coloredDiff(sessionId: string, rec: EditRecord, color = true): s
   if (bin) return color ? `${DIM}${bin.summary}${RESET}` : bin.summary;
   const before = blobText(sessionId, rec.beforeBlob);
   const after = blobText(sessionId, rec.afterBlob);
-  const patch = createPatch(rec.file, before, after);
+  const patch = formatPatch(boundedPatch(rec.file, before, after));
   if (!color) return patch;
   return patch
     .split('\n')
