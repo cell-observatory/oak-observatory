@@ -313,6 +313,10 @@ the release notes.
 
 ### Fixed
 
+- VS Code's Overview wraps file names, folders, counts and workflow agents within their columns. They
+  overlapped in the default 73/27 layout on ordinary panel widths. Overview and Timeline columns wrap to
+  another row when they cannot fit; Timeline's feed labels, diff lines and action rows wrap too, keeping
+  their full text visible.
 - JetBrains' Overview wraps Workers, long session titles and Processes rows within their columns, including after a
   divider moves. The default layout gives Sessions and Workers more room beside the folded Tasks and Workflows
   rails; Processes previously took most of that space while worker rows were cut off.

@@ -3538,7 +3538,7 @@ function changeMapShell(): string {
   .ov-search-inp::placeholder { color: var(--vscode-input-placeholderForeground, var(--vscode-descriptionForeground)); }
   .ov-nb.on { border-color: var(--mt-agent); color: var(--vscode-foreground); }
   .ov-nb.on .codicon { color: var(--mt-agent); }
-  #ov-filter-lbl, #ov-sort-lbl { max-width:42vw; overflow:hidden; text-overflow:ellipsis; }
+  #ov-filter-lbl, #ov-sort-lbl { max-width:42vw; white-space:normal; overflow-wrap:anywhere; }
   .ov-drop-anchor { position:relative; display:inline-flex; }
   .ov-filterdrop { position:absolute; top:100%; right:0; margin-top:4px; z-index:40; min-width:170px; max-height:60vh; overflow:auto;
     background: var(--vscode-editorWidget-background, var(--vscode-editor-background)); border:1px solid var(--vscode-editorWidget-border, var(--cm-border));
@@ -3589,14 +3589,14 @@ function changeMapShell(): string {
     .ov-nav .ov-list { overflow-y:auto; }
     /* Stacked, never shrunk: three 150px columns do not fit a side-bar width, and narrowing them would
        clip the names they exist to show. Each column keeps its own scrolling list. */
-    .ov-group { flex-direction:column; }
+    .ov-nav .ov-group { flex-direction:column; }
     /* Stacked, the reader's dragged widths mean nothing (they are widths), so every column takes an
        equal share again and the dividers go away with them. */
-    .ov-groupcol { min-width:0; flex:1 1 0; }
+    .ov-nav .ov-groupcol { min-width:0; flex:1 1 0; }
     .ov-cgutter { display:none; }
-    .ov-group .ov-groupcol.rail { flex:0 0 auto; }
-    .ov-groupcol.rail .ov-rail { writing-mode:horizontal-tb; height:auto; padding:4px 6px; }
-    .ov-groupcol + .ov-groupcol { border-left:none; padding-left:0; border-top:1px solid var(--cm-border); padding-top:6px; }
+    .ov-nav .ov-group .ov-groupcol.rail { flex:0 0 auto; min-width:0; }
+    .ov-nav .ov-groupcol.rail .ov-rail { writing-mode:horizontal-tb; height:auto; padding:4px 6px; }
+    .ov-nav .ov-groupcol + .ov-groupcol { border-left:none; padding-left:0; border-top:1px solid var(--cm-border); padding-top:6px; }
     .ov-tab { padding:3px 8px; }
     .ov-toolbar { gap:3px; padding:4px 6px; }
     .ov-tb, .ov-nb { padding:2px 7px; }
@@ -3632,7 +3632,7 @@ function changeMapShell(): string {
      reader is looking for. The step's TEXT lives in the tour window; repeating it in here as well was
      one sentence of duplication for seven pixels of every panel, so it is gone. */
   .ov-ring { outline:2px solid var(--vscode-charts-blue, #4c8bf5); outline-offset:1px; border-radius:3px; }
-  .ov-tab { flex:none; display:flex; align-items:center; gap:6px; background:transparent; border:1px solid var(--cm-border); border-radius:5px 5px 0 0; border-bottom:2px solid transparent; color: var(--vscode-descriptionForeground); font:inherit; font-size:11px; padding:4px 12px; cursor:pointer; white-space:nowrap; }
+  .ov-tab { flex:0 1 auto; min-width:0; display:flex; flex-wrap:wrap; align-items:center; gap:6px; background:transparent; border:1px solid var(--cm-border); border-radius:5px 5px 0 0; border-bottom:2px solid transparent; color: var(--vscode-descriptionForeground); font:inherit; font-size:11px; padding:4px 12px; cursor:pointer; white-space:normal; overflow-wrap:anywhere; }
   .ov-tab:hover { background: var(--vscode-list-hoverBackground, rgba(127,127,127,0.12)); }
   .ov-tab.on { color: var(--vscode-foreground); border-bottom-color: var(--mt-working); background: var(--vscode-list-activeSelectionBackground, rgba(80,120,200,0.18)); }
   .ov-tn { font-family: var(--cm-mono); font-size:9px; opacity:0.72; font-variant-numeric:tabular-nums; }
@@ -3640,13 +3640,13 @@ function changeMapShell(): string {
   .ov-tn.hot { color: var(--mt-done); opacity:1; }
   .ov-ctl { display:flex; align-items:center; gap:8px; margin-bottom:5px; flex:none; flex-wrap:wrap; }
   .ov-pane { flex:1; min-height:0; display:flex; flex-direction:column; }
-  /* Grouped nav: one pane, its members side by side. min-width is the same 150px floor the nav itself
-     uses — below it a session name cannot be read, and this product wraps or tooltips rather than
-     truncating, so the narrow branch STACKS these columns instead of squeezing them.
+  /* Grouped nav: keep the readable 150px floor and wrap whole columns when their combined floors
+     exceed this pane's width (which depends on the split and how many rails are open, not the window).
+     The group scrolls vertically when its wrapped rows need more height than the panel gives it.
      --ov-cw is the column's share of the group, dragged on the divider and remembered in webview state;
      the floor above is what the drag clamps against. */
-  .ov-group { flex-direction:row; gap:8px; }
-  .ov-groupcol { flex: var(--ov-cw, 1) 1 0; min-width:150px; min-height:0; display:flex; flex-direction:column; position:relative; }
+  .ov-group { flex-direction:row; flex-wrap:wrap; overflow-y:auto; gap:8px; }
+  .ov-groupcol { flex: var(--ov-cw, 1) 1 0; min-width:150px; min-height:0; max-height:100%; display:flex; flex-direction:column; position:relative; }
   .ov-groupcol + .ov-groupcol { border-left:1px solid var(--cm-border); padding-left:8px; }
   /* The divider between two columns. An absolutely-positioned OVERLAY on the column's left edge rather
      than a sibling element, so the adjacent-sibling rule above still sees the columns as adjacent — a
@@ -3660,7 +3660,7 @@ function changeMapShell(): string {
      untouched while folded, so restoring gives back the width they set rather than an equal share. */
   .ov-group .ov-groupcol.rail { flex:0 0 28px; min-width:28px; padding-left:0; overflow:hidden; }
   .ov-groupcol .ov-rail { display:none; }
-  .ov-groupcol.rail .ov-rail { display:flex; align-items:center; justify-content:flex-start; gap:6px; width:100%; height:100%; background:transparent; border:0; color: var(--vscode-descriptionForeground); font:inherit; font-size:9px; letter-spacing:.6px; text-transform:uppercase; cursor:pointer; padding:6px 0; writing-mode:vertical-rl; }
+  .ov-groupcol.rail .ov-rail { display:flex; flex:1; align-items:center; justify-content:flex-start; gap:6px; width:100%; background:transparent; border:0; color: var(--vscode-descriptionForeground); font:inherit; font-size:9px; letter-spacing:.6px; text-transform:uppercase; cursor:pointer; padding:6px 0; writing-mode:vertical-rl; }
   .ov-groupcol.rail .ov-rail:hover { color: var(--vscode-foreground); background: var(--vscode-list-hoverBackground, rgba(127,127,127,0.12)); }
   .ov-groupcol.rail .ov-ghead, .ov-groupcol.rail .ov-list, .ov-groupcol.rail .ov-cgutter { display:none; }
   .ov-cfold { margin-left:auto; flex:none; background:transparent; border:0; color: var(--vscode-descriptionForeground); font:inherit; line-height:1; padding:0 2px; cursor:pointer; }
@@ -3702,7 +3702,7 @@ function changeMapShell(): string {
   .mt-diff.sm { font-size:9px; }
   .mt-add { color: var(--mt-done); }
   .mt-rem { color: var(--mt-warn); }
-  .mt-meta { font-family: var(--cm-mono); font-size:9px; color: var(--vscode-descriptionForeground); flex:none; white-space:nowrap; }
+  .mt-meta { font-family: var(--cm-mono); font-size:9px; color: var(--vscode-descriptionForeground); flex:0 1 auto; max-width:100%; white-space:normal; overflow-wrap:anywhere; }
   .mt-store { cursor:pointer; text-decoration:underline dotted; text-underline-offset:2px; }
   .mt-store:hover { color: var(--vscode-textLink-foreground); }
   #ov-store-size { font-family: var(--cm-mono); font-size:10px; opacity:.75; margin-left:2px; }
@@ -3781,8 +3781,8 @@ function changeMapShell(): string {
   .mt-proc { border:1px solid var(--cm-border); border-radius:5px; margin-bottom:5px; padding:5px 7px; cursor:pointer; }
   .mt-proc:hover { background: var(--vscode-list-hoverBackground, rgba(127,127,127,0.08)); }
   .mt-proc.sel { border-color: var(--cm-accent); background: var(--vscode-list-activeSelectionBackground, rgba(80,120,200,0.14)); }
-  .mt-pid { font-family: var(--cm-mono); font-size:10px; color: var(--vscode-foreground); flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; }
-  .mt-pcmd { font-size:9.5px; color: var(--vscode-descriptionForeground); margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .mt-pid { font-family: var(--cm-mono); font-size:10px; color: var(--vscode-foreground); flex:0 1 auto; min-width:0; overflow-wrap:anywhere; }
+  .mt-pcmd { font-size:9.5px; color: var(--vscode-descriptionForeground); margin-top:2px; white-space:normal; overflow-wrap:anywhere; }
   /* The prompt SCOPE bar — this panel is filtered to one ask (picked in the Prompts window beside it).
      The ask is named IN FULL and wraps over as many lines as it needs: the whole point of the bar is
      that you can see which question you are looking at the answer to. */
@@ -3801,12 +3801,12 @@ function changeMapShell(): string {
   /* metrics line under the name: sparkline · ±diff · N ag · tokens · time · edits (indented past the caret) */
   .mt-wmet { display:flex; align-items:center; gap:7px; flex-wrap:wrap; padding:3px 3px 1px 22px; }
   .mt-wmet .mt-spark { margin-left:0; }
-  .mt-wmeta { font-family: var(--cm-mono); font-size:10px; color: var(--vscode-descriptionForeground); white-space:nowrap; flex:none; }
+  .mt-wmeta { font-family: var(--cm-mono); font-size:10px; color: var(--vscode-descriptionForeground); white-space:normal; overflow-wrap:anywhere; max-width:100%; flex:0 1 auto; }
   .mt-wsub { padding:0 3px 1px 21px; font-family: var(--cm-mono); font-size:9px; color: var(--vscode-descriptionForeground); opacity:0.8; }
   .mt-wphs { padding:1px 3px 2px 21px; font-size:9.5px; color: var(--vscode-descriptionForeground); font-variant-numeric:tabular-nums; }
   .mt-wphg { padding:3px 3px 1px 20px; font-size:9px; text-transform:uppercase; letter-spacing:0.05em; color: var(--vscode-foreground); }
   .mt-wpn { font-family: var(--cm-mono); opacity:0.75; text-transform:none; letter-spacing:0; }
-  .mt-wag { display:flex; align-items:center; gap:6px; padding:1px 3px 1px 28px; font-size:11px; }
+  .mt-wag { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:1px 3px 1px 28px; font-size:11px; }
   .mt-wat { color: var(--vscode-foreground); overflow-wrap:anywhere; flex:0 1 auto; min-width:64px; }
 
   /* right DETAIL — the change-map for the selected nav item */
@@ -3851,28 +3851,32 @@ function changeMapShell(): string {
   /* Expanded, a repo-wide session runs to dozens of rows — cap it at five and scroll, so opening the
      folders never pushes the file ledger out of view. */
   .cm-strip.open { max-height:89px; overflow-y:auto; }
-  .cm-sg { border:0; padding:0 4px; cursor:pointer; height:17px; flex:1 1 86px; display:flex; align-items:center; justify-content:center; overflow:hidden; min-width:0; }
+  .cm-sg { border:0; padding:0 4px; cursor:pointer; min-height:17px; flex:1 1 86px; display:flex; align-items:center; justify-content:center; min-width:0; }
   .cm-sgx { font-family: var(--cm-mono); font-size:9px; font-weight:600; color: var(--vscode-descriptionForeground); background: var(--vscode-editorWidget-background, rgba(127,127,127,0.22)); }
   .cm-sgx:hover { color: var(--vscode-foreground); }
   .cm-sg.sel { outline:1px solid var(--vscode-foreground); outline-offset:-1px; }
-  .cm-sl { font-size:9px; color:rgba(0,0,0,.78); font-family: var(--cm-mono); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:600; }
+  .cm-sl { font-size:9px; color:rgba(0,0,0,.78); font-family: var(--cm-mono); white-space:normal; overflow-wrap:anywhere; min-width:0; font-weight:600; }
   /* ranked ledger */
   .cm-ledger { flex:1; overflow-y:auto; min-height:0; }
   /* "N min ago" to the left of each file — dim, fixed width so the filenames align. */
   .cm-age { flex:none; width:66px; text-align:right; padding-right:8px; color:var(--vscode-descriptionForeground); opacity:.75; font-variant-numeric:tabular-nums; white-space:nowrap; }
-  .cm-row { display:flex; align-items:center; gap:6px; width:100%; background:transparent; border:0; color:inherit; font:inherit; padding:2px 3px; cursor:pointer; text-align:left; border-radius:3px; }
+  .cm-row { display:flex; flex-wrap:wrap; align-items:center; gap:6px; width:100%; background:transparent; border:0; color:inherit; font:inherit; padding:2px 3px; cursor:pointer; text-align:left; border-radius:3px; }
   .cm-row:hover { background: var(--vscode-list-hoverBackground, rgba(127,127,127,0.12)); }
   .cm-dot { width:6px; height:6px; border-radius:2px; flex:none; }
   /* WRAPS, never ellipses (the no-truncation rule; a narrow panel showed clipped
      names beside free width) — long names take a second line inside the row. */
-  .cm-fn { font-family: var(--cm-mono); font-size:10px; white-space:normal; overflow-wrap:anywhere; flex:0 1 auto; min-width:120px; }
+  .cm-fn { font-family: var(--cm-mono); font-size:10px; white-space:normal; overflow-wrap:anywhere; flex:0 1 auto; min-width:min(120px, 100%); }
   .cm-ag { color: var(--cm-agent); font-size:7px; margin-left:3px; }
   .cm-rk { color: var(--cm-risk); font-size:9px; margin-left:3px; }
-  .cm-md { font-size:8.5px; color: var(--vscode-descriptionForeground); white-space:nowrap; flex:none; }
+  .cm-md { font-size:8.5px; color: var(--vscode-descriptionForeground); white-space:normal; overflow-wrap:anywhere; min-width:0; max-width:100%; flex:0 1 auto; }
+  /* The counts and the three buttons each wrap as one unit, so a narrow ledger never leaves one
+     number or one button alone on a line. */
+  .cm-nums, .cm-acts { display:inline-flex; align-items:center; gap:6px; flex:none; }
   .cm-n { font-family: var(--cm-mono); font-size:9px; width:40px; text-align:right; flex:none; font-variant-numeric:tabular-nums; color: var(--vscode-descriptionForeground); }
   .cm-pd { font-family: var(--cm-mono); font-size:9px; width:30px; text-align:right; flex:none; font-variant-numeric:tabular-nums; }
-  /* The name is the click target; the row is a container, so its two action buttons are valid markup. */
-  .cm-open { display:flex; align-items:center; gap:6px; flex:1; min-width:0; background:transparent; border:0; color:inherit; font:inherit; padding:0; cursor:pointer; text-align:left; }
+  /* Wrap the target as a readable unit before metrics, then wrap its name and folder inside it.
+     A zero basis let the fixed metrics squeeze it to nothing while its children painted over them. */
+  .cm-open { display:flex; flex-wrap:wrap; align-items:center; gap:6px; flex:1 1 200px; min-width:0; max-width:100%; background:transparent; border:0; color:inherit; font:inherit; padding:0; cursor:pointer; text-align:left; }
   /* Disabled rather than hidden when nothing is pending: a row that changes shape as its counts change
      makes the whole ledger jump, and the tooltip already says why the button will not act. */
   .cm-act { flex:none; width:20px; height:18px; padding:0; border:0; border-radius:3px; cursor:pointer; font:inherit; font-size:11px; line-height:1; background:transparent; color: var(--vscode-descriptionForeground); }
@@ -4948,7 +4952,7 @@ function timelineShell(): string {
   /* THE ASK, in full. No ellipsis, no line clamp: it wraps over as many lines as it takes — a clipped
      question is unrecognisable, and this text is the row's entire identity. */
   .rq-ask { font-size:11.5px; line-height:1.4; color: var(--vscode-foreground); white-space:pre-wrap; overflow-wrap:anywhere; margin-top:3px; }
-  .rq-meta { font-family: var(--cm-mono); font-size:9px; color: var(--vscode-descriptionForeground); flex:none; }
+  .rq-meta { font-family: var(--cm-mono); font-size:9px; color: var(--vscode-descriptionForeground); flex:0 1 auto; max-width:100%; overflow-wrap:anywhere; }
   .rq-diff { font-family: var(--cm-mono); font-size:9.5px; flex:none; font-variant-numeric:tabular-nums; }
   .rq-add { color: var(--mt-done); }
   .rq-rem { color: var(--mt-warn); }
@@ -4999,15 +5003,16 @@ function timelineShell(): string {
      Prompts beside Observations and Actions, all three at once. Same mechanics as the Overview's
      grouped nav: --tl-cw is the column's dragged share, the floor is what a drag clamps against, and a
      folded column becomes a rail that still names itself. */
-  .tl-group { flex-direction:row; gap:8px; padding:0 2px; }
-  .tl-groupcol { flex: var(--tl-cw, 1) 1 0; min-width:190px; min-height:0; display:flex; flex-direction:column; position:relative; }
+  /* A definite height keeps each column's scrolling list inside the panel when flex lines wrap. */
+  .tl-group { flex-direction:row; flex-wrap:wrap; overflow-y:auto; height:100%; gap:8px; padding:0 2px; }
+  .tl-groupcol { flex: var(--tl-cw, 1) 1 0; min-width:190px; min-height:0; max-height:100%; display:flex; flex-direction:column; position:relative; }
   .tl-groupcol + .tl-groupcol { border-left:1px solid var(--cm-border); }
   .tl-cgutter { position:absolute; left:-8px; top:0; bottom:0; width:9px; cursor:col-resize; z-index:3; touch-action:none; }
   .tl-cgutter::after { content:''; position:absolute; top:0; bottom:0; left:4px; width:1px; background:transparent; }
   .tl-cgutter:hover::after, .tl-cgutter.drag::after { background: var(--vscode-focusBorder, rgba(127,127,127,0.7)); }
   .tl-group .tl-groupcol.rail { flex:0 0 28px; min-width:28px; overflow:hidden; }
   .tl-groupcol .tl-rail { display:none; }
-  .tl-groupcol.rail .tl-rail { display:flex; align-items:center; justify-content:flex-start; gap:6px; width:100%; height:100%; background:transparent; border:0; color: var(--vscode-descriptionForeground); font:inherit; font-size:9px; letter-spacing:.6px; text-transform:uppercase; cursor:pointer; padding:8px 0; writing-mode:vertical-rl; }
+  .tl-groupcol.rail .tl-rail { display:flex; flex:1; align-items:center; justify-content:flex-start; gap:6px; width:100%; background:transparent; border:0; color: var(--vscode-descriptionForeground); font:inherit; font-size:9px; letter-spacing:.6px; text-transform:uppercase; cursor:pointer; padding:8px 0; writing-mode:vertical-rl; }
   .tl-groupcol.rail .tl-rail:hover { color: var(--vscode-foreground); background: var(--vscode-list-hoverBackground, rgba(127,127,127,0.12)); }
   .tl-groupcol.rail .tl-ghead, .tl-groupcol.rail .tl-host, .tl-groupcol.rail .tl-cgutter { display:none; }
   .tl-ghead { flex:none; display:flex; align-items:center; gap:6px; font-size:9px; letter-spacing:.6px; text-transform:uppercase; color: var(--vscode-descriptionForeground); padding:5px 8px 4px; border-bottom:1px solid var(--cm-border); }
@@ -5039,7 +5044,7 @@ function timelineShell(): string {
      contain-intrinsic-size, not at the two lines they actually wrap to, so the scrollbar under-reports
      the feed by half and grows under the reader's thumb as they scroll. The row COUNT is bounded
      instead (EDIT_FEED_CAP), which costs nothing at render time and leaves the scrollbar honest. */
-  .tl-row { display:flex; align-items:baseline; gap:6px; padding:2px 3px; border-radius:3px; }
+  .tl-row { display:flex; flex-wrap:wrap; align-items:baseline; gap:6px; padding:2px 3px; border-radius:3px; }
   .tl-row:hover { background: var(--vscode-list-hoverBackground, rgba(127,127,127,0.10)); }
   .tl-row.act { cursor:pointer; }
   .tl-tw { flex:none; width:13px; background:transparent; border:0; color: var(--vscode-descriptionForeground); font:inherit; font-size:9px; line-height:1.5; padding:0; cursor:pointer; text-align:left; }
@@ -5048,7 +5053,7 @@ function timelineShell(): string {
      longest word, capped at the row so one long path still wraps instead of overflowing it. */
   .tl-lb { flex:0 1 auto; max-width:100%; font-size:11px; line-height:1.45; overflow-wrap:break-word; }
   .tl-de { flex:1 1 auto; min-width:0; font-size:9.5px; line-height:1.45; color: var(--vscode-descriptionForeground); overflow-wrap:anywhere; }
-  .tl-ops { flex:none; display:inline-flex; gap:2px; opacity:0; transition:opacity .1s; }
+  .tl-ops { flex:0 1 auto; display:inline-flex; flex-wrap:wrap; gap:2px; opacity:0; transition:opacity .1s; }
   .tl-row:hover .tl-ops { opacity:1; }
   .tl-op { background:transparent; border:1px solid var(--cm-border); border-radius:3px; color:inherit; font:inherit; font-size:10px; line-height:1; padding:1px 5px; cursor:pointer; }
   .tl-op:hover { border-color: var(--cm-accent); }
@@ -5079,12 +5084,12 @@ function timelineShell(): string {
   .tlf-user-text { font-family: var(--cm-mono); font-size:calc(var(--tl-fs) - 2px); white-space:pre-wrap; overflow-wrap:anywhere; padding:2px 2px 3px 6px; }
   .tlf-blob.err { border-left-color: var(--mt-warn); }
   .tlf-blob.perm { border-left-color: var(--cm-pending); }
-  .tlf-hrow { display:flex; align-items:baseline; gap:6px; padding:0 2px; cursor:pointer; border-radius:3px; }
+  .tlf-hrow { display:flex; flex-wrap:wrap; align-items:baseline; gap:6px; padding:0 2px; cursor:pointer; border-radius:3px; }
   .tlf-hrow:hover { background: var(--vscode-list-hoverBackground, rgba(127,127,127,0.10)); }
   .tlf-twig { flex:none; width:10px; font-size:calc(var(--tl-fs) - 3px); color: var(--vscode-descriptionForeground); }
   .tlf-verb { flex:none; font-family: var(--cm-mono); font-size:calc(var(--tl-fs) - 1px); color: var(--cm-accent); }
   .tlf-verb.exec { color: var(--mt-done); }
-  .tlf-target { flex:1 1 auto; min-width:0; font-size:calc(var(--tl-fs) - 2px); color: var(--vscode-foreground); opacity:.85; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .tlf-target { flex:1 1 auto; min-width:0; font-size:calc(var(--tl-fs) - 2px); color: var(--vscode-foreground); opacity:.85; white-space:normal; overflow-wrap:anywhere; }
   .tlf-target.mono { font-family: var(--cm-mono); }
   .tlf-mark { flex:none; width:9px; font-size:calc(var(--tl-fs) - 3px); }
   .tlf-mark.ok { color: var(--mt-done); }
@@ -5105,7 +5110,7 @@ function timelineShell(): string {
   .tlf-sh-op { color: var(--vscode-descriptionForeground); }
   /* the inline diff preview — the CLI's own colours: @@ hunks dim-blue, adds green, removes red */
   .tlf-diff { font-family: var(--cm-mono); font-size:calc(var(--tl-fs) - 2px); margin:2px 0 2px 18px; border:1px solid var(--cm-border); border-radius:3px; padding:2px 6px; overflow-x:auto; }
-  .tlf-dl { white-space:pre; margin:0 -6px; padding:0 6px; }
+  .tlf-dl { white-space:pre-wrap; overflow-wrap:anywhere; margin:0 -6px; padding:0 6px; }
   /* Added/removed read as BANDS, the way a diff editor paints them — background fills at the
      theme's own diff tokens, foreground stays the default text colour. */
   .tlf-dl.add { background: var(--vscode-diffEditor-insertedTextBackground, rgba(46,160,67,0.18)); }
@@ -5719,6 +5724,7 @@ const TIMELINE_SCRIPT = `
       if(!a||!b) return;
       function setFrom(ev){
         var ra=a.getBoundingClientRect(), rb=b.getBoundingClientRect();
+        if(ra.top!==rb.top) return; // wrapped columns have no shared vertical divider
         var span=(rb.right-ra.left)||1, sum=COLW[p]+COLW[m];
         // The floor, as a fraction of THIS pair. Capped at .45 so a pair too narrow to hold two floors
         // still leaves a usable range instead of an impossible clamp (below the breakpoint the whole
@@ -11116,12 +11122,14 @@ const OVERVIEW_SCRIPT = `
         // SORTING is for). The name takes the freed width instead of a track of empty space.
         // Added and removed, APART — the same change the terminal's map made. +900/−4 and +4/−900 are
         // the same churn and are not remotely the same change to review.
+        '<span class="cm-nums">'+
         '<span class="cm-n" title="lines added"><span style="color:'+PAL.kept+'">+'+(f.added||0)+'</span></span>'+
         '<span class="cm-n" title="lines removed"><span style="color:'+PAL.reverted+'">−'+(f.removed||0)+'</span></span>'+
         // Pending and accepted as NUMBERS. "How much is left to review here" is what this ledger is
         // for, and a proportional bar cannot answer it.
         '<span class="cm-pd" title="pending edits"><span style="color:'+PAL.pending+'">'+(f.pending||0)+'⧗</span></span>'+
         '<span class="cm-pd" title="accepted edits"><span style="color:'+PAL.kept+'">'+(f.kept||0)+'✓</span></span>'+
+        '</span><span class="cm-acts">'+
         // The stacked opener: every change in this file as the stacked layout —
         // the same view the feed's edit clicks open.
         '<button class="cm-act cm-stk" data-idx="'+k+'" data-act="stack" title="Open this file&#39;s changes stacked">⧉</button>'+
@@ -11129,7 +11137,7 @@ const OVERVIEW_SCRIPT = `
         // is nothing pending, so the row keeps its shape and the reason is in the tooltip.
         '<button class="cm-act cm-keep" data-idx="'+k+'" data-act="keep"'+(f.pending?'':' disabled title="nothing pending in this file"')+(f.pending?' title="Keep the '+f.pending+' pending edit(s) in this file"':'')+'>✓</button>'+
         '<button class="cm-act cm-undo" data-idx="'+k+'" data-act="undo"'+(f.pending?'':' disabled title="nothing pending in this file"')+(f.pending?' title="Undo the '+f.pending+' pending edit(s) in this file"':'')+'>✗</button>'+
-        '</div>';
+        '</span></div>';
     }
     var host=document.getElementById('cm-ledger');
     host.innerHTML=h||'<div class="cm-none">nothing matches this filter</div>';
@@ -12018,6 +12026,7 @@ const OVERVIEW_SCRIPT = `
       if(!a||!b) return;
       function setFrom(ev){
         var ra=a.getBoundingClientRect(), rb=b.getBoundingClientRect();
+        if(ra.top!==rb.top) return; // wrapped columns have no shared vertical divider
         var span=(rb.right-ra.left)||1;
         var w=colWeights(gr), sum=w[p]+w[m];
         // The 150px floor, expressed as a fraction of THIS pair. Capped at .45 so a pair too narrow to
