@@ -11,7 +11,7 @@
     --ui:-apple-system,"SF Pro Text","Segoe UI",sans-serif;
   }
   *{box-sizing:border-box;margin:0;padding:0}
-  html,body{background:#000;width:1860px;height:830px;overflow:hidden}
+  html,body{background:#000;width:1860px;height:1000px;overflow:hidden}
   body{font-family:var(--ui);color:var(--ink);font-size:12.5px;-webkit-font-smoothing:antialiased}
   .win{position:absolute;inset:14px;background:var(--bg);border-radius:11px;overflow:hidden;
        display:flex;flex-direction:column;border:1px solid #000}
@@ -29,33 +29,37 @@
           display:flex;flex-direction:column;align-items:center;padding-top:8px;gap:14px;flex:none}
   .stripe .ic{width:24px;height:24px;display:flex;align-items:center;justify-content:center;
               color:var(--dim);font-size:14px;border-radius:6px}
-  .stripe .ic.on{background:var(--sel);color:var(--ink)}
+  .stripe .ic.on{background:var(--border2);color:var(--ink)}
+  .stripe.right{border-right:0;border-left:1px solid var(--border)}
+  .mid{flex:1;display:flex;flex-direction:column;min-width:0}
+  .top{flex:1;display:flex;min-height:0}
   .stripe .spacer{flex:1}
-  /* tool window (left) */
-  .tw{width:340px;background:var(--panel2);border-right:1px solid var(--border);display:flex;
-      flex-direction:column;flex:none;min-height:0}
-  .tw-head{height:36px;display:flex;align-items:center;padding:0 12px;gap:14px;border-bottom:1px solid var(--border);flex:none}
-  .tw-head .title{font-weight:600;font-size:12.5px}
-  .tw-tabs{display:flex;gap:3px;margin-left:4px}
-  /* icon-only tabs — label shows on hover (title tooltip) */
-  .tw-tab{width:26px;height:22px;display:flex;align-items:center;justify-content:center;
-          border-radius:6px;color:var(--dim);font-size:13px;line-height:1}
-  .tw-tab.on{background:var(--sel);color:var(--ink)}
-  .tw-head .tools{margin-left:auto;color:var(--faint);font-size:12.5px;display:flex;gap:9px}
-  .tw-head .tools .sep{color:var(--border2)}
-  .tree{padding:6px 0;font-size:12.5px;overflow:hidden}
-  .trow{display:flex;align-items:center;height:24px;padding:0 10px;gap:6px;white-space:nowrap}
-  .trow .tw-ic{width:16px;text-align:center;color:var(--dim);font-size:11px}
-  .trow .arrow{width:12px;color:var(--faint);font-size:9px}
-  .trow .meta{margin-left:auto;color:var(--faint);font-size:11px}
-  .trow.sel{background:var(--sel)}
-  .pill{font-family:var(--mono);font-size:9.5px;padding:1px 7px;border-radius:8px;border:1px solid}
-  .pill.pending{color:var(--yellow);border-color:color-mix(in srgb,var(--yellow) 50%,transparent)}
-  .pill.kept{color:var(--green-bright);border-color:color-mix(in srgb,var(--green-bright) 45%,transparent)}
-  .id{font-family:var(--mono);color:var(--blue);font-size:11.5px}
-  .delta{font-family:var(--mono);font-size:11.5px;color:var(--dim)}
-  .struck{text-decoration:line-through;color:var(--faint)}
-  .grey{color:var(--faint)}
+  /* icons: the IntelliJ Platform's own (Apache 2.0, © JetBrains s.r.o. and contributors) and the plugin's */
+  .i{width:16px;height:16px;flex:none;color:#ced0d6}
+  .g,.i.g{color:#3fb950}.r,.i.r{color:#e5534b}.b,.i.b{color:#4c8bf5}.o,.i.o{color:#e6a44c}.v,.i.v{color:#9a6ac2}.y{color:#d9a441}
+  .dim{color:var(--dim)}.s{font-size:11px}.link{color:#548af7}
+  .btn{display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 5px;border-radius:5px;white-space:nowrap;flex:none}
+  .btn.on{background:var(--border2)}
+  .sep{width:1px;height:18px;background:var(--border2);margin:0 5px;flex:none}
+  /* tool window header: title, content tabs, title actions */
+  .tw-head{height:36px;display:flex;align-items:center;padding:0 10px 0 12px;gap:4px;flex:none;white-space:nowrap}
+  .tw-head b{font-weight:600;margin-right:10px}
+  .tab{display:inline-flex;align-items:center;height:100%;padding:0 9px;color:var(--dim)}
+  .tab.on{color:var(--ink);box-shadow:inset 0 -3px var(--blue)}
+  .tools{margin-left:auto;display:flex}
+  /* Observatory Traces */
+  .traces{width:640px;background:var(--panel);border-right:1px solid var(--border);display:flex;flex-direction:column;flex:none}
+  .rhead{display:flex;align-items:center;padding:2px 6px 2px 8px;gap:6px;white-space:nowrap}
+  .rhead small{display:block;font-size:11px;margin-top:2px}
+  .jb{border:1px solid #5a5d63;border-radius:5px;height:26px;padding:0 11px;display:inline-flex;align-items:center}
+  .bar{display:flex;align-items:center;padding:1px 4px;overflow:hidden;flex:none}
+  .off{color:var(--faint);display:flex}.off .i{opacity:.45}
+  .field{height:26px;border:1px solid var(--border2);border-radius:5px;background:var(--bg);display:inline-flex;align-items:center;gap:5px;padding:0 7px;color:var(--faint);width:190px;flex:none;margin-right:3px}
+  .tree{padding:4px 0;flex:1;overflow:hidden}
+  .tl{display:flex;align-items:center;gap:4px;height:22px;padding-left:10px;white-space:nowrap}
+  .tl.f{padding-left:28px}.tl.e{padding-left:62px}.tl.c{padding-left:80px}
+  .tl.sel{background:var(--sel)}.tl.sel .dim{color:var(--ink)}
+  .tw{width:14px;flex:none;color:var(--dim);font-size:10px;text-align:center}
   /* editor */
   .ed{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0}
   .ed-tabs{height:34px;background:var(--bg);border-bottom:1px solid var(--border);display:flex;align-items:flex-end;padding:0 8px;flex:none}
@@ -76,50 +80,88 @@
   .lens{color:#7a7e85;font-size:11.5px;padding-left:74px;height:22px;display:flex;align-items:center;gap:0}
   .lens .a{color:#7a7e85}
   .lens .hov{color:#548af7;text-decoration:underline}
-  .marker{color:#7a7e85;font-style:italic;font-size:11.5px;margin-left:26px}
-  /* inline menu reasoning + current-line blame */
-  .lens .why{color:var(--faint);font-style:italic;margin-right:16px}
-  .blame{color:var(--faint);font-style:italic;font-size:11.5px;margin-left:26px}
-  /* review scoreboard (Stats) */
-  .board{display:flex;gap:6px;padding:4px 12px 6px}
-  .bc{flex:1;text-align:center;border:1px solid var(--border2);border-radius:6px;padding:5px 2px}
-  .bn{font-family:var(--mono);font-size:16px;font-weight:600;line-height:1.05}
-  .bl{font-size:8px;text-transform:uppercase;letter-spacing:.5px;color:var(--faint);margin-top:2px}
-  .btrack{height:5px;border-radius:3px;background:#3a3d42;margin:0 12px;overflow:hidden;position:relative}
-  .btrack i{position:absolute;left:0;top:0;bottom:0;border-radius:3px}
-  .bmeta{display:flex;justify-content:space-between;padding:4px 12px 0;font-family:var(--mono);font-size:9px;color:var(--faint)}
-  /* bottom tool window */
-  .bottom{height:252px;background:var(--panel2);border-top:1px solid var(--border);display:flex;flex-direction:column;flex:none}
-  .bt-head{height:32px;display:flex;align-items:center;gap:14px;padding:0 12px;border-bottom:1px solid var(--border);flex:none}
-  .bt-head .title{font-weight:600;font-size:12.5px}
-  .bt-head .others{color:var(--faint);font-size:12px;display:flex;gap:14px}
-  .panes{flex:1;display:flex;min-height:0}
-  .pane{flex:1;min-width:0;display:flex;flex-direction:column;border-right:1px solid var(--border)}
-  .pane:last-child{border-right:none}
-  .pane-h{font-weight:700;font-size:11px;color:var(--dim);padding:8px 12px 4px}
-  .prow{display:flex;align-items:center;gap:8px;padding:3px 12px;font-size:12px;white-space:nowrap;overflow:hidden}
-  .prow .pic{width:14px;text-align:center;font-size:11px}
-  .prow .dim2{color:var(--dim)}
-  .grp{color:var(--faint);font-size:10.5px;font-weight:700;letter-spacing:.4px;padding:7px 12px 2px}
-  /* stats pane */
-  .ranges{display:flex;gap:6px;padding:6px 12px 2px}
-  .rng{font-size:10.5px;padding:2px 10px;border:1px solid var(--border2);border-radius:4px;color:var(--dim)}
-  .rng.on{background:var(--sel);color:var(--ink);border-color:var(--sel)}
-  .chart{padding:4px 12px 0}
-  .chart .lbl{font-size:9px;letter-spacing:1px;color:var(--faint);display:flex;gap:10px}
-  .chart .lbl b{font-weight:700}
-  .chart .lg{display:inline-flex;align-items:center;gap:4px;font-weight:400}
-  .chart .swl{display:inline-block;width:9px;height:2px}
-  .chart svg{display:block;margin-top:3px}
-  .ubar{display:flex;align-items:center;gap:8px;padding:2px 12px;font-family:var(--mono);font-size:10.5px;color:var(--dim)}
-  .ubar .l{width:20px}
-  .track{flex:1;height:4px;border-radius:2px;background:#3a3d42;position:relative;overflow:hidden}
-  .track i{position:absolute;left:0;top:0;bottom:0;border-radius:2px}
+  /* the floating review bar: the platform puts it at the editor's top right */
+  .float{position:absolute;top:40px;right:52px;display:flex;align-items:center;background:var(--panel);border:1px solid var(--border2);border-radius:8px;padding:2px 4px;font-family:var(--ui);font-size:12.5px}
+  /* Observatory Dashboards */
+  .bottom{height:452px;background:var(--panel);border-top:1px solid var(--border);display:flex;flex-direction:column;flex:none}
+  .pane-h{font-weight:700;color:var(--dim);padding:4px 8px 2px;flex:none}
+  .axes{justify-content:center;margin:3px 0}
+  .split{flex:1;display:flex;min-height:0;border-top:1px solid var(--border)}
+  .nav{flex:0 0 73%;min-width:0;display:flex;flex-direction:column}
+  .navtabs{display:flex;align-items:center;height:32px;flex:none;border-bottom:1px solid var(--border);padding-right:4px}
+  /* five columns by the shipped dividers: Sessions 20%, Workers 25% of the rest, and Processes what the two rails leave */
+  .cols{flex:1;display:flex;min-height:0}
+  .rest{flex:1;display:flex;min-width:0}
+  .col{min-width:0;display:flex;flex-direction:column;overflow:hidden;border-right:1px solid var(--border)}
+  .col-h{display:flex;align-items:center;justify-content:space-between;padding:3px 6px 2px;color:var(--dim);flex:none}
+  .desc{font-size:11px;line-height:14px;color:var(--dim);padding:4px 6px 5px;flex:none}
+  .srow{display:flex;flex-wrap:wrap;align-items:baseline;column-gap:3px;row-gap:1px;padding:2px 7px;line-height:17px;flex:none}
+  .srow.sel{background:var(--sel)}.srow.sel .dim{color:var(--ink)}
+  .srow.grp{padding-left:21px}
+  .trow{display:flex;align-items:center;height:22px;padding-left:6px;gap:4px;white-space:nowrap;flex:none}
+  .trow.sub{padding-left:42px}
+  .rail{width:26px;flex:none;border-right:1px solid var(--border);display:flex;flex-direction:column;align-items:center;gap:8px;padding-top:4px;color:var(--dim)}
+  .rail span{writing-mode:vertical-rl}
+  .map{flex:1;min-width:0;border-left:1px solid var(--border);display:flex;flex-direction:column;padding:2px 4px}
+  .cap{font-size:9px;color:var(--dim);padding:3px 1px 2px}
+  .strip{display:flex;height:18px}
+  .strip span{flex:1;font-size:9px;color:rgba(0,0,0,.8);display:flex;align-items:center;justify-content:center;border-radius:3px;margin-right:1px}
+  /* one ledger row: the columns ledgerColumns() sets, from the right edge */
+  .led{position:relative;height:22px;font-size:9px}
+  .led>*{position:absolute;top:0;line-height:22px;white-space:nowrap}
+  .led .dot{left:3px;top:8px;width:6px;height:6px;border-radius:2px;background:#d9a441}
+  .led .at{left:14px;color:var(--dim)}.led .nm{left:72px;font-size:11px}.led .md{right:180px;width:60px;color:var(--dim)}
+  .led .ad{right:140px}.led .dl{right:102px}.led .pe{right:72px}.led .ke{right:46px}.led .st{right:32px}.led .kp{right:18px}.led .un{right:4px}
+  .note{margin-top:auto;color:var(--dim)}
+  .sum{font-size:9px;padding:2px 4px}
   /* status bar */
   .status{height:26px;background:var(--panel);border-top:1px solid var(--border);display:flex;align-items:center;
           padding:0 12px;color:var(--dim);font-size:11.5px;gap:16px;flex:none}
   .status .right{margin-left:auto;display:flex;gap:16px}
 </style>
+<svg width="0" height="0" style="position:absolute">
+<symbol id="i-commit" viewBox="0 0 16 16" fill="none"><path fill-rule="evenodd" clip-rule="evenodd" d="M8 10C9.10457 10 10 9.10457 10 8C10 6.89543 9.10457 6 8 6C6.89543 6 6 6.89543 6 8C6 9.10457 6.89543 10 8 10ZM10.9585 7.5C10.7205 6.08114 9.4865 5 8 5C6.5135 5 5.27952 6.08114 5.04148 7.5H0.5C0.223858 7.5 0 7.72386 0 8C0 8.27614 0.223858 8.5 0.5 8.5H5.04148C5.27952 9.91886 6.5135 11 8 11C9.4865 11 10.7205 9.91886 10.9585 8.5H15.5C15.7761 8.5 16 8.27614 16 8C16 7.72386 15.7761 7.5 15.5 7.5H10.9585Z" fill="currentColor"/></symbol>
+<symbol id="i-collapse" viewBox="0 0 16 16" fill="none"><path d="M4.5 2.5L8 6L11.5 2.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.5 13.5L8 10L11.5 13.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-expand" viewBox="0 0 16 16" fill="none"><path d="M4.5 5.5L8 2L11.5 5.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.5 10.5L8 14L11.5 10.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-export" viewBox="0 0 16 16" fill="none"><path fill-rule="evenodd" clip-rule="evenodd" d="M13.9621 2.30861C13.938 2.25051 13.9026 2.19602 13.8557 2.14857C13.8543 2.14715 13.8528 2.14574 13.8514 2.14433C13.7611 2.05509 13.637 2 13.5 2H13.4999H9.5C9.22386 2 9 2.22386 9 2.5C9 2.77614 9.22386 3 9.5 3H12.2929L7.14645 8.14645C6.95118 8.34171 6.95118 8.65829 7.14645 8.85355C7.34171 9.04882 7.65829 9.04882 7.85355 8.85355L13 3.70711V6.5C13 6.77614 13.2239 7 13.5 7C13.7761 7 14 6.77614 14 6.5V2.50035C14 2.49923 14 2.49812 14 2.497C13.9996 2.43287 13.987 2.3688 13.9621 2.30861Z" fill="currentColor"/><path d="M2.5 4.5V12C2.5 12.8284 3.17157 13.5 4 13.5H11.5" stroke="currentColor" stroke-linecap="round"/></symbol>
+<symbol id="i-reset" viewBox="0 0 16 16" fill="none"><path fill-rule="evenodd" clip-rule="evenodd" d="M5.85363 2.35355C6.04889 2.15829 6.04889 1.84171 5.85363 1.64645C5.65837 1.45118 5.34178 1.45118 5.14652 1.64645L1.64652 5.14645L1.29297 5.5L1.64652 5.85355L5.14652 9.35355C5.34178 9.54882 5.65837 9.54882 5.85363 9.35355C6.04889 9.15829 6.04889 8.84171 5.85363 8.64645L3.20718 6H10.5001C12.4331 6 14.0001 7.567 14.0001 9.5C14.0001 11.433 12.4331 13 10.5001 13H5.50008C5.22393 13 5.00008 13.2239 5.00008 13.5C5.00008 13.7761 5.22393 14 5.50008 14H10.5001C12.9854 14 15.0001 11.9853 15.0001 9.5C15.0001 7.01472 12.9854 5 10.5001 5H3.20718L5.85363 2.35355Z" fill="currentColor"/></symbol>
+<symbol id="i-search" viewBox="0 0 16 16" fill="none"><circle cx="7" cy="7" r="4.5" stroke="currentColor"/><path d="M10.1992 10.2002L13.4992 13.4961" stroke="currentColor" stroke-linecap="round"/></symbol>
+<symbol id="i-filter" viewBox="0 0 16 16" fill="none"><path d="M13.5 2.5H2.5L6.5 7.5V14L9.5 12V7.5L13.5 2.5Z" stroke="currentColor" stroke-linejoin="round"/></symbol>
+<symbol id="i-sort" viewBox="0 0 16 16" fill="none"><path fill-rule="evenodd" clip-rule="evenodd" d="M8.85355 10.8536C9.04882 10.6583 9.04882 10.3417 8.85355 10.1464C8.65829 9.95119 8.34171 9.95119 8.14645 10.1464L6 12.2929L5.99999 2.5C5.99999 2.22386 5.77614 2 5.49999 2C5.22385 2 4.99999 2.22386 4.99999 2.5L4.99999 12.2929L2.85355 10.1464C2.65829 9.95118 2.34171 9.95118 2.14645 10.1464C1.95118 10.3417 1.95118 10.6583 2.14645 10.8536L5.14645 13.8536C5.34171 14.0488 5.65829 14.0488 5.85355 13.8536L8.85355 10.8536Z" fill="currentColor"/><path d="M11.9729 1.89999C12.3738 1.89999 12.7262 1.97112 13.0302 2.11339C13.3373 2.25566 13.575 2.46259 13.7431 2.73419C13.9145 3.00256 14.0002 3.31942 14.0002 3.68479V6.98279H12.9429L12.9332 5.12524H13.1951C13.1951 5.53587 13.1207 5.88992 12.972 6.18739C12.8265 6.48162 12.6163 6.70796 12.3415 6.86639C12.0666 7.02159 11.7417 7.09919 11.3666 7.09919C11.0465 7.09919 10.7588 7.03776 10.5033 6.91489C10.2511 6.79202 10.0523 6.62227 9.90677 6.40564C9.7645 6.18901 9.69337 5.94327 9.69337 5.66844C9.69337 5.40331 9.76127 5.15919 9.89707 4.93609C10.0361 4.71299 10.2269 4.53031 10.4694 4.38804C10.7151 4.24577 10.9916 4.15847 11.2987 4.12614L12.5985 3.98549C12.702 3.97579 12.7812 3.93861 12.8362 3.87394C12.8944 3.80604 12.9235 3.70742 12.9235 3.57809L12.9817 4.65964L11.5461 4.81969C11.4006 4.83586 11.2729 4.87627 11.1629 4.94094C11.053 5.00237 10.9673 5.08644 10.9059 5.19314C10.8444 5.29661 10.8137 5.41462 10.8137 5.54719C10.8137 5.68946 10.8509 5.81556 10.9253 5.92549C10.9996 6.03219 11.1047 6.11626 11.2405 6.17769C11.3763 6.23912 11.5315 6.26984 11.7061 6.26984C11.9486 6.26984 12.162 6.22296 12.3463 6.12919C12.5306 6.03219 12.6729 5.89801 12.7731 5.72664C12.8734 5.55204 12.9235 5.35157 12.9235 5.12524V3.58779C12.9235 3.42289 12.8831 3.27901 12.8022 3.15614C12.7214 3.03004 12.6066 2.93304 12.4579 2.86514C12.3091 2.79724 12.1394 2.76329 11.9486 2.76329C11.7579 2.76329 11.5865 2.79562 11.4345 2.86029C11.2826 2.92496 11.1597 3.01226 11.0659 3.12219C10.9722 3.23212 10.9156 3.35337 10.8962 3.48594H9.81462C9.84695 3.18201 9.96012 2.91041 10.1541 2.67114C10.3514 2.42864 10.6068 2.23949 10.9204 2.10369C11.2373 1.96789 11.5881 1.89999 11.9729 1.89999Z" fill="currentColor"/><path d="M12.7049 9.9551H10.212V9.0336H14.0096V9.9357L11.3906 13.0785H13.9999V14H10.0859V13.0979L12.7049 9.9551Z" fill="currentColor"/></symbol>
+<symbol id="i-bulb" viewBox="0 0 16 16" fill="none"><rect x="5.70142" y="12" width="4.6" height="1" fill="currentColor"/><path d="M6 14H10C10 14.5523 9.55228 15 9 15H7C6.44772 15 6 14.5523 6 14Z" fill="currentColor"/><path fill-rule="evenodd" clip-rule="evenodd" d="M10.8704 9.14748C12.0417 8.27221 12.8 6.87465 12.8 5.3C12.8 2.64903 10.6509 0.5 7.99995 0.5C5.34898 0.5 3.19995 2.64903 3.19995 5.3C3.19995 6.87464 3.95817 8.27218 5.12943 9.14746L5.49994 11H10.4999L10.8704 9.14748Z" fill="currentColor"/></symbol>
+<symbol id="i-refresh" viewBox="0 0 16 16" fill="none"><path d="M2.5 9V8C2.5 4.96243 4.96243 2.5 8 2.5C9.10679 2.5 10.1372 2.82692 11 3.38947" stroke="currentColor" stroke-linecap="round"/><path d="M5 12.6105C5.86278 13.1731 6.89321 13.5 8 13.5C11.0376 13.5 13.5 11.0376 13.5 8V7" stroke="currentColor" stroke-linecap="round"/><path d="M0.49997 7.50027L2.5 9.5L4.49998 7.50023" stroke="currentColor" stroke-linecap="round"/><path d="M11.5 8.49982L13.5 6.5L15.5 8.49982" stroke="currentColor" stroke-linecap="round"/></symbol>
+<symbol id="i-run" viewBox="0 0 16 16" fill="none"><path d="M13.5 7.13397C14.1667 7.51888 14.1667 8.48112 13.5 8.86602L4.5 14.0622C3.83333 14.4471 3 13.966 3 13.1962L3 2.80385C3 2.03405 3.83333 1.55292 4.5 1.93782L13.5 7.13397Z" fill="#253627" stroke="#57965C"/></symbol>
+<symbol id="i-gear" viewBox="0 0 16 16" fill="none"><path fill-rule="evenodd" clip-rule="evenodd" d="M3.22655 4.36961C2.92233 4.76924 2.66735 5.20781 2.47037 5.67626L3.30992 7.0943C3.6406 7.65283 3.6406 8.34718 3.30992 8.9057L2.47037 10.3237C2.66736 10.7922 2.92233 11.2308 3.22656 11.6304L4.87261 11.6124C5.52165 11.6053 6.12297 11.9524 6.44133 12.5181L7.24899 13.953C7.49593 13.984 7.74792 14 8.00408 14C8.2602 14 8.51214 13.984 8.75904 13.9531L9.56671 12.5181C9.88507 11.9524 10.4864 11.6053 11.1354 11.6124L12.7816 11.6304C13.0858 11.2308 13.3408 10.7923 13.5377 10.3239L12.6981 8.9057C12.3674 8.34718 12.3674 7.65283 12.6981 7.0943L13.5377 5.67613C13.3408 5.20773 13.0858 4.76921 12.7816 4.36961L11.1354 4.38764C10.4864 4.39475 9.88507 4.04758 9.56671 3.48194L8.75904 2.04693C8.51214 2.01599 8.2602 2 8.00408 2C7.74792 2 7.49594 2.016 7.24899 2.04695L6.44133 3.48194C6.12297 4.04758 5.52165 4.39475 4.87261 4.38764L3.22655 4.36961ZM10.655 8.00001C10.655 9.46412 9.46811 10.651 8.004 10.651C6.5399 10.651 5.353 9.46412 5.353 8.00001C5.353 6.53591 6.5399 5.34902 8.004 5.34902C9.46811 5.34902 10.655 6.53591 10.655 8.00001ZM4.88356 3.3877C5.16752 3.39081 5.4306 3.23892 5.56988 2.99146L6.43817 1.44875C6.54914 1.25159 6.7401 1.1101 6.96387 1.07676C7.30327 1.0262 7.65062 1 8.00408 1C8.3575 1 8.7048 1.02619 9.04414 1.07674C9.26792 1.11007 9.45889 1.25157 9.56986 1.44873L10.4382 2.99146C10.5774 3.23892 10.8405 3.39081 11.1245 3.3877L12.8938 3.36832C13.1196 3.36585 13.3372 3.46012 13.4781 3.63661C13.9099 4.17766 14.2632 4.78416 14.5207 5.43884C14.6034 5.6491 14.5763 5.88489 14.4612 6.07931L13.5586 7.60376C13.4139 7.84811 13.4139 8.15189 13.5586 8.39625L14.4612 9.92069C14.5763 10.1151 14.6034 10.3509 14.5207 10.5612C14.2632 11.2158 13.9099 11.8223 13.4781 12.3634C13.3372 12.5399 13.1196 12.6342 12.8938 12.6317L11.1245 12.6123C10.8405 12.6092 10.5774 12.7611 10.4382 13.0085L9.56986 14.5513C9.45889 14.7484 9.26792 14.8899 9.04414 14.9233C8.7048 14.9738 8.3575 15 8.00408 15C7.65062 15 7.30327 14.9738 6.96387 14.9232C6.7401 14.8899 6.54914 14.7484 6.43817 14.5512L5.56988 13.0085C5.4306 12.7611 5.16752 12.6092 4.88356 12.6123L3.1144 12.6317C2.8886 12.6342 2.67096 12.5399 2.5301 12.3634C2.09822 11.8223 1.74489 11.2158 1.48738 10.561C1.40469 10.3508 1.43184 10.115 1.54695 9.92057L2.44942 8.39625C2.5941 8.15189 2.5941 7.84811 2.44942 7.60376L1.54695 6.07944C1.43184 5.88502 1.40469 5.64924 1.48738 5.43898C1.74489 4.78425 2.09822 4.1777 2.53009 3.63661C2.67096 3.46012 2.8886 3.36585 3.1144 3.36832L4.88356 3.3877ZM9.655 8.00001C9.655 8.91183 8.91582 9.65101 8.004 9.65101C7.09218 9.65101 6.353 8.91183 6.353 8.00001C6.353 7.08819 7.09218 6.34902 8.004 6.34902C8.91582 6.34902 9.655 7.08819 9.655 8.00001Z" fill="currentColor"/></symbol>
+<symbol id="i-split" viewBox="0 0 16 16" fill="none"><path fill-rule="evenodd" clip-rule="evenodd" d="M8.5 3H12C12.5523 3 13 3.44772 13 4V12C13 12.5523 12.5523 13 12 13H8.5V3ZM7.5 2H8.5H12C13.1046 2 14 2.89543 14 4V12C14 13.1046 13.1046 14 12 14H8.5H7.5H4C2.89543 14 2 13.1046 2 12V4C2 2.89543 2.89543 2 4 2H7.5ZM7.5 13H4C3.44772 13 3 12.5523 3 12V4C3 3.44772 3.44772 3 4 3H7.5V13Z" fill="currentColor"/></symbol>
+<symbol id="i-stats" viewBox="0 0 16 16" fill="none"><path fill-rule="evenodd" clip-rule="evenodd" d="M9 9.50215C9 8.32441 10.2951 7.60608 11.2942 8.22967L15.2962 10.7275C16.2372 11.3149 16.2372 12.6851 15.2962 13.2725L11.2942 15.7703C10.2951 16.3939 9 15.6756 9 14.4978V9.50215ZM10.7647 9.07799C10.4317 8.87013 10 9.10957 10 9.50215V14.4978C10 14.8904 10.4317 15.1298 10.7647 14.922L14.7667 12.4241C15.0804 12.2284 15.0804 11.7716 14.7667 11.5758L10.7647 9.07799Z" fill="#57965C"/><path d="M10 9.50217C10 9.10959 10.4317 8.87015 10.7647 9.07801L14.7667 11.5758C15.0804 11.7716 15.0804 12.2284 14.7667 12.4242L10.7647 14.922C10.4317 15.1299 10 14.8904 10 14.4978V9.50217Z" fill="#253627"/><path d="M1.5 9C1.5 5.41015 4.41015 2.5 8 2.5C11.5899 2.5 14.5 5.41015 14.5 9C14.5 9.01716 14.4999 9.03444 14.4997 9.05183L15.4651 9.65439C15.4879 9.42788 15.5 9.20815 15.5 9C15.5 4.85786 12.1421 1.5 8 1.5C3.85786 1.5 0.5 4.85786 0.5 9C0.5 10.1604 0.877241 11.6805 1.36637 12.7304C1.44463 12.8984 1.61594 13 1.80126 13H8V12H2.13917C1.76974 11.0874 1.5 9.89088 1.5 9Z" fill="currentColor"/><path d="M8 10.6V9.6C7.55826 9.59989 7.2002 9.24176 7.2002 8.8C7.2002 8.35817 7.55837 8 8.0002 8C8.15213 8 8.29417 8.04235 8.41515 8.11589C8.60651 7.82993 8.85445 7.58935 9.13847 7.40554C8.97934 7.27549 8.79754 7.17214 8.5999 7.10232V3.99999C8.5999 3.66862 8.33127 3.39999 7.9999 3.39999C7.66853 3.39999 7.3999 3.66862 7.3999 3.99999V7.10253C6.70094 7.34971 6.2002 8.01638 6.2002 8.8C6.2002 9.79405 7.00598 10.5999 8 10.6Z" fill="currentColor"/></symbol>
+<symbol id="i-balloon" viewBox="0 0 16 16" ><path fill="#43454A" stroke="currentColor" stroke-linejoin="round" d="M9.312 10.61A.5.5 0 0 0 9 10.5H4A1.5 1.5 0 0 1 2.5 9V4A1.5 1.5 0 0 1 4 2.5h8A1.5 1.5 0 0 1 13.5 4v9.96l-4.188-3.35Z"/></symbol>
+<symbol id="i-left" viewBox="0 0 16 16" fill="none"><path fill-rule="evenodd" clip-rule="evenodd" d="M6.3464 3.64645C6.54166 3.45118 6.85824 3.45118 7.0535 3.64645C7.24877 3.84171 7.24877 4.15829 7.0535 4.35355L3.90352 7.50354L13.5035 7.50354C13.7797 7.50354 14.0035 7.7274 14.0035 8.00354C14.0035 8.27968 13.7797 8.50354 13.5035 8.50354L3.91059 8.50354L7.05351 11.6464C7.24877 11.8417 7.24877 12.1583 7.05351 12.3536C6.85824 12.5488 6.54166 12.5488 6.3464 12.3536L2.3464 8.35355L1.99284 8L2.3464 7.64645L6.3464 3.64645Z" fill="currentColor"/></symbol>
+<symbol id="i-right" viewBox="0 0 16 16" fill="none"><path fill-rule="evenodd" clip-rule="evenodd" d="M9.65355 12.3536C9.45829 12.5488 9.14171 12.5488 8.94645 12.3536C8.75118 12.1583 8.75118 11.8417 8.94645 11.6464L12.0894 8.50354L2.49646 8.50354C2.22032 8.50354 1.99646 8.27968 1.99646 8.00354C1.99646 7.7274 2.22032 7.50354 2.49646 7.50354L12.0964 7.50354L8.94645 4.35355C8.75118 4.15829 8.75118 3.84171 8.94645 3.64645C9.14171 3.45118 9.45829 3.45118 9.65355 3.64645L13.6536 7.64645L14.0071 8L13.6536 8.35355L9.65355 12.3536Z" fill="currentColor"/></symbol>
+<symbol id="i-up" viewBox="0 0 16 16" fill="none"><path fill-rule="evenodd" clip-rule="evenodd" d="M12.3536 6.34645C12.5488 6.54171 12.5488 6.85829 12.3536 7.05355C12.1583 7.24882 11.8417 7.24882 11.6464 7.05355L8.5 3.9071L8.5 13.5071C8.5 13.7832 8.27614 14.0071 8 14.0071C7.72386 14.0071 7.5 13.7832 7.5 13.5071L7.5 3.90711L4.35355 7.05355C4.15829 7.24882 3.84171 7.24882 3.64645 7.05355C3.45118 6.85829 3.45118 6.54171 3.64645 6.34645L7.64645 2.34644L8 1.99289L8.35355 2.34644L12.3536 6.34645Z" fill="currentColor"/></symbol>
+<symbol id="i-down" viewBox="0 0 16 16" fill="none"><path fill-rule="evenodd" clip-rule="evenodd" d="M12.3536 9.65355C12.5488 9.45829 12.5488 9.14171 12.3536 8.94645C12.1583 8.75118 11.8417 8.75118 11.6464 8.94645L8.5 12.0929L8.5 2.5C8.5 2.22386 8.27614 2 8 2C7.72386 2 7.5 2.22386 7.5 2.5L7.5 12.0929L4.35355 8.94645C4.15829 8.75118 3.84171 8.75118 3.64645 8.94645C3.45118 9.14171 3.45118 9.45829 3.64645 9.65355L7.64645 13.6536L8 14.0071L8.35355 13.6536L12.3536 9.65355Z" fill="currentColor"/></symbol>
+<symbol id="i-diff" viewBox="0 0 16 16" fill="none"><path fill-rule="evenodd" clip-rule="evenodd" d="M5.85355 8.14645C5.65829 7.95118 5.34171 7.95118 5.14645 8.14645C4.95118 8.34171 4.95118 8.65829 5.14645 8.85355L7.29289 11H0.5C0.223858 11 0 11.2239 0 11.5C0 11.7761 0.223858 12 0.5 12H7.29289L5.14645 14.1464C4.95118 14.3417 4.95118 14.6583 5.14645 14.8536C5.34171 15.0488 5.65829 15.0488 5.85355 14.8536L8.85355 11.8536L9.20711 11.5L8.85355 11.1464L5.85355 8.14645Z" fill="currentColor"/><path fill-rule="evenodd" clip-rule="evenodd" d="M10.1464 1.14645C10.3417 0.951184 10.6583 0.951184 10.8536 1.14645C11.0488 1.34171 11.0488 1.65829 10.8536 1.85355L8.70711 4H15.5C15.7761 4 16 4.22386 16 4.5C16 4.77614 15.7761 5 15.5 5H8.70711L10.8536 7.14645C11.0488 7.34171 11.0488 7.65829 10.8536 7.85355C10.6583 8.04882 10.3417 8.04882 10.1464 7.85355L7.14645 4.85355L6.79289 4.5L7.14645 4.14645L10.1464 1.14645Z" fill="currentColor"/></symbol>
+<symbol id="i-preview" viewBox="0 0 16 16" fill="none"><path d="M6 3.02242V3C6 1.89543 6.89543 1 8 1H13C14.1046 1 15 1.89543 15 3V9C15 10.1046 14.1046 11 13 11H10.4003C10.5622 10.6832 10.6944 10.3486 10.793 10H13C13.5523 10 14 9.55228 14 9V3C14 2.44772 13.5523 2 13 2H8C7.44772 2 7 2.44772 7 3V3.20703C6.67772 3.11588 6.34341 3.05337 6 3.02242Z" fill="currentColor"/><path d="M9.74284 5C9.42948 4.62057 9.06621 4.28389 8.66308 4H12.5C12.7761 4 13 4.22386 13 4.5C13 4.77614 12.7761 5 12.5 5H9.74284Z" fill="currentColor"/><path d="M10.9776 8C10.9466 7.65659 10.8841 7.32228 10.793 7H12.5C12.7761 7 13 7.22386 13 7.5C13 7.77614 12.7761 8 12.5 8H10.9776Z" fill="currentColor"/><path fill-rule="evenodd" clip-rule="evenodd" d="M5.5 13C6.56251 13 7.53901 12.6318 8.30884 12.0159L11.1464 14.8536C11.3417 15.0488 11.6583 15.0488 11.8536 14.8536C12.0488 14.6583 12.0488 14.3417 11.8536 14.1464L9.01595 11.3088C9.63176 10.539 10 9.56251 10 8.5C10 6.01472 7.98528 4 5.5 4C3.01472 4 1 6.01472 1 8.5C1 10.9853 3.01472 13 5.5 13ZM5.5 12C7.433 12 9 10.433 9 8.5C9 6.567 7.433 5 5.5 5C3.567 5 2 6.567 2 8.5C2 10.433 3.567 12 5.5 12Z" fill="currentColor"/></symbol>
+<symbol id="i-undo" viewBox="0 0 16 16" fill="none"><path d="M1.62632 9.66782C1.44286 9.87421 1.46145 10.1902 1.66785 10.3737C1.87424 10.5572 2.19027 10.5386 2.37373 10.3322L1.62632 9.66782ZM14 10.5C14 10.7761 14.2239 11 14.5 11C14.7761 11 15 10.7761 15 10.5H14ZM2 7.5C2 7.22386 1.77614 7 1.5 7C1.22386 7 1 7.22386 1 7.5H2ZM1.5 10.5H1V11H1.5V10.5ZM4.5 11C4.77614 11 5 10.7761 5 10.5C5 10.2239 4.77614 10 4.5 10V11ZM2.00003 10C2.37373 10.3322 2.37368 10.3322 2.37364 10.3323C2.37364 10.3323 2.37362 10.3323 2.37363 10.3323C2.37366 10.3323 2.37375 10.3322 2.37389 10.332C2.37419 10.3317 2.37473 10.3311 2.3755 10.3302C2.37705 10.3285 2.37955 10.3257 2.38299 10.3219C2.38987 10.3142 2.40049 10.3025 2.41472 10.287C2.44318 10.2558 2.48606 10.2094 2.54224 10.15C2.65466 10.0309 2.82016 9.85969 3.03001 9.65366C3.45029 9.24102 4.04545 8.69176 4.74568 8.14375C6.17384 7.02606 7.93178 6 9.50003 6V5C7.56827 5 5.57621 6.22394 4.12937 7.35625C3.39211 7.93324 2.76851 8.50898 2.32942 8.94009C2.10958 9.15594 1.93524 9.33626 1.81523 9.46333C1.75521 9.52688 1.70873 9.57717 1.67689 9.61197C1.66096 9.62938 1.6487 9.64292 1.64023 9.65231C1.63599 9.65701 1.6327 9.66068 1.63038 9.66327C1.62922 9.66457 1.6283 9.6656 1.62762 9.66636C1.62728 9.66674 1.627 9.66705 1.62679 9.66729C1.62668 9.66742 1.62656 9.66755 1.62651 9.66761C1.62641 9.66772 1.62632 9.66782 2.00003 10ZM9.50003 6C10.6625 6 11.5012 6.28919 12.1133 6.69727C12.7285 7.10745 13.1449 7.65792 13.4278 8.22361C13.7116 8.79125 13.856 9.36494 13.9287 9.80095C13.9648 10.0178 13.9827 10.1974 13.9915 10.3208C13.9959 10.3824 13.998 10.4298 13.9991 10.4605C13.9996 10.4759 13.9998 10.487 13.9999 10.4937C14 10.4971 14 10.4993 14 10.5003C14 10.5009 14 10.5011 14 10.5011C14 10.501 14 10.5009 14 10.5008C14 10.5007 14 10.5005 14 10.5004C14 10.5002 14 10.5 14.5 10.5C15 10.5 15 10.4997 15 10.4995C15 10.4993 15 10.499 15 10.4988C15 10.4983 15 10.4978 15 10.4971C15 10.4959 15 10.4943 15 10.4924C14.9999 10.4887 14.9999 10.4837 14.9998 10.4776C14.9996 10.4654 14.9992 10.4485 14.9985 10.4272C14.9971 10.3847 14.9943 10.3246 14.989 10.2495C14.9782 10.0995 14.9571 9.88848 14.9151 9.63655C14.8315 9.13506 14.6634 8.45875 14.3222 7.77639C13.9801 7.09208 13.459 6.39255 12.668 5.86523C11.8739 5.33581 10.8375 5 9.50003 5V6ZM1 7.5V10.5H2V7.5H1ZM1.5 11H4.5V10H1.5V11Z" fill="currentColor"/></symbol>
+<symbol id="i-check" viewBox="0 0 16 16" fill="none"><path d="M2.5 8.25L6 11.75L13.5 4.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-close" viewBox="0 0 16 16" fill="none"><path d="M3.5 12.5L12.5 3.5M12.5 12.5L3.5 3.5" stroke="currentColor" stroke-linecap="round"/></symbol>
+<symbol id="i-hide" viewBox="0 0 16 16" fill="none"><path d="M2 8.5C1.72386 8.5 1.5 8.27614 1.5 8C1.5 7.72386 1.72386 7.5 2 7.5L2 8.5ZM14 7.5C14.2761 7.5 14.5 7.72386 14.5 8C14.5 8.27614 14.2761 8.5 14 8.5L14 7.5ZM2 7.5L14 7.5L14 8.5L2 8.5L2 7.5Z" fill="currentColor"/></symbol>
+<symbol id="i-more" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="3" r="1" fill="currentColor"/><circle cx="8" cy="8" r="1" fill="currentColor"/><circle cx="8" cy="13" r="1" fill="currentColor"/></symbol>
+<symbol id="i-project" viewBox="0 0 16 16" fill="none"><path d="M8.15132 4.35836L8.29689 4.5H8.5H13C13.8284 4.5 14.5 5.17157 14.5 6V12.1333C14.5 12.919 13.9104 13.5 13.25 13.5H2.75C2.08955 13.5 1.5 12.919 1.5 12.1333V3.86667C1.5 3.08099 2.08955 2.5 2.75 2.5H6.03823C6.16847 2.5 6.29357 2.55082 6.38691 2.64164L8.15132 4.35836Z" stroke="currentColor"/></symbol>
+<symbol id="i-chev" viewBox="0 0 16 16" fill="none"><path d="M11.5 6.25L8 9.75L4.5 6.25" stroke="#B4B8BF" stroke-linecap="round"/></symbol>
+<symbol id="i-warn" viewBox="0 0 16 16" fill="none"><path fill-rule="evenodd" clip-rule="evenodd" d="M1.27603 10.8634L6.3028 1.98903C7.04977 0.670323 8.94893 0.670326 9.69589 1.98903L14.7227 10.8634C15.516 12.2639 14.5047 14 12.8956 14H3.10308C1.494 14 0.482737 12.2639 1.27603 10.8634Z" fill="#F2C55C"/><path d="M9 5C9 4.44772 8.55228 4 8 4C7.44772 4 7 4.44772 7 5V7.5C7 8.05229 7.44772 8.5 8 8.5C8.55229 8.5 9 8.05228 9 7.5L9 5Z" fill="#5E4D33"/><path d="M8 12C8.55228 12 9 11.5523 9 11C9 10.4477 8.55228 10 8 10C7.44772 10 7 10.4477 7 11C7 11.5523 7.44772 12 8 12Z" fill="#5E4D33"/></symbol>
+<symbol id="i-folder" viewBox="0 0 16 16" fill="none"><path d="M8.10584 4.34613L8.25344 4.5H8.46667H13C13.8284 4.5 14.5 5.17157 14.5 6V12.1333C14.5 12.9529 13.932 13.5 13.3667 13.5H2.63333C2.06804 13.5 1.5 12.9529 1.5 12.1333V3.86667C1.5 3.04707 2.06804 2.5 2.63333 2.5H6.1217C6.25792 2.5 6.38824 2.55557 6.48253 2.65387L8.10584 4.34613Z" fill="#43454A" stroke="#CED0D6"/></symbol>
+<symbol id="i-class" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6.5" fill="#25324D" stroke="#548AF7"/><path d="M8.13295 11.5C9.61223 11.5 10.8836 10.6105 11.2075 9.33909H10.2213C9.90229 10.0739 9.11914 10.6057 8.13295 10.6057C6.77936 10.6057 5.80284 9.51796 5.80284 8C5.80284 6.48204 6.77936 5.39434 8.13295 5.39434C9.11914 5.39434 9.90229 5.92611 10.2213 6.66091H11.2075C10.8836 5.3895 9.61223 4.5 8.13295 4.5C6.21859 4.5 4.79248 5.99378 4.79248 8C4.79248 10.0062 6.21859 11.5 8.13295 11.5Z" fill="#548AF7"/></symbol>
+<symbol id="i-file" viewBox="0 0 16 16" fill="none"><path fill-rule="evenodd" clip-rule="evenodd" d="M11 1H7.91421C7.51639 1 7.13486 1.15803 6.85355 1.43934L3.43934 4.85355C3.15804 5.13486 3 5.51639 3 5.91421V13C3 14.1046 3.89543 15 5 15H11C12.1046 15 13 14.1046 13 13V3C13 1.89543 12.1046 1 11 1ZM4 13C4 13.5523 4.44772 14 5 14H11C11.5523 14 12 13.5523 12 13V3C12 2.44772 11.5523 2 11 2H8V4.5C8 5.32843 7.32843 6 6.5 6H4V13ZM4.70711 5L7 2.70711V4.5C7 4.77614 6.77614 5 6.5 5H4.70711Z" fill="currentColor"/><path d="M5 14C4.44772 14 4 13.5523 4 13V6H6.5C7.32843 6 8 5.32843 8 4.5V2H11C11.5523 2 12 2.44772 12 3V13C12 13.5523 11.5523 14 11 14H5Z" fill="#43454A"/><path d="M7 2.70711L4.70711 5H6.5C6.77614 5 7 4.77614 7 4.5V2.70711Z" fill="#43454A"/></symbol>
+<symbol id="i-show" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="2.5" stroke="currentColor"/><path d="M3.34803 11.4645C2.03281 10.5496 1.01443 9.31863 0.529751 8C1.01443 6.68137 2.03281 5.45039 3.34803 4.53545C4.71396 3.58524 6.36604 3 8 3C9.63396 3 11.286 3.58524 12.652 4.53545C13.9672 5.45039 14.9856 6.68137 15.4702 8C14.9856 9.31863 13.9672 10.5496 12.652 11.4645C11.286 12.4148 9.63396 13 8 13C6.36604 13 4.71396 12.4148 3.34803 11.4645Z" stroke="currentColor"/></symbol>
+<symbol id="i-modified" viewBox="0 0 13 13" ><g fill="#AFB1B3" fill-rule="evenodd" transform="translate(3 3)"><rect width="1" height="7" x="3"/><rect width="1" height="7" x="3" transform="rotate(60 3.5 3.5)"/><rect width="7" height="1" y="3" transform="rotate(30 3.5 3.5)"/></g></symbol>
+<symbol id="i-open" viewBox="0 0 16 16" ><path fill="#AFB1B3" fill-rule="evenodd" d="M4.32342122,7 L2,11.0147552 L2,7 L2,5 L2,3 L6.60006714,3 L7.75640322,5 L14,5 L14,7 L4.32342122,7 Z M4.89129639,8 L16,8 L13.1082845,13 L2.00248718,13 L4.89129639,8 Z"/></symbol>
+<symbol id="i-redo" viewBox="0 0 16 16" fill="none"><path d="M1 10.5C1 10.7761 1.22386 11 1.5 11C1.77614 11 2 10.7761 2 10.5H1ZM13.6263 10.3322C13.8098 10.5386 14.1258 10.5572 14.3322 10.3737C14.5386 10.1902 14.5572 9.87421 14.3737 9.66782L13.6263 10.3322ZM11.5 9.99999C11.2239 9.99999 11 10.2238 11 10.5C11 10.7761 11.2239 11 11.5 11V9.99999ZM14.5 10.5V11H15V10.5H14.5ZM15 7.49999C15 7.22385 14.7761 6.99999 14.5 6.99999C14.2239 6.99999 14 7.22385 14 7.49999H15ZM1.5 10.5C2 10.5 2 10.5002 2 10.5004C2 10.5005 2 10.5007 2 10.5008C2 10.5009 2 10.501 2 10.5011C2 10.5011 2 10.5009 2 10.5003C2.00001 10.4993 2.00003 10.4971 2.00009 10.4937C2.0002 10.487 2.00043 10.4759 2.00094 10.4605C2.00197 10.4298 2.00409 10.3824 2.00849 10.3208C2.01731 10.1974 2.03519 10.0178 2.07132 9.80095C2.14399 9.36495 2.28839 8.79125 2.57221 8.22361C2.85506 7.65792 3.27147 7.10745 3.88673 6.69728C4.49885 6.28919 5.33749 6 6.5 6V5C5.16251 5 4.12615 5.33581 3.33203 5.86522C2.54103 6.39255 2.01994 7.09208 1.67779 7.77639C1.33661 8.45875 1.16851 9.13505 1.08493 9.63655C1.04294 9.88848 1.02175 10.0995 1.01104 10.2495C1.00567 10.3246 1.00292 10.3847 1.0015 10.4272C1.00079 10.4485 1.00041 10.4654 1.00022 10.4776C1.00012 10.4837 1.00006 10.4887 1.00003 10.4924C1.00002 10.4943 1.00001 10.4959 1.00001 10.4971C1 10.4978 1 10.4983 1 10.4988C1 10.499 1 10.4993 1 10.4995C1 10.4997 1 10.5 1.5 10.5ZM6.5 6C8.06824 6 9.82619 7.02606 11.2543 8.14375C11.9546 8.69176 12.5497 9.24102 12.97 9.65366C13.1799 9.85969 13.3454 10.0309 13.4578 10.15C13.514 10.2094 13.5568 10.2558 13.5853 10.287C13.5995 10.3025 13.6102 10.3142 13.617 10.3219C13.6205 10.3257 13.623 10.3285 13.6245 10.3302C13.6253 10.3311 13.6258 10.3317 13.6261 10.332C13.6263 10.3322 13.6264 10.3323 13.6264 10.3323C13.6264 10.3323 13.6264 10.3323 13.6264 10.3323C13.6264 10.3322 13.6263 10.3322 14 10C14.3737 9.66782 14.3736 9.66772 14.3735 9.66761C14.3735 9.66755 14.3733 9.66742 14.3732 9.66729C14.373 9.66705 14.3727 9.66674 14.3724 9.66636C14.3717 9.6656 14.3708 9.66457 14.3696 9.66327C14.3673 9.66068 14.364 9.65701 14.3598 9.65231C14.3513 9.64292 14.3391 9.62938 14.3231 9.61197C14.2913 9.57717 14.2448 9.52688 14.1848 9.46333C14.0648 9.33626 13.8904 9.15594 13.6706 8.94009C13.2315 8.50898 12.6079 7.93324 11.8707 7.35625C10.4238 6.22394 8.43176 5 6.5 5V6ZM11.5 11H14.5V9.99999H11.5V11ZM15 10.5V7.49999H14V10.5H15Z" fill="currentColor"/></symbol>
+<symbol id="i-bell" viewBox="0 0 16 16" fill="none"><path d="M6.95674 14.4579H9.04941C8.99287 14.5871 8.91235 14.7059 8.81068 14.8076C8.59649 15.0218 8.30599 15.1421 8.00308 15.1421C7.70016 15.1421 7.40966 15.0218 7.19547 14.8076C7.0938 14.7059 7.01329 14.5871 6.95674 14.4579Z" stroke="currentColor" stroke-width="0.915741"/><path d="M3.9472 8.2236C3.98191 8.15418 3.99999 8.07762 3.99999 8V6C3.99999 4.29256 4.57108 3.18513 5.32407 2.50006C6.0881 1.80496 7.08663 1.50196 8.00113 1.50001L8.00388 1.5L8.00449 1.5L8.00462 1.5H8.00543L8.00617 1.5L8.00892 1.50001C8.92327 1.50196 9.91901 1.80486 10.6804 2.49958C11.431 3.1844 12 4.2919 12 6V8C12 8.07762 12.0181 8.15418 12.0528 8.2236L13.8492 11.8164C14.0062 12.1305 13.7779 12.5 13.4267 12.5H2.57326C2.22214 12.5 1.99376 12.1305 2.15079 11.8164L3.9472 8.2236Z" stroke="currentColor" stroke-linejoin="round"/></symbol>
+<symbol id="i-problems" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6.5" stroke="currentColor"/><path d="M8 4.59998L8 8.39998" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/><circle cx="8.00078" cy="10.7" r="0.5" fill="currentColor" stroke="currentColor" stroke-width="0.4"/></symbol>
+<symbol id="i-checkall" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 8.2l2.8 2.8L9 4.6"/><path d="M6 8.6l2.6 2.6L14.5 3"/></symbol>
+<symbol id="i-closeall" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.5l5 5M7 4.5l-5 5"/><path d="M9 6.5l5 5M14 6.5l-5 5"/></symbol>
+<symbol id="i-oak" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18h8"/><path d="M3 22h18"/><path d="M14 22a7 7 0 1 0 0-14h-1"/><path d="M9 14h2"/><path d="M9 12a2 2 0 0 1-2-2V6h6v4a2 2 0 0 1-2 2Z"/><path d="M12 6V3a1 1 0 0 0-1-1H9a1 1 0 0 0-1 1v3"/></symbol>
+</svg>
 <div class="win">
   <div class="titlebar">
     <span class="lights"><span style="background:#ff5f57"></span><span style="background:#febc2e"></span><span style="background:#28c840"></span></span>
@@ -128,148 +170,104 @@
     <span class="run">▷ &nbsp;🐞 &nbsp;⚙</span>
   </div>
   <div class="main">
-    <div class="stripe">
-      <span class="ic">📁</span>
-      <span class="ic on" title="Observatory Traces">🔬</span>
-      <span class="ic">⌕</span>
-      <span class="ic">⎇</span>
-      <span class="spacer"></span>
-      <span class="ic">▤</span>
-    </div>
-    <div class="tw">
-      <div class="tw-head">
-        <span class="tw-tabs">
-          <span class="tw-tab on" title="Review">🔬</span>
-          <span class="tw-tab" title="File History">🕘</span>
-        </span>
-        <span class="tools">
-          <span title="Search">⌕</span><span title="Review previous">⏮</span><span title="Review next">⏭</span>
-          <span class="sep">·</span>
-          <span title="Accept all" style="color:var(--green-bright)">✓</span><span title="Revert all">✗✗</span><span title="Toggle inline review">👁</span>
-          <span class="sep">·</span>
-          <span title="Refresh">⟳</span><span title="More">⋮</span>
-        </span>
+    <div class="stripe"><span class="ic" title="Project"><svg class="i"><use href="#i-project"/></svg></span><span class="ic" title="Commit"><svg class="i"><use href="#i-commit"/></svg></span><span class="ic on" title="Observatory Traces"><svg class="i"><use href="#i-oak"/></svg></span><span class="spacer"></span><span class="ic on" title="Observatory Dashboards"><svg class="i"><use href="#i-oak"/></svg></span><span class="ic" title="Problems"><svg class="i"><use href="#i-problems"/></svg></span><span style="height:2px"></span></div>
+    <div class="mid">
+      <div class="top">
+        <div class="traces">
+          <div class="tw-head"><b>Observatory Traces</b><span class="tab on">Review</span><span class="tab">File History</span><span class="tools"><span class="btn"><svg class="i"><use href="#i-more"/></svg></span><span class="btn"><svg class="i"><use href="#i-hide"/></svg></span></span></div>
+          <div class="rhead"><span style="flex:1"><b>Changes this session</b><small>5 unit(s) · 3 pending · +30 −4</small></span><span class="jb">Open all in editor</span><span class="jb">Keep all</span><span class="jb">Undo all</span><span class="jb">Clear resolved</span></div>
+          <!-- the selected row's verbs, then the tree's own toolbar -->
+          <div class="bar"><span class="btn"><svg class="i"><use href="#i-open"/></svg>Open</span><span class="btn"><svg class="i g"><use href="#i-check"/></svg>Keep</span><span class="btn"><svg class="i r"><use href="#i-close"/></svg>Undo</span><span class="off"><span class="btn"><svg class="i"><use href="#i-redo"/></svg>Redo</span><span class="btn"><svg class="i o"><use href="#i-collapse"/></svg>Resolve</span></span><span class="btn"><svg class="i v"><use href="#i-balloon"/></svg>Chat</span><span class="btn"><svg class="i"><use href="#i-diff"/></svg>Diff</span></div>
+          <div class="bar"><span class="field"><svg class="i"><use href="#i-search"/></svg>Search…</span><span class="btn"><svg class="i"><use href="#i-filter"/></svg>Filter</span><span class="btn"><svg class="i"><use href="#i-sort"/></svg>Sort: Newest</span><span class="btn"><svg class="i"><use href="#i-left"/></svg></span><span class="btn"><svg class="i"><use href="#i-right"/></svg></span><span class="btn"><svg class="i g"><use href="#i-commit"/></svg></span><span class="btn"><svg class="i r"><use href="#i-closeall"/></svg></span><span class="btn"><svg class="i"><use href="#i-redo"/></svg></span><span class="btn"><svg class="i g"><use href="#i-checkall"/></svg></span><span class="btn"><svg class="i r"><use href="#i-closeall"/></svg></span><span class="btn"><svg class="i o"><use href="#i-collapse"/></svg></span><span class="btn"><svg class="i"><use href="#i-chev"/></svg></span></div>
+          <div class="tree">
+        <div class="tl"><span class="tw">▾</span><svg class="i"><use href="#i-folder"/></svg>docs</div>
+        <div class="tl f"><span class="tw">▾</span><svg class="i"><use href="#i-file"/></svg>USAGE.md<span class="dim">&nbsp; 1 edit(s) · 0 pending · 14:43:31</span></div>
+        <div class="tl e"><svg class="i g"><use href="#i-check"/></svg><span class="dim">#5&nbsp; +2 −1</span><span class="dim">&nbsp; kept · Edit · 14:43:31</span></div>
+        <div class="tl"><span class="tw">▾</span><svg class="i"><use href="#i-folder"/></svg>src</div>
+        <div class="tl f"><span class="tw">▾</span><svg class="i"><use href="#i-file"/></svg>features.py<span class="dim">&nbsp; 1 edit(s) · 1 pending · 14:43:02</span></div>
+        <div class="tl e sel"><svg class="i"><use href="#i-modified"/></svg><span>#1&nbsp; +6 −1</span><span class="dim">&nbsp; pending · Edit · 14:43:02</span></div>
+        <div class="tl f"><span class="tw">▾</span><svg class="i"><use href="#i-file"/></svg>train.py<span class="dim">&nbsp; 1 edit(s) · 1 pending · 14:42:07</span></div>
+        <div class="tl e"><svg class="i"><use href="#i-modified"/></svg><span>#2&nbsp; +3 −2</span><span class="dim">&nbsp; pending · Edit · 14:42:07</span></div>
+        <div class="tl"><span class="tw">▾</span><svg class="i"><use href="#i-folder"/></svg>tests</div>
+        <div class="tl f"><span class="tw">▾</span><svg class="i"><use href="#i-file"/></svg>test_pipeline.py<span class="dim">&nbsp; 1 edit(s) · 0 pending · 14:42:31</span></div>
+        <div class="tl e"><svg class="i g"><use href="#i-check"/></svg><span class="dim">#4&nbsp; +12 −0</span><span class="dim">&nbsp; kept · Edit · 14:42:31</span></div>
+        <div class="tl"><span class="tw">▾</span><svg class="i"><use href="#i-folder"/></svg>src/models</div>
+        <div class="tl f"><span class="tw">▾</span><svg class="i"><use href="#i-file"/></svg>dataset.py<span class="dim">&nbsp; 1 edit(s) · 1 pending · 14:40:16</span></div>
+        <div class="tl e"><span class="tw">▾</span><svg class="i"><use href="#i-class"/></svg>Dataset<span class="dim">&nbsp; 1 edit(s) · 1 pending</span></div>
+        <div class="tl c"><svg class="i"><use href="#i-modified"/></svg><span>#3&nbsp; +7 −0</span><span class="dim">&nbsp; pending · Edit · 14:40:16</span></div>
+          </div>
+        </div>
+        <div class="ed">
+          <div class="ed-tabs"><span class="ed-tab"><span class="js">PY</span> features.py</span></div>
+          <div class="ed-body">
+          <div class="lens"><span class="hov">✦ #1&nbsp; +6 −1&nbsp; ·&nbsp; edit 1/1 in file&nbsp; ·&nbsp; file 1/3&nbsp; view changes</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;✓ Keep&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;✗ Undo&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;❝ Chat&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;⧉ View diff</div>
+          <div class="cl added"><span class="gut"><span class="tele">✦</span>1</span><span class="code"><span class="k">from</span> statistics <span class="k">import</span> mean, stdev</span></div>
+          <div class="cl"><span class="gut">2</span><span class="code"></span></div>
+          <div class="cl"><span class="gut">3</span><span class="code"></span></div>
+          <div class="cl"><span class="gut">4</span><span class="code"><span class="k">def</span> <span class="fn">summarize</span><span class="pn">(values):</span></span></div>
+          <div class="cl"><span class="gut">5</span><span class="code">    <span class="k">return</span> {<span class="str">"count"</span>: len(values), <span class="str">"mean"</span>: mean(values)}</span></div>
+          <div class="cl added"><span class="gut">6</span><span class="code"></span></div>
+          <div class="cl added"><span class="gut">7</span><span class="code"></span></div>
+          <div class="cl added"><span class="gut">8</span><span class="code"><span class="k">def</span> <span class="fn">scale</span><span class="pn">(values):</span></span></div>
+          <div class="cl added"><span class="gut">9</span><span class="code">    mu, sigma = mean(values), stdev(values)</span></div>
+          <div class="cl added"><span class="gut">10</span><span class="code">    <span class="k">return</span> [(v - mu) / sigma <span class="k">for</span> v <span class="k">in</span> values]</span></div>
+            <div class="float"><span class="btn"><svg class="i g"><use href="#i-check"/></svg></span><span class="btn"><svg class="i r"><use href="#i-close"/></svg></span><span class="btn"><svg class="i v"><use href="#i-balloon"/></svg></span><span class="btn"><svg class="i b"><use href="#i-diff"/></svg></span><span class="btn">Diff 1/1</span><span class="btn"><svg class="i b"><use href="#i-left"/></svg></span><span class="btn">File 1/3</span><span class="btn"><svg class="i b"><use href="#i-right"/></svg></span><span class="btn"><svg class="i g"><use href="#i-checkall"/></svg></span><span class="btn"><svg class="i r"><use href="#i-closeall"/></svg></span><span class="btn"><svg class="i v"><use href="#i-bulb"/></svg></span><span class="btn"><svg class="i o"><use href="#i-collapse"/></svg></span></div>
+          </div>
+        </div>
       </div>
-      <!-- ReviewPanel wraps the tree: a counts header, the four scope verbs, and (below) the
-           per-selection toolbar and the cancelled-out footer. The tab strip alone was updated once
-           and left the body looking like the removed Edits tab. -->
-      <div class="trow" style="color:var(--dim);font-size:11px;padding:2px 8px">3 unit(s) · 3 pending · +16 −3</div>
-      <div class="trow" style="gap:5px;font-size:11px;color:var(--dim);padding:0 8px 4px">
-        <span class="pill">Open all in editor</span><span class="pill">Keep all</span><span class="pill">Undo all</span><span class="pill">Clear resolved</span>
-      </div>
-      <div class="trow" style="gap:8px;font-size:11px;color:var(--dim);padding:2px 8px;border-top:1px solid var(--line);border-bottom:1px solid var(--line)">
-        <span style="color:var(--green-bright)">✓ Keep</span><span>✗ Undo</span><span>↺ Redo</span><span>💬 Chat</span><span>⇆ Diff</span>
-      </div>
-      <div class="tree">
-        <div class="trow"><span class="arrow">▾</span><span class="tw-ic">▦</span>src</div>
-        <div class="trow" style="padding-left:26px"><span class="arrow">▾</span><span class="tw-ic" style="color:var(--yellow)">PY</span>features.py<span class="meta">1 edit(s) · 1 pending</span></div>
-        <div class="trow sel" style="padding-left:44px"><span class="tw-ic" style="color:var(--yellow)">●</span><span class="id">#1</span><span class="delta">+6 −1</span><span style="color:var(--dim);font-size:11px">pending · Edit</span><span class="meta"><span class="pill pending">pending</span></span></div>
-        <div class="trow" style="padding-left:26px"><span class="arrow">▾</span><span class="tw-ic" style="color:var(--yellow)">PY</span>train.py<span class="meta">1 edit(s) · 1 pending</span></div>
-        <div class="trow" style="padding-left:44px"><span class="tw-ic" style="color:var(--yellow)">●</span><span class="id">#2</span><span class="delta">+3 −2</span><span style="color:var(--dim);font-size:11px">pending · Edit</span><span class="meta"><span class="pill pending">pending</span></span></div>
-        <div class="trow"><span class="arrow">▾</span><span class="tw-ic">▦</span>src/models</div>
-        <div class="trow" style="padding-left:26px"><span class="arrow">▾</span><span class="tw-ic" style="color:var(--yellow)">PY</span>dataset.py<span class="meta">1 edit(s) · 1 pending</span></div>
-        <div class="trow" style="padding-left:44px"><span class="arrow">▾</span><span class="tw-ic" style="color:#c77dbb">◆</span>class Dataset<span class="meta">1 edit(s) · 1 pending</span></div>
-        <div class="trow" style="padding-left:62px"><span class="tw-ic" style="color:var(--yellow)">●</span><span class="id">#3</span><span class="delta">+7 −0</span><span style="color:var(--dim);font-size:11px">pending · Edit</span><span class="meta"><span class="pill pending">pending</span></span></div>
-        <div class="trow" style="color:var(--dim);font-size:11px"><span style="padding-left:8px">2 cancelled-out chains — nothing to review</span><span class="meta"><span class="pill">Dismiss</span></span></div>
-      </div>
-    </div>
-    <div class="ed">
-      <div class="ed-tabs"><span class="ed-tab"><span class="js">PY</span> features.py</span></div>
-      <div class="ed-body">
-        <div class="cl added"><span class="gut">1</span><span class="code"><span class="k">from</span> statistics <span class="k">import</span> mean, stdev</span></div>
-        <div class="cl"><span class="gut">2</span><span class="code"></span></div>
-        <div class="cl"><span class="gut">3</span><span class="code"></span></div>
-        <div class="cl"><span class="gut">4</span><span class="code"><span class="k">def</span> <span class="fn">summarize</span><span class="pn">(values):</span></span></div>
-        <div class="cl"><span class="gut">5</span><span class="code">    <span class="k">return</span> {<span class="str">"count"</span>: len(values), <span class="str">"mean"</span>: mean(values)}</span></div>
-        <div class="cl"><span class="gut">6</span><span class="code"></span></div>
-        <div class="lens"><span class="hov">✦ #1&nbsp; +6 −1&nbsp; view changes</span><span class="a">&nbsp;&nbsp;&nbsp;&nbsp;</span><span class="a">✓ Keep</span><span class="a">&nbsp;&nbsp;&nbsp;&nbsp;</span><span class="a">✗ Undo</span><span class="a">&nbsp;&nbsp;&nbsp;&nbsp;</span><span class="a">❝ Chat</span><span class="a">&nbsp;&nbsp;&nbsp;&nbsp;</span><span class="a">⧉ View diff</span></div>
-        <div class="cl added"><span class="gut">7</span><span class="code"></span></div>
-        <div class="cl added"><span class="gut"><span class="tele">✦</span>8</span><span class="code"><span class="k">def</span> <span class="fn">scale</span><span class="pn">(values):</span></span></div>
-        <div class="cl added"><span class="gut">9</span><span class="code">    mu, sigma = mean(values), stdev(values)</span></div>
-        <div class="cl added"><span class="gut">10</span><span class="code">    <span class="k">return</span> [(v - mu) / sigma <span class="k">for</span> v <span class="k">in</span> values]</span></div>
-      </div>
-    </div>
-  </div>
-  <div class="bottom">
-    <div class="bt-head">
-      <span class="title">🔬 Observatory Dashboards</span>
-      <span class="others">Terminal &nbsp; Problems &nbsp; Services</span>
-    </div>
-    <div class="panes">
-      <div class="pane" style="flex:1.7">
+      <!-- Stats starts hidden (its toggle is the first title action); the Overview's five lists are one tab of columns,
+           Tasks and Workflows folded to rails -->
+      <div class="bottom">
+        <div class="tw-head"><b>Observatory Dashboards</b><span class="tools"><span class="btn"><svg class="i"><use href="#i-stats"/></svg></span><span class="btn"><svg class="i"><use href="#i-more"/></svg></span><span class="btn"><svg class="i"><use href="#i-hide"/></svg></span></span></div>
         <div class="pane-h">Overview</div>
-        <div style="display:flex;flex:1;min-height:0">
-        <div style="flex:0 0 39%;min-width:0;border-right:1px solid var(--border);padding:2px 10px 0 12px">
-          <div style="display:flex;flex-wrap:wrap;gap:4px 12px;font-size:10px;margin-bottom:6px">
-            <span style="color:var(--faint)">Sessions 4/4</span>
-            <span style="color:var(--ink);border-bottom:1.5px solid var(--blue);padding-bottom:3px">Workers 3</span>
-            <span style="color:var(--faint)">Processes</span>
-            <span style="color:var(--faint)">Tasks 2/6</span>
-            <span style="color:var(--faint)">Workflows 1</span>
+        <div class="bar"><span class="btn s">🔬 Extend the training pipeline</span><span class="btn"><svg class="i g"><use href="#i-commit"/></svg>Accept All</span><span class="btn"><svg class="i r"><use href="#i-closeall"/></svg>Reject All</span><span class="btn"><svg class="i o"><use href="#i-collapse"/></svg>Clear Resolved</span><span class="btn"><svg class="i b"><use href="#i-export"/></svg>Export</span><span style="flex:1"></span><span class="field"><svg class="i"><use href="#i-search"/></svg>Search…</span><span class="btn"><svg class="i"><use href="#i-reset"/></svg></span><span class="btn"><svg class="i"><use href="#i-filter"/></svg>Filter</span><span class="btn"><svg class="i"><use href="#i-sort"/></svg>Sort: Newest</span><span class="btn on"><svg class="i"><use href="#i-filter"/></svg>Active Only</span><span class="btn"><svg class="i o"><use href="#i-collapse"/></svg></span><span class="sep"></span><span class="btn"><svg class="i v"><use href="#i-bulb"/></svg>Spotlight</span><span class="btn"><svg class="i"><use href="#i-refresh"/></svg></span><span class="sep"></span><span class="btn"><svg class="i"><use href="#i-run"/></svg></span><span class="sep"></span><span class="btn">v0.13.0<svg class="i"><use href="#i-chev"/></svg></span><span class="btn"><svg class="i"><use href="#i-gear"/></svg></span></div>
+        <div class="bar axes"><span class="btn"><svg class="i b"><use href="#i-up"/></svg></span><span class="btn">Diff 1/1 · 14:43:02</span><span class="btn"><svg class="i b"><use href="#i-down"/></svg></span><span class="btn"><svg class="i g"><use href="#i-check"/></svg></span><span class="btn"><svg class="i r"><use href="#i-close"/></svg></span><span class="btn"><svg class="i v"><use href="#i-balloon"/></svg></span><span class="btn"><svg class="i b"><use href="#i-diff"/></svg></span>
+      <span class="sep"></span><span class="btn"><svg class="i b"><use href="#i-left"/></svg></span><span class="btn">File 1/3 · features.py · 1 edit</span><span class="btn"><svg class="i b"><use href="#i-right"/></svg></span><span class="btn"><svg class="i g"><use href="#i-checkall"/></svg></span><span class="btn"><svg class="i r"><use href="#i-closeall"/></svg></span>
+      <span class="sep"></span><span class="btn"><svg class="i b"><use href="#i-left"/></svg></span><span class="btn">Folder 1/2 · src · 2 files · 2 edits</span><span class="btn"><svg class="i b"><use href="#i-right"/></svg></span><span class="btn"><svg class="i g"><use href="#i-checkall"/></svg></span><span class="btn"><svg class="i r"><use href="#i-closeall"/></svg></span>
+      <span class="sep"></span><span class="btn"><svg class="i b"><use href="#i-left"/></svg></span><span class="btn">Prompt 1/1 · 4 files · 4 edits</span><span class="btn"><svg class="i b"><use href="#i-right"/></svg></span><span class="btn"><svg class="i b"><use href="#i-preview"/></svg></span><span class="btn"><svg class="i g"><use href="#i-commit"/></svg></span><span class="btn"><svg class="i r"><use href="#i-closeall"/></svg></span><span class="btn"><svg class="i r"><use href="#i-undo"/></svg></span></div>
+        <div class="split">
+          <div class="nav">
+            <div class="navtabs"><span class="tab on">Sessions · Workers · Processes · Tasks · Workflows</span><span class="tools"><span class="btn on"><svg class="i"><use href="#i-split"/></svg></span></span></div>
+            <div class="cols">
+          <div class="col" style="flex:0 0 20%">
+            <div class="col-h"><b>Sessions 2/2</b><svg class="i"><use href="#i-collapse"/></svg></div>
+            <div class="desc">Sessions from every machine, newest activity first. Search, Active and Sort cover the whole list; select a session to review it.</div>
+            <div class="srow"><span class="b">●</span><span>Auto — newest session in this workspace</span><span class="s dim">following</span></div>
+            <div class="srow"><span class="o">⚠</span><span>Check model inputs</span><span class="s o">permission · 56s</span><span class="s o">[codex]</span><span class="s dim">gpt-6</span><span class="g">+42</span><span class="r">−7</span><span class="s dim">4 edits</span><span class="y">2 pending</span><span class="s dim">58k tok · 11m</span><span class="s dim">14:42:40</span><span class="s dim">31KB</span><span class="s link">conversation</span><span class="s r">delete</span><span class="s link">resolve</span></div>
+            <div class="srow sel"><span class="b">●</span><span>Extend the training pipeline</span><span class="s dim">Opus 5</span><span class="g">+30</span><span class="r">−4</span><span class="s dim">5 edits</span><span class="y">3 pending</span><span class="s dim">190k tok · 22m</span><span class="s dim">xhigh effort</span><span class="s dim">14:43:36 · active</span><span class="s dim">48KB</span><span class="s link">conversation</span><span class="s r">delete</span><span class="s link">resolve</span></div>
+            <div class="srow grp"><span class="s dim">▸ 1 worker</span><span class="s b">1 working</span></div>
+          </div><div class="rest">
+          <div class="col" style="flex:0 0 25%">
+            <div class="col-h"><b>Workers 2</b><svg class="i"><use href="#i-collapse"/></svg></div>
+            <div class="desc">Every Claude agent working in this repo’s worktrees — live phase, tokens, and risk. Select one to map just its edits.</div>
+            <div class="trow"><svg class="i"><use href="#i-filter"/></svg><span class="dim">Active only — showing 2 of 3 agents</span></div>
+            <div class="trow"><svg class="i"><use href="#i-filter"/></svg><span class="dim">Findings · 0 · oak finding list</span></div>
+            <div class="trow"><span class="tw">▾</span><svg class="i"><use href="#i-run"/></svg><span>Validate the dataset&nbsp;<span class="dim">(you)</span>&nbsp; <b class="b">working · lab · claude</b><span class="dim">&nbsp;· 14:43:36 · 190k tok</span></span></div>
+            <div class="trow sub"><svg class="i"><use href="#i-run"/></svg><span><b class="v">Map the models layer</b><span class="dim">&nbsp; ▶ working · lab · claude · 3k tok</span></span></div>
+            <div class="trow"><span class="tw"></span><svg class="i"><use href="#i-warn"/></svg><span>Check model inputs&nbsp; <b class="o">blocked · lab · codex</b><span class="dim">&nbsp;· 14:42:40 · 58k tok</span></span></div>
           </div>
-          <div style="display:flex;align-items:center;gap:6px;font-size:11px;padding:3px 0;box-shadow:inset 2px 0 0 var(--blue);background:var(--blue-soft)">
-            <span style="width:7px;height:7px;border-radius:50%;background:var(--blue);flex:none"></span>
-            <span style="font-family:var(--mono);color:var(--ink);white-space:nowrap">Validate data <span style="color:var(--faint);font-size:9px;display:block">lab · claude · working · 12k tok · 2m</span></span>
-            <span style="font-size:8px;font-weight:700;color:#cc785c;border:1px solid #cc785c;border-radius:8px;padding:0 5px">self</span>
-            <span style="margin-left:auto;display:inline-flex;align-items:flex-end;gap:1.5px;height:12px"><span style="width:2.5px;height:5px;background:var(--blue);border-radius:1px"></span><span style="width:2.5px;height:8px;background:var(--blue);border-radius:1px"></span><span style="width:2.5px;height:6px;background:var(--blue);border-radius:1px"></span><span style="width:2.5px;height:11px;background:var(--blue);border-radius:1px"></span><span style="width:2.5px;height:7px;background:var(--blue);border-radius:1px"></span><span style="width:2.5px;height:12px;background:var(--blue);border-radius:1px"></span></span>
+          <div class="col" style="flex:1">
+            <div class="col-h"><b>Processes 1/2</b><svg class="i"><use href="#i-collapse"/></svg></div>
+            <div class="desc">Background shells the agent launched with run_in_background and left running — state, runtime, and how much output each has produced.</div>
+            <div class="trow"><svg class="i"><use href="#i-run"/></svg><span><b class="g">▶ running</b>&nbsp; <span class="s dim">demo-serve</span>&nbsp; Serve the docs preview&nbsp; <span class="s dim">5s · 62 B out</span></span></div>
           </div>
-          <div style="display:flex;align-items:center;gap:6px;font-size:11px;padding:3px 0">
-            <span style="width:7px;height:7px;border-radius:50%;background:var(--yellow);flex:none"></span>
-            <span style="font-family:var(--mono);color:var(--dim);white-space:nowrap">Check inputs <span style="color:var(--faint);font-size:9px;display:block">lab · codex · blocked · 8k tok · 1m</span></span>
-            <span style="margin-left:auto;display:inline-flex;align-items:flex-end;gap:1.5px;height:12px"><span style="width:2.5px;height:7px;background:var(--yellow);border-radius:1px"></span><span style="width:2.5px;height:9px;background:var(--yellow);border-radius:1px"></span><span style="width:2.5px;height:5px;background:var(--yellow);border-radius:1px"></span><span style="width:2.5px;height:8px;background:var(--yellow);border-radius:1px"></span><span style="width:2.5px;height:10px;background:var(--yellow);border-radius:1px"></span><span style="width:2.5px;height:6px;background:var(--yellow);border-radius:1px"></span></span>
+          <div class="rail"><svg class="i"><use href="#i-expand"/></svg><span>Tasks 2/3</span></div>
+          <div class="rail"><svg class="i"><use href="#i-expand"/></svg><span>Workflows 2</span></div></div></div>
           </div>
-          <div style="display:flex;align-items:center;gap:6px;font-size:11px;padding:3px 0">
-            <span style="width:7px;height:7px;border-radius:50%;background:var(--green-bright);flex:none"></span>
-            <span style="font-family:var(--mono);color:var(--dim);white-space:nowrap">Repair loader <span style="color:var(--faint);font-size:9px;display:block">lab · codex · done · 4k tok · 5m</span></span>
-            <span style="margin-left:auto;display:inline-flex;align-items:flex-end;gap:1.5px;height:12px"><span style="width:2.5px;height:6px;background:var(--green-bright);border-radius:1px"></span><span style="width:2.5px;height:10px;background:var(--green-bright);border-radius:1px"></span><span style="width:2.5px;height:8px;background:var(--green-bright);border-radius:1px"></span><span style="width:2.5px;height:5px;background:var(--green-bright);border-radius:1px"></span><span style="width:2.5px;height:9px;background:var(--green-bright);border-radius:1px"></span><span style="width:2.5px;height:7px;background:var(--green-bright);border-radius:1px"></span></span>
-          </div>
-          <div style="font-size:8.5px;letter-spacing:.4px;color:var(--faint);font-weight:700;padding:8px 0 2px;border-top:1px solid var(--border);margin-top:6px">WORKFLOWS</div>
-          <div style="display:flex;align-items:center;gap:6px;font-size:11px;padding:2px 0">
-            <span style="width:7px;height:7px;border-radius:50%;background:var(--blue);flex:none"></span>
-            <span style="color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">ship-release <span style="color:var(--faint)">3/5</span></span>
+          <div class="map">
+            <div class="cap">Folders</div>
+            <div class="strip"><span style="background:#d9a441">src</span><span style="background:#3fb950">tests</span><span style="background:#3fb950">docs</span><span style="background:#d9a441">src/models</span></div>
+            <div class="cap">Files</div>
+            <div class="led"><i class="dot"></i><span class="at">14:43:02</span><span class="nm">features.py</span><span class="md">src</span><span class="ad g">+6</span><span class="dl r">−1</span><span class="pe y">1⧗</span><span class="ke g">0✓</span><span class="st b">⧉</span><span class="kp g">✓</span><span class="un r">✗</span></div>
+            <div class="led"><i class="dot"></i><span class="at">14:42:07</span><span class="nm">train.py</span><span class="md">src</span><span class="ad g">+3</span><span class="dl r">−2</span><span class="pe y">1⧗</span><span class="ke g">0✓</span><span class="st b">⧉</span><span class="kp g">✓</span><span class="un r">✗</span></div>
+            <div class="led"><i class="dot"></i><span class="at">14:40:16</span><span class="nm">dataset.py</span><span class="md">src/models</span><span class="ad g">+7</span><span class="dl r">−0</span><span class="pe y">1⧗</span><span class="ke g">0✓</span><span class="st b">⧉</span><span class="kp g">✓</span><span class="un r">✗</span></div>
+            <div class="note">Active only · 3 of 5 file(s) still pending — untoggle to see them all</div>
+            <div class="sum"><b class="y">3</b> pending · <b class="g">0</b> accepted · <b>3</b> files · <b>2</b> folders</div>
           </div>
         </div>
-        <div style="flex:1;min-width:0;padding:2px 12px 8px">
-          <div style="font-size:8px;letter-spacing:.5px;text-transform:uppercase;color:var(--faint);font-weight:700;margin:0 0 3px 1px">Folders</div>
-          <div style="display:flex;height:16px;border-radius:3px;overflow:hidden;margin-bottom:9px" id="pyc-folders-strip">
-            <span style="flex:1;background:var(--yellow);box-shadow:inset 1px 0 0 var(--panel2);display:flex;align-items:center;justify-content:center;font-size:8.5px;color:rgba(0,0,0,.8);font-weight:600">src</span>
-            <span style="flex:1;background:var(--yellow);box-shadow:inset 1px 0 0 var(--panel2);display:flex;align-items:center;justify-content:center;font-size:8.5px;color:rgba(0,0,0,.8);font-weight:600">src/models</span>
-            <span style="flex:1;background:var(--green-bright);box-shadow:inset 1px 0 0 var(--panel2);display:flex;align-items:center;justify-content:center;font-size:8.5px;color:rgba(0,0,0,.8);font-weight:600">tests</span>
-            <span style="flex:1;background:var(--green-bright);box-shadow:inset 1px 0 0 var(--panel2);display:flex;align-items:center;justify-content:center;font-size:8.5px;color:rgba(0,0,0,.8);font-weight:600">docs</span>
-          </div>
-          <div style="font-size:8px;letter-spacing:.5px;text-transform:uppercase;color:var(--faint);font-weight:700;margin:0 0 3px 1px">Files</div>
-          <div style="display:flex;align-items:center;gap:7px;font-size:11px;padding:2.5px 0"><span class="mono" style="font-size:9.5px;color:var(--faint);flex:none">14:43:02</span><span style="width:6px;height:6px;border-radius:2px;background:var(--green-bright);flex:none"></span><span class="mono" style="color:var(--ink);white-space:nowrap;flex:none">USAGE.md</span><span style="font-size:8.5px;color:var(--faint);flex:1 1 auto;min-width:0">docs</span><span class="mono" style="font-size:9.5px;color:var(--faint);flex:none">+12 −0</span><span class="mono" style="font-size:9.5px;width:24px;text-align:right;flex:none;color:var(--green-bright)">✓</span><span style="font-size:10px;color:var(--blue);flex:none">⧉</span></div>
-          <div style="display:flex;align-items:center;gap:7px;font-size:11px;padding:2.5px 0"><span class="mono" style="font-size:9.5px;color:var(--faint);flex:none">14:42:31</span><span style="width:6px;height:6px;border-radius:2px;background:var(--green-bright);flex:none"></span><span class="mono" style="color:var(--ink);white-space:nowrap;flex:none">test_pipeline.py</span><span style="font-size:8.5px;color:var(--faint);flex:1 1 auto;min-width:0">tests</span><span class="mono" style="font-size:9.5px;color:var(--faint);flex:none">+12 −0</span><span class="mono" style="font-size:9.5px;width:24px;text-align:right;flex:none;color:var(--green-bright)">✓</span><span style="font-size:10px;color:var(--blue);flex:none">⧉</span></div>
-          <div style="display:flex;align-items:center;gap:7px;font-size:11px;padding:2.5px 0"><span class="mono" style="font-size:9.5px;color:var(--faint);flex:none">14:40:16</span><span style="width:6px;height:6px;border-radius:2px;background:var(--yellow);flex:none"></span><span class="mono" style="color:var(--ink);white-space:nowrap;flex:none">dataset.py</span><span style="font-size:8.5px;color:var(--faint);flex:1 1 auto;min-width:0">src/models</span><span class="mono" style="font-size:9.5px;color:var(--faint);flex:none">+7 −0</span><span class="mono" style="font-size:9.5px;width:24px;text-align:right;flex:none;color:var(--yellow)">1⧗</span><span style="font-size:10px;color:var(--blue);flex:none">⧉</span></div>
-          <div style="display:flex;align-items:center;gap:7px;font-size:11px;padding:2.5px 0"><span class="mono" style="font-size:9.5px;color:var(--faint);flex:none">14:39:02</span><span style="width:6px;height:6px;border-radius:2px;background:var(--yellow);flex:none"></span><span class="mono" style="color:var(--ink);white-space:nowrap;flex:none">features.py</span><span style="font-size:8.5px;color:var(--faint);flex:1 1 auto;min-width:0">src</span><span class="mono" style="font-size:9.5px;color:var(--faint);flex:none">+6 −1</span><span class="mono" style="font-size:9.5px;width:24px;text-align:right;flex:none;color:var(--yellow)">1⧗</span><span style="font-size:10px;color:var(--blue);flex:none">⧉</span></div>
-          <div style="border-top:1px solid var(--border);margin-top:7px;padding-top:5px;font-family:var(--mono);font-size:9px;color:var(--dim)"><span style="color:var(--blue)">2 Dataset validation</span> · <span style="color:var(--yellow)">2</span> pending · <span style="color:var(--green-bright)">3</span> accepted · 4 files · 3 folders</div>
-        </div>
-        </div>
-      </div>
-      <div class="pane" style="flex:1.1">
-        <div class="pane-h">Stats</div>
-        <div class="board">
-          <div class="bc"><div class="bn" style="color:#d6ae58">3</div><div class="bl">pending</div></div>
-          <div class="bc"><div class="bn" style="color:#5fad65">42</div><div class="bl">accepted</div></div>
-          <div class="bc"><div class="bn" style="color:#9da0a8">5</div><div class="bl">reverted</div></div>
-        </div>
-        <div class="btrack"><i style="width:94%;background:#548af7"></i></div>
-        <div class="bmeta"><span>47 of 50 reviewed (94%)</span><span>89% accepted</span></div>
-        <div class="ranges"><span class="rng">Today</span><span class="rng on">7 days</span><span class="rng">30 days</span></div>
-        <div class="chart">
-          <div class="lbl"><b>TOKENS</b><span class="lg"><span class="swl" style="background:#548af7"></span>total</span><span class="lg"><span class="swl" style="background:#c77dbb"></span>input</span><span class="lg"><span class="swl" style="background:#cf8e6d"></span>output</span></div>
-          <svg width="100%" height="34" viewBox="0 0 400 34" preserveAspectRatio="none">
-            <line x1="0" y1="33" x2="400" y2="33" stroke="#393b40"/>
-            <path d="M0,16 H57 V12 H114 V14 H171 V9 H228 V11 H285 V6 H342 V8 H400" fill="none" stroke="#548af7" stroke-width="1.5"/>
-            <path d="M0,19 H57 V15 H114 V17 H171 V12 H228 V14 H285 V9 H342 V11 H400" fill="none" stroke="#c77dbb" stroke-width="1.5"/>
-            <path d="M0,28 H57 V26 H114 V27 H171 V24 H228 V26 H285 V22 H342 V24 H400" fill="none" stroke="#cf8e6d" stroke-width="1.5"/>
-          </svg>
-        </div>
-        <div class="ubar" style="margin-top:2px"><span class="l">ctx</span><span class="track"><i style="width:58%;background:#d6ae58"></i></span><span style="color:#d6ae58">58%</span><span>575k/1M</span></div>
-        <div class="ubar"><span class="l">5h</span><span class="track"><i style="width:33%;background:#5fad65"></i></span><span style="color:#5fad65">33%</span><span>·2h10m ~31M</span></div>
-        <div class="ubar"><span class="l">wk</span><span class="track"><i style="width:63%;background:#d6ae58"></i></span><span style="color:#d6ae58">63%</span><span>·4d6h ~73M</span></div>
       </div>
     </div>
+    <div class="stripe right"><span class="ic" title="Notifications"><svg class="i"><use href="#i-bell"/></svg></span><span class="ic" title="Observatory Timeline"><svg class="i"><use href="#i-oak"/></svg></span></div>
   </div>
   <div class="status">
     <span style="color:var(--yellow)">🔬 3</span>

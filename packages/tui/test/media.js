@@ -314,10 +314,19 @@ test('the published terminal demo shows the current app, each caption over the f
     [/^▸ prompt 2 /, /Now the tests and the usage docs/],
     [/^▸ prompt 3 /, /Profile it and leave me the report/],
   ];
+  // The conversation is one column beside the Docs view, so a prompt wraps inside it and other columns' text shares
+  // its rows: read the Session box's own cells, row by row, and join its wrapped lines with a space.
+  const conversation = (text) => {
+    const rows = text.split('\n').map(r => Array.from(r));
+    const top = rows.find(r => r.join('').includes('┌─ Session'));
+    if (!top) return '';
+    const left = top.findIndex((c, i) => top.slice(i, i + 10).join('') === '┌─ Session'), right = top.indexOf('┐', left);
+    return rows.map(r => r.slice(left + 1, right).join('').replace(/│/g, ' ')).join(' ').replace(/\s+/g, ' ');
+  };
   // The first beat had no session to draw until it ran, so a frame taken ahead of its beat never shows it.
   assert.match(frames.find(f => !f.herdr && !f.review).cap, shows[0][0], 'the Observatory frames open on the first beat');
   for (const { cap, text } of frames)
-    for (const [caption, effect] of shows) if (caption.test(cap)) assert.match(text, effect, `"${cap}" shows its own beat`);
+    for (const [caption, effect] of shows) if (caption.test(cap)) assert.match(`${text}\n${conversation(text)}`, effect, `"${cap}" shows its own beat`);
 });
 
 test('capture starts an isolated server, seeds identities, dismisses onboarding and cleans up', async t => {

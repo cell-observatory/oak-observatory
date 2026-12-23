@@ -1130,9 +1130,11 @@ test('the editor demo embed is what its generator makes from the homepage, as th
 
 test('Feed docs and media describe four chronological Timeline tabs and actual consumers', () => {
   const media = read('scripts/render-media.mjs');
-  assert.ok(media.includes("${tlTab('Feed', 0, false)}${tlTab('Prompts', '3 asks', true)}${tlTab('Observations', '9 edits', false)}${tlTab('Actions', '39 tool calls', false)}"));
-  assert.ok(!media.includes("tlTab('Conversation'"));
-  assert.match(media, /feed: '868,590'/);
+  // The Timeline is drawn as 0.13 opens it: one grouped tab over four columns, the last two folded to rails.
+  assert.ok(media.includes('<button class="tl-tab on">Feed · Prompts · Observations · Actions</button>'));
+  assert.match(media, /column\('tl', 'Feed',.*column\('tl', 'Prompts',.*rail\('tl', 'Observations',.*rail\('tl', 'Actions',/);
+  assert.ok(!media.includes("'tl', 'Conversation'"));
+  assert.match(media, /feed: '1048,640'/);
   for (const name of ['feed', 'layout', 'sessions']) {
   const png = fs.readFileSync(path.join(root, 'docs/media', name + '.png'));
   const image = require('pngjs').PNG.sync.read(png);
@@ -1206,7 +1208,7 @@ test('machine and Feed documentation matches shipped behavior', () => {
   }
   assert.match(read('docs/_content/tui-herdr.html'), /sets gruvbox as the default/);
   const media = read('scripts/render-media.mjs');
-  assert.match(media, /layout: '1808,910'/);
+  assert.match(media, /layout: '1808,960'/);
   assert.doesNotMatch(media.slice(media.indexOf("'sessions': scene"), media.indexOf("'feed': scene")), /grouped by workspace|~\/projects\/[^<]+ · \d+ sessions?/);
 });
 
@@ -1321,7 +1323,8 @@ test('Observations mocks match the rows and Sessions keeps Auto above session ro
   assert.ok(observations.indexOf('${observationsCol}') < observations.indexOf('class="hovercard"'));
   assert.match(rows.at(-1), /⚠/, 'the hover card hangs under the ⚠ row');
   assert.doesNotMatch(rows.at(-1), /×\d/, 'which is a single edit');
-  const sessions = require('node:vm').runInNewContext(media.slice(media.indexOf('const CSS ='), media.indexOf('// per-scene capture box')) + '\nscenes.sessions;');
+  const sessions = require('node:vm').runInNewContext(media.slice(media.indexOf('const CSS ='), media.indexOf('// per-scene capture box')) + '\nscenes.sessions;',
+    { vscodeSrc: (file) => read('packages/vscode/src/' + file) });
   const states = [...sessions.matchAll(/<div class="mt-scope"[^>]*>([^<]+)<\/div>/g)];
   assert.equal(states.length, 2, 'one state line for each remote machine');
   assert.match(states[0][1], /^laptop · read /);
