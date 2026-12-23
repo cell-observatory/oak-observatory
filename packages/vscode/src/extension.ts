@@ -4485,6 +4485,11 @@ class DemoTourPanel {
     return !!this.panel;
   }
 
+  /** The editor column the tour sits in, so a view a step opens can go in another one rather than behind it. */
+  get column(): vscode.ViewColumn | undefined {
+    return this.panel?.viewColumn;
+  }
+
   /** Open (or re-reveal) the tour. `float` overrides the remembered mode for this run. */
   async open(float?: boolean): Promise<void> {
     if (float !== undefined) {
@@ -7115,10 +7120,12 @@ const TRACELET_SCRIPT = `(function(){
   api.postMessage({type:'ready'});
 })();`;
 
-/** Bind every action to this local session, even when another review becomes current. */
-function showTracelet(id: string, version: string): void {
-  if (!core.isSafeSessionId(id) || id.startsWith('-') || core.isReservedStoreDir(id)) return;
-  const panel = vscode.window.createWebviewPanel('claudeObservatory.tracelet', `Tracelet · ${id.slice(0, 8)}`, vscode.ViewColumn.Active,
+/** Bind every action to this local session, even when another review becomes current. [column] places it without taking
+ *  focus (the guided tour); it opens in the active column otherwise. */
+function showTracelet(id: string, version: string, column?: vscode.ViewColumn): vscode.WebviewPanel | undefined {
+  if (!core.isSafeSessionId(id) || id.startsWith('-') || core.isReservedStoreDir(id)) return undefined;
+  const panel = vscode.window.createWebviewPanel('claudeObservatory.tracelet', `Tracelet · ${id.slice(0, 8)}`,
+    column === undefined ? vscode.ViewColumn.Active : { viewColumn: column, preserveFocus: true },
     { enableScripts: true, enableCommandUris: false, localResourceRoots: [] });
   let disposed = false, busy = false, timer: ReturnType<typeof setTimeout> | undefined;
   const read = async () => {
@@ -7167,6 +7174,7 @@ time,p{color:var(--vscode-descriptionForeground)}
 </style></head><body>
 <nav><button id="trace">Open Trace</button> <button id="export">Export Trace</button> <button id="folder">Open Tracelet Folder</button></nav>
 <main>Reading tracelet…</main><script nonce="${nonce}">${TRACELET_SCRIPT}</script></body></html>`;
+  return panel;
 }
 
 /** `oak open <file> --json` (packages/cli/src/open.ts): another person's trace, one read-only view. Its strings arrive
@@ -7194,7 +7202,12 @@ async function openTraceFile(target?: unknown): Promise<void> {
     : (await vscode.window.showOpenDialog({ canSelectFiles: true, canSelectFolders: false, canSelectMany: false, openLabel: 'Open Trace',
       title: 'OAK — open a trace file', filters: { 'OAK trace (JSON)': ['json'], 'All files': ['*'] } }))?.[0];
   if (!uri) return;
-  const file = uri.fsPath;
+  await openTraceFileAt(uri.fsPath);
+}
+
+/** Read [file] with `oak open --json` and show it read-only, in [column] without taking focus when one is given (the guided
+ *  tour); a refused file shows the CLI's own reason. */
+async function openTraceFileAt(file: string, column?: vscode.ViewColumn): Promise<vscode.WebviewPanel | undefined> {
   // `--` ahead of the path, so a file named like a flag is read as a file.
   const r = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: 'OAK: reading the trace file…' },
     () => runOak(['open', '--json', '--', file], { timeoutMs: 120_000 }));
@@ -7202,16 +7215,17 @@ async function openTraceFile(target?: unknown): Promise<void> {
   try { view = r.code === 0 ? JSON.parse(r.stdout) : null; } catch { view = null; }
   if (!view || view.source?.kind !== 'trace-file') {
     void vscode.window.showErrorMessage(`OAK: could not open ${path.basename(file)} — ${oakFailure(r, 'oak open gave no view of it')}`);
-    return;
+    return undefined;
   }
-  showTraceFileView(view);
+  return showTraceFileView(view, column);
 }
 
-function showTraceFileView(view: TraceFileView): void {
+function showTraceFileView(view: TraceFileView, column?: vscode.ViewColumn): vscode.WebviewPanel {
   const id = String(++traceFileViews);
   const name = view.source.title || `session ${String(view.source.session).slice(0, 8)}`;
   // No command links, no local resources: the page is text this extension escaped, and one click message.
-  const panel = vscode.window.createWebviewPanel('claudeObservatory.traceFile', view.source.kind === 'trace-file' ? `Trace file: ${name}` : `Trace: ${name}`, vscode.ViewColumn.Active,
+  const panel = vscode.window.createWebviewPanel('claudeObservatory.traceFile', view.source.kind === 'trace-file' ? `Trace file: ${name}` : `Trace: ${name}`,
+    column === undefined ? vscode.ViewColumn.Active : { viewColumn: column, preserveFocus: true },
     { enableScripts: true, enableCommandUris: false, localResourceRoots: [] });
   for (const e of Array.isArray(view.edits) ? view.edits : [])
     if (Number.isSafeInteger(e.n)) traceFileDiffs.set(`/${id}/edit-${e.n}.diff`, String(e.diff ?? ''));
@@ -7223,6 +7237,7 @@ function showTraceFileView(view: TraceFileView): void {
       .then((d) => vscode.window.showTextDocument(d, { viewColumn: vscode.ViewColumn.Beside, preview: true }));
   });
   panel.onDidDispose(() => { for (const k of [...traceFileDiffs.keys()]) if (k.startsWith(`/${id}/`)) traceFileDiffs.delete(k); });
+  return panel;
 }
 
 /** Text as HTML text: every character that could open markup or an attribute is escaped. */
@@ -13068,6 +13083,17 @@ export function activate(context: vscode.ExtensionContext): void {
   let tourOpenedFile = false;
   /** Set when the tour turned Spotlight on, so it can turn it back off when the step is left. */
   let tourLitSpotlight = false;
+  /** The views an auto step opened (the demo's tracelet, its saved trace), closed when the step is left. */
+  let tourViews: vscode.WebviewPanel[] = [];
+  /** Bumped by every step shown, so a view that finishes opening after the reader moved on is closed, not kept. */
+  let tourShown = 0;
+  const closeTourViews = () => {
+    const open = tourViews;
+    tourViews = [];
+    for (const p of open) p.dispose();
+  };
+  /** A column beside the tour, never the tour's own: a view opened behind the tour would be hidden by its reveal. */
+  const tourSideColumn = () => (tourPanel.column === vscode.ViewColumn.One ? vscode.ViewColumn.Two : vscode.ViewColumn.One);
   /**
    * Autoplay. ONE timer per step, which is also a wait step's countdown — that single timer is what
    * makes pausing actually pause. (The site's browser demo keeps them separate, so pausing there clears
@@ -13186,7 +13212,7 @@ export function activate(context: vscode.ExtensionContext): void {
     if (state !== 'waiting' && tourPlaying) scheduleAdvance(tourStep);
   };
   /** Run an `auto` step's action, reusing the handler the product already ships. */
-  const runTourAction = async (kind: core.DemoActionKind): Promise<boolean> => {
+  const runTourAction = async (kind: core.DemoActionKind, shown = tourShown): Promise<boolean> => {
     const s = currentSession();
     const root = workspaceRoot();
     // Belt and braces: this function ACCEPTS AND REVERTS EDITS, and a `wait` step does it on a timer
@@ -13204,6 +13230,33 @@ export function activate(context: vscode.ExtensionContext): void {
     // The `editor` view branch already opened it — and reports whether it found anything it could open.
     if (kind === 'open-demo-file') return tourOpenedFile;
     if (!s) return false;
+    // The trace stops, through the handlers Show Tracelet, Export Trace and Open Trace File… use, minus their dialogs: the
+    // demo session only (gated above), its scratch folder for the file, which Exit Demo removes, and no clipboard.
+    const version = String(context.extension?.packageJSON?.version ?? '');
+    const keep = (p: vscode.WebviewPanel | undefined): boolean => {
+      if (!p) return false;
+      if (shown !== tourShown) { p.dispose(); return false; } // the reader moved on while it opened
+      tourViews.push(p);
+      return true;
+    };
+    if (kind === 'show-tracelet') return keep(showTracelet(s, version, tourSideColumn()));
+    if (kind === 'export-trace') {
+      const file = core.demoTracePath(s);
+      if (!file) return false; // no scratch folder Exit Demo would remove, so nothing is written
+      try {
+        writeTraceFile(core.buildSessionTrace(root ?? process.cwd(), s, { toolVersion: version }), file);
+      } catch (e) {
+        void vscode.window.showErrorMessage(`OAK: the session trace was not saved to ${file} — ${e instanceof Error ? e.message : String(e)}`);
+        return false;
+      }
+      void vscode.window.showInformationMessage(`OAK: saved the session trace to ${file}`);
+      return true;
+    }
+    if (kind === 'open-trace-file') {
+      const file = core.demoTracePath(s);
+      if (!file || !fs.existsSync(file)) return false; // the export step has not saved one
+      return keep(await openTraceFileAt(file, tourSideColumn()));
+    }
     // Autoplay applies an unanswered ask itself, so every WAIT kind has to be performable too — always
     // through the command the product already ships, never a second implementation of keep or undo.
     if (kind === 'keep-edit' || kind === 'undo-edit') {
@@ -13273,6 +13326,9 @@ export function activate(context: vscode.ExtensionContext): void {
       tourLitSpotlight = false;
       await vscode.commands.executeCommand('claudeObservatory.toggleHeatmap');
     }
+    // …and closes what its auto action opened, for the same reason.
+    closeTourViews();
+    const shown = ++tourShown;
     tourStep = i;
     const step = TOUR[i];
     // Keep the fleet inside its 60s active window while the tour explains it. On step advance ONLY:
@@ -13345,7 +13401,10 @@ export function activate(context: vscode.ExtensionContext): void {
     if (step.action?.mode === 'auto') {
       // An auto step that no-ops (nothing pending, no demo pinned, no openable file) must not print its
       // past-tense line: the reader can see that nothing moved, and "✓ done" over that is a lie.
-      actionState = (await runTourAction(step.action.kind)) ? 'satisfied' : 'vacated';
+      actionState = (await runTourAction(step.action.kind, shown)) ? 'satisfied' : 'vacated';
+      // Opening a saved trace waits on the CLI: a reader who moved on meanwhile has the next step showing, and
+      // this one must not draw itself back over it.
+      if (shown !== tourShown) return;
       refreshAll(true);
     } else if (step.action) {
       const watched = currentSession();
@@ -13431,6 +13490,8 @@ export function activate(context: vscode.ExtensionContext): void {
       tourLitSpotlight = false;
       await vscode.commands.executeCommand('claudeObservatory.toggleHeatmap');
     }
+    closeTourViews();
+    tourShown++;
     clearTourTips();
     tourPanel.close();
     updateEmptyStateContext();

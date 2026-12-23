@@ -2,7 +2,7 @@
 
 Thanks for helping build the observatory. This guide is the practical "add a feature across all
 platforms" playbook. For the deeper "how it really works" reference — the dependency graph, the
-store format, the `--json` contract table — see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+tracelet format, the `--json` contract table — see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 Prose in the site, the READMEs and the walkthroughs follows [docs/STYLE.md](docs/STYLE.md).
 
 ## The golden rule
@@ -29,27 +29,27 @@ writing tree-building, delta math, or transcript parsing inside `packages/vscode
         packages/vscode                                packages/jetbrains (Kotlin)
         import * as core                               ObservatoryCli.run([...,"--json"])
         core.buildEditTree(...) directly               → Gson parser → hand-mirrored model
-        + spawns CLI sessions and heavy views         + reads store off disk via StoreReader
+        + spawns CLI sessions and heavy views         + reads tracelets off disk via StoreReader
 ```
 
 Two things to internalize about that diagram:
 
 - **VS Code consumes `core` in-process** (`import * as core from '@oak-observatory/core'`) for
-  store operations, and spawns the CLI for session listings and heavy views. It renders the
+  tracelet operations, and spawns the CLI for session listings and heavy views. It renders the
   same view-models the CLI emits, computed by the same functions.
 - **JetBrains never imports `core`.** It (a) reads the tracelets folder off disk through Kotlin ports of a few
   `core` modules (`StoreReader`, `ClaudePaths`), and (b) shells out to
-  `oak … --json` for session listings, automatic session selection, every store *mutation* and every diff-dependent read. The undo
+  `oak … --json` for session listings, automatic session selection, every tracelet *mutation* and every diff-dependent read. The undo
   engine's correctness lives in one place — the TS core — on purpose.
 
 ## Repo layout
 
 | Package | What it is |
 | --- | --- |
-| `packages/core` | Pure-TS engine + view-models (store, surgical undo, edit-tree, observations, stats). Runtime dependencies are `diff` and `smol-toml`. Re-exports from `src/index.ts`. No model calls. |
+| `packages/core` | Pure-TS engine + view-models (tracelets, surgical undo, edit-tree, observations, stats). Runtime dependencies are `diff` and `smol-toml`. Re-exports from `src/index.ts`. No model calls. |
 | `packages/cli` | The `oak` bin: installer + terminal review UI + the machine-readable `--json` surface both editors build on. `main()` is a `switch` on `argv[0]`. |
 | `packages/vscode` | The VS Code extension. Imports `core` in-process; declares all UI in `package.json`'s `contributes`; bundled with esbuild. |
-| `packages/jetbrains` | The JetBrains/PyCharm plugin (Kotlin). A front-end over the CLI + store — hand-mirrored models, port-fidelity tests, panels under `ui/`. |
+| `packages/jetbrains` | The JetBrains/PyCharm plugin (Kotlin). A front-end over the CLI + tracelets — hand-mirrored models, port-fidelity tests, panels under `ui/`. |
 | `packages/herdr-plugin` | OAK's herdr plugin: a `herdr-plugin.toml` manifest, the *Open in OAK* action's scripts and a startup hook that restarts the `btop` monitor, linked into the user's herdr by `ensureHerdr()`. Not an npm workspace. |
 
 ## Add a feature end-to-end
@@ -92,7 +92,7 @@ example below) is the reference implementation of every step.
   shells out to your new `--json` command.
 - If it returns a **new shape**, add a Kotlin `data class` + a Gson parser under `model/`
   (`Models.kt` / `Tree.kt` / `Observe.kt`), **mirroring the TS type field-for-field**.
-- If you touched a **store-format** read (log/blob/session/path semantics), update the corresponding
+- If you touched a **tracelet-format** read (log/blob/session/path semantics), update the corresponding
   port in `core/StoreReader.kt` / `ClaudePaths.kt` and keep the port-fidelity tests green
   (see step 4). Session selection comes from the CLI; do not add a separate disk resolver.
 - Fetch/cache in a service (`services/ObservatoryService.kt` or a dedicated cache), render in the
@@ -106,7 +106,7 @@ example below) is the reference implementation of every step.
 | core unit | `packages/core/test/core.test.js` | any new/changed `core` function |
 | e2e | `test/e2e.sh` | anything that touches the CLI (add a `--json` assertion with `jq`) |
 | VS Code smoke | `packages/vscode/test/smoke.test.js` | new command/provider/contribution |
-| Kotlin port-fidelity | `packages/jetbrains/src/test/kotlin/.../StoreReaderTest.kt`, `SessionsRowsTest.kt`, `SessionSelectionTest.kt` | any change to a store model or session contract |
+| Kotlin port-fidelity | `packages/jetbrains/src/test/kotlin/.../StoreReaderTest.kt`, `SessionsRowsTest.kt`, `SessionSelectionTest.kt` | any change to a tracelet model or session contract |
 
 ### 5. Version — keep everything in lockstep
 
@@ -150,7 +150,7 @@ Copy this shape for any new structured view.
 | After changing what the record log carries | A new column needs no new record format: a reader applies the columns it has (`RECORD_TABLES` in `packages/core/src/index/records.ts` lists what is published, by key). A reader passes over what it does not know, a table's records or a column's values, and never reads them again, so the schema step that adds a table, or a column the rows already read must have, also reads the other machines' record logs again from their start, as version 4 does for `attention` in `schema.ts`. A record whose meaning changes raises `RECORD_FORMAT` there, and an older reader then stops at the first batch in the new format and says to update OAK. Usage tables are also paged to saved machines by `seq` (`usageRecordsSince`), so a new way of writing one must give each row a write sequence. |
 | Compare the local database with the files | `OAK_INDEX=off` lists, searches and answers the inbox from the files, as before the database; `OAK_INDEX=shadow` does that and records where the database would have differed in `shadow.jsonl` beside it (`~/.claude/oak-index/`). The parity tests run the listing suites with every answer served from the database (`packages/core/test/index.test.js`). |
 | Build the JetBrains plugin | `./gradlew buildPlugin` (in `packages/jetbrains`) |
-| Unit + smoke tests | `npm test` (version, privacy and webview checks → build → build:vscode → `node --test` over the core, CLI, TUI and VS Code suites). The suite's bootstrap (`test/bootstrap.cjs`) sets `OAK_NO_BACKGROUND=1`, so OAK starts none of the detached children it would otherwise start on its own (the account pull, the title, tab and month refreshes, the update check, the change-map warm-up, the terminal app's focus server). A test that exercises one of them clears the variable for that run and waits for the child to finish. It also gives every test process a `HOME` (and `USERPROFILE`) of its own, and fails any test whose OAK store resolves under the account's real home directory, checked before and after each test. |
+| Unit + smoke tests | `npm test` (version, privacy and webview checks → build → build:vscode → `node --test` over the core, CLI, TUI and VS Code suites). The suite's bootstrap (`test/bootstrap.cjs`) sets `OAK_NO_BACKGROUND=1`, so OAK starts none of the detached children it would otherwise start on its own (the account pull, the title, tab and month refreshes, the update check, the change-map warm-up, the terminal app's focus server). A test that exercises one of them clears the variable for that run and waits for the child to finish. It also gives every test process a `HOME` (and `USERPROFILE`) of its own, and fails any test whose OAK tracelets folder resolves under the account's real home directory, checked before and after each test. |
 | End-to-end CLI + hook | `npm run e2e` (`bash test/e2e.sh`, isolated temp `$HOME`) |
 | JetBrains port tests | `./gradlew test` (in `packages/jetbrains`) |
 | Everything | `npm run test:all` |
@@ -160,7 +160,7 @@ Copy this shape for any new structured view.
 | Refresh TUI screenshots | `CHROME_BIN=/path node scripts/build-tui-shots.mjs [--herdr]` — `CHROME_BIN` names the Chrome/Chromium executable; `--herdr` includes the herdr tab. |
 | Refresh editor screenshots/media | `CHROME_BIN=/path node scripts/render-media.mjs` — `CHROME_BIN` names the Chrome/Chromium executable. Both media scripts start Chrome through `scripts/chrome.mjs`, in a temporary home with no session bus or desktop, resolving no host name but the Google Fonts the TUI screenshots load: Chrome writes nothing to your home, and fonts installed there do not reach the media. |
 | Run CI's matrix before a push | `bash scripts/ci-local.sh` — the Linux lanes in Docker across CI's Node versions, then this platform's own; `--quick` runs Linux on the oldest Node only, `--native` skips the containers. |
-| Time the hot paths | `node scripts/perf-bench.mjs [edits] [files]` — a synthetic many-edit session in a temporary store (default 3000 edits over 150 files). |
+| Time the hot paths | `node scripts/perf-bench.mjs [edits] [files]` — a synthetic many-edit session in a temporary tracelets folder (default 3000 edits over 150 files). |
 | Codex I/O-budget check *(optional)* | `npm run test:codex-perf` — deterministic, no model or network |
 | Codex hook-trust probe *(optional)* | `npm run test:codex-probe` — needs a real `codex` binary |
 | VS Code host smoke *(optional)* | launch via VS Code's `--extensionTestsPath test/vscode-host-smoke.cjs` — needs a real VS Code |

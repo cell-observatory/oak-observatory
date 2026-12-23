@@ -158,6 +158,7 @@ test('extension: three views, click commands, inline annotations, chat, status s
   const openDialogAsks = []; // every native open-dialog ask (the Feed tab's + button)
   let openDialogAnswer; // what the dialog returns — set per test leg
   let saveDialogAnswer; // what the save dialog returns (the trace export) — undefined cancels it
+  let saveDialogAsks = 0; // every native save-dialog ask (the guided tour must never open one)
   // createQuickPick (the session switch pickers): a test sets this to `(items) => item | undefined` to
   // choose what the picker accepts on show(); null hides it. Reset to null after each use.
   let createQuickPickChoose = null;
@@ -283,9 +284,9 @@ test('extension: three views, click commands, inline annotations, chat, status s
       createTextEditorDecorationType: () => ({ id: ++decoCounter, dispose() {} }),
       registerFileDecorationProvider: (p) => { decoProvider = p; return { dispose() {} }; },
       registerWebviewViewProvider: (id, p) => { webviewProviders[id] = p; return { dispose() {} }; },
-      createWebviewPanel: (id, title) => {
+      createWebviewPanel: (id, title, show) => {
         const panel = {
-          id, title, disposed: false, revealed: 0,
+          id, title, show, disposed: false, revealed: 0,
           webview: { options: {}, html: '', posts: [], postMessage(m) { this.posts.push(m); return Promise.resolve(true); }, onDidReceiveMessage(cb) { panel.recv = cb; } },
           reveal() { panel.revealed++; },
           onDidDispose(cb) { panel.onDispose = cb; },
@@ -317,7 +318,7 @@ test('extension: three views, click commands, inline annotations, chat, status s
       // A function answer runs while the dialog is open (a setting another surface makes meanwhile), then answers.
       showOpenDialog: (opts) => { openDialogAsks.push(opts || {}); return Promise.resolve(typeof openDialogAnswer === 'function' ? openDialogAnswer() : openDialogAnswer); },
       // The trace export's save dialog: a test sets the Uri it answers.
-      showSaveDialog: () => Promise.resolve(saveDialogAnswer),
+      showSaveDialog: () => { saveDialogAsks++; return Promise.resolve(saveDialogAnswer); },
       // `quickPick` is the index chosen, or a function of the items and options that answers (a multi-select's array).
       showQuickPick: (items, opts) => Promise.resolve(quickPick === null ? undefined : typeof quickPick === 'function' ? quickPick(items, opts) : items[quickPick]),
       // The session switch pickers use createQuickPick (for per-row buttons — the store-folder reveal).
@@ -4070,7 +4071,8 @@ esac\nexit 0\n`, { mode: 0o755 });
     assert.equal(webviewPanels.length, 1, 'the tour opened as a webview panel, not a sidebar view');
     const tourView = webviewPanels[0];
     assert.match(tourView.title, /guided tour/i);
-    const live = () => webviewPanels[webviewPanels.length - 1];
+    // The newest TOUR panel: the trace stops open webview panels of their own beside it.
+    const live = () => webviewPanels.filter((p) => p.id === 'claudeObservatory.tour').at(-1);
     // The tour panel got a step, and it is core's first step rather than one invented here.
     const stepMsgs = tourView.webview.posts.filter((m) => m.type === 'step');
     assert.ok(stepMsgs.length >= 1, 'the tour opened on a step');
@@ -4253,6 +4255,60 @@ esac\nexit 0\n`, { mode: 0o755 });
       assert.equal(posted.i, i, `step ${i} (${tour[i].id}) posts its own index`);
       assert.equal(posted.step.id, tour[i].id, `step ${i} posts core's step, unchanged`);
     }
+    // The trace stops (0.13.0): each opens or writes through the feature's own handler, for the demo session only, with no
+    // native dialog and no clipboard write, and what it opens closes when the tour moves on.
+    const stepState = () => live().webview.posts.filter((m) => m.type === 'step').pop().actionState;
+    const tourDemo = core.demoSessionsFor({ cwd: ws })[0];
+    const clipBefore = clipboardText, saveAsksBefore = saveDialogAsks, openAsksBefore = openDialogAsks.length;
+    const at = (id) => tour.findIndex((x) => x.id === id);
+    let opened0 = webviewPanels.length;
+    await commands['claudeObservatory.tourGoto'](at('tracelet'));
+    const traceletView = webviewPanels.slice(opened0).find((p) => p.id === 'claudeObservatory.tracelet');
+    assert.ok(traceletView, 'the tracelet step opens Show Tracelet');
+    assert.equal(traceletView.title, `Tracelet · ${tourDemo.slice(0, 8)}`, "on the demo session's tracelet");
+    assert.deepEqual(traceletView.show, { viewColumn: vscode.ViewColumn.One, preserveFocus: true }, 'beside the tour, leaving focus where the step put it');
+    assert.equal(stepState(), 'satisfied', 'and says it did');
+    await commands['claudeObservatory.tourGoto'](at('session-copy'));
+    assert.ok(traceletView.disposed, 'moving on closes the tracelet the tour opened');
+    const tracePath = core.demoTracePath(tourDemo);
+    assert.ok(tracePath, "the demo has a scratch folder for the tour's trace");
+    fs.rmSync(tracePath, { force: true }); // the walk above already passed the export step once
+    const infoBeforeExport = infoMessages.length;
+    await commands['claudeObservatory.tourGoto'](at('export-trace'));
+    assert.equal(stepState(), 'satisfied', 'the export step saved a trace');
+    const saved = JSON.parse(fs.readFileSync(tracePath, 'utf8'));
+    assert.equal(saved.format, 'oak-trace', 'Export Trace’s document');
+    assert.equal(saved.session?.id ?? saved.summary?.session ?? tourDemo, tourDemo);
+    assert.ok(JSON.stringify(saved).includes(tourDemo), "of the demo session");
+    assert.ok(infoMessages.slice(infoBeforeExport).some((m) => m.includes(tracePath)), 'and says where it saved it');
+    opened0 = webviewPanels.length;
+    await commands['claudeObservatory.tourGoto'](at('open-trace'));
+    const traceView = webviewPanels.slice(opened0).find((p) => p.id === 'claudeObservatory.traceFile');
+    assert.ok(traceView, 'the open step shows the saved trace in the read-only trace view');
+    assert.match(traceView.webview.html, /Read from a file/, 'as Open Trace File… shows a file');
+    assert.ok(traceView.webview.html.includes(path.basename(tracePath)), 'the file the export step saved');
+    assert.equal(stepState(), 'satisfied');
+    await commands['claudeObservatory.tourGoto'](at('open-trace') + 1);
+    assert.ok(traceView.disposed, 'moving on closes it');
+    assert.equal(saveDialogAsks, saveAsksBefore, 'no save dialog was asked for');
+    assert.equal(openDialogAsks.length, openAsksBefore, 'no file chooser either');
+    assert.equal(clipboardText, clipBefore, 'and nothing was copied');
+    // With no saved trace, the open step says it did nothing rather than claiming it opened one.
+    fs.rmSync(tracePath);
+    opened0 = webviewPanels.length;
+    await commands['claudeObservatory.tourGoto'](at('open-trace'));
+    assert.equal(stepState(), 'vacated', 'nothing saved, nothing opened');
+    assert.ok(!webviewPanels.slice(opened0).some((p) => p.id === 'claudeObservatory.traceFile'));
+    await commands['claudeObservatory.tourGoto'](at('export-trace'));
+    assert.ok(fs.existsSync(tracePath), 'saved again, for Exit Demo to remove below');
+    // Moving on while the open step still waits on the CLI: the next step stays shown, and the late view is closed.
+    opened0 = webviewPanels.length;
+    const slow = commands['claudeObservatory.tourGoto'](at('open-trace'));
+    await commands['claudeObservatory.tourGoto'](at('open-trace') + 1);
+    await slow;
+    assert.equal(live().webview.posts.filter((m) => m.type === 'step').pop().i, at('open-trace') + 1, 'the step the reader moved to stays shown');
+    assert.ok(webviewPanels.slice(opened0).filter((p) => p.id === 'claudeObservatory.traceFile').every((p) => p.disposed), 'and the view that opened late is closed');
+
     // Past the end finishes the tour rather than throwing or wrapping.
     await commands['claudeObservatory.tourGoto'](tour.length - 1);
     const lastPanel = live();
@@ -4264,7 +4320,7 @@ esac\nexit 0\n`, { mode: 0o755 });
     await commands['claudeObservatory.tourClosed']();
     assert.equal(showAlls().at(-1)?.on, false, 'and gives the filter back when the tour ends');
 
-    // Finishing the SHORT track offers the other 28 rather than just closing — the only place a reader
+    // Finishing the SHORT track offers the other 32 rather than just closing — the only place a reader
     // who picked Essentials is told the rest exists.
     quickPick = 0; // "Essentials"
     await commands['claudeObservatory.startTour']();
@@ -4295,6 +4351,7 @@ esac\nexit 0\n`, { mode: 0o755 });
     assert.ok(openTabs.includes(otherTab), 'and leaves the user’s own files open');
     assert.equal(core.listSessions().filter((s) => core.isDemoSession(s.id)).length, 0, 'exitDemo removed the demo session(s)');
     assert.ok(!fs.existsSync(path.join(ws, 'observatory-demo')), 'and the demo workspace folder');
+    assert.ok(!fs.existsSync(tracePath), 'and the trace the tour saved in its scratch folder');
     assert.deepEqual(configWrites.slice(cfgBeforeExit).filter(([k]) => k === 'session'), [], 'exitDemo writes no config either');
     progressCancelled = false;
 

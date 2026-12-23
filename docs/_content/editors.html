@@ -21,6 +21,10 @@
 })();
 </script>
 
+<h2>Default layout</h2>
+<p>Review opens in the Traces sidebar, with File History folded beneath it; JetBrains selects Review. Overview opens in the Dashboards panel, with Stats folded. The Overview groups Sessions, Workers and Processes side by side, while Tasks and Workflows start as folded rails. The lists occupy 73% of the panel width, with the change map beside them.</p>
+<p>The Timeline also starts grouped, with Feed widest and Observations and Actions folded. VS Code and Cursor keep it in the bottom panel. Your saved layout choices are preserved; settings left at the previous default adopt this layout. Click a folded rail to open it, or use <strong>Group tabs</strong> to return to individual tabs.</p>
+
 <h2>What's inside</h2>
 <ul>
   <li><a href="editors-overview.html">The Overview panel</a> — the master-detail board: Sessions, Workers, Processes, Tasks, and Workflows, with the change map scoped by selection.</li>
@@ -34,6 +38,8 @@
 <p>Choose <strong>OAK: Show Tracelet</strong> in the Command Palette or <strong>Show Tracelet</strong> in the Overview toolbar to inspect the session under review. To inspect another session without switching reviews, use its button in the Sessions list or either session picker.</p>
 <p>The read-only view refreshes while visible. Activity, Edits, Logs and File versions show the newest entries in time order and count any older entries left out. Sync shows when the session last synced and identifies a copy fetched from another machine.</p>
 <p><strong>Open Trace</strong> builds the session’s trace and opens it read-only. <strong>Export Trace</strong> previews it before you save the JSON. <strong>Open Tracelet Folder</strong> opens this session’s files. To move all tracelets together, use <strong>OAK: Tracelets folder</strong> in the Command Palette.</p>
+
+<p>VS Code's Switch Session and Timeline pickers offer buttons to copy a session's full id and, for this machine's own session, its tracelet folder path. JetBrains offers these on the session chooser's right-click menu. A saved machine's session or a fetched copy offers its id only.</p>
 
 <h2>Two editors, one setting</h2>
 <p>Which review surface appears is a setting, spelled the same way where the editors overlap. JetBrains IDEs expose a floating-toolbar layer, so the review controls sit as a <strong>floating toolbar</strong> over the editor. VS Code exposes no floating-widget API, so it uses a <strong>compact bar</strong> built on a comment thread, plus a <strong>review bubble</strong> one click away. A file with pending edits carries a count badge in the editor's own project tree — and on the editor tab in VS Code.</p>

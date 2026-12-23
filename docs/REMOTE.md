@@ -328,7 +328,7 @@ app) or deletes the other machine's copy (`oak sync resolve`). Until sync is in 
 backup is chosen, or a conflict is open) none of its status shows there, and nothing asks to set it up; the terminal
 app's SYNC section and the JetBrains Settings page offer that once a machine is saved, and VS Code's OAK: Sync is in
 the command palette. VS Code keeps no sync setting of its own: they are OAK's, in `prefs.json`, changed through
-OAK: Sync, as the tracelets folder's place is through its Store location command. Both editors list the other machines' sessions
+OAK: Sync, as the tracelets folder's place is through its Tracelets folder command. Both editors list the other machines' sessions
 it keeps (Switch Session, and VS Code's Timeline session selector), each shown from its records with an offer to fetch
 it (a fetched copy's conversation opens here, and its captured edits are decided on the machine that made it), and the terminal app lists
 its saved machines' from them while they are current (above). OAK's session lists take a session pulled from a machine

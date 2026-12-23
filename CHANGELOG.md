@@ -98,6 +98,11 @@ the release notes.
   Switch Session and Timeline pickers, a right-click in JetBrains' session chooser, and the copy key (`y`, whose help
   now says so) on a terminal Observatory row, whose session detail also gains a **↗ tracelet** button. Another machine's
   session, or a copy `oak sync fetch` brought, offers its id only.
+- The guided tour has four more steps in VS Code and JetBrains, for **Show Tracelet**, copying a session's id and
+  tracelet path, **Export Trace** and **Open Trace File…**: 46 steps, the short track still 14 and the rest 32. They act
+  on the demo session only and open no file chooser or save dialog. The tracelet and the saved trace open beside the tour
+  and close when it moves on; Export Trace saves the demo session's trace into the demo's scratch folder, without its
+  preview, and Exit Demo removes it; the copy step names the controls and copies nothing itself.
 - Session Docs discovers Markdown written through shell commands and scripts in Claude and Codex sessions.
   It checks write targets and scans working folders within each command’s time window, skipping unchanged
   tracked files in the scan. Focus auto-open reuses the latest discovery for unchanged transcripts.
