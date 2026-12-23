@@ -96,6 +96,18 @@ function scratchRoot(): string {
 }
 
 /**
+ * Where the guided tour saves a demo session's trace: inside that session's scratch dir, so `cleanDemo` (Exit Demo)
+ * removes it with the dir, and no save dialog is needed. Null for any session that is not a demo, or whose scratch dir
+ * does not carry the marker the cleanup is gated on — a file written there would outlive Exit Demo. The JetBrains
+ * plugin builds the same path (ClaudePaths.demoTracePath).
+ */
+export function demoTracePath(session: string): string | null {
+  if (!isDemoSession(session)) return null;
+  const dir = path.join(scratchRoot(), session);
+  return fs.existsSync(path.join(dir, MARKER)) ? path.join(dir, `oak-trace-${session}.json`) : null;
+}
+
+/**
  * The demo workspace path, normalized ONE way for every caller.
  *
  * The sibling agent records under `projectDir(workspace)`, and a project dir is a mangling of the path

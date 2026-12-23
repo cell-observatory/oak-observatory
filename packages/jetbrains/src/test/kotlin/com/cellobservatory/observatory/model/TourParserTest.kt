@@ -193,3 +193,43 @@ class TourAnchorContractTest {
         }
     }
 }
+
+/**
+ * The guided tour's trace stops (core's `show-tracelet`, `export-trace`, `open-trace-file`): which kinds the controller
+ * performs, and where it saves the demo's trace. The file must land in the demo's scratch folder, which Exit Demo removes,
+ * and nowhere at all for a session that is not a demo or a scratch folder cleanup would not remove.
+ */
+class TourTraceStopsTest {
+    @Test
+    fun `the controller performs core's three trace stops`() {
+        assertEquals(
+            setOf("show-tracelet", "export-trace", "open-trace-file"),
+            com.cellobservatory.observatory.ui.tour.TourController.TRACE_STOPS,
+        )
+    }
+
+    @Test
+    fun `the demo's trace is saved inside its marked scratch folder, and only there`() {
+        val config = java.nio.file.Files.createTempDirectory("oak-tour-trace")
+        val paths = com.cellobservatory.observatory.core.ClaudePaths
+        try {
+            paths.configDirOverride = config
+            val demo = "demo-1a2b3c4d"
+            // No scratch folder yet, or one without the marker cleanup is gated on: nothing may be written.
+            assertNull(paths.demoTracePath(demo))
+            val scratch = config.resolve("oak").resolve(".demo-scratch").resolve(demo)
+            java.nio.file.Files.createDirectories(scratch)
+            assertNull(paths.demoTracePath(demo))
+            java.nio.file.Files.writeString(scratch.resolve(".observatory-demo"), "$demo\n")
+            assertEquals(scratch.resolve("oak-trace-$demo.json"), paths.demoTracePath(demo))
+            // A real session never gets a path, whatever is on disk.
+            val real = "11111111-2222-3333-4444-555555555555"
+            java.nio.file.Files.createDirectories(config.resolve("oak").resolve(".demo-scratch").resolve(real))
+            java.nio.file.Files.writeString(config.resolve("oak").resolve(".demo-scratch").resolve(real).resolve(".observatory-demo"), "x\n")
+            assertNull(paths.demoTracePath(real))
+        } finally {
+            paths.configDirOverride = null
+            config.toFile().deleteRecursively()
+        }
+    }
+}
