@@ -22,9 +22,10 @@ import { pidAlive } from '../daemon';
 export const BUSY_TIMEOUT_MS = 5000;
 /** How long a catch-up's lease lasts without renewal. */
 export const LEASE_MS = 30_000;
-/** How long past its lease a live holder keeps the catch-up from a background build: one whose process has renewed
- *  nothing for this long is taken to be hung. A slow one is still parsing a large transcript, which renews nothing (420
- *  MB took about 150 s at an 8 % CPU quota); taken over, its work is lost and the next build parses the same file again. */
+/** How long past its lease a live holder keeps the catch-up from a reader or a background build: one whose process
+ *  has renewed nothing for this long is taken to be hung. A slow one is still parsing a large transcript, which renews
+ *  nothing (420 MB took about 150 s at an 8 % CPU quota); taken over, its work is lost and the next build parses the
+ *  same file again. */
 export const LEASE_HUNG_MS = 10 * 60_000;
 
 export interface IndexHandle {
@@ -187,10 +188,11 @@ export function checkLease(db: DatabaseSync): void {
  * Take the catch-up lease if nobody holds it: a holder that is this process, an expired one, or one whose process is
  * gone does not count. False at once when another live process holds it: the caller answers from what is there.
  * `lapsedMs`: how long past its lease a live holder still holds it for this caller (Infinity: for as long as its process
- * runs).
+ * runs). `waitMs`: how long to wait for another process's write lock.
  */
-export function tryLease(db: DatabaseSync, now = Date.now(), holder = LEASE_HOLDER, lapsedMs = 0): boolean {
+export function tryLease(db: DatabaseSync, now = Date.now(), holder = LEASE_HOLDER, lapsedMs = 0, waitMs = BUSY_TIMEOUT_MS): boolean {
   leased.delete(db);
+  if (waitMs !== BUSY_TIMEOUT_MS) db.exec(`PRAGMA busy_timeout = ${waitMs}`);
   try {
     const got = write(db, () => {
       const row = db.prepare('SELECT holder, pid, until_ms FROM lease WHERE id = 1').get() as { holder: string | null; pid: number | null; until_ms: number | null } | undefined;
@@ -202,6 +204,8 @@ export function tryLease(db: DatabaseSync, now = Date.now(), holder = LEASE_HOLD
     return got;
   } catch {
     return false; // busy past the timeout: someone is writing; read what is there
+  } finally {
+    if (waitMs !== BUSY_TIMEOUT_MS) db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
   }
 }
 

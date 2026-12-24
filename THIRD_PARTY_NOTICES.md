@@ -83,7 +83,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 - Source: <https://github.com/xtermjs/xterm.js>
 - Version: 6.0.0; license: MIT.
-- Bundled into the CLI (`packages/cli/dist/cli.js`) for terminal emulation.
+- Bundled into the CLI's terminal app (`packages/cli/dist/tui.js`) for terminal emulation.
 
 The installed package supplies its copyright notices in the distributed source map and declares
 MIT in its manifest. Those notices and the full MIT permission terms are reproduced below.
@@ -126,9 +126,9 @@ SOFTWARE.
 
 - Source: <https://github.com/kpdecker/jsdiff>
 - Version: 9.0.0; license: BSD-3-Clause.
-- Bundled into the CLI (`packages/cli/dist/cli.js`, its capture hook,
-  `packages/cli/dist/capture.js`, and its session docs opener, `packages/cli/dist/docs-open.js`) and
-  VS Code extension (`packages/vscode/dist/extension.js`); also an installed runtime dependency of
+- Bundled into the CLI (`packages/cli/dist/cli.js`, its terminal app, `packages/cli/dist/tui.js`, its
+  capture hook, `packages/cli/dist/capture.js`, and its session docs opener, `packages/cli/dist/docs-open.js`)
+  and VS Code extension (`packages/vscode/dist/extension.js`); also an installed runtime dependency of
   core.
 
 ```text
@@ -167,8 +167,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 - Source: <https://github.com/markdown-it/markdown-it>
 - Version: 15.0.3; license: MIT.
-- Bundled into the CLI (`packages/cli/dist/cli.js`) for the session docs pane; also an installed runtime
-  dependency of the terminal app (`packages/tui`).
+- Bundled into the CLI's terminal app (`packages/cli/dist/tui.js`) for the session docs pane; also an
+  installed runtime dependency of the terminal app (`packages/tui`).
 
 The session docs pane parses markdown with it (CommonMark, GFM tables and strikethrough, autolinks). Its CommonJS build includes the HTML entity decoder of `entities` 8.1.0 (BSD-2-Clause,
 <https://github.com/fb55/entities>), whose license follows the MIT text below.
@@ -216,8 +216,8 @@ EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 - Source: <https://github.com/markdown-it/markdown-it-footnote>
 - Version: 4.0.0; license: MIT.
-- Bundled into the CLI (`packages/cli/dist/cli.js`) for the session docs pane; also an installed runtime
-  dependency of the terminal app (`packages/tui`).
+- Bundled into the CLI's terminal app (`packages/cli/dist/tui.js`) for the session docs pane; also an
+  installed runtime dependency of the terminal app (`packages/tui`).
 
 Footnotes for the docs pane's markdown.
 
@@ -250,8 +250,8 @@ OTHER DEALINGS IN THE SOFTWARE.
 
 - Source: <https://github.com/markdown-it/linkify-it>
 - Version: 6.1.0; license: MIT.
-- Bundled into the CLI (`packages/cli/dist/cli.js`) for the session docs pane; also an installed runtime
-  dependency of the terminal app (`packages/tui`).
+- Bundled into the CLI's terminal app (`packages/cli/dist/tui.js`) for the session docs pane; also an
+  installed runtime dependency of the terminal app (`packages/tui`).
 
 A dependency of markdown-it: bare URLs become links.
 
@@ -284,8 +284,8 @@ OTHER DEALINGS IN THE SOFTWARE.
 
 - Source: <https://github.com/markdown-it/mdurl>
 - Version: 2.1.0; license: MIT.
-- Bundled into the CLI (`packages/cli/dist/cli.js`) for the session docs pane; also an installed runtime
-  dependency of the terminal app (`packages/tui`).
+- Bundled into the CLI's terminal app (`packages/cli/dist/tui.js`) for the session docs pane; also an
+  installed runtime dependency of the terminal app (`packages/tui`).
 
 A dependency of markdown-it: URL parsing and encoding.
 
@@ -341,8 +341,8 @@ IN THE SOFTWARE.
 
 - Source: <https://github.com/markdown-it/uc.micro>
 - Version: 3.0.0; license: MIT.
-- Bundled into the CLI (`packages/cli/dist/cli.js`) for the session docs pane; also an installed runtime
-  dependency of the terminal app (`packages/tui`).
+- Bundled into the CLI's terminal app (`packages/cli/dist/tui.js`) for the session docs pane; also an
+  installed runtime dependency of the terminal app (`packages/tui`).
 
 A dependency of markdown-it: Unicode character classes.
 
@@ -373,8 +373,8 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 - Source: <https://github.com/mathiasbynens/punycode.js>
 - Version: 2.3.1; license: MIT.
-- Bundled into the CLI (`packages/cli/dist/cli.js`) for the session docs pane; also an installed runtime
-  dependency of the terminal app (`packages/tui`).
+- Bundled into the CLI's terminal app (`packages/cli/dist/tui.js`) for the session docs pane; also an
+  installed runtime dependency of the terminal app (`packages/tui`).
 
 A dependency of markdown-it: internationalised domain names in links.
 
@@ -406,9 +406,9 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 - Source: <https://github.com/jamsinclair/jSquash>
 - Version: 1.5.0; license: Apache-2.0 (its JavaScript, from Google's Squoosh); the WebAssembly
   decoder it ships is libwebp, BSD-3-Clause.
-- Bundled into the CLI (`packages/cli/dist/cli.js`) for the session docs pane; also an installed runtime
-  dependency of the terminal app (`packages/tui`). The decoder's WebAssembly ships beside the CLI bundle as
-  `packages/cli/dist/webp_dec.wasm`, unmodified.
+- Bundled into the CLI's terminal app (`packages/cli/dist/tui.js`) for the session docs pane; also an
+  installed runtime dependency of the terminal app (`packages/tui`). The decoder's WebAssembly ships beside
+  the CLI bundle as `packages/cli/dist/webp_dec.wasm`, unmodified.
 
 The session docs pane decodes WebP images with it. The Apache License 2.0 text is at
 <http://www.apache.org/licenses/LICENSE-2.0>; the package publishes no `NOTICE` file. libwebp's license:
