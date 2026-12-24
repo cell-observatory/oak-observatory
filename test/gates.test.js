@@ -1440,8 +1440,12 @@ test('final 0.11 docs: delegated walkthrough includes wait, worker log and integ
   assert.match(guide, /OAK does not merge/);
 });
 test('final 0.11 docs: database schema and derivation versions are current', () => {
-  assert.match(docFlat('docs/ARCHITECTURE.md'), /Schema\*\* \(version 14/);
-  assert.match(docFlat('docs/ARCHITECTURE.md'), /INGEST_VERSION.*5/);
+  // The version the code migrates to, not a number written here: a literal here went stale with the docs it checks.
+  const { SCHEMA_VERSION, INGEST_VERSION } = require(path.join(root, 'packages/core/dist/index.js'));
+  assert.match(docFlat('docs/ARCHITECTURE.md'), new RegExp(`Schema\\*\\* \\(version ${SCHEMA_VERSION},`));
+  assert.match(docFlat('docs/ARCHITECTURE.md'), new RegExp(`\`INGEST_VERSION\` is ${INGEST_VERSION}\\.`));
+  for (const page of ['docs/_content/database-and-sync.html', 'docs/_content/agents-across-machines.html'])
+    assert.match(docFlat(page), new RegExp(`current database schema is ${SCHEMA_VERSION}\\.`), page);
   assert.match(docFlat('docs/_content/database-and-sync.html'), /CLI refuses unsupported Node.js/);
 });
 test('final 0.11 docs: saved-machine editor review is available', () => {

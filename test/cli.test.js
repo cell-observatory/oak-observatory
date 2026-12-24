@@ -1096,6 +1096,30 @@ Module._resolveFilename = function (request, ...rest) {
   assert.match(md.stdout, /Native terminal PTY spawn/);
 });
 
+// A docs pane restarts into a new version only once that version's terminal app loads (`oak docs __pane --check`), and
+// `oak doctor` names one an install left missing or cut short (0.13.0 release review, round 3).
+test('CLI docs __pane --check and doctor: a terminal app that is missing or cut short fails the check and is a doctor row', t => {
+  const b = fixture(t);
+  const copy = path.join(b.home, 'dist');
+  fs.cpSync(path.dirname(cli), copy, { recursive: true });
+  const entry = path.join(copy, path.basename(cli)), tui = path.join(copy, 'tui.js');
+  b.env = { ...b.env, HERDR_BIN: path.join(b.home, 'absent-herdr'), HERDR_SOCKET_PATH: path.join(b.home, 'no-socket'), OAK_NO_BACKGROUND: '1' };
+  const check = () => run(b, process.execPath, [entry, 'docs', '__pane', '--check'], { timeout: 60_000 });
+  const whole = check();
+  assert.equal(whole.status, 0, `control: a whole copy passes: ${whole.stderr}`);
+  const doctor = () => JSON.parse(run(b, process.execPath, [entry, 'doctor', '--json'], { timeout: 60_000 }).stdout).checks.find((c) => c.id === 'native-spawn');
+  fs.truncateSync(tui, 100 * 1024);
+  const cut = check();
+  assert.equal(cut.status, 1, `a terminal app cut short fails: ${cut.stderr}`);
+  const row = doctor();
+  assert.equal(row?.level, 'fail');
+  assert.match(row.detail, /the terminal app \(dist\/tui\.js beside the CLI\) could not be loaded: /);
+  assert.match(row.fix, /reinstall OAK/);
+  fs.rmSync(tui);
+  assert.equal(check().status, 1, 'and so does a missing one');
+  assert.equal(doctor()?.level, 'fail');
+});
+
 test('CLI doctor: names an `oak` a login shell finds before this installation, since Codex runs its hooks through one (2026-10-06)', { skip: process.platform === 'win32' && 'POSIX login shell' }, async t => {
   // On the Mac it happened on, a login shell found a release in Homebrew's prefix before ~/.local/bin, where
   // the checkout's link was: every Codex hook ran the release, and nothing said so.

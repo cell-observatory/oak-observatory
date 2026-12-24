@@ -2885,9 +2885,16 @@ test('parity: the core tests that list, search or rank sessions hold with the in
 // converter's lock window; the index must not certify the missing output or an Auto-review title read from it.
 test('index: overlapping listings retry an unfinished Codex conversion and its dependent title', { skip }, async (t) => {
   const { worker, race } = require('./fixtures/listing-write-race.cjs');
+  // Stopped, and gone, before the fixture removes its home (hooks run in the order they are added): Windows refuses to
+  // remove the index a worker holds open, and a failing hook skips the later ones, so a live worker would hang the file.
+  const workers = [];
+  t.after(() => Promise.all(workers.map((w) => new Promise((done) => {
+    if (w.child.exitCode !== null || w.child.signalCode !== null) return done();
+    w.child.once('exit', done);
+    w.child.kill();
+  }))));
   const f = indexFixture(t, core);
-  const workers = [worker(), worker(), worker()];
-  t.after(() => { for (const w of workers) w.child.kill(); });
+  workers.push(worker(), worker(), worker());
   for (const mode of ['missing', 'review']) {
     const dir = path.join(f.dir, mode);
     fs.mkdirSync(dir);
@@ -2902,9 +2909,16 @@ test('index: overlapping listings retry an unfinished Codex conversion and its d
 
 test('index: overlapping listings of a just-written Claude transcript recover its complete title', { skip }, async (t) => {
   const { worker, race } = require('./fixtures/listing-write-race.cjs');
+  // Stopped, and gone, before the fixture removes its home (hooks run in the order they are added): Windows refuses to
+  // remove the index a worker holds open, and a failing hook skips the later ones, so a live worker would hang the file.
+  const workers = [];
+  t.after(() => Promise.all(workers.map((w) => new Promise((done) => {
+    if (w.child.exitCode !== null || w.child.signalCode !== null) return done();
+    w.child.once('exit', done);
+    w.child.kill();
+  }))));
   const f = indexFixture(t, core);
-  const workers = [worker(), worker(), worker()];
-  t.after(() => { for (const w of workers) w.child.kill(); });
+  workers.push(worker(), worker(), worker());
   const r = await race(f.dir, 'claude', workers);
   assert.equal(r.after.caught.caughtUp, true, JSON.stringify(r.after.caught));
   assert.equal(r.after.rows.find(r => r.id === '0199a000-0000-7000-8000-00000000c0de')?.title, 'Fix the synthetic exporter');
