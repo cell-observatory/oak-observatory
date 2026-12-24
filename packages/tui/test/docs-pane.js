@@ -190,14 +190,17 @@ test('docs listing: the real views worker returns full-text citations while sele
   const core = require('@oak-observatory/core');
   if (!core.indexRuntime().ok) return t.skip('requires node:sqlite');
   const { indexFixture, ask, reply } = require('../../core/test/fixtures/index-fixture.cjs');
+  // Closed before the fixture removes its home (hooks run in the order they are added): Windows refuses to remove the
+  // index while the worker holds it open, and a worker left running keeps this file's process from ever ending.
+  let c;
+  t.after(() => c?.close());
   const f = indexFixture(t, core), session = 'synthetic-worker-docs';
   const file = path.join(f.work, 'cited.md'); fs.writeFileSync(file, '# Synthetic document\n');
   f.claude(session, f.work, [ask('Inspect the document', 0), reply('long-answer', [{ type: 'text', text: 'Synthetic prose. '.repeat(100000) + '[document](cited.md)' }], 1)]);
   let synchronous = 0;
   const noRead = () => { synchronous++; assert.fail('synchronous listing during selection'); };
-  const c = tui.createDocsController({ core: { ...core, listSessionDocs: noRead, listSessionTranscripts: noRead, sessionHere: noRead },
+  c = tui.createDocsController({ core: { ...core, listSessionDocs: noRead, listSessionTranscripts: noRead, sessionHere: noRead },
     cli: path.resolve(__dirname, '../../cli/dist/index.js'), depth: 'none', summaryRead: async () => summaryFixture(session) });
-  t.after(() => c.close());
   let ticks = 0; const timer = setInterval(() => ticks++, 1); t.after(() => clearInterval(timer));
   c.retarget({ session, kind: 'claude', cwd: f.work });
   assert.equal(synchronous, 0); assert.equal(c.state.entries.length, 0);
