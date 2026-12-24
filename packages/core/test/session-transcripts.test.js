@@ -143,6 +143,63 @@ const spawned = (parent, extra = {}) => ({ source: { subagent: { thread_spawn: {
 const sideChat = (parent) => ({ source: 'cli', thread_source: 'tui_side_chat', forked_from_id: parent, attached_thread: true });
 const BOUNDARY = 'Side conversation boundary.\n\nEverything before this boundary is inherited history from the parent thread.';
 
+for (const compressed of [false, true]) test(`session transcripts: warm parent inventory reads only changed heads beyond the cache cap (${compressed ? 'zstd' : 'plain'})`, t => {
+  const f = indexFixture(t, core), zlib = require('node:zlib');
+  const files = [];
+  for (let i = 0; i < 1100; i++) {
+    const id = `aa000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+    let file = f.rollout(id, f.work, [{ type: 'event_msg', payload: { type: 'task_complete' } }],
+      i === 0 ? { ...spawned(ROOT), timestamp: at(1), agent_nickname: 'Selected child' } : {});
+    if (compressed) { fs.writeFileSync(file + '.zst', zlib.zstdCompressSync(fs.readFileSync(file))); fs.unlinkSync(file); file += '.zst'; }
+    files.push(file);
+  }
+  const codex = require('../dist/codex'), head = codex.codexRolloutHead;
+  let heads = [];
+  t.mock.method(codex, 'codexRolloutHead', (file, ...args) => { heads.push(file); return head(file, ...args); });
+  const list = () => core.listSessionTranscripts(ROOT, { agent: 'codex', cwd: f.work });
+  const initial = list();
+  assert.equal(initial.subagents.length, 1); assert.equal(initial.subagents[0].title, 'Selected child');
+  assert.equal(initial.subagents[0].status, 'done');
+  heads = [];
+  assert.deepEqual(list(), initial);
+  assert.deepEqual(heads, [], 'an unchanged inventory must not revisit every head after cache eviction');
+  const child = files[0];
+  const more = Buffer.from(lines([{ type: 'event_msg', payload: { type: 'turn_aborted' } }]));
+  if (compressed) fs.writeFileSync(child, zlib.zstdCompressSync(Buffer.concat([zlib.zstdDecompressSync(fs.readFileSync(child)), more])));
+  else fs.appendFileSync(child, more);
+  assert.equal(list().subagents[0].status, 'stopped');
+  assert.ok(heads.length > 0); assert.ok(heads.every(file => file === child), 'only the changed child needs its head');
+  fs.unlinkSync(child); assert.equal(list().subagents.length, 0, 'deleted heads leave the inventory');
+});
+
+test('session transcripts: unchanged compressed child facts survive decoded-byte eviction', t => {
+  const f = indexFixture(t, core), zlib = require('node:zlib');
+  // Four files exceed the decoded cache together. Small records avoid making one giant JSON line the workload.
+  const padding = lines([{ type: 'response_item', payload: { type: 'function_call_output', output: 'synthetic '.repeat(120) } }]).repeat(17000);
+  const files = [];
+  for (let i = 0; i < 4; i++) {
+    const file = f.rollout(id(`b${i}`), f.work, [], { ...spawned(ROOT), timestamp: at(i + 1) });
+    const bytes = Buffer.concat([fs.readFileSync(file), Buffer.from(padding), Buffer.from(lines([{ type: 'event_msg', payload: { type: 'task_complete' } }]))]);
+    assert.ok(bytes.length > 16 * 1024 * 1024);
+    fs.writeFileSync(file + '.zst', zlib.zstdCompressSync(bytes)); fs.unlinkSync(file); files.push(file + '.zst');
+  }
+  let decompressions = 0;
+  const unzip = zlib.zstdDecompressSync;
+  t.mock.method(zlib, 'zstdDecompressSync', (...args) => { decompressions++; return unzip(...args); });
+  const list = () => core.listSessionTranscripts(ROOT, { agent: 'codex', cwd: f.work });
+  const initial = list(); assert.equal(initial.subagents.length, 4); assert.ok(initial.subagents.every(s => s.status === 'done'));
+  for (let i = 0; i < 2; i++) {
+    decompressions = 0; assert.deepEqual(list(), initial);
+    assert.equal(decompressions, 0, 'unchanged derived facts must be checked before opening compressed bytes');
+  }
+  const file = files[0];
+  fs.writeFileSync(file, zlib.zstdCompressSync(Buffer.concat([unzip(fs.readFileSync(file)), Buffer.from(lines([{ type: 'event_msg', payload: { type: 'turn_aborted' } }]))])));
+  decompressions = 0;
+  assert.equal(list().subagents.find(s => s.file === file).status, 'stopped');
+  assert.ok(decompressions > 0, 'a changed compressed child is read again');
+  decompressions = 0; list(); assert.equal(decompressions, 0);
+});
+
 /** A Codex session with a spawn tree (a nested subagent, a forked one, a guardian reviewer that is not one), and side chats
  *  (one that copied its main thread's history and name, one renamed), next to a plain fork and another session's side chat. */
 function codexSession(f) {

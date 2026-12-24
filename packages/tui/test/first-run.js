@@ -249,6 +249,38 @@ test('one frame: a pinned conversation shows its workers and tasks', () => {
   }
 });
 
+// The Docs pane's summary rows and git rows come from reads the live app paints as they land. The one frame printed
+// before any had started, so the published Observatory screenshot showed neither (0.13.0 docs review).
+test('one frame: the Docs pane shows its session summary and git rows', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-once-docs-'));
+  const ws = path.join(home, 'ws');
+  makeGitDir(path.join(ws, '.git'));
+  try {
+    const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: path.join(home, 'claude'), CODEX_HOME: path.join(home, 'codex'),
+      XDG_CONFIG_HOME: path.join(home, 'config'), XDG_STATE_HOME: path.join(home, 'state'), XDG_DATA_HOME: path.join(home, 'data'), XDG_CACHE_HOME: path.join(home, 'cache'),
+      HERDR_SOCKET_PATH: path.join(home, 'herdr.sock'), OAK_MACHINE_LABEL: 'workstation', OAK_NO_SERVER: '1', CLAUDE_OBSERVATORY_NO_UPDATE_CHECK: '1' };
+    for (const key of ['HERDR_PANE_ID', 'HERDR_TAB_ID', 'HERDR_WORKSPACE_ID', 'HERDR_ENV', 'OAK_TAB']) delete env[key];
+    const core = path.join(__dirname, '..', '..', 'core', 'dist');
+    const seeded = spawnSync(process.execPath, ['-e', `require(${JSON.stringify(core)}).runDemo({ fast: true, cwd: process.cwd(), log: () => {} }).then(r => console.log(r.session))`],
+      { cwd: ws, env, encoding: 'utf8', timeout: 60_000 });
+    assert.equal(seeded.status, 0, `demo: ${seeded.stderr}`);
+    const session = seeded.stdout.trim();
+    const r = runCli(home, ['tui', '--once', '--no-mouse', '--no-color', '--tab', 'observatory', '--session', session, '--root', ws, '--cols', '120', '--rows', '50'], { cwd: ws, env });
+    assert.equal(r.status, 0, `exit ${r.status}; stderr: ${r.stderr}`);
+    // Control: the Docs pane is in the frame and lists the session's files.
+    assert.match(r.stdout, /─ Docs /);
+    assert.match(r.stdout, /Files {2}\d/);
+    assert.match(r.stdout, /Session · \w[\w-]* · \d+ waiting on/, 'the Session row');
+    assert.match(r.stdout, /Pending edits · [1-9]\d* in \d+ files/, 'the Pending edits row');
+    assert.match(r.stdout, /Usage · [\d.]+k? tokens/, 'the Usage row');
+    assert.match(r.stdout, /Agents · 1 · \d+ working/, 'the Agents row counts the demo\'s worker');
+    assert.match(r.stdout, /± Changes · /, 'the git rows');
+    assert.match(r.stdout, /⑂ Worktrees · 1/);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 // `oak tui --root <dir>` reviews <dir>'s session. The launch resolved the session of the directory it was
 // started FROM, so a frame named for one workspace showed another's session.
 test('one frame: --root names the session, not the launch directory', () => {

@@ -438,6 +438,10 @@ export function observatoryReplyRow(state: DashState, paneId: string, cols: numb
   return `> ${before}_${after}`;
 }
 
+/** A row of an agent blob's "+N lines · click here for the full diff" hint, which wraps over `moreRows` rows. */
+const isMoreRow = (blob: { moreRow?: number; moreRows?: number }, n: number): boolean =>
+  blob.moreRow !== undefined && n >= blob.moreRow && n < blob.moreRow + (blob.moreRows ?? 1);
+
 export function observatoryDetailRows(state: DashState, cols: number, g: Glyphs, depth: ColorDepth): DashRow[] {
   const paneId = state.observatoryPane || 'obs-detail';
   const detail = state.observatory?.details[paneId];
@@ -743,14 +747,14 @@ export function conversationRows(state: DashState, detail: ObservatoryConversati
       const blob = agentBlob(blobState, entry, { g, depth, width: Math.max(8, cols), open: !open, box: true });
       blob.rows.forEach((line, n) => add(line, {
         ...(n === 0 ? { openPath: fold } : { cont: true }),
-        ...(n === blob.moreRow && tool.editId ? { scope: detail.selection, buttons: [{ action: `conversation-diff:${tool.editId}`, x: 0, w: displayWidth(line) }] } : {}),
+        ...(isMoreRow(blob, n) && tool.editId ? { scope: detail.selection, buttons: [{ action: `conversation-diff:${tool.editId}`, x: 0, w: displayWidth(line) }] } : {}),
       }));
     } else if (u.sessionUpdate === 'turn_end') {
       text(`— turn ended · ${u.stopReason} · ${u.edits} edit${u.edits === 1 ? '' : 's'}`);
       for (const record of u.records.slice(0, 8)) {
         const blob = agentBlob(blobState, { kind: 'action', label: `Edit #${record.id}${record.partial ? ' partial' : ''}`, target: record.file,
           editId: record.id, ok: true }, { g, depth, width: Math.max(8, cols), open: true, box: true });
-        blob.rows.forEach((line, n) => add(line, n === blob.moreRow ? {
+        blob.rows.forEach((line, n) => add(line, isMoreRow(blob, n) ? {
           scope: detail.selection, buttons: [{ action: `conversation-diff:${record.id}`, x: 0, w: displayWidth(line) }],
         } : {}));
       }

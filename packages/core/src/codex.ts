@@ -849,9 +849,9 @@ function isReviewMeta(meta: CodexSessionMeta): boolean {
  *  file fit in the buffer. */
 export interface CodexRolloutHead { meta: CodexSessionMeta | null; userMsg: boolean; whole: boolean }
 
-export function codexRolloutHead(file: string): CodexRolloutHead | null {
+export function codexRolloutHead(file: string, uncached = false): CodexRolloutHead | null {
   try {
-    return cachedByFiles('codex-head', [file], () => {
+    const read = (): CodexRolloutHead => {
       const { bytes, whole } = rolloutHead(file, 65536);
       let meta: CodexSessionMeta | null = null, userMsg = false;
       for (const line of bytes.toString('utf8').split('\n')) {
@@ -863,7 +863,9 @@ export function codexRolloutHead(file: string): CodexRolloutHead | null {
         if (meta && userMsg) break; // nothing later can change the answer; the listing reads every head
       }
       return { meta, userMsg, whole };
-    });
+    };
+    // A source inventory that already checked inode and ctime must not reuse the narrower shared cache stamp.
+    return uncached ? read() : cachedByFiles('codex-head', [file], read);
   } catch {
     return null; // raced with deletion, no rollout at all, or a compressed one that will not decompress (rollout-file.ts)
   }

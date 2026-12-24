@@ -142,7 +142,7 @@ foreign checkpoint costs a replay of the preceding turn; a guard that disagrees,
 of the file, means the transcript was REPLACED, and the read answers a fresh bounded window with
 `reset: true` instead of continuing a conversation that no longer exists.
 
-- `rootDir()` = `<config>/oak`, or `prefs.traceletsDir` once the tracelets folder has been moved (`oak tracelet
+- `rootDir()` = `<config>/oak`, or `prefs.storeDir` once the tracelets folder has been moved (`oak tracelet
   --move`, the terminal app's Options, either editor's Tracelets folder command); `storeDir(session)` = `<root>/<session_id>`;
   `logPath(session)` = `<storeDir>/log.jsonl`. The root is memoized on `prefs.json`'s inode, size and modification
   time, checked with one `stat` per turn of the event loop, so a process that outlives a move (the terminal app's
@@ -210,9 +210,12 @@ Windows uses junctions and defers a rename while open files prevent it. If both 
 folders, the new one wins without a merge, and doctor reports the old folder. A relocated tracelets
 folder keeps its name and location; the database retains its file.
 
-`traceletsDir` names a relocated folder in `prefs.json`. OAK writes `storeDir` with the same value
-for older readers and follows it if the two differ. Project preferences prefer `.claude/oak/prefs.json`,
-but continue reading and writing `.claude/claude-observatory/prefs.json` while it is the only file.
+`storeDir` names a relocated folder in `prefs.json`, and it is the key to set by hand;
+`oak tracelet --move` moves the folder and writes it. OAK writes `traceletsDir` beside it with the
+same value. A `traceletsDir` set alone is ignored: an OAK older than 0.13.0 that moves the folder
+rewrites only `storeDir`, so OAK follows `storeDir` when the two differ or `traceletsDir` stands
+alone. Project preferences prefer `.claude/oak/prefs.json`, but continue reading and writing
+`.claude/claude-observatory/prefs.json` while it is the only file.
 Migration never rewrites a repository's preferences. Internal identifiers such as `storeDir`, `StoreReader`
 and the JSON field `store` remain compatible; public labels use tracelet or tracelets folder.
 

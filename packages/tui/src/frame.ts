@@ -2737,11 +2737,12 @@ export function agentBlob(
      *  body inside `│…│`, a foot — like every pane. Off = the flat rail form. */
     box?: boolean;
   }
-): { rows: string[]; thought: string; moreRow?: number } {
+): { rows: string[]; thought: string; moreRow?: number; moreRows?: number } {
   const { g, depth } = o;
   const isOpen = o.open;
   let lastThought = o.lastThought ?? '';
   let moreIdx = -1; // the fold-hint row's index within `rows` — the click target for the full diff
+  let moreCount = 0; // how many rows the fold hint wraps to
   const out: string[] = [];
   // Box mode: the identity rides the box's top edge instead of a content row — set in the head block,
   // read at the return.
@@ -2953,7 +2954,17 @@ export function agentBlob(
           // build records its line so the click opens the whole patch as the overlay.
           moreIdx = out.length;
           const more = `${g.fold} +${cut.hidden} line${cut.hidden === 1 ? '' : 's'} · click here for the full diff`;
-          out.push(dimRow(more));
+          // Wrapped at words, never cut: a narrow box clipped it to "…the full dif". Every row of it is the button. A box
+          // has no rail, so the hint has the box's whole inside.
+          const room = o.box ? wrapW : bodyW;
+          const parts: string[] = [];
+          for (const word of more.split(' ')) {
+            const last = parts.length - 1;
+            if (last >= 0 && displayWidth(parts[last]) + 1 + displayWidth(word) <= room) parts[last] += ` ${word}`;
+            else parts.push(word);
+          }
+          for (const part of parts) out.push(dimRow(part));
+          moreCount = parts.length;
         }
       }
   // Boxed: the whole blob in a herdr-style outline, identity on the top edge, counts
@@ -2962,7 +2973,7 @@ export function agentBlob(
   return {
     rows: o.box ? boxAround(boxTitle, out, o.width, false, g, depth, boxRight, true) : out,
     thought: lastThought,
-    ...(moreIdx >= 0 ? { moreRow: o.box ? moreIdx + 1 : moreIdx } : {}),
+    ...(moreIdx >= 0 ? { moreRow: o.box ? moreIdx + 1 : moreIdx, moreRows: moreCount } : {}),
   };
 }
 /** Shared live/transcript text grammar: shell rows, dim thought, markdown tables. A user's prompt is

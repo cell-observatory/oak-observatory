@@ -715,8 +715,9 @@ One data layer, one backend, three front ends:
   no rendering.
 - `packages/cli` — the `oak` bin: installer, every verb, and the machine-readable
   `--json` surface **all three front ends read**. Bundles the [claude-statusline](https://github.com/cell-observatory/claude-statusline) installer.
-- `packages/herdr-plugin` — OAK's herdr plugin: the **Open in OAK** action and the startup hook that
-  restarts the `btop` monitor (see its [README](packages/herdr-plugin/README.md)).
+- `packages/herdr-plugin` — OAK's herdr plugin: the **Open in OAK** action; on Linux and macOS, the session docs pane and the
+  trace file viewer, with their actions, focus hook and `file://` link handler; and the startup hook that restarts the
+  `btop` monitor (see its [README](packages/herdr-plugin/README.md)).
 
 …and the three front ends over it:
 

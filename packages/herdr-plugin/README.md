@@ -1,8 +1,9 @@
 # OAK's herdr plugin
 
 One action — **Open in OAK** — so herdr's own action list and keymap can reach the OAK
-observatory for the pane you are looking at; the **session docs pane**, which shows the markdown
-files an agent's session wrote beside that agent's pane; and one startup hook that restarts the
+observatory for the pane you are looking at; on Linux and macOS, the **session docs pane**, which
+shows the markdown files an agent's session wrote beside that agent's pane, and the **trace file
+viewer**, which opens an exported trace read-only; and one startup hook that restarts the
 system monitor in the `home` workspace's `btop` tab whenever herdr's server starts, and closes
 what a restart leaves of a docs pane.
 

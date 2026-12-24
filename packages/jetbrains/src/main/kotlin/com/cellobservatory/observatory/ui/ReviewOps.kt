@@ -1096,8 +1096,14 @@ object ReviewOps {
     /** Show Tracelet: [session]'s tracelet (the reviewed session's when null) in [TraceletDialog], read off the EDT by
      *  `oak tracelet --session <id> --json`. A session this machine holds nothing of shows the CLI's reason. */
     fun showTracelet(project: Project, session: String? = null, onShown: ((com.intellij.openapi.ui.DialogWrapper?) -> Unit)? = null) {
-        val id = session ?: ObservatoryService.getInstance(project).currentSession()
+        val svc = ObservatoryService.getInstance(project)
+        val id = session ?: svc.currentSession()
             ?: return notify(project, "No session is selected, so there is no tracelet to show.", NotificationType.WARNING)
+        // The reviewed session of a saved machine, with no copy here: its tracelet is on that machine, as VS Code and the
+        // terminal say, rather than the CLI's "check the id" for a session this machine holds nothing of.
+        val machine = if (session == null) svc.currentMachine() else null
+        if (machine != null && com.cellobservatory.observatory.core.ClaudePaths.sessionReplica(id) == null)
+            return notify(project, "${id.take(8)} is on $machine: fetch a copy with oak sync to view its tracelet here, or read it there with oak tracelet --session $id.", NotificationType.WARNING)
         // A pooled thread, as storeLocation reads it; the read runs on this machine (never --machine).
         com.intellij.util.concurrency.AppExecutorUtil.getAppExecutorService().submit {
             val r = ObservatoryCli.run(ObservatoryCli.traceletArgs(id), project.basePath)

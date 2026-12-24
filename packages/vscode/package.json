@@ -521,7 +521,7 @@
       },
       {
         "command": "claudeObservatory.exportTrace",
-        "title": "Export Trace",
+        "title": "Export Trace…",
         "category": "OAK",
         "icon": "$(export)"
       },
@@ -1256,6 +1256,11 @@
         },
         {
           "command": "claudeObservatory.exportTrace",
+          "when": "view == claudeObservatory.reviewList",
+          "group": "1_export"
+        },
+        {
+          "command": "claudeObservatory.showTracelet",
           "when": "view == claudeObservatory.reviewList",
           "group": "1_export"
         },

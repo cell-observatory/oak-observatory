@@ -2455,7 +2455,8 @@ for (const check of ['views', 'fallback', 'launch-failed', 'launch-refused', 'ti
 // and before herdr sees them, unless herdr's config binds them; herdr's prefix then V opens Review on the focused pane's
 // session, read on the machine that runs it (2026-10-23); from the herdr tab F2 and F3 open the focused pane's session
 // the same way (2026-12-18).
-for (const check of ['tab-keys', 'tab-keys-overlays', 'tab-keys-herdr-config', 'tab-keys-nested', 'review-key', 'tab-keys-follow']) test(`terminal app tab keys: ${check}`, () => {
+for (const check of ['tab-keys', 'tab-keys-overlays', 'tab-keys-herdr-config', 'tab-keys-nested', 'review-key', 'tab-keys-follow',
+  'tab-keys-newer-pin', 'tab-keys-newer-mouse', 'tab-keys-newer-navigation', 'tab-keys-newer-review']) test(`terminal app tab keys: ${check}`, () => {
   const result = require('child_process').spawnSync(process.execPath, [path.join(__dirname, 'fixtures/observatory-app-probe.cjs')], {
     encoding: 'utf8', timeout: 30000, env: { ...process.env, NODE_TEST_CONTEXT: '', OAK_APP_FIX_CHECK: check },
   });
@@ -2879,6 +2880,16 @@ test('Observatory detail: buttons a narrow pane breaks across rows keep their ow
       [['herdr', '↗ herdr'], ['review', '⌕ review'], ['resolve', '⚑ resolve'], ['kill', '■ stop'], ['export', '↓ export'], ['tracelet', '↗ tracelet']], `at ${cols} columns`);
     for (const r of rows) assert.ok(tui.displayWidth(r.cells) <= cols, `${JSON.stringify(r.cells)} fits in ${cols}`);
   }
+});
+
+// The ? help listed the buttons without ↓ export (0.13.0 docs review).
+test('the ? help names every button under the session title, in the order the detail draws them (0.13.0)', () => {
+  const { observatoryDetailRows } = require('../dist/observatory-rows');
+  const drawn = observatoryDetailRows(pin(fixture(), 'working'), 120, g, 'none').filter((r) => r.key.startsWith('detail:jumps'))
+    .flatMap((r) => r.buttons.map((b) => r.cells.slice(b.x, b.x + b.w)));
+  assert.equal(drawn.length, 6, `control: a local pinned session draws every button (${drawn.join(', ')})`);
+  const row = tui.helpLines({}).find((l) => /^ {4}buttons /.test(l));
+  assert.equal(row?.replace(/^ {4}buttons +/, '').replace(/, under the session title$/, ''), drawn.join(' · '));
 });
 
 test('placeholder titles: "New Claude session" names nothing — a pane title, the change map title and the short id outrank it (2026-09-24)', () => {
@@ -4191,6 +4202,8 @@ test('app Workers demand follows the visible pane, including the Observatory tre
   }
 });
 
+const docsListing = c => async ({ session }) => ({ session, listed: c.listSessionDocs(session), store: { copy: null }, transcripts: c.listSessionTranscripts() });
+
 // Session docs use synthetic files and an injected listing; no live session or herdr server is read.
 function docsFixture(t, depth = 'none') {
   const { root } = isolated(t);
@@ -4207,10 +4220,10 @@ function docsFixture(t, depth = 'none') {
       return { ok: true, files: session === 'working' ? files.slice(0, 1) : files, cwd: root, agent: 'claude', title: session, sources: [source] }; },
     listSessionTranscripts: () => ({ subagents: [], sideChats: [] }) };
   const copies = [];
-  const host = tui.createObservatoryDocs(injected, state, { depth, copy: (text, what) => copies.push([text, what]) });
+  const host = tui.createObservatoryDocs(injected, state, { depth, listingRead: docsListing(injected), copy: (text, what) => copies.push([text, what]) });
   t.after(() => host.close());
   const visible = [{ id: 'obs-docs', cols: 48, rows: 37 }], ids = new Set(['obs-docs']);
-  const sync = () => host.sync(visible, ids);
+  const sync = async () => { host.sync(visible, ids); await host.ready(); };
   const key = (key, ctrl = false) => host.handle('obs-docs', { t: 'key', key, ctrl, alt: false, shift: false });
   return { state, host, calls, files, source, root, sync, key, ids, copies, forbid: () => { forbidden = true; } };
 }
@@ -4258,7 +4271,7 @@ test('docs summary: Observatory host polls only visible panes and routes jumps w
   const injected = { ...core, sessionHere: () => true, sessionReplica: () => null,
     logPath: () => path.join(root, 'absent'), listSessionDocs: () => ({ ok: true, files: [], sources: [], cwd: root, agent: 'claude' }),
     listSessionTranscripts: () => ({ subagents: [], sideChats: [] }) };
-  const host = tui.createObservatoryDocs(injected, state, { depth: 'none',
+  const host = tui.createObservatoryDocs(injected, state, { depth: 'none', listingRead: docsListing(injected),
     summaryRead: async session => { reads++; return { session, phase: 'working', attention: null, tasks: [], processes: [], edits: [], agents: [],
       usage: { total: 0, input: 0, output: 0, cacheCreation: 0, cacheRead: 0, cost: null } }; },
     jump: target => { jumps.push(target); return 'Opened fixture'; } });
@@ -4269,6 +4282,34 @@ test('docs summary: Observatory host polls only visible panes and routes jumps w
   host.sync(visible, ids); await new Promise(setImmediate); assert.equal(reads, 2);
   host.handle('obs-docs', { t: 'key', key: 'o', alt: true, ctrl: false, shift: false }); await new Promise(setImmediate);
   assert.equal(jumps[0].session, 'claude-conversation'); assert.equal(jumps[0].tab, 'observatory');
+});
+
+// `oak tui --once` paints one frame after `settle`: it waits for a summary that lands late, and gives up on one that never does.
+test('docs summary: settle waits for the visible pane\'s summary read, up to its deadline (0.13.0)', async t => {
+  const { root } = isolated(t);
+  const injected = { ...core, sessionHere: () => true, sessionReplica: () => null,
+    logPath: () => path.join(root, 'absent'), listSessionDocs: () => ({ ok: true, files: [], sources: [], cwd: root, agent: 'claude' }),
+    listSessionTranscripts: () => ({ subagents: [], sideChats: [] }) };
+  const summary = session => ({ session, phase: 'working', attention: null, tasks: [], processes: [], edits: [], agents: [],
+    usage: { total: 0, input: 0, output: 0, cacheCreation: 0, cacheRead: 0, cost: null } });
+  const visible = [{ id: 'obs-docs', cols: 60, rows: 30 }], ids = new Set(['obs-docs']);
+  const pinned = () => { const s = tui.selectAndPin(fixture(), 'claude-conversation', 'obs-detail', 'local'); s.scopeWorker.root = root; return s; };
+  const late = pinned();
+  const slow = tui.createObservatoryDocs(injected, late, { depth: 'none', summaryRead: session => new Promise(resolve => setTimeout(() => resolve(summary(session)), 150)) });
+  t.after(() => slow.close());
+  slow.sync(visible, ids);
+  assert.deepEqual(late.docs['obs-docs'].view.observatory, [], 'control: no summary rows before the read lands');
+  await slow.settle(5000);
+  assert.deepEqual(late.docs['obs-docs'].view.observatory.map(row => row.id), ['session', 'pending', 'usage', 'agents']);
+  const never = pinned();
+  const hung = tui.createObservatoryDocs(injected, never, { depth: 'none', summaryRead: () => new Promise(() => {}) });
+  t.after(() => hung.close());
+  hung.sync(visible, ids);
+  const started = Date.now();
+  await hung.settle(200);
+  const waited = Date.now() - started;
+  assert.ok(waited >= 200 && waited < 2000, `settle gave up at its deadline (${waited} ms)`);
+  assert.deepEqual(never.docs['obs-docs'].view.observatory, []);
 });
 
 test('docs summary handoff: confirmation refusal is acknowledged, symlinks and non-private directories refused', { skip: process.platform === 'win32' }, async t => {
@@ -4322,14 +4363,14 @@ test('session docs: saved layout migration is once, including after closing and 
   assert.equal(tui.addDocsPane(old.first), old.first, 'a custom layout without a detail stays as chosen');
 });
 
-test('session docs: pin retargets the files and cwd, clearing old tabs and find', t => {
-  const d = docsFixture(t); d.sync();
+test('session docs: pin retargets the files and cwd, clearing old tabs and find', async t => {
+  const d = docsFixture(t); await d.sync();
   assert.equal(d.state.docs['obs-docs'].view.entries.length, 50);
   d.key('enter'); d.key('f', true); for (const ch of 'searchable') d.key(ch);
   assert.equal(tui.activeDocsTab(d.state.docs['obs-docs'].view).search.query, 'searchable');
   assert.equal(d.state.docs['obs-docs'].view.tabs.length, 2);
   Object.assign(d.state, tui.selectAndPin(d.state, 'working', 'obs-detail', 'local'));
-  d.sync();
+  await d.sync();
   const snap = d.state.docs['obs-docs'];
   assert.match(snap.view.title, /working/);
   assert.equal(snap.view.cwd, d.root);
@@ -4338,38 +4379,38 @@ test('session docs: pin retargets the files and cwd, clearing old tabs and find'
   assert.equal(d.calls.at(-1)[0], 'working');
 });
 
-test('session docs: remote pin names the machine and attach command without reading local paths', t => {
-  const d = docsFixture(t); d.sync();
+test('session docs: remote pin names the machine and attach command without reading local paths', async t => {
+  const d = docsFixture(t); await d.sync();
   const before = d.calls.length;
   Object.assign(d.state, tui.selectAndPin(d.state, 'remote-done', 'obs-detail', 'build'));
-  d.sync();
+  await d.sync();
   assert.match(tui.docsPaneLines(d.state.docs['obs-docs'], 120, 12, 'none').join('\n'), /Session docs are on build-box\. Run oak attach build-box\./);
   assert.equal(d.calls.length, before, 'remote file listing is never attempted');
   d.key('enter'); assert.equal(d.calls.length, before);
-  d.state.scopeWorker = null; d.sync();
+  d.state.scopeWorker = null; await d.sync();
   assert.match(d.state.docs['obs-docs'].message, /No session is pinned/);
 });
 
-test('session docs: only visible panes refresh, with a 400ms file and 2s listing cadence', t => {
-  const d = docsFixture(t); d.sync(); d.key('enter');
+test('session docs: only visible panes refresh, with a 400ms file and 2s listing cadence', async t => {
+  const d = docsFixture(t); await d.sync(); d.key('enter');
   const before = d.calls.length;
   const file = tui.activeDocsTab(d.state.docs['obs-docs'].view).view.file;
   fs.writeFileSync(file, 'Changed outside the app.\n');
   d.host.sync([], d.ids);
   assert.match(d.state.docs['obs-docs'].doc.rows.join('\n'), /Synthetic document/);
-  d.sync();
+  await d.sync();
   assert.match(d.state.docs['obs-docs'].doc.rows.join('\n'), /Changed outside the app/);
   assert.equal(d.calls.length, before);
   fs.appendFileSync(d.source, 'another event\n');
-  d.sync(); assert.equal(d.calls.length, before, 'a source check is throttled');
+  await d.sync(); assert.equal(d.calls.length, before, 'a source check is throttled');
   const now = Date.now;
-  try { Date.now = () => now() + 2100; d.sync(); } finally { Date.now = now; }
+  try { Date.now = () => now() + 2100; await d.sync(); } finally { Date.now = now; }
   assert.equal(d.calls.length, before + 1);
   assert.equal(tui.DOCS_REFRESH_MS, 400);
 });
 
-test('session docs: every paint uses cached content, including a resize and markdown image', t => {
-  const d = docsFixture(t); d.sync(); d.key('enter'); d.forbid();
+test('session docs: every paint uses cached content, including a resize and markdown image', async t => {
+  const d = docsFixture(t); await d.sync(); d.key('enter'); d.forbid();
   const names = ['statSync', 'lstatSync', 'readFileSync', 'openSync', 'readdirSync', 'existsSync', 'realpathSync'];
   const saved = new Map(names.map(n => [n, fs[n]]));
   const io = [];
@@ -4384,11 +4425,11 @@ test('session docs: every paint uses cached content, including a resize and mark
   } finally { for (const [name, value] of saved) fs[name] = value; }
 });
 
-test('docs source: Observatory shares syntax, gutter, find and cached paint with the herdr reader', t => {
+test('docs source: Observatory shares syntax, gutter, find and cached paint with the herdr reader', async t => {
   const d = docsFixture(t, '256');
   d.files[0].file = path.join(d.root, 'example.ts');
   fs.writeFileSync(d.files[0].file, 'const ready = true;\nconst count = 42;\n');
-  d.sync(); d.key('enter');
+  await d.sync(); d.key('enter');
   let snapshot = d.state.docs['obs-docs'];
   assert.equal(snapshot.doc.gutter, 2);
   assert.match(snapshot.doc.rows[0], /\x1b\[38;5;104mconst/);
@@ -4399,7 +4440,7 @@ test('docs source: Observatory shares syntax, gutter, find and cached paint with
   assert.ok(tui.docsPaneLines(snapshot, 48, 37, '256').some(row => row.includes('Find: ready▏  1/1')));
   d.host.sync([{ id: 'obs-docs', cols: 41, rows: 37 }], d.ids);
   assert.equal(d.state.docs['obs-docs'].doc.gutter ?? 0, 0);
-  d.sync(); snapshot = d.state.docs['obs-docs'];
+  await d.sync(); snapshot = d.state.docs['obs-docs'];
   d.forbid();
   for (const name of ['statSync', 'readFileSync', 'openSync']) t.mock.method(fs, name, () => { assert.fail('filesystem on paint'); });
   t.mock.method(require('../dist/syntax'), 'highlightSource', () => { assert.fail('tokenisation on paint'); });
@@ -4409,8 +4450,8 @@ test('docs source: Observatory shares syntax, gutter, find and cached paint with
   t.mock.restoreAll();
 });
 
-test('session docs: frame and pointer layout stay within the pane at narrow and wide sizes', t => {
-  const d = docsFixture(t); d.sync(); d.key('enter');
+test('session docs: frame and pointer layout stay within the pane at narrow and wide sizes', async t => {
+  const d = docsFixture(t); await d.sync(); d.key('enter');
   for (const width of [1, 4, 12, 24, 39, 64, 120]) for (const height of [1, 4, 12, 37]) {
     const lines = tui.docsPaneLines(d.state.docs['obs-docs'], width, height, 'none');
     assert.equal(lines.length, height);
@@ -4421,8 +4462,8 @@ test('session docs: frame and pointer layout stay within the pane at narrow and 
   }
 });
 
-test('session docs: a drag in Docs copies the markdown behind it through the host\'s door; OAK\'s Ctrl+C copies the selection once', t => {
-  const d = docsFixture(t); d.sync(); d.key('enter');
+test('session docs: a drag in Docs copies the markdown behind it through the host\'s door; OAK\'s Ctrl+C copies the selection once', async t => {
+  const d = docsFixture(t); await d.sync(); d.key('enter');
   const snap = () => d.state.docs['obs-docs'];
   const body = tui.docsLayout(snap().view, 48, 37, snap().doc, 'none', true).body;
   const mouse = (kind, row, col) => d.host.handle('obs-docs', { t: 'mouse', kind, row: body + row, col, button: 0, ctrl: false, alt: false, shift: false });
@@ -4439,7 +4480,7 @@ test('session docs: a drag in Docs copies the markdown behind it through the hos
   assert.equal(d.host.copySelection('no-such-pane'), false);
 });
 
-for (const check of ['session-docs', 'session-docs-select', 'docs-migration', 'docs-migration-closed']) test(`session docs: app ${check}`, () => {
+for (const check of ['session-docs', 'session-docs-select', 'session-docs-paste', 'docs-migration', 'docs-migration-closed']) test(`session docs: app ${check}`, () => {
   const result = require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, 'fixtures/observatory-app-probe.cjs')], {
     encoding: 'utf8', timeout: 20000, env: { ...process.env, NODE_TEST_CONTEXT: '', OAK_APP_FIX_CHECK: check },
   });
@@ -4455,17 +4496,19 @@ test('session docs: embedded trace keeps raw JSON reachable with V while v belon
   assert.equal(tui.docsFrameKey({ ...key, key: 'v' }), true);
 });
 
-test('session docs: a .patch or .diff file reads as a coloured patch; other text files stay plain', t => {
+test('session docs: a .patch or .diff file reads as a coloured patch; other text files stay plain', async t => {
   const { root } = isolated(t);
   const patch = ['diff --git a/x.ts b/x.ts', '--- a/x.ts', '+++ b/x.ts', '@@ -1,2 +1,2 @@', ' same', '-old', '+new', ''].join('\n');
   const files = ['fix.patch', 'fix.DIFF', 'fix.txt'].map((name) => { const file = path.join(root, name); fs.writeFileSync(file, patch); return file; });
   for (const [i, file] of files.entries()) {
     const controller = tui.createDocsController({ depth: '256', embedded: true, editor: () => 'vim',
+    listingRead: async ({ session }) => ({ session, listed: { ok: true, files: [{ file, ts: 1 }], cwd: root, sources: [file] }, store: { copy: null }, transcripts: { subagents: [], sideChats: [] } }),
       core: { ...core, sessionHere: () => true, sessionReplica: () => null,
         listSessionDocs: () => ({ ok: true, files: [{ file, ts: 1 }], cwd: root, sources: [file] }),
         listSessionTranscripts: () => ({ subagents: [], sideChats: [] }) } });
     t.after(() => controller.close());
     controller.retarget({ session: `synthetic-patch-${i}`, cwd: root });
+  await controller.ready();
     controller.handle({ t: 'key', key: 'enter', ctrl: false, alt: false, shift: false });
     const rows = controller.snapshot().doc.rows;
     const coloured = path.extname(file).toLowerCase() !== '.txt';
@@ -4476,13 +4519,14 @@ test('session docs: a .patch or .diff file reads as a coloured patch; other text
   }
 });
 
-test('session docs: terminal editor uses the shared launcher and reloads the edited file on return', t => {
+test('session docs: terminal editor uses the shared launcher and reloads the edited file on return', async t => {
   const { EventEmitter } = require('node:events');
   const { root } = isolated(t);
   const file = path.join(root, 'notes.md'); fs.writeFileSync(file, 'Before editor.\n');
   const events = [], calls = [];
   const child = new EventEmitter();
   const controller = tui.createDocsController({ depth: 'none', embedded: true, editor: () => 'vim',
+    listingRead: async ({ session }) => ({ session, listed: { ok: true, files: [{ file, ts: 1 }], cwd: root, sources: [file] }, store: { copy: null }, transcripts: { subagents: [], sideChats: [] } }),
     core: { ...core, docsEditor: () => 'vim', editorKind: () => 'terminal',
       spawnTool: (...args) => { calls.push(args); return child; },
       sessionHere: () => true, sessionReplica: () => null,
@@ -4492,6 +4536,7 @@ test('session docs: terminal editor uses the shared launcher and reloads the edi
   });
   t.after(() => controller.close());
   controller.retarget({ session: 'synthetic-editor', cwd: root });
+  await controller.ready();
   const key = key => controller.handle({ t: 'key', key, ctrl: false, alt: false, shift: false });
   key('enter'); key('e');
   assert.equal(controller.editing, true);
@@ -4504,4 +4549,31 @@ test('session docs: terminal editor uses the shared launcher and reloads the edi
   assert.equal(controller.editing, false);
   assert.deepEqual(events, ['suspend', 'resume', 'exited']);
   assert.match(controller.snapshot().doc.rows.join('\n'), /After editor/);
+});
+
+test('an edit preview\'s "+N lines · click here for the full diff" wraps at words in a narrow box, every row of it the button', () => {
+  const patch = ['--- a/x.py', '+++ b/x.py', '@@ -0,0 +1,30 @@', ...Array.from({ length: 30 }, (_, i) => `+line ${i}`)].join('\n') + '\n';
+  const state = { ...fixture(), editPreviews: { 7: patch } };
+  const entry = { kind: 'action', label: 'Edit x.py', target: 'x.py', editId: 7, ok: true };
+  const wide = tui.agentBlob(state, entry, { g, depth: 'none', width: 80, open: true, box: true });
+  assert.equal(wide.moreRows, 1, 'control: a wide box holds the hint on one row');
+  assert.match(wide.rows[wide.moreRow], /\+\d+ lines · click here for the full diff/);
+  for (const width of [30, 24]) {
+    const blob = tui.agentBlob(state, entry, { g, depth: 'none', width, open: true, box: true });
+    for (const row of blob.rows) assert.ok(tui.displayWidth(row) <= width, `row fits ${width} columns: ${JSON.stringify(row)}`);
+    assert.ok(blob.moreRows > 1, `the hint wraps at ${width} columns`);
+    const hint = blob.rows.slice(blob.moreRow, blob.moreRow + blob.moreRows).map(row => row.replace(/^\W\s?|\s*\W$/g, '').trim()).join(' ');
+    assert.match(hint, /\+\d+ lines · click here for the full diff$/, `every word of the hint is kept at ${width} columns`);
+  }
+});
+
+test('the full-diff hint stays on one row when it fits the box exactly', () => {
+  const patch = ['--- a/x.py', '+++ b/x.py', '@@ -0,0 +1,11 @@', ...Array.from({ length: 11 }, (_, i) => `+line ${i}`)].join('\n') + '\n';
+  const state = { ...fixture(), editPreviews: { 7: patch } };
+  const entry = { kind: 'action', label: 'Edit x.py', target: 'x.py', editId: 7, ok: true };
+  const probe = tui.agentBlob(state, entry, { g, depth: 'none', width: 80, open: true, box: true });
+  const hint = probe.rows[probe.moreRow].replace(/^\W/, '').replace(/\W\s*$/, '').trimEnd();
+  const exact = tui.agentBlob(state, entry, { g, depth: 'none', width: tui.displayWidth(hint) + 2, open: true, box: true });
+  assert.equal(exact.moreRows, 1, `"${hint}" fills the box's inside`);
+  assert.equal(tui.agentBlob(state, entry, { g, depth: 'none', width: tui.displayWidth(hint) + 1, open: true, box: true }).moreRows, 2, 'one column less wraps it');
 });

@@ -7,7 +7,7 @@ import * as defaultCore from '@oak-observatory/core';
 import type * as core from '@oak-observatory/core';
 import { wrapVisible } from './textwidth';
 import { copiedWhat, liveSelection, selectionText } from './docs-select';
-import { activeDocsTab, chooserItems, clamp, docsKey, docsLayout, docsMouse, docsPathCopy, emptyDocsView, followDocsTail,
+import { activeDocsTab, chooserItems, clamp, docsKey, docsLayout, docsMouse, docsPaste, docsTakesPaste, docsPathCopy, emptyDocsView, followDocsTail,
   homeCursor, scrollToDocsCitation, setDocsTab, showDocsTab, type DocsEntry, type DocsItem, type DocsView } from './docs-view';
 import { readDocsDiff, renderDocsDiff } from './docs-diff';
 import { createGitSource, gitDoc, gitRows, GIT_TITLES, type GitDetail, type GitDoc, type GitShown, type GitTabKind } from './docs-git';
@@ -86,6 +86,12 @@ const traceletRead = (): TraceletRead => ({ child: null, started: 0, at: 0, erro
 
 
 export interface DocsSnapshot { view: DocsView; doc: RenderedDoc | null; message?: string }
+export interface DocsListingRead {
+  session: string;
+  listed: core.DocsListing;
+  store: DocsView['store'];
+  transcripts: ReturnType<typeof core.listSessionTranscripts> | null;
+}
 export interface DocsTarget { session: string | null; kind?: string | null; cwd: string | null }
 export interface DocsControllerOptions {
   core?: typeof defaultCore;
@@ -105,6 +111,7 @@ export interface DocsControllerOptions {
   hide?(): void;
   expand?(): void;
   jump?(target: DocsJump): Promise<string> | string;
+  listingRead?(target: DocsTarget): Promise<DocsListingRead>;
   summaryRead?(session: string, cwd: string): Promise<core.DocsSessionSummary>;
 }
 export function createDocsController(o: DocsControllerOptions) {
@@ -126,10 +133,9 @@ export function createDocsController(o: DocsControllerOptions) {
     const rows = gitRows(git.data, state.entries);
     if (JSON.stringify(rows) !== JSON.stringify(state.git)) state = keepCursor(state, { ...state, git: rows });
   };
-  let sourcePaths: string[] = [];
   let editing = false;
   let ended = false;
-  let summaryWorker: ReturnType<typeof createServeWorker> | undefined;
+  let viewsWorker: ReturnType<typeof createServeWorker> | undefined;
   let summaryGeneration = 0, summaryBusy = false, summaryNext = 0;
   let summary: core.DocsSessionSummary | null = null;
   const summaryDocs = new Map<string, { row: object; width: number; doc: RenderedDoc }>();
@@ -140,7 +146,7 @@ export function createDocsController(o: DocsControllerOptions) {
     const session = agent.session, cwd = state.cwd ?? agent.cwd ?? process.cwd(), generation = summaryGeneration;
     const started = Date.now();
     summaryBusy = true;
-    const read = o.summaryRead ? o.summaryRead(session, cwd) : (summaryWorker ??= createServeWorker(core, cwd, o.cli!))
+    const read = o.summaryRead ? o.summaryRead(session, cwd) : (viewsWorker ??= createServeWorker(core, cwd, o.cli!))
       .request(['docs-summary'], ['--session', session, '--root', cwd]).then(line => {
         if (!line) throw new Error('Summary worker did not answer.');
         const data = JSON.parse(line);
@@ -164,56 +170,65 @@ export function createDocsController(o: DocsControllerOptions) {
       summaryNext = Date.now() + Math.max(2000, 2 * (Date.now() - started));
     });
   };
-  let sourcesStamp = '';
-  const sessionSources = (): string => {
-    if (!agent.session) return '';
-    return (sourcePaths.length ? sourcePaths : [core.logPath(agent.session)]).map(docStamp).join('|');
-  };
-
-  /** The session's agent as the index has it ('claude' or 'codex'). */
+  let listingBusy = false, listingNext = 0;
+  let listingPending: Promise<void> | null = null;
   let listedAgent: string | null = null;
-  let retryListing = false;
-  /** The list again: caught up when the session's files changed (or `catchUp`), read-only otherwise. */
-  const refreshList = (catchUp: boolean): void => {
-    const s = state;
+  /** The cold listing and every refresh run in the views worker, including the store and subagent lookups. */
+  const refreshList = (): void => {
     if (!agent.session) {
-      retryListing = false;
-      state = { ...s, entries: s.entries.filter((e) => e.byHand), store: null, notice: 'This pane has no agent session that herdr knows of.' };
+      state = { ...state, entries: state.entries.filter((e) => e.byHand), store: null, notice: 'This pane has no agent session that herdr knows of.' };
       return;
     }
-    // The Store section: this machine holds the session's store or transcript, or a copy oak sync fetched of it.
-    let store: DocsView['store'] = null;
-    try { store = core.sessionHere(agent.session) ? { copy: core.sessionReplica(agent.session)?.machine ?? null } : null; } catch { /* unreadable */ }
-    const listed = core.listSessionDocs(agent.session, catchUp ? { catchUp: true, budgetMs: 1500 } : {});
-    retryListing = !listed.ok || listed.indexBehind;
-    if (!listed.ok) {
-      state = keepCursor(s, { ...s, store, notice: `The index cannot be read, so the list may be incomplete: ${listed.reason}` });
-      refreshTranscripts();
+    if (listingBusy || Date.now() < listingNext) return;
+    if (!o.cli && !o.listingRead) {
+      state = { ...state, notice: 'Session file listing requires the OAK CLI.' };
       return;
     }
-    sourcePaths = listed.sources;
-    sourcesStamp = sessionSources();
-    const listedPaths = new Set(listed.files.map((f) => f.file));
-    const byHand = s.entries.filter((e) => e.byHand && !listedPaths.has(e.file));
-    const entries: DocsEntry[] = [...listed.files, ...byHand];
-    const title = [agent.kind ?? listed.agent ?? 'agent', listed.title, agent.session.slice(0, 8)].filter(Boolean).join(' · ');
-    listedAgent = listed.agent;
-    state = keepCursor(s, { ...s, entries, store, title, cwd: listed.cwd ?? agent.cwd, notice: listed.behind ? 'The session file listing is incomplete.' : '' });
-    applyGit();
-    refreshTranscripts();
-  };
-
-  /** The session's subagents and side chats again, so new ones appear and statuses move. */
-  const refreshTranscripts = (): boolean => {
-    if (!agent.session) return false;
-    let found: ReturnType<typeof core.listSessionTranscripts>;
-    try { found = core.listSessionTranscripts(agent.session, { agent: listedAgent ?? agent.kind ?? '', cwd: state.cwd ?? agent.cwd }); }
-    catch { return false; }
-    const list = [...found.subagents, ...found.sideChats];
-    if (JSON.stringify(list) === JSON.stringify(state.transcripts)) return false;
-    state = keepCursor(state, { ...state, transcripts: list });
-    if (summary) state = keepCursor(state, { ...state, observatory: observatoryRows(summary, list) });
-    return true;
+    const target = { ...agent }, session = agent.session, generation = summaryGeneration, started = Date.now();
+    listingBusy = true;
+    const read = Promise.resolve().then(() => {
+      if (ended || generation !== summaryGeneration) throw new Error('Session changed.');
+      return o.listingRead ? o.listingRead(target)
+        : (viewsWorker ??= createServeWorker(core, target.cwd ?? process.cwd(), o.cli!))
+          .request(['docs-list'], ['--session', session, '--root', target.cwd ?? process.cwd(), '--agent', target.kind ?? '']).then(line => {
+            if (!line) throw new Error('Docs worker did not answer.');
+            const data = JSON.parse(line);
+            if (!data['docs-list']) throw new Error(data.__problems?.['docs-list'] ?? 'File listing unavailable.');
+            return data['docs-list'] as DocsListingRead;
+          });
+    });
+    listingPending = read.then(({ session: readSession, listed, store, transcripts: found }) => {
+      if (ended || generation !== summaryGeneration || readSession !== agent.session) return;
+      const s = state;
+      if (!listed.ok) {
+        state = keepCursor(s, { ...s, store, notice: `The index cannot be read, so the list may be incomplete: ${listed.reason}` });
+      } else {
+        listedAgent = listed.agent;
+        const listedPaths = new Set(listed.files.map((f) => f.file));
+        const byHand = s.entries.filter((e) => e.byHand && !listedPaths.has(e.file));
+        const entries: DocsEntry[] = [...listed.files, ...byHand];
+        const title = [agent.kind ?? listed.agent ?? 'agent', listed.title, session.slice(0, 8)].filter(Boolean).join(' · ');
+        state = keepCursor(s, { ...s, entries, store, title, cwd: listed.cwd ?? agent.cwd,
+          notice: listed.behind ? 'The session file listing is incomplete.' : '' });
+        applyGit();
+      }
+      if (found) {
+        const list = [...found.subagents, ...found.sideChats];
+        if (JSON.stringify(list) !== JSON.stringify(state.transcripts)) {
+          state = keepCursor(state, { ...state, transcripts: list });
+          if (summary) state = keepCursor(state, { ...state, observatory: observatoryRows(summary, list) });
+        }
+      }
+      constrainScroll(); paint();
+    }).catch(error => {
+      if (ended || generation !== summaryGeneration) return;
+      state = { ...state, notice: `Files: ${traceText(String(error)).trim()} · last reading may be stale` }; paint();
+    }).finally(() => {
+      if (generation !== summaryGeneration) return;
+      listingBusy = false;
+      listingPending = null;
+      listingNext = Date.now() + Math.max(2000, 2 * (Date.now() - started));
+    });
   };
 
   const cols = (): number => width;
@@ -715,6 +730,21 @@ export function createDocsController(o: DocsControllerOptions) {
     else o.copy?.(text, copiedWhat(text));
     return true;
   };
+  const checkSave = (): void => {
+    if (!state.save) preview = null;
+    else {
+      const file = state.save.file.trim();
+      const overwrites = !!file && fs.existsSync(saveDest(file));
+      if (overwrites !== state.save.overwrites) state = { ...state, save: { ...state.save, overwrites } };
+    }
+  };
+  const takesPaste = (): boolean => !ended && !editing && docsTakesPaste(state);
+  const paste = (raw: string): void => {
+    if (!takesPaste()) return;
+    state = docsPaste(state, raw, Math.max(1, layout().page), shown());
+    checkSave();
+    paint();
+  };
   const handle = (ev: KeyEvent | MouseEvent): void => {
     if (ended || editing) return;
     const screen = layout();
@@ -758,12 +788,7 @@ export function createDocsController(o: DocsControllerOptions) {
     if (e?.t === 'git') openGit(e.git);
     if (e?.t === 'browse') browse(e.url);
     if (e?.t === 'git-refresh') { git.force(); git.tick(gitShown()); state = { ...state, message: 'Reading again…' }; }
-    if (!state.save) preview = null;
-    else {
-      const file = state.save.file.trim();
-      const overwrites = !!file && fs.existsSync(saveDest(file));
-      if (overwrites !== state.save.overwrites) state = { ...state, save: { ...state.save, overwrites } };
-    }
+    checkSave();
     const after = activeDocsTab(state);
     if (active.view !== after.view) {
       reloadIfChanged();
@@ -782,7 +807,6 @@ export function createDocsController(o: DocsControllerOptions) {
     git.keep(state.tabs.flatMap(({ view }): GitDetail[] => view.kind === 'git' && view.detail ? [view.detail] : []));
     paint();
   };
-  let lastSourcesCheck = 0;
   const tick = (): void => {
     if (ended || editing) return;
     refreshSummary();
@@ -792,16 +816,13 @@ export function createDocsController(o: DocsControllerOptions) {
     if (traceletShown()) readTracelet();
     git.tick(gitShown());
     for (const id of transcripts.keys()) if (readTranscript(id)) dirty = true;
-    if (Date.now() - lastSourcesCheck > 2000) {
-      lastSourcesCheck = Date.now();
-      if (sessionSources() !== sourcesStamp || retryListing) { refreshList(true); dirty = true; }
-      else if (refreshTranscripts()) dirty = true;
-    }
+    refreshList();
     if (dirty) paint();
   };
   const stop = (): void => {
-    summaryGeneration++; summaryBusy = false; summaryNext = 0;
-    summaryWorker?.close(); summaryWorker = undefined;
+    summaryGeneration++; summaryBusy = false; summaryNext = 0; listingBusy = false; listingNext = 0;
+    listingPending = null;
+    viewsWorker?.close(); viewsWorker = undefined;
     for (const child of pendingReads) child.kill(); pendingReads.clear();
     for (const tr of traces.values()) stopTrace(tr);
     stopTracelet();
@@ -812,7 +833,10 @@ export function createDocsController(o: DocsControllerOptions) {
     set state(value: DocsView) { state = value; },
     get editing(): boolean { return editing; },
     get building(): boolean { return [...traces.values()].some(tr => tr.view.child || tr.raw.child); },
+    /** The file list, the summary or a git read is under way. */
+    get reading(): boolean { return listingBusy || summaryBusy || git.busy; },
     snapshot: (): DocsSnapshot => snapshot,
+    ready: (): Promise<void> => listingPending ?? Promise.resolve(),
     prepare: paint,
     resize(cols: number, rows: number): void {
       if (cols === width && rows === height) return;
@@ -827,12 +851,12 @@ export function createDocsController(o: DocsControllerOptions) {
         entries: keepByHand ? state.entries.filter(e => e.byHand) : [], collapsed: keepByHand && state.collapsed };
       stop(); docs.clear(); diffs.clear(); transcripts.clear(); traces.clear(); git.reset(); gitCache = null;
       summary = null; summaryDocs.clear(); pendingDocs.clear();
-      preview = null; sourcePaths = []; sourcesStamp = ''; listedAgent = null; lastSourcesCheck = 0;
-      refreshList(true); refreshSummary(); paint();
+      preview = null; listedAgent = null;
+      refreshList(); refreshSummary(); paint();
     },
     /** Ctrl+C where the host takes it (the Observatory's copy-or-quit): copy and end the selection, if there is one. */
     copySelection(): boolean { if (ended || editing) return false; const copied = copySelection(true); if (copied) paint(); return copied; },
-    handle, tick, show, refreshDiff, openTranscript, openTracelet, openTrace, openSummary, openGit, constrainScroll, cliRun, stop,
+    handle, takesPaste, paste, tick, show, refreshDiff, openTranscript, openTracelet, openTrace, openSummary, openGit, constrainScroll, cliRun, stop,
     close(): void { ended = true; preview = null; stop(); traces.clear(); diffs.clear(); transcripts.clear(); docs.clear(); },
   };
 }

@@ -196,6 +196,18 @@ esac
         until("no session, nothing to show") { said.any { it == "No session is selected, so there is no tracelet to show." } }
     }
 
+    fun testShowTraceletOfASavedMachinesReviewedSessionSaysWhereItIs() {
+        // 0.13.0 review: the reviewed session of a saved machine, with no copy here, said the CLI's "check the id".
+        if (SystemInfo.isWindows) return
+        val svc = com.cellobservatory.observatory.services.ObservatoryService.getInstance(project)
+        svc.remotePin = com.cellobservatory.observatory.services.ObservatoryService.RemotePin("s-remote", "build-box")
+        try {
+            ReviewOps.showTracelet(project, null)
+            until("the machine is named") { said.any { it == "s-remote is on build-box: fetch a copy with oak sync to view its tracelet here, or read it there with oak tracelet --session s-remote." } }
+            assertTrue("nothing is read here: ${calls()}", calls().none { it.startsWith("tracelet --session") })
+        } finally { svc.remotePin = null }
+    }
+
     fun testItIsOfferedWhereASessionsFolderIs() {
         if (SystemInfo.isWindows) return
         val folder = Files.createDirectories(ClaudePaths.storeDir("s-view")).toFile()

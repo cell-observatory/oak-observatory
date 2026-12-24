@@ -72,9 +72,19 @@ export function sessionFiles(entries: Entry[], c: GitChanges): { file: string; p
   const staged = new Map(c.staged.map((f) => [f.path, f]));
   const unstaged = new Map(c.unstaged.map((f) => [f.path, f]));
   const conflicted = new Set(c.conflicted.map((f) => f.path));
+  // Untracked files by path, and untracked folders (git lists one as `dir/`) by prefix: a file is untracked when it, or a
+  // folder above it, is listed. Looked up per file, not scanned: thousands of written files against thousands of
+  // untracked ones made each selection seconds of comparisons.
+  const untrackedFiles = new Set<string>(), untrackedDirs = new Set<string>();
+  for (const f of c.untracked) (f.path.endsWith('/') ? untrackedDirs : untrackedFiles).add(f.path);
+  const isUntracked = (rel: string): boolean => {
+    if (untrackedFiles.has(rel)) return true;
+    if (untrackedDirs.size) for (let i = rel.indexOf('/'); i >= 0; i = rel.indexOf('/', i + 1)) if (untrackedDirs.has(rel.slice(0, i + 1))) return true;
+    return false;
+  };
   return entries.filter((e) => e.access === 'written' && !e.byHand && e.file.startsWith(root)).map((e) => {
     const rel = path.relative(c.root, e.file).split(path.sep).join('/');
-    const untracked = c.untracked.some((f) => f.path === rel || (f.path.endsWith('/') && rel.startsWith(f.path)));
+    const untracked = isUntracked(rel);
     const s = staged.get(rel), u = unstaged.get(rel);
     const state = conflicted.has(rel) ? 'in conflict' : untracked ? 'untracked'
       : [u ? (u.xy[1] === 'D' ? 'deleted' : 'modified') : '', s ? 'staged' : ''].filter(Boolean).join(', ') || 'committed or unchanged';
@@ -487,7 +497,8 @@ export function createGitSource(o: GitSourceOptions) {
   let version = 0;
   let gen = 0;
   let reads: GitReads = c.gitReads();
-  const t = { local: 0, localBusy: false, details: 0, ci: 0, ciBusy: false, prs: 0, prsBusy: false, start: 0 };
+  // `localDone`: a tree read ended since the last tick (`tick`, its time).
+  const t = { local: 0, localBusy: false, localDone: false, tick: 0, details: 0, ci: 0, ciBusy: false, prs: 0, prsBusy: false, start: 0 };
   const details = new Map<string, { data: GitDetailData; at: number; busy: boolean }>();
   const detailKey = (x: GitDetail): string => x.t === 'commit' ? `commit:${x.sha}` : x.t === 'run' ? `run:${x.id}` : `pr:${x.number}`;
   const bump = (): void => { version++; o.changed(); };
@@ -504,6 +515,7 @@ export function createGitSource(o: GitSourceOptions) {
     void c.readGitLocal(dir, { sinceMs: data.startMs, worktreeDetails, reads, env: o.env }).then((r) => {
       if (g !== gen) return;
       t.localBusy = false;
+      t.localDone = true;
       if (r.ok) {
         // A read without the other worktrees' state keeps what the last detailed read found.
         if (!worktreeDetails && data.local) for (const w of r.worktrees) if (!w.current) w.state = data.local.worktrees.find((x) => x.path === w.path)?.state;
@@ -568,29 +580,42 @@ export function createGitSource(o: GitSourceOptions) {
   return {
     get data(): GitData { return data; },
     get version(): number { return version; },
+    /** A read is under way. */
+    get busy(): boolean { return t.localBusy || t.ciBusy || t.prsBusy || [...details.values()].some((d) => d.busy); },
     detail(x: GitDetail): GitDetailData | null { return details.get(detailKey(x))?.data ?? null; },
     /** Start what is due for what is shown. True when a read started. */
     tick(shown: GitShown, now = Date.now()): boolean {
+      const fresh = t.localDone && now - t.tick <= 1000;
+      t.localDone = false;
+      t.tick = now;
       if (data.notRepo && now - t.local < GIT_RAIL_MS) return false;
       const visible = shown.list || shown.rail || !!shown.tab;
       if (!visible) return false;
       let started = false;
-      if (!t.localBusy && now - t.local >= (shown.list || shown.tab ? GIT_LOCAL_MS : GIT_RAIL_MS)) {
+      // GitHub is read for the branch and remote the tree's newest read found: never while a read of it is under way (after
+      // `r`, the remote may have changed). On the list, only while its CI or PR row is on screen; asked only when a read is due.
+      const gh = (): { ci: boolean; prs: boolean } => {
+        if (!data.local || t.localBusy) return { ci: false, prs: false };
+        const ciDue = !t.ciBusy && now - t.ci >= (ciRunning() ? GH_RUNNING_MS : GH_REFRESH_MS);
+        const prsDue = !t.prsBusy && now - t.prs >= GH_REFRESH_MS;
+        if (!ciDue && !prsDue) return { ci: false, prs: false };
+        const rows = shown.list && (shown.ghRows?.() ?? true);
+        return { ci: ciDue && (shown.tab === 'ci' || shown.rail || rows), prs: prsDue && (shown.tab === 'prs' || shown.rail || rows) };
+      };
+      const localDue = !t.localBusy && now - t.local >= (shown.list || shown.tab ? GIT_LOCAL_MS : GIT_RAIL_MS);
+      // A tree read that takes most of its interval is due again at the first tick after it ends, and would keep GitHub
+      // waiting for good: when a read ended since the last tick, a moment ago, a due GitHub read goes first and the tree
+      // waits one tick.
+      const first = localDue && fresh ? gh() : null;
+      if (localDue && !first?.ci && !first?.prs) {
         // The other worktrees' state: every read while their tab is shown, every 10 s while the list is.
         readLocal(shown.tab === 'worktrees' || (shown.list && now - t.details >= 10000), now);
         started = true;
       }
-      // GitHub is read for the branch and remote the tree's newest read found: never while a read of it is under way (after
-      // `r`, the remote may have changed).
+      const go = first ?? gh();
+      if (go.ci) { readGh('ci', now); started = true; }
+      if (go.prs) { readGh('prs', now); started = true; }
       if (!data.local || t.localBusy) return started;
-      const ciDue = !t.ciBusy && now - t.ci >= (ciRunning() ? GH_RUNNING_MS : GH_REFRESH_MS);
-      const prsDue = !t.prsBusy && now - t.prs >= GH_REFRESH_MS;
-      if (ciDue || prsDue) {
-        // On the list, only while its CI or PR row is on screen; asked only now, when a read is due.
-        const rows = shown.list && (shown.ghRows?.() ?? true);
-        if (ciDue && (shown.tab === 'ci' || shown.rail || rows)) { readGh('ci', now); started = true; }
-        if (prsDue && (shown.tab === 'prs' || shown.rail || rows)) { readGh('prs', now); started = true; }
-      }
       if (shown.detail) {
         const x = shown.detail;
         const d = details.get(detailKey(x));
@@ -601,7 +626,7 @@ export function createGitSource(o: GitSourceOptions) {
       return started;
     },
     /** `r`: read everything shown again at the next tick. */
-    force(): void { t.local = 0; t.ci = 0; t.prs = 0; t.details = 0; for (const d of details.values()) d.at = 0; },
+    force(): void { t.local = 0; t.localDone = false; t.ci = 0; t.prs = 0; t.details = 0; for (const d of details.values()) d.at = 0; },
     /** A detail no tab shows any more is dropped. */
     keep(shown: GitDetail[]): void { const keys = new Set(shown.map(detailKey)); for (const k of details.keys()) if (!keys.has(k)) details.delete(k); },
     reset(): void {
@@ -610,7 +635,7 @@ export function createGitSource(o: GitSourceOptions) {
       reads = c.gitReads();
       data = emptyGitData();
       details.clear();
-      Object.assign(t, { local: 0, localBusy: false, details: 0, ci: 0, ciBusy: false, prs: 0, prsBusy: false, start: 0 });
+      Object.assign(t, { local: 0, localBusy: false, localDone: false, tick: 0, details: 0, ci: 0, ciBusy: false, prs: 0, prsBusy: false, start: 0 });
       version++;
     },
     stop(): void { gen++; for (const child of reads.children) child.kill(); reads = c.gitReads(); t.localBusy = t.ciBusy = t.prsBusy = false; },

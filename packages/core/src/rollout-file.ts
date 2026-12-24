@@ -14,7 +14,12 @@
  * saved.
  */
 import * as fs from 'fs';
-import * as zlib from 'zlib';
+import type * as Zlib from 'zlib';
+
+// node:zlib, loaded when a compressed rollout is first read: the capture hook loads this file on every edit, and nearly
+// every rollout it meets is plain.
+let zlibModule: typeof Zlib | null = null;
+const zlib = (): typeof Zlib => (zlibModule ??= require('zlib') as typeof Zlib);
 
 const ZST = '.zst';
 /** The largest rollout read compressed: it is held whole in memory while it is read. */
@@ -100,7 +105,7 @@ export function rolloutHead(file: string, max: number): { bytes: Buffer; whole: 
         const prefix = Buffer.alloc(Math.min(take, st.size));
         const n = fs.readSync(fd, prefix, 0, prefix.length, 0);
         let out: Buffer | null = null;
-        try { out = unzstd(prefix.subarray(0, n), { maxOutputLength: COMPRESSED_ROLLOUT_MAX_BYTES, finishFlush: CUT_SHORT_OK }); } catch { /* the whole file says why */ }
+        try { out = unzstd(prefix.subarray(0, n), { maxOutputLength: COMPRESSED_ROLLOUT_MAX_BYTES, finishFlush: cutShortOk() }); } catch { /* the whole file says why */ }
         if (out && (out.length >= max || n >= st.size)) return { bytes: out.subarray(0, max), whole: out.length < max };
         if (n >= st.size) break;
       }
@@ -173,11 +178,11 @@ function forgetFailure(file: string): void {
 
 /** Decode a frame cut short up to its last whole block instead of throwing. Node 24.22 throws "unexpected end of file"
  *  for one under the default (ZSTD_e_end), as gunzip does; Node 22.15–22.23 and 24.18 decoded it either way. */
-const CUT_SHORT_OK = zlib.constants.ZSTD_e_flush;
+const cutShortOk = (): number => zlib().constants.ZSTD_e_flush;
 
 /** node:zlib's zstd decoder, or null in a Node without one (before 22.15). */
-function zstdDecompress(): ((b: Buffer, o?: zlib.ZstdOptions) => Buffer) | null {
-  const unzstd = (zlib as { zstdDecompressSync?: (b: Buffer, o?: zlib.ZstdOptions) => Buffer }).zstdDecompressSync;
+function zstdDecompress(): ((b: Buffer, o?: Zlib.ZstdOptions) => Buffer) | null {
+  const unzstd = (zlib() as { zstdDecompressSync?: (b: Buffer, o?: Zlib.ZstdOptions) => Buffer }).zstdDecompressSync;
   return typeof unzstd === 'function' ? unzstd : null;
 }
 
@@ -188,7 +193,7 @@ function decompress(data: Buffer): { bytes: Buffer; damage: string | null } {
   if (!unzstd) throw new Error(`Node ${process.versions.node} cannot decompress zstd (Node 22.15 or later can)`);
   let out: Buffer;
   try {
-    out = unzstd(data, { maxOutputLength: COMPRESSED_ROLLOUT_MAX_BYTES, finishFlush: CUT_SHORT_OK });
+    out = unzstd(data, { maxOutputLength: COMPRESSED_ROLLOUT_MAX_BYTES, finishFlush: cutShortOk() });
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;
     throw new Error(code === 'ERR_BUFFER_TOO_LARGE' ? `larger than ${COMPRESSED_ROLLOUT_MAX_BYTES >> 20} MiB decompressed`

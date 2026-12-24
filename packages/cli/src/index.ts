@@ -2057,7 +2057,7 @@ async function cmdMachine(args: string[]): Promise<void> {
  * (core INDEX_NODES) is OAK's only extra remote runtime need; without it we WARN and leave herdr working rather than
  * fail the add.
  * `distDir` is this bundle's own directory (`__dirname`), which holds the index.js launcher, cli.js
- * (this CLI), capture.js, docs-open.js (the session docs opener) + the sidecar assets.
+ * (this CLI), tui.js (the terminal app), capture.js, docs-open.js (the session docs opener) + the sidecar assets.
  */
 async function installOakStack(target: string, distDir: string, win: import('@oak-observatory/core').WindowsProbe | null): Promise<void> {
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
@@ -2148,7 +2148,7 @@ async function installOakStack(target: string, distDir: string, win: import('@oa
     const mk = ssh(`mkdir -p "$HOME/${stage}/herdr-plugin" "$HOME/.local/bin"`);
     if (mk.status !== 0) { clean(); fail(sshFailure(mk, 'creating ~/.local', `could not create ~/.local on ${target}`)); }
     // webp_dec.wasm: the docs pane's WebP decoder, read from beside the bundle.
-    for (const f of ['cli.js', 'capture.js', 'docs-open.js', 'webp_dec.wasm', 'THIRD_PARTY_NOTICES.md', 'index.js']) {
+    for (const f of ['cli.js', 'tui.js', 'capture.js', 'docs-open.js', 'webp_dec.wasm', 'THIRD_PARTY_NOTICES.md', 'index.js']) {
       const cp = scp([path.join(distDir, f), `${target}:${stage}/${f}`]);
       if (cp.status !== 0) { clean(); fail(copyFailure(cp, `oak/${f}`)); }
     }
@@ -4323,7 +4323,7 @@ function printFeed(res: import('@oak-observatory/core').FeedResult, kind: string
   if (res.note && (heading || res.endedTs)) process.stdout.write(c.dim(`${res.note}\n`));
   if (heading) process.stdout.write('\n');
   if (heading && res.truncated) process.stdout.write(c.dim(`… ${res.truncated} earlier entr${res.truncated === 1 ? 'y' : 'ies'} not shown\n`));
-  const { wrapVisible, stripSgr } = require('@oak-observatory/tui') as typeof import('@oak-observatory/tui');
+  const { wrapVisible, stripSgr } = require('@oak-observatory/tui/dist/textwidth') as typeof import('@oak-observatory/tui/dist/textwidth');
   for (const e of res.entries) {
     if (e.kind === 'output') {
       process.stdout.write(`${e.label}\n`);
@@ -6757,6 +6757,17 @@ function serveViews(): void {
  *  make two calls. */
 function runView(name: string, args: string[]): void {
   switch (name) {
+    case 'docs-list': {
+      const core = require('@oak-observatory/core') as Core;
+      const session = getSessionId(args);
+      const listed = core.listSessionDocs(session, { catchUp: true, budgetMs: 1500 });
+      let store = null;
+      try { store = core.sessionHere(session) ? { copy: core.sessionReplica(session)?.machine ?? null } : null; } catch { /* unreadable */ }
+      let transcripts = null;
+      try { transcripts = core.listSessionTranscripts(session, { agent: (listed.ok ? listed.agent : null) ?? flagValue(args, '--agent') ?? '',
+        cwd: (listed.ok ? listed.cwd : null) ?? flagValue(args, '--root') ?? null }); } catch { /* keep the last reading */ }
+      return emitJson({ session, listed, store, transcripts });
+    }
     case 'docs-summary': {
       const core = require('@oak-observatory/core') as Core;
       return emitJson(core.docsSessionSummary(flagValue(args, '--root') ?? process.cwd(), getSessionId(args)));
@@ -10329,7 +10340,7 @@ function main(): void {
           let res = core.buildIndex();
           for (let pass = 0; pass < 4; pass++) {
             if ('ok' in res) {
-              core.backOffIndexBuild();
+              core.backOffIndexBuild(core.SCHEMA_VERSION);
               return;
             }
             const due = res.handsDueAt;

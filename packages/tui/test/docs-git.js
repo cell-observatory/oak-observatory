@@ -46,7 +46,8 @@ function setup(t, o = {}) {
     readGitHubPrs: (...a) => { counts.prs++; return core.readGitHubPrs(...a); } };
   const writes = [];
   const env = { ...process.env, DISPLAY: o.display === false ? '' : ':99', WAYLAND_DISPLAY: '' };
-  const c = tui.createDocsController({ core: fake, depth: 'none', env, write: (s) => writes.push(s) });
+  const c = tui.createDocsController({ core: fake, depth: 'none', env,
+    listingRead: async ({ session }) => ({ session, listed: fake.listSessionDocs(), store: { copy: null }, transcripts: fake.listSessionTranscripts() }), write: (s) => writes.push(s) });
   t.after(() => { c.close(); process.env.PATH = before; fs.rmSync(dir, { recursive: true, force: true }); });
   c.resize(100, 40);
   c.retarget({ session: SID, kind: 'claude', cwd: r ? r.work : dir });
@@ -436,6 +437,56 @@ test('git source: the cadence by what is shown — 2 s for the tree while a row 
   assert.deepEqual(calls.splice(0), [['runs']], 'the CI tab reads the runs, not the pull requests');
 });
 
+test('git rows: a session file\'s untracked state is looked up, not scanned for each file (0.13.0 review)', () => {
+  const root = path.join(path.sep, 'w');
+  const changes = (untracked) => ({ root, branch: 'b', head: 'a'.repeat(40), upstream: null, ahead: 0, behind: 0, staged: [], unstaged: [], untracked, conflicted: [], unpushed: [], unpushedBase: null, remote: null });
+  const entry = (rel) => ({ file: path.join(root, ...rel.split('/')), access: 'written' });
+  // Exact files, untracked folders, and a sibling whose name only starts like a folder's.
+  const listed = [{ path: 'new.ts' }, { path: 'gen/' }, { path: 'a/b/' }];
+  const files = ['new.ts', 'gen/x.ts', 'gen/deep/y.ts', 'a/b/c.ts', 'a/bc.ts', 'general.ts', 'kept.ts', 'a/new.ts'];
+  const got = Object.fromEntries(git.sessionFiles(files.map(entry), changes(listed)).map((f) => [f.path, f.mark]));
+  assert.deepEqual(got, { 'new.ts': '?', 'gen/x.ts': '?', 'gen/deep/y.ts': '?', 'a/b/c.ts': '?', 'a/bc.ts': '·', 'general.ts': '·', 'kept.ts': '·', 'a/new.ts': '·' });
+  // 2,000 written files against 2,000 untracked ones: the list is read once, not once per file.
+  let reads = 0;
+  const many = Array.from({ length: 2000 }, (_, i) => ({ path: `m${i}/u.txt` }));
+  const counted = new Proxy(many, { get: (a, k, r) => { if (typeof k === 'string' && /^\d+$/.test(k)) reads++; return Reflect.get(a, k, r); } });
+  const rows = git.sessionFiles(Array.from({ length: 2000 }, (_, i) => entry(`m${i}/w.ts`)), changes(counted));
+  assert.equal(rows.length, 2000);
+  assert.ok(reads <= 2 * many.length, `${reads} reads of the untracked list`);
+});
+
+test('git source: a tree read that takes most of its interval still leaves GitHub its turn (0.13.0 review)', async () => {
+  // Each 1.8 s tree read was due again at the first 400 ms tick after it ended and started there, before GitHub was
+  // asked: GitHub waits for a read under way, so CI and PR rows said "reading…" for good.
+  const local = { ok: true, readMs: 0, durationMs: 0, commits: [], worktrees: [], changes: { root: '/w', branch: 'b', head: 'a'.repeat(40), upstream: null, ahead: 0, behind: 0,
+    staged: [], unstaged: [], untracked: [], conflicted: [], unpushed: [], unpushedBase: null, remote: { name: 'origin', url: '', github: { host: 'github.com', repo: 'o/r', spec: 'o/r', url: 'https://github.com/o/r' } } } };
+  const run = async (readMs) => {
+    const calls = { local: 0, runs: 0, prs: 0 };
+    let pending = null, began = 0;
+    const c = { ...core, sessionStartMs: () => 1, gitReads: core.gitReads,
+      readGitLocal: () => { calls.local++; return new Promise((res) => { pending = res; }); },
+      readGitHubRuns: async () => { calls.runs++; return { ok: true, at: 0, data: { branch: [], main: [] } }; },
+      readGitHubPrs: async () => { calls.prs++; return { ok: true, at: 0, data: [] }; } };
+    const src = git.createGitSource({ core: c, cwd: () => '/w', session: () => 's', changed: () => {} });
+    const flush = () => new Promise((res) => setImmediate(res));
+    const shown = { list: true, rail: false, tab: null, ghRows: () => true };
+    for (let now = 1e9; now <= 1e9 + 12000; now += 400) {
+      if (pending && now - began >= readMs) { const res = pending; pending = null; res(local); await flush(); }
+      const before = calls.local;
+      src.tick(shown, now);
+      if (calls.local !== before) began = now;
+      await flush();
+    }
+    src.stop();
+    return calls;
+  };
+  const quick = await run(100);
+  assert.ok(quick.runs >= 1 && quick.prs >= 1 && quick.local >= 5, `quick reads: ${JSON.stringify(quick)}`);
+  const slow = await run(1800);
+  assert.ok(slow.runs >= 1 && slow.prs >= 1, `GitHub is read between 1.8 s tree reads: ${JSON.stringify(slow)}`);
+  assert.ok(slow.local >= 4, `the tree is still read: ${JSON.stringify(slow)}`);
+});
+
 test('git source: a read still under way when the pane follows another session is dropped when it finishes', async () => {
   const pending = [];
   const later = (value) => new Promise((res) => pending.push(() => res(value)));
@@ -483,7 +534,8 @@ test('git rows in the Observatory: a pinned local session has them; a session on
     listSessionDocs: () => ({ ok: true, files: r.entries, cwd: r.work, agent: 'claude', title: 'Synthetic', sources: [] }),
     listSessionTranscripts: () => ({ subagents: [], sideChats: [] }), readGitLocal: (...a) => { localReads++; return core.readGitLocal(...a); } };
   const state = { observatory: { machines: [{ id: 'here', local: true, label: 'this machine' }, { id: 'away', local: false, label: 'remote-box' }] } };
-  const host = tui.createObservatoryDocs(injected, state, { depth: 'none' });
+  const host = tui.createObservatoryDocs(injected, state, { depth: 'none',
+    listingRead: async ({ session }) => ({ session, listed: injected.listSessionDocs(), store: { copy: null }, transcripts: injected.listSessionTranscripts() }) });
   t.after(() => { host.close(); process.env.PATH = before; fs.rmSync(dir, { recursive: true, force: true }); });
   const viewports = [{ id: 'obs-docs', cols: 100, rows: 40 }], ids = new Set(['obs-docs']);
   const pinned = { machineId: 'here', session: SID, root: r.work };

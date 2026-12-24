@@ -677,17 +677,18 @@ export async function ensureHerdr(opts: EnsureHerdrOptions = {}): Promise<HerdrR
     const theme = themeNameAbsent(before ?? '');
     // The session docs key (prefix+f), only where it is free, and only once: a mark beside the file records that the
     // binding was there, so one the person removes stays removed. A `keys` table this cannot append to gets the snippet instead.
+    // Not on Windows, where herdr loads no docs action or pane of OAK's plugin (it declares them for Linux and macOS).
     const keyMark = `${configFile}.oak-docs-key`;
-    const docsKey: HerdrDocsKeyPlan = fs.existsSync(keyMark) ? { kind: 'present' } : planHerdrDocsKey(before ?? '');
+    const docsKey: HerdrDocsKeyPlan | null = platform === 'win32' ? null : fs.existsSync(keyMark) ? { kind: 'present' } : planHerdrDocsKey(before ?? '');
     const markKey = (): void => {
       try {
         fs.writeFileSync(keyMark, `OAK bound ${HERDR_DOCS_KEY} to ${HERDR_DOCS_ACTION} in ${path.basename(configFile)}, or found the action bound, and does not add it again. Delete this file to have OAK add it again.\n`);
       } catch { /* without the mark, a binding the person removes comes back on the next run */ }
     };
-    if (docsKey.kind === 'present' && !fs.existsSync(keyMark)) markKey();
-    if (docsKey.kind === 'manual') report.warnings.push(`OAK did not add its session docs key to ${configFile} (${docsKey.why}); to use ${HERDR_DOCS_KEY} for it, add:\n${herdrDocsKeySnippet()}`);
-    else if (docsKey.kind === 'taken') report.warnings.push(`${HERDR_DOCS_KEY} is bound to ${docsKey.by} in herdr, so OAK left it; bind ${HERDR_DOCS_ACTION} to a free key to open selected paths in the session docs pane`);
-    const keyAdd = docsKey.kind === 'add';
+    if (docsKey?.kind === 'present' && !fs.existsSync(keyMark)) markKey();
+    if (docsKey?.kind === 'manual') report.warnings.push(`OAK did not add its session docs key to ${configFile} (${docsKey.why}); to use ${HERDR_DOCS_KEY} for it, add:\n${herdrDocsKeySnippet()}`);
+    else if (docsKey?.kind === 'taken') report.warnings.push(`${HERDR_DOCS_KEY} is bound to ${docsKey.by} in herdr, so OAK left it; bind ${HERDR_DOCS_ACTION} to a free key to open selected paths in the session docs pane`);
+    const keyAdd = docsKey?.kind === 'add';
     const defaults = [sidebar ? 'sidebar widths' : '', theme ? 'gruvbox theme' : '', keyAdd ? `session docs key (${HERDR_DOCS_KEY})` : ''].filter(Boolean).join(' and ');
     const check = (): { ok: boolean; said: string } => {
       const r = run(bin, ['config', 'check']);

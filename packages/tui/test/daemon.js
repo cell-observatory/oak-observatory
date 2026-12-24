@@ -220,7 +220,12 @@ test('focus: live socket round trip', async t => {
 test('focus server: a zombie counts as stopped where the server is started, stopped and reported', { skip: process.platform === 'win32' && 'POSIX processes' }, async t => {
   const { spawn } = require('node:child_process');
   // The shell backgrounds a short process, then becomes `sleep`, which never collects it: a zombie for as long as it sleeps.
-  const parent = spawn('/bin/sh', ['-c', 'sleep 0 & echo $!; exec sleep 30'], { stdio: ['ignore', 'pipe', 'ignore'] });
+  // The child exits only once the parent's new program has written `ready`: one that exited before the exec was reaped by
+  // the shell it replaced, and no zombie was left to read (seen on a loaded machine).
+  const ready = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'oak-zombie-')), 'ready');
+  t.after(() => fs.rmSync(path.dirname(ready), { recursive: true, force: true }));
+  const parent = spawn('/bin/sh', ['-c', '/bin/sh -c \'while [ ! -e "$1" ]; do sleep 0.01; done\' child "$1" & echo $!; exec /bin/sh -c \': > "$1"; exec sleep 30\' sh "$1"', 'sh', ready],
+    { stdio: ['ignore', 'pipe', 'ignore'] });
   t.after(() => parent.kill('SIGKILL'));
   const zombie = Number((await new Promise(resolve => parent.stdout.once('data', resolve))).toString().trim());
   for (let i = 0; i < 50; i++) {
@@ -291,11 +296,13 @@ test('focus server: a process name holding ") " does not decide whether it is a 
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   // The shell under each name, not sleep: Rust coreutils' sleep (Ubuntu 26.04's) refuses to run under another name, so
   // neither process was there, and Node renames its main thread. The parent waits in `read` on a FIFO nobody writes to,
-  // and reaps no child it did not start.
+  // and reaps no child it did not start. The child exits only once the parent's new program has written `ready`: one that
+  // exited before the exec was reaped by the shell it replaced, and no zombie was left to read.
   for (const name of ['z) S z', 's) Z s']) fs.symlinkSync('/bin/sh', path.join(dir, name));
   const fifo = path.join(dir, 'fifo');
   assert.equal(spawnSync('mkfifo', [fifo]).status, 0, 'control: a FIFO for the parent to wait on');
-  const parent = spawn('/bin/sh', ['-c', '"$1" -c "" & echo $!; exec "$2" -c \'read x < "$1"\' "$2" "$3"', 'sh', path.join(dir, 'z) S z'), path.join(dir, 's) Z s'), fifo], { stdio: ['ignore', 'pipe', 'ignore'] });
+  const parent = spawn('/bin/sh', ['-c', '"$1" -c \'while [ ! -e "$1" ]; do sleep 0.01; done\' child "$4" & echo $!; exec "$2" -c \': > "$2"; read x < "$1"\' "$2" "$3" "$4"',
+    'sh', path.join(dir, 'z) S z'), path.join(dir, 's) Z s'), fifo, path.join(dir, 'ready')], { stdio: ['ignore', 'pipe', 'ignore'] });
   t.after(() => parent.kill('SIGKILL'));
   const zombie = Number((await new Promise(resolve => parent.stdout.once('data', resolve))).toString().trim());
   const stat = pid => { try { return fs.readFileSync(`/proc/${pid}/stat`, 'utf8'); } catch { return ''; } };

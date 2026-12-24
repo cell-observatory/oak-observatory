@@ -1,6 +1,7 @@
-# OAK's herdr plugin — one action, so "open this pane's conversation in OAK" appears in herdr's own
-# action list and keymap, and one startup hook that restarts the system monitor in the `home`
-# workspace's `btop` tab. Linked (not installed from GitHub) by `ensureHerdr()`, which passes the
+# OAK's herdr plugin — the "Open in OAK" action, so "open this pane's conversation in OAK" appears in
+# herdr's own action list and keymap; on Linux and macOS, the session docs pane and the trace file
+# viewer, with their actions, focus hook and file:// link handler; and one startup hook that restarts
+# the system monitor in the `home` workspace's `btop` tab. Linked (not installed from GitHub) by `ensureHerdr()`, which passes the
 # absolute path of this directory to `herdr plugin link`; herdr rereads this file at every server start.
 #
 # `version` is the PLUGIN's version and deliberately tracks nothing: OAK's version:check gate syncs
