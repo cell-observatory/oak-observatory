@@ -1163,6 +1163,24 @@ test('index: a session written to while its listing is read is indexed as of the
 // CPU quota, 2026-12-10). A reader that never took the lease from a live process left the index behind a build stuck in
 // one long step, which holds the build lock as well, so no other build could start: for up to six hours (the build
 // lock's horizon), where 0.12.1's readers took a lapsed lease over after 30 s.
+// A no-wait lease attempt lowers the connection's busy timeout for that one transaction: left lowered, every later write
+// on that connection fails at once while another process writes, instead of waiting its 5 seconds.
+test('index: a lease attempt that does not wait restores the connection\'s busy timeout, taken or refused', { skip }, (t) => {
+  indexFixture(t, core);
+  const mine = core.openIndex(), other = core.openIndex();
+  assert.ok(mine.ok && other.ok);
+  const timeout = () => Object.values(mine.db.prepare('PRAGMA busy_timeout').get())[0];
+  try {
+    assert.equal(timeout(), 5000, 'control: the connection waits 5 s');
+    assert.equal(core.tryLease(mine.db, Date.now(), 'no-wait', 0, 0), true);
+    assert.equal(timeout(), 5000, 'restored after a lease taken');
+    other.db.exec('BEGIN IMMEDIATE');
+    try { assert.equal(core.tryLease(mine.db, Date.now(), 'no-wait', 0, 0), false, 'control: refused while another connection writes'); }
+    finally { other.db.exec('ROLLBACK'); }
+    assert.equal(timeout(), 5000, 'restored after a busy refusal');
+  } finally { mine.db.close(); other.db.close(); }
+});
+
 test('index: a reader or a build takes the lease from a live process only once it has renewed nothing for LEASE_HUNG_MS', { skip }, (t) => {
   const f = indexFixture(t, core);
   f.claude('fixture-lapsed', f.work, [ask('One'), reply('l1', [text('x')])]);
