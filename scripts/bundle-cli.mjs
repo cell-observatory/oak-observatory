@@ -13,6 +13,7 @@
 // the terminal app imports must be in CORE; a build that finds another fails, rather than bundling a second copy.
 //
 // Usage: node ../../scripts/bundle-cli.mjs   (from packages/cli)
+import fs from 'node:fs';
 import path from 'node:path';
 import * as esbuild from 'esbuild';
 
@@ -52,10 +53,13 @@ const coreHanded = {
   },
 };
 
-await Promise.all([
-  esbuild.build({ ...common, entryPoints: { cli: 'src/index.ts', capture: 'src/capture.ts', 'docs-open': 'src/docs-open-main.ts' }, outdir: 'dist', plugins: [tuiBeside] }),
+// Both builds are held in memory and written only once both succeed: a failure in one never leaves a new tui.js beside an
+// old cli.js, or the reverse.
+const results = await Promise.all([
+  esbuild.build({ ...common, write: false, entryPoints: { cli: 'src/index.ts', capture: 'src/capture.ts', 'docs-open': 'src/docs-open-main.ts' }, outdir: 'dist', plugins: [tuiBeside] }),
   esbuild.build({
     ...common,
+    write: false,
     stdin: {
       contents: `module.exports = (core) => {\n  Object.assign(require('oak-core-handed'), core);\n  return require('@oak-observatory/tui');\n};\n`,
       resolveDir: path.resolve('src'),
@@ -66,3 +70,9 @@ await Promise.all([
     plugins: [coreHanded],
   }),
 ]);
+for (const { outputFiles } of results) {
+  for (const file of outputFiles) {
+    fs.mkdirSync(path.dirname(file.path), { recursive: true });
+    fs.writeFileSync(file.path, file.contents);
+  }
+}

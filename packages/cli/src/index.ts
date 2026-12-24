@@ -1155,8 +1155,16 @@ async function cmdDoctor(args: string[]): Promise<void> {
   if (notifier) checks.push(notifier);
   if (herdr.check.level !== 'fail') checks.push(...herdrIdentityCheck(), herdrLoginScopeCheck());
   checks.push(await core.diagnoseFocusServer(args.includes('--fix')));
-  const tui = require('@oak-observatory/tui') as typeof import('@oak-observatory/tui');
-  checks.push(await tui.diagnoseNativeSpawn(args.includes('--fix'), { bundle: machineBundle() }));
+  // The terminal app is its own bundle (dist/tui.js): one an install left missing or cut short is a row, not a doctor
+  // that prints nothing.
+  let tui: typeof import('@oak-observatory/tui') | null = null;
+  try { tui = require('@oak-observatory/tui') as typeof import('@oak-observatory/tui'); }
+  catch (error) {
+    checks.push({ id: 'native-spawn', label: 'Native terminal PTY spawn', level: 'fail',
+      detail: `the terminal app (dist/tui.js beside the CLI) could not be loaded: ${String((error as Error).message ?? error).split('\n')[0]}`,
+      fix: 'reinstall OAK (`oak update`, or the installer)' });
+  }
+  if (tui) checks.push(await tui.diagnoseNativeSpawn(args.includes('--fix'), { bundle: machineBundle() }));
   if (herdr.check.level !== 'fail') {
     stopDetachedOnSignals();
     checks.push(...await core.diagnoseHerdrForwarding({ binary: core.findHerdrBin() ?? undefined }));

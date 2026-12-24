@@ -65,12 +65,13 @@ export function takeSavedTabs(stateDir: string, session: string): SavedTabs | nu
 const UPDATE_CHECK_MS = 2000;
 const TARGET_CHECK_MS = 2000;
 
-/** What `oak update` or a rebuild changes of the CLI a pane runs: its entry point (links followed) and the bundle beside
- *  it, each by inode, size and modification time. Empty while the entry point is missing, as during an install. */
+/** What `oak update` or a rebuild changes of the CLI a pane runs: its entry point (links followed) and the bundles beside
+ *  it (the CLI, and the terminal app the pane runs), each by inode, size and modification time. Empty while the entry
+ *  point is missing, as during an install. */
 export function cliStamp(cli: string): string {
   let entry: string;
   try { entry = fs.realpathSync(cli); } catch { return ''; }
-  return [entry, path.join(path.dirname(entry), 'cli.js')].map((file) => {
+  return [entry, path.join(path.dirname(entry), 'cli.js'), path.join(path.dirname(entry), 'tui.js')].map((file) => {
     try { const st = fs.statSync(file); return `${file}\t${st.ino}\t${st.size}\t${st.mtimeMs}`; } catch { return `${file}\t-`; }
   }).join('\n');
 }
@@ -315,7 +316,8 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
     if (!stamp || stamp === startStamp || stamp === refusedStamp || !settled) return;
     if (docs.editing || docs.state.save || docs.state.picker || docs.building) return;
     probing = true;
-    const probe = cliRun(['--version'], 64 * 1024, (r) => {
+    // The new version loads the terminal app this pane would run: `--version` alone loads only the CLI's bundle.
+    const probe = cliRun(['docs', '__pane', '--check'], 64 * 1024, (r) => {
       clearTimeout(timer);
       probing = false;
       if (ended || cliStamp(o.cli!) !== stamp) return;

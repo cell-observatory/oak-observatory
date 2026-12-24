@@ -1967,8 +1967,11 @@ test('docs pane: after its CLI is updated, a pane starts its new version in plac
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-docs-update-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const cli = path.join(dir, 'oak-cli.js');
-  // Each version answers --version as told; the length differs, so the files' stamp does too.
-  const version = (code, note) => fs.writeFileSync(cli, `if (process.argv[2] === '--version') { process.stderr.write(${JSON.stringify(note)}); process.exitCode = ${code}; }\n`);
+  // Each version answers --version, and the pane's check that its terminal app loads (`docs __pane --check`), as told; the
+  // length differs, so the files' stamp does too.
+  const version = (code, note, check = code, checkNote = note) => fs.writeFileSync(cli, `const asked = process.argv.slice(2).join(' ');
+if (asked === '--version') { process.stderr.write(${JSON.stringify(note)}); process.exitCode = ${code}; }
+if (asked === 'docs __pane --check') { process.stderr.write(${JSON.stringify(checkNote)}); process.exitCode = ${check}; }\n`);
   version(0, 'v1');
   const starts = path.join(dir, 'starts');
   const fake = path.join(dir, 'fake-herdr.cjs');
@@ -2034,6 +2037,10 @@ setInterval(() => {
   version(3, 'broken install');
   await until('the failed update was not reported', () => screen().replace(/\s/g, '').includes('itsnewversiondidnotstart(brokeninstall)'));
   assert.equal(lines().length, 1, 'a version that does not start is not started');
+  // One whose CLI answers but whose terminal app does not load (dist/tui.js missing or cut short): not started either.
+  version(0, 'v2 answers', 4, 'terminal app cut short');
+  await until('the broken terminal app was not reported', () => screen().replace(/\s/g, '').includes('itsnewversiondidnotstart(terminalappcutshort)'));
+  assert.equal(lines().length, 1, 'a version whose terminal app does not load is not started');
   // A file open in a tab: the new version opens it again.
   fs.writeFileSync(path.join(dir, 'kept.txt'), 'kept line\n');
   fs.writeFileSync(require('../../core/dist').docsLockFile(path.join(dir, 'plugin-state'), 'w1:t1').replace(/\.lock$/, '.request'), JSON.stringify({ kind: 'show', file: path.join(dir, 'kept.txt') }));
