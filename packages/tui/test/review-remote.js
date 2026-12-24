@@ -1416,7 +1416,7 @@ test("picker search: a hit's excerpt is one line with no ESC, BEL or C1 control 
 
 test('app: choosing what Review shows closes the launch rule; so does a key, paste or click on Review, but not a passing pointer', () => {
   const out = {};
-  const target = appPart('targetReview', { tabs: [{ id: 'review' }], state: { observatory: { machines: [] } }, sessionMachines: new Map(), adoptOpen: true }, out);
+  const target = appPart('targetReview', { tabs: [{ id: 'review' }], state: { observatory: { machines: [] } }, sessionMachines: new Map(), adoptOpen: true, tabKeySeq: 0 }, out);
   assert.equal(target('s'), 0);
   assert.equal(out.context.adoptOpen, false);
   const picked = {};
@@ -1428,7 +1428,7 @@ test('app: choosing what Review shows closes the launch rule; so does a key, pas
   const tabKeyOf = appPart('tabKeyOf', { TAB_KEYS: require('../dist').TAB_KEYS });
   const settle = (tab, ev) => {
     const o = {};
-    const onEvent = appPart('onEvent', { tabs: [{ id: tab }], active: 0, adoptOpen: true, tabKeyOf,
+    const onEvent = appPart('onEvent', { tabs: [{ id: tab }], active: 0, adoptOpen: true, tabKeySeq: 0, tabKeyOf,
       layout: () => ({}), hitTest: (_lay, _col, row) => (row === 0 ? { t: 'tabbar' } : { t: 'body' }) }, o);
     try { onEvent(ev); } catch { /* the rest of the dispatcher is not bound here: the gate at its top ran */ }
     return o.context.adoptOpen;

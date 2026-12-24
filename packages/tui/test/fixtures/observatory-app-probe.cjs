@@ -336,10 +336,24 @@ const at = (text, where = () => true) => {
   return { row: row + 1, col: textwidth.displayWidth(lines[row].slice(0, lines[row].indexOf(text))) + 1 };
 };
 const masterCols = Math.floor(140 * 0.3); // the Observatory master's width at 140 columns; the conversation starts past it
+const serveWorker = backend.createServeWorker;
+backend.createServeWorker = (...args) => {
+  const worker = serveWorker(...args);
+  return { ...worker, request(views, args) {
+    if (check?.startsWith('session-docs') && views.includes('docs-list')) {
+      const session = args[args.indexOf('--session') + 1];
+      return Promise.resolve(JSON.stringify({ 'docs-list': { session, listed: core.listSessionDocs(session),
+        store: { copy: null }, transcripts: core.listSessionTranscripts() } }));
+    }
+    return worker.request(views, args);
+  } };
+};
 (async () => {
   tui.runTui(core, ['--session','claude-conversation','--no-server', ...(check?.startsWith('once') ? ['--once'] : []), ...(check === 'fixed-tabs' ? ['--native', 'unused-command'] : []),
     ...(check === 'tick-flag' ? ['--tick', '7'] : []), ...(check === 'sync-stamp' ? ['--tick', '1'] : [])], () => 'claude-conversation');
+  // Until the first frame: `--once` paints once its Docs reads settle, which a loaded machine can take well past one wait.
   await wait();
+  for (const end = Date.now() + 10000; !state && Date.now() < end;) await wait();
   assert.equal(active(), 'observatory'); assert.equal(spawns.length, 0, 'lazy native startup');
   if (check) {
     if (check === 'docs-summary-jump') {
@@ -423,6 +437,36 @@ const masterCols = Math.floor(140 * 0.3); // the Observatory master's width at 1
       await key('\x1b[17~'); await key('\x11');
       assert.match(state.status, /press ctrl\+q again to exit/);
       assert.ok(!doc().view.collapsed, 'quit is not a docs hide');
+    } else if (check === 'session-docs-paste') {
+      for (const k of ['TMUX', 'SSH_CONNECTION', 'SSH_TTY', 'WSL_DISTRO_NAME', 'WSLENV']) delete process.env[k];
+      const doc = () => state.docs['obs-docs'];
+      const paste = text => key('\x1b[200~' + text + '\x1b[201~');
+      let clipboard = '', reads = 0;
+      clipTools[pasteTool] = () => {
+        reads++;
+        const { EventEmitter } = require('events'), child = new EventEmitter(); child.stdout = new EventEmitter();
+        queueMicrotask(() => { child.stdout.emit('data', Buffer.from(clipboard)); child.emit('exit', 0); });
+        return child;
+      };
+      await key('d'); await key('\x1b[17~'); await key('\r'); await key('\x06');
+      await paste('Search\tthis');
+      assert.equal(tui.activeDocsTab(doc().view).search.query, 'Search this');
+      clipboard = ' paragraph'; await key('\x16');
+      assert.equal(tui.activeDocsTab(doc().view).search.query, 'Search this paragraph');
+      await key('\x1b');
+      const before = tui.activeDocsTab(doc().view), asked = reads;
+      await paste('>exT\r\x03'); await key('\x16');
+      assert.deepEqual(tui.activeDocsTab(doc().view), before, 'paste cannot run document commands');
+      assert.equal(reads, asked, 'Ctrl+V without a text field never reads the clipboard');
+      const plus = at(' + ', c => c > 100);
+      await mouse(0, plus); await mouse(0, plus, true);
+      await paste('session'); clipboard = '-notes'; await key('\x16');
+      assert.equal(doc().view.filter, 'session-notes');
+      // The export field uses the same insertion door, and Enter is never synthesized from pasted newlines.
+      doc().view.save = { file: '', lines: [], scroll: 0, overwrites: false };
+      await paste('saved'); clipboard = '.json'; await key('\x16');
+      assert.equal(doc().view.save.file, 'saved.json');
+      assert.ok(!cliRuns.some(args => args[0] === 'export' && args.includes('--out')));
     } else if (check === 'session-docs-select') {
       delete process.env.TMUX; // inside tmux the copy goes through `tmux load-buffer`; this reads the escape
       const doc = () => state.docs['obs-docs'];
@@ -1040,6 +1084,26 @@ const masterCols = Math.floor(140 * 0.3); // the Observatory master's width at 1
       assert.ok(state.views, 'and the Observatory its views');
       assert.match(state.status, /^answer the pending question first/);
       state.confirm = null;
+    } else if (check?.startsWith('tab-keys-newer-')) {
+      const F1 = '\x1bOP', F2 = '\x1bOQ', F3 = '\x1bOR';
+      await key('d');
+      const pinned = () => state.observatory.details['obs-detail'].selection.session;
+      const review = () => state.tabs.find(t => t.id === 'review').session;
+      assert.equal(pinned(), 'claude-conversation');
+      await key(F1);
+      currentPane = data.observatory.machines[1].snapshot.panes[0];
+      let release; paneGate = new Promise(resolve => { release = resolve; });
+      await key(check === 'tab-keys-newer-review' ? F3 : F2);
+      assert.equal(active(), check === 'tab-keys-newer-review' ? 'review' : 'observatory');
+      if (check === 'tab-keys-newer-pin') await key('d');
+      else if (check === 'tab-keys-newer-mouse') {
+        const title = at('Fix the demo', c => c < masterCols);
+        await mouse(0, title); await mouse(0, title, true);
+      } else await key('\x1b[B');
+      const chosen = [pinned(), review(), state.scopeWorker?.session];
+      assert.notEqual(review(), 'remote-done', 'the newer choice is different from the delayed pane');
+      release(); paneGate = null; await wait(); await wait();
+      assert.deepEqual([pinned(), review(), state.scopeWorker?.session], chosen, 'newer explicit pin or navigation wins');
     } else if (check === 'tab-keys-follow') {
       // From the herdr tab, F2 and F3 raise the Observatory and Review at once and then show the session in herdr's focused
       // pane, as herdr's prefix then M and V do: on the machine that runs it. A shell (no session) leaves each tab as it

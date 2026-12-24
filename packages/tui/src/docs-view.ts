@@ -263,6 +263,35 @@ export function docsKeyIsText(v: DocsView, k: Pick<KeyEvent, 'key' | 'ctrl' | 'a
   return tab.view.kind === 'chooser' && (!!v.filter || /[\p{L}\p{N} ]/u.test(k.key));
 }
 
+/** A paste belongs to a text field, never to the document's single-key commands. */
+export function docsTakesPaste(v: DocsView): boolean {
+  const tab = activeDocsTab(v);
+  return !v.collapsed && (!!v.picker || !!v.save || !!tab.search || tab.view.kind === 'chooser');
+}
+
+export function docsPaste(v: DocsView, raw: string, page: number, doc: RenderedDoc | null): DocsView {
+  if (!docsTakesPaste(v)) return v;
+  const text = raw.replace(/[\r\n\t]+/g, ' ').replace(/[\x00-\x1f\x7f-\x9f]/g, '');
+  if (!text) return v;
+  v = { ...v, message: '', hover: '' };
+  if (v.picker) return { ...v, picker: { ...v.picker, filter: v.picker.filter + text, cursor: 0, top: null } };
+  if (v.save) return { ...v, save: { ...v.save, file: v.save.file + text } };
+  const tab = activeDocsTab(v);
+  if (tab.view.kind === 'chooser') {
+    v = { ...v, filter: v.filter + text, top: null };
+    return { ...v, cursor: homeCursor(v) };
+  }
+  if (tab.search) {
+    const query = tab.search.query + text;
+    const matches = docMatches(doc, query)?.matches ?? [];
+    const first = matches.findIndex(row => row >= tab.scroll);
+    const match = matches.length ? Math.max(0, first) : -1;
+    return setDocsTab(v, { ...tab, select: undefined, search: { query, match },
+      scroll: match < 0 ? tab.scroll : clamp(matches[match], 0, Math.max(0, (doc?.rows.length ?? 0) - page)) });
+  }
+  return v;
+}
+
 export function docsKey(v0: DocsView, k: KeyEvent, page: number, doc: RenderedDoc | null, embedded = false): DocsAction {
   let v = { ...v0, message: '', hover: '' };
   const ret = (effect: DocsEffect = null): DocsAction => ({ v, effect });

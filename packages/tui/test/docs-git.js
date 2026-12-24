@@ -46,7 +46,8 @@ function setup(t, o = {}) {
     readGitHubPrs: (...a) => { counts.prs++; return core.readGitHubPrs(...a); } };
   const writes = [];
   const env = { ...process.env, DISPLAY: o.display === false ? '' : ':99', WAYLAND_DISPLAY: '' };
-  const c = tui.createDocsController({ core: fake, depth: 'none', env, write: (s) => writes.push(s) });
+  const c = tui.createDocsController({ core: fake, depth: 'none', env,
+    listingRead: async ({ session }) => ({ session, listed: fake.listSessionDocs(), store: { copy: null }, transcripts: fake.listSessionTranscripts() }), write: (s) => writes.push(s) });
   t.after(() => { c.close(); process.env.PATH = before; fs.rmSync(dir, { recursive: true, force: true }); });
   c.resize(100, 40);
   c.retarget({ session: SID, kind: 'claude', cwd: r ? r.work : dir });
@@ -533,7 +534,8 @@ test('git rows in the Observatory: a pinned local session has them; a session on
     listSessionDocs: () => ({ ok: true, files: r.entries, cwd: r.work, agent: 'claude', title: 'Synthetic', sources: [] }),
     listSessionTranscripts: () => ({ subagents: [], sideChats: [] }), readGitLocal: (...a) => { localReads++; return core.readGitLocal(...a); } };
   const state = { observatory: { machines: [{ id: 'here', local: true, label: 'this machine' }, { id: 'away', local: false, label: 'remote-box' }] } };
-  const host = tui.createObservatoryDocs(injected, state, { depth: 'none' });
+  const host = tui.createObservatoryDocs(injected, state, { depth: 'none',
+    listingRead: async ({ session }) => ({ session, listed: injected.listSessionDocs(), store: { copy: null }, transcripts: injected.listSessionTranscripts() }) });
   t.after(() => { host.close(); process.env.PATH = before; fs.rmSync(dir, { recursive: true, force: true }); });
   const viewports = [{ id: 'obs-docs', cols: 100, rows: 40 }], ids = new Set(['obs-docs']);
   const pinned = { machineId: 'here', session: SID, root: r.work };

@@ -580,6 +580,8 @@ export function createGitSource(o: GitSourceOptions) {
   return {
     get data(): GitData { return data; },
     get version(): number { return version; },
+    /** A read is under way. */
+    get busy(): boolean { return t.localBusy || t.ciBusy || t.prsBusy || [...details.values()].some((d) => d.busy); },
     detail(x: GitDetail): GitDetailData | null { return details.get(detailKey(x))?.data ?? null; },
     /** Start what is due for what is shown. True when a read started. */
     tick(shown: GitShown, now = Date.now()): boolean {

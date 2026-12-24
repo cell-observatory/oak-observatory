@@ -6757,6 +6757,17 @@ function serveViews(): void {
  *  make two calls. */
 function runView(name: string, args: string[]): void {
   switch (name) {
+    case 'docs-list': {
+      const core = require('@oak-observatory/core') as Core;
+      const session = getSessionId(args);
+      const listed = core.listSessionDocs(session, { catchUp: true, budgetMs: 1500 });
+      let store = null;
+      try { store = core.sessionHere(session) ? { copy: core.sessionReplica(session)?.machine ?? null } : null; } catch { /* unreadable */ }
+      let transcripts = null;
+      try { transcripts = core.listSessionTranscripts(session, { agent: (listed.ok ? listed.agent : null) ?? flagValue(args, '--agent') ?? '',
+        cwd: (listed.ok ? listed.cwd : null) ?? flagValue(args, '--root') ?? null }); } catch { /* keep the last reading */ }
+      return emitJson({ session, listed, store, transcripts });
+    }
     case 'docs-summary': {
       const core = require('@oak-observatory/core') as Core;
       return emitJson(core.docsSessionSummary(flagValue(args, '--root') ?? process.cwd(), getSessionId(args)));
