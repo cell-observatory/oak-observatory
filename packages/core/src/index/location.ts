@@ -160,9 +160,15 @@ export function liftOlderBackoff(schema: number): void {
   try {
     const claim = kickClaim();
     if (fs.statSync(claim).mtimeMs <= Date.now() + CLAIM_AHEAD_MS) return;
-    const named = / schema (\d+)$/.exec(fs.readFileSync(claim, 'utf8'));
-    if (named && Number(named[1]) >= schema) return;
-    fs.rmSync(claim, { force: true });
+    // A backoff only: an older OAK's names its pid alone, this one's its schema version. A kick's claim (pid, time,
+    // token) dated ahead by a file server's clock is no backoff, and stays.
+    const text = fs.readFileSync(claim, 'utf8').trim();
+    const named = /^\d+ backoff schema (\d+)$/.exec(text);
+    if (named ? Number(named[1]) >= schema : !/^\d+$/.test(text)) return;
+    // Dated now, not removed: a kick of either version then waits a minute, as after any build started. Removed, an older
+    // OAK's hook started another build at once, which failed and backed off again, for each lift.
+    const now = new Date();
+    fs.utimesSync(claim, now, now);
   } catch {
     /* no claim, or none to lift */
   }

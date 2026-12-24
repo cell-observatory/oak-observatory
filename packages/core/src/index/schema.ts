@@ -837,7 +837,16 @@ DELETE FROM ingest_state WHERE source IN (SELECT 'unit:log:' || e.machine_id || 
   UNION SELECT 'unit:work:' || machine_id || ':' || session_id FROM workflow_runs);
 `;
 
-export const MIGRATIONS: readonly string[] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14];
+/**
+ * Schema version 15: an index a 0.13.0 pre-release migrated to 14 read the log of a session oak sync pulled and once
+ * resumed here as this machine's, after that session's store here was cleaned, and marked the edits that the session's
+ * own machine's record log had brought as cleared. Where another machine's edits are marked cleared, every other
+ * machine's record log is read again, once, as V7 does, and gives them back as their log says.
+ */
+const V15 = `DELETE FROM ingest_state WHERE kind = 'records' AND machine_id NOT IN (SELECT machine_id FROM machines WHERE is_self = 1)
+  AND EXISTS (SELECT 1 FROM edits WHERE cleared_ms IS NOT NULL AND synced_ms IS NOT NULL AND machine_id NOT IN (SELECT machine_id FROM machines WHERE is_self = 1));`;
+
+export const MIGRATIONS: readonly string[] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
 

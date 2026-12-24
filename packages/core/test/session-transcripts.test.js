@@ -172,6 +172,21 @@ for (const compressed of [false, true]) test(`session transcripts: warm parent i
   fs.unlinkSync(child); assert.equal(list().subagents.length, 0, 'deleted heads leave the inventory');
 });
 
+// A finished subagent's file never changes again: a head that one listing could not read (a passing EMFILE or EIO) is read
+// again by the next, or the subagent stays out of the list for good (0.13.0 release review, round 2).
+test('session transcripts: a child whose head could not be read once is read again by the next listing, its file unchanged', t => {
+  const f = indexFixture(t, core);
+  const file = f.rollout('aa000000-0000-4000-8000-00000000f001', f.work, [{ type: 'event_msg', payload: { type: 'task_complete' } }],
+    { ...spawned(ROOT), timestamp: at(1), agent_nickname: 'Passing failure' });
+  const codex = require('../dist/codex'), head = codex.codexRolloutHead;
+  let fail = true;
+  t.mock.method(codex, 'codexRolloutHead', (read, ...args) => { if (fail && read === file) { fail = false; return null; } return head(read, ...args); });
+  const list = () => core.listSessionTranscripts(ROOT, { agent: 'codex', cwd: f.work }).subagents.map(x => x.title);
+  assert.deepEqual(list(), [], 'control: the failed read leaves it out');
+  assert.equal(fail, false, 'control: its head was asked for');
+  assert.deepEqual(list(), ['Passing failure']);
+});
+
 test('session transcripts: unchanged compressed child facts survive decoded-byte eviction', t => {
   const f = indexFixture(t, core), zlib = require('node:zlib');
   // Four files exceed the decoded cache together. Small records avoid making one giant JSON line the workload.

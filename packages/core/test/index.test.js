@@ -475,19 +475,32 @@ test('index build lock: a backoff an older OAK wrote is lifted once this OAK ope
     assert.ok(ix.ok, ix.reason);
     ix.close();
   };
+  // Lifted: dated now, not removed, so a kick of either version waits a minute, as after any build started (removed, a
+  // 0.12.1 hook started another doomed build at once for each lift); a kick for a moved hand goes ahead.
+  const lifted = (what) => {
+    assert.ok(Math.abs(fs.statSync(claim).mtimeMs - Date.now()) < 5000, `${what}: dated now, not an hour ahead`);
+    assert.equal(core.kickIndexBuild(stub), false, `${what}: a kick then waits its minute`);
+    assert.equal(core.kickIndexBuild(stub, { now: true }), true, `${what}: one for a moved hand goes ahead`);
+  };
   // As 0.12.1 writes one: its pid alone.
   backoff('4242');
   assert.equal(core.kickIndexBuild(stub), false, 'control: the backoff holds a kick off');
   opened();
-  assert.equal(core.kickIndexBuild(stub), true, 'lifted once this OAK opened the index');
+  lifted('lifted once this OAK opened the index');
   // One that names an older schema version than this OAK knows is lifted too, and so is one the status line's usage
   // readout finds, which opens the index as well.
   backoff(`4242 backoff schema ${core.SCHEMA_VERSION - 1}`);
   opened();
-  assert.equal(core.kickIndexBuild(stub), true, 'an older version\'s');
+  lifted('an older version\'s');
   backoff('4242');
   assert.ok(core.indexedUsageTotals({ fiveReset: null, weekReset: null }), 'control: the readout read the index');
-  assert.equal(core.kickIndexBuild(stub), true, 'lifted once the status line\'s readout opened the index');
+  lifted('lifted once the status line\'s readout opened the index');
+  // A kick's own claim, dated ahead by a file server's clock, is no backoff: it stays as it is.
+  fs.writeFileSync(claim, `4242 ${Date.now()} 0.5`);
+  const ahead = new Date(Date.now() + 5000);
+  fs.utimesSync(claim, ahead, ahead);
+  opened();
+  assert.ok(fs.statSync(claim).mtimeMs > Date.now() + 2000, 'a kick\'s claim dated ahead stays dated ahead');
   // This OAK's own stands, and a newer one's.
   core.backOffIndexBuild(core.SCHEMA_VERSION);
   assert.ok(fs.statSync(claim).mtimeMs > Date.now() + 60_000, 'control: this OAK\'s backoff is dated ahead');

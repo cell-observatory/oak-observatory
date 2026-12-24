@@ -116,7 +116,11 @@ function codexChildren(): Map<string, ChildHead> {
     const stamp = `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
     const cached = childHeads.get(file);
     if (cached?.stamp === stamp) { current.set(file, cached); continue; }
-    const m = codexRolloutHead(file, true)?.meta as ChildMeta | null | undefined;
+    // A head that could not be read (a passing EMFILE or EIO) is not kept: a finished subagent's file never changes again,
+    // so it would stay out of the list for good. The next listing reads it again.
+    const head = codexRolloutHead(file, true);
+    if (!head) continue;
+    const m = head.meta as ChildMeta | null | undefined;
     const spawn = (m?.source as { subagent?: { thread_spawn?: Record<string, unknown> } } | undefined)?.subagent?.thread_spawn;
     // Retain just the fields the chooser needs, including a null for an unreadable or unrelated head.
     const meta: ChildMeta | null = m && (str(spawn?.parent_thread_id) || m.attached_thread === true) ? { id: str(m.id), timestamp: str(m.timestamp),
