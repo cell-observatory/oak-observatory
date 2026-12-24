@@ -8,6 +8,8 @@ the release notes.
 
 ## [Unreleased]
 
+## [0.13.0] — 2026-12-23
+
 ### Added
 - The session docs pane draws a `.patch` or `.diff` file, and a `diff` or `patch` code block in markdown, in its diff
   tab's colours: file headers bold, hunk headers cyan, additions green and removals red. Both were plain text.
@@ -325,6 +327,8 @@ the release notes.
 - JetBrains' Overview wraps Workers, long session titles and Processes rows within their columns, including after a
   divider moves. The default layout gives Sessions and Workers more room beside the folded Tasks and Workflows
   rails; Processes previously took most of that space while worker rows were cut off.
+- JetBrains names a working subagent's state once in its Workers row. It read "▶ working working": the row put the
+  phase badge, which already holds the word, before the state.
 - herdr's prefix then `M` pins a session that runs on a saved machine on that machine. It pinned it on this machine,
   where no copy exists, so the conversation stayed empty.
 - The session docs pane shows a Codex session's files when the session runs on the shared Codex server but OAK did not
