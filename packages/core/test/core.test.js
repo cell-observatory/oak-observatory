@@ -24650,8 +24650,11 @@ test('statusline: two renders writing the cache together leave it whole (2026-10
   // Nor does a render ended inside its write (a runner's timeout): no later render would write over a name of its own.
   const ended = cp.spawn('bash', [path.join(rig.cdir, 'statusline.sh')], { env: { ...rig.env, PATH: slow + path.delimiter + rig.env.PATH }, detached: true });
   ended.stdin.end(JSON.stringify(session(rig.home, 28)));
-  await new Promise((r) => setTimeout(r, 700)); // inside the held write
-  assert.ok(fs.readdirSync(rig.cdir).some((f) => f.includes('.tmp')), 'control: the write is under way');
+  // Inside the held write: its temporary file is there for the second jq is held. A fixed 700 ms was not always enough
+  // for a slow macOS runner to reach it (2026-12-23).
+  const writing = () => fs.readdirSync(rig.cdir).some((f) => f.includes('.tmp'));
+  for (const end = Date.now() + 15000; Date.now() < end && !writing();) await new Promise((r) => setTimeout(r, 20));
+  assert.ok(writing(), 'control: the write is under way');
   process.kill(-ended.pid, 'SIGTERM');
   await new Promise((r) => ended.on('close', r));
   await new Promise((r) => setTimeout(r, 1500)); // past the held jq's second, had it outlived the render
