@@ -98,11 +98,11 @@ export function rolloutHead(file: string, max: number): { bytes: Buffer; whole: 
   const unzstd = isCompressedRollout(file) ? zstdDecompress() : null;
   const st = unzstd ? fs.statSync(file) : null;
   const kept = st && memo.get(file);
-  // One that would not decompress is not read again while it is unchanged: every listing reads each rollout's head, and
-  // the prefix reads below grow to the whole file before they give up.
+  // One whose head would not decompress is not read again while it is unchanged: every listing reads each rollout's
+  // head, and the prefix reads below grow to the whole file before they give up. One damaged after its head still has it.
   const known = st && failed.get(file);
-  if (st && known && known.ino === st.ino && known.size === st.size && known.mtimeMs === st.mtimeMs) throw new Error(known.reason);
-  if (unzstd && st && !(kept && kept.ino === st.ino && kept.size === st.size && kept.mtimeMs === st.mtimeMs)) {
+  if (st && known?.head && sameFile(known, st)) throw new Error(known.reason);
+  if (unzstd && st && !(kept && sameFile(kept, st))) {
     const fd = fs.openSync(file, 'r');
     try {
       for (let take = max >> 2; ; take *= 4) {
@@ -117,7 +117,14 @@ export function rolloutHead(file: string, max: number): { bytes: Buffer; whole: 
       fs.closeSync(fd);
     }
   }
-  const r = openRollout(file);
+  let r: RolloutReader;
+  try { r = openRollout(file); }
+  catch (e) {
+    // The prefix reads decoded nothing, to the whole file: its head is what will not decompress.
+    const f = st && failed.get(file);
+    if (f && sameFile(f, st)) f.head = true;
+    throw e;
+  }
   try {
     const b = Buffer.alloc(max);
     const n = r.read(b, 0);
@@ -127,26 +134,29 @@ export function rolloutHead(file: string, max: number): { bytes: Buffer; whole: 
   }
 }
 
+/** The file a memo entry was read from: ctime too, so a file rewritten in place with its size and mtime kept is new. */
+interface FileKey { ino: number; size: number; mtimeMs: number; ctimeMs: number }
+const fileKey = (st: fs.Stats): FileKey => ({ ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs });
+const sameFile = (x: FileKey, st: fs.Stats): boolean => x.ino === st.ino && x.size === st.size && x.mtimeMs === st.mtimeMs && x.ctimeMs === st.ctimeMs;
 /** `damage`: why only the start of it decoded (`decompress`), or null when all of it did. */
-const memo = new Map<string, { ino: number; size: number; mtimeMs: number; bytes: Buffer; damage: string | null }>();
+const memo = new Map<string, FileKey & { bytes: Buffer; damage: string | null }>();
 let memoBytes = 0;
 /** The rollouts that would not decompress, with why, kept while they total FAILED_BYTES of path and reason: one is not
  *  read again while it is unchanged. */
-const failed = new Map<string, { ino: number; size: number; mtimeMs: number; reason: string }>();
+const failed = new Map<string, FileKey & { reason: string; head?: boolean }>();
 let failedBytes = 0;
 const FAILED_BYTES = 1 << 20;
 
 /** A compressed rollout's content, decompressed: from the memo while the file is unchanged. */
 function rolloutContent(file: string, st: fs.Stats): { bytes: Buffer; damage: string | null } {
-  const same = (x: { ino: number; size: number; mtimeMs: number }): boolean => x.ino === st.ino && x.size === st.size && x.mtimeMs === st.mtimeMs;
   const kept = memo.get(file);
-  if (kept && same(kept)) {
+  if (kept && sameFile(kept, st)) {
     memo.delete(file);
     memo.set(file, kept);
     return kept;
   }
   const known = failed.get(file);
-  if (known && same(known)) throw new Error(known.reason);
+  if (known && sameFile(known, st)) throw new Error(known.reason);
   let bytes: Buffer, damage: string | null;
   // Read outside the try: a read that fails (a passing EMFILE or EIO) is not a rollout that will not decompress.
   const raw = fs.readFileSync(file);
@@ -160,7 +170,7 @@ function rolloutContent(file: string, st: fs.Stats): { bytes: Buffer; damage: st
       if (failedBytes + file.length + reason.length <= FAILED_BYTES) break;
       forgetFailure(k);
     }
-    failed.set(file, { ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, reason });
+    failed.set(file, { ...fileKey(st), reason });
     failedBytes += file.length + reason.length;
     throw new Error(reason);
   }
@@ -171,7 +181,7 @@ function rolloutContent(file: string, st: fs.Stats): { bytes: Buffer; damage: st
       memo.delete(k);
       memoBytes -= v.bytes.length;
     }
-    memo.set(file, { ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, bytes, damage });
+    memo.set(file, { ...fileKey(st), bytes, damage });
     memoBytes += bytes.length;
   }
   return { bytes, damage };

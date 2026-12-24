@@ -170,6 +170,37 @@ test('a compressed rollout that will not decompress is not read again for its he
   assert.deepEqual(core.codexUnreadableRollouts(), [], 'read again once the error passed');
 });
 
+// A whole read that fails (the doctor's, a turn read's) says nothing of the head: a rollout damaged after its first block
+// still has one. And a damaged rollout put back in place with its size and modification time kept is read again
+// (0.13.0 release review, round 4).
+test('a compressed rollout damaged after its head keeps its head once a whole read of it failed; one restored in place is read again', () => {
+  home();
+  const id = '019a0000-0000-7000-8000-0000000000ee';
+  // Blocks of lines that compress poorly after the head, so the damage lands far past the first block.
+  let seed = 1;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff);
+  const filler = Array.from({ length: 60000 }, (_, n) => JSON.stringify({ timestamp: at(100), type: 'event_msg',
+    payload: { type: 'fixture', n, r: rnd().toString(36) + rnd().toString(36) } })).join('\n') + '\n';
+  const file = place(rolloutText(id, PROMPTS) + filler, { id });
+  const whole = fs.readFileSync(file);
+  const bad = Buffer.from(whole);
+  const from = Math.floor(bad.length * 0.8);
+  for (let i = from; i < from + 64; i++) bad[i] ^= 0xff;
+  fs.writeFileSync(file, bad);
+  fs.utimesSync(file, MTIME, MTIME);
+  assert.equal(core.codexRolloutHead(file, true)?.meta?.id, id, 'control: its head decodes');
+  assert.ok(core.codexUnreadableRollouts().some((u) => u.file === file), 'control: a whole read of it fails');
+  assert.equal(core.codexRolloutHead(file, true)?.meta?.id, id, 'its head is still read after that');
+  // Put back as it was: the same inode, size and modification time; only its change time moves.
+  const was = fs.statSync(file);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  fs.writeFileSync(file, whole);
+  fs.utimesSync(file, MTIME, MTIME);
+  const now = fs.statSync(file);
+  assert.deepEqual([now.ino, now.size, now.mtimeMs], [was.ino, was.size, was.mtimeMs], 'control: a rewrite in place');
+  assert.ok(!core.codexUnreadableRollouts().some((u) => u.file === file), 'restored, it is read again');
+});
+
 test('a compressed rollout that will not decompress crashes nothing and is reported with its reason', () => {
   home();
   const good = place(rolloutText('019a0000-0000-7000-8000-0000000000aa', ['Keep the egret importer']), { id: '019a0000-0000-7000-8000-0000000000aa' });
