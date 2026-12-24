@@ -602,12 +602,22 @@ export function createGitSource(o: GitSourceOptions) {
         const rows = shown.list && (shown.ghRows?.() ?? true);
         return { ci: ciDue && (shown.tab === 'ci' || shown.rail || rows), prs: prsDue && (shown.tab === 'prs' || shown.rail || rows) };
       };
+      // The detail shown (a commit, a run, a PR), when it is due: read after the tree's read, never during it.
+      const detailDue = (): GitDetail | null => {
+        if (!data.local || t.localBusy || !shown.detail) return null;
+        const x = shown.detail;
+        const d = details.get(detailKey(x));
+        const live = x.t === 'run' && d?.data.t === 'run' && d.data.result?.ok && isRunning(d.data.result.data.run);
+        const due = !d ? 0 : x.t === 'commit' ? Infinity : live ? GH_RUNNING_MS : GH_REFRESH_MS;
+        return !d?.busy && (!d || now - d.at >= due) ? x : null;
+      };
       const localDue = !t.localBusy && now - t.local >= (shown.list || shown.tab ? GIT_LOCAL_MS : GIT_RAIL_MS);
       // A tree read that takes most of its interval is due again at the first tick after it ends, and would keep GitHub
-      // waiting for good: when a read ended since the last tick, a moment ago, a due GitHub read goes first and the tree
-      // waits one tick.
+      // and the detail shown waiting for good: when a read ended since the last tick, a moment ago, a due GitHub read or
+      // detail goes first and the tree waits one tick.
       const first = localDue && fresh ? gh() : null;
-      if (localDue && !first?.ci && !first?.prs) {
+      const firstDetail = localDue && fresh ? detailDue() : null;
+      if (localDue && !first?.ci && !first?.prs && !firstDetail) {
         // The other worktrees' state: every read while their tab is shown, every 10 s while the list is.
         readLocal(shown.tab === 'worktrees' || (shown.list && now - t.details >= 10000), now);
         started = true;
@@ -615,14 +625,8 @@ export function createGitSource(o: GitSourceOptions) {
       const go = first ?? gh();
       if (go.ci) { readGh('ci', now); started = true; }
       if (go.prs) { readGh('prs', now); started = true; }
-      if (!data.local || t.localBusy) return started;
-      if (shown.detail) {
-        const x = shown.detail;
-        const d = details.get(detailKey(x));
-        const live = x.t === 'run' && d?.data.t === 'run' && d.data.result?.ok && isRunning(d.data.result.data.run);
-        const due = !d ? 0 : x.t === 'commit' ? Infinity : live ? GH_RUNNING_MS : GH_REFRESH_MS;
-        if (!d?.busy && (!d || now - d.at >= due)) { readDetail(x, now); started = true; }
-      }
+      const detail = firstDetail ?? detailDue();
+      if (detail) { readDetail(detail, now); started = true; }
       return started;
     },
     /** `r`: read everything shown again at the next tick. */

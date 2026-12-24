@@ -455,21 +455,23 @@ test('git rows: a session file\'s untracked state is looked up, not scanned for 
   assert.ok(reads <= 2 * many.length, `${reads} reads of the untracked list`);
 });
 
-test('git source: a tree read that takes most of its interval still leaves GitHub its turn (0.13.0 review)', async () => {
+test('git source: a tree read that takes most of its interval still leaves GitHub and the commit shown their turn (0.13.0 review)', async () => {
   // Each 1.8 s tree read was due again at the first 400 ms tick after it ended and started there, before GitHub was
   // asked: GitHub waits for a read under way, so CI and PR rows said "reading…" for good.
   const local = { ok: true, readMs: 0, durationMs: 0, commits: [], worktrees: [], changes: { root: '/w', branch: 'b', head: 'a'.repeat(40), upstream: null, ahead: 0, behind: 0,
     staged: [], unstaged: [], untracked: [], conflicted: [], unpushed: [], unpushedBase: null, remote: { name: 'origin', url: '', github: { host: 'github.com', repo: 'o/r', spec: 'o/r', url: 'https://github.com/o/r' } } } };
-  const run = async (readMs) => {
-    const calls = { local: 0, runs: 0, prs: 0 };
+  const list = { list: true, rail: false, tab: null, ghRows: () => true };
+  const commit = { list: false, rail: false, tab: 'commits', detail: { t: 'commit', sha: 'c'.repeat(40) } };
+  const run = async (readMs, shown = list) => {
+    const calls = { local: 0, runs: 0, prs: 0, detail: 0 };
     let pending = null, began = 0;
     const c = { ...core, sessionStartMs: () => 1, gitReads: core.gitReads,
       readGitLocal: () => { calls.local++; return new Promise((res) => { pending = res; }); },
       readGitHubRuns: async () => { calls.runs++; return { ok: true, at: 0, data: { branch: [], main: [] } }; },
-      readGitHubPrs: async () => { calls.prs++; return { ok: true, at: 0, data: [] }; } };
+      readGitHubPrs: async () => { calls.prs++; return { ok: true, at: 0, data: [] }; },
+      readCommitPatch: async () => { calls.detail++; return 'synthetic commit patch'; } };
     const src = git.createGitSource({ core: c, cwd: () => '/w', session: () => 's', changed: () => {} });
     const flush = () => new Promise((res) => setImmediate(res));
-    const shown = { list: true, rail: false, tab: null, ghRows: () => true };
     for (let now = 1e9; now <= 1e9 + 12000; now += 400) {
       if (pending && now - began >= readMs) { const res = pending; pending = null; res(local); await flush(); }
       const before = calls.local;
@@ -485,6 +487,11 @@ test('git source: a tree read that takes most of its interval still leaves GitHu
   const slow = await run(1800);
   assert.ok(slow.runs >= 1 && slow.prs >= 1, `GitHub is read between 1.8 s tree reads: ${JSON.stringify(slow)}`);
   assert.ok(slow.local >= 4, `the tree is still read: ${JSON.stringify(slow)}`);
+  // The commit shown on the Commits tab: read once between slow tree reads, as with quick ones.
+  assert.equal((await run(100, commit)).detail, 1, 'control: quick tree reads leave the commit its read');
+  const slowCommit = await run(1800, commit);
+  assert.equal(slowCommit.detail, 1, `the commit is read between 1.8 s tree reads: ${JSON.stringify(slowCommit)}`);
+  assert.ok(slowCommit.local >= 4, `the tree is still read: ${JSON.stringify(slowCommit)}`);
 });
 
 test('git source: a read still under way when the pane follows another session is dropped when it finishes', async () => {

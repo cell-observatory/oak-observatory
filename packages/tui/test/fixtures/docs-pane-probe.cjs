@@ -16,7 +16,7 @@ const sessions = { A: 'alpha', B: 'beta', C: 'gamma' };
 const terminals = { A: 'term-A', B: 'term-B', C: 'term-C' };
 for (const name of ['alpha', 'beta', 'gamma']) fs.writeFileSync(path.join(dir, name + '.md'), '# Synthetic ' + name + '\nneedle λ\n');
 let receive, pulse, docs, options, editing = false, neighbour = 'A', now = Date.now(), reads = 0, clipReads = 0;
-let clipboard = 'needle', afterClose = false;
+let clipboard = 'needle', afterClose = false, hang = false, lastChild = null;
 const targets = [], locks = [], counts = {}, held = new Map(), failing = new Set(), sessionless = new Set();
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const info = pane => ({ pane_id: pane, tab_id: 'tab', terminal_id: terminals[pane] ?? 'term-docs',
@@ -45,8 +45,10 @@ const core = { ...real,
   readGitLocal: async () => ({ ok: false, reason: 'not-a-repo', error: '' }),
   spawnTool: () => {
     clipReads++;
-    const child = new EventEmitter(); child.stdout = new PassThrough(); child.kill = () => {};
-    setImmediate(() => { child.stdout.end(clipboard); child.emit('close', 0); });
+    const child = new EventEmitter(); child.stdout = new PassThrough(); child.killed = false; child.kill = () => { child.killed = true; };
+    lastChild = child;
+    // A clipboard tool that never answers, as a stalled provider does.
+    if (!hang) setImmediate(() => { child.stdout.end(clipboard); child.emit('close', 0); });
     return child;
   },
 };
@@ -196,6 +198,19 @@ const title = () => docs.state.title.split(' · ')[1];
     docs.state = { ...docs.state, active: 0 };
     clipboard = 'beta'; await key('\x16'); await flush();
     assert.equal(docs.state.filter, 'beta');
+  } else if (mode === 'paste-cap') {
+    // As the Observatory does: the first 512 KB, and said.
+    docs.state = { ...docs.state, active: 0 };
+    clipboard = 'x'.repeat(600 * 1024); await key('\x16'); await flush();
+    assert.equal(docs.state.filter.length, 512 * 1024);
+    assert.match(docs.state.message, /Pasted the first 512 KB; the clipboard held more/);
+  } else if (mode === 'paste-end') {
+    docs.state = { ...docs.state, active: 0 };
+    hang = true; await key('\x16');
+    assert.ok(lastChild && !lastChild.killed, 'control: the clipboard read is under way');
+    await key('\x03');
+    assert.ok(exits >= 1, 'control: the pane ended');
+    assert.equal(lastChild.killed, true, 'a pane that ends stops its clipboard read');
   } else assert.fail('unknown probe ' + mode);
   docs.close();
   fs.writeSync(2, `PASS: ${mode}\n`);

@@ -73,6 +73,9 @@ export function docsCitations(text: string, cwd: string): string[] {
 
 const citationTargets = (text: string): string[] =>
   [...text.matchAll(/\]\((?:<([^<>\r\n]+)>|([^\s()]+))\)/g)].map(([, angled, plain]) => angled ?? plain);
+/** A copy of `s` that shares no storage with the string it was cut from: V8 keeps a whole message alive for a short piece
+ *  of it, and the evidence cache keeps the pieces. The JSON round trip keeps lone surrogates as they were. */
+const ownString = (s: string): string => JSON.parse(JSON.stringify(s)) as string;
 
 interface DocsEvidence {
   cursor: number | null;
@@ -113,7 +116,10 @@ function addConversationFiles(files: SessionDoc[], db: DatabaseSync, session: st
   for (const { ts, update } of read.events) {
     if (ts > 0) { start = Math.min(start, ts); end = Math.max(end, ts); }
     if (update.sessionUpdate === 'agent_message_chunk' || update.sessionUpdate === 'user_prompt') {
-      for (const target of citationTargets(update.content.text)) citations.set(target, Math.max(ts, citations.get(target) ?? 0));
+      for (const target of citationTargets(update.content.text)) {
+        const had = citations.get(target);
+        citations.set(had === undefined ? ownString(target) : target, Math.max(ts, had ?? 0));
+      }
     } else if (update.sessionUpdate === 'tool_call' && /^Bash(?: |$)/.test(update.title)) {
       const input = update.rawInput as { command?: unknown; workdir?: unknown; cwd?: unknown } | undefined;
       const workdir = input?.workdir ?? input?.cwd;
@@ -177,6 +183,20 @@ export type DocsListing =
   | { ok: true; files: SessionDoc[]; behind: boolean; indexBehind: boolean; agent: string | null; title: string | null; cwd: string | null; sources: string[] }
   | { ok: false; reason: string };
 
+/** When this process last caught the index up fully for a listing, and how long a listing of an unchanged session goes
+ *  without doing so again. */
+let listingCaughtUpAt = 0;
+const LISTING_CATCH_UP_MS = 30_000;
+
+/** Whether `session` is missing from the index, or one of its own files changed after the index last caught up. */
+function sessionChanged(db: DatabaseSync, session: string, getMeta: typeof import('./index/db').getMeta): boolean {
+  const meta = db.prepare(`SELECT transcript_path, rollout_path FROM sessions WHERE session_id = ? AND machine_id IN (SELECT machine_id FROM machines WHERE is_self = 1)`).get(session) as
+    { transcript_path: string | null; rollout_path: string | null } | undefined;
+  if (!meta) return true;
+  const sources = [meta.transcript_path, meta.rollout_path, logPath(session)].filter((file): file is string => !!file);
+  return newestChange(sources) > Number(getMeta(db, 'caught_up_ms') ?? 0);
+}
+
 /** The newest change to any of `files`, ms. */
 function newestChange(files: string[]): number {
   let newest = 0;
@@ -192,7 +212,16 @@ function newestChange(files: string[]): number {
  */
 export function listSessionDocs(session: string, opts: { catchUp?: boolean; budgetMs?: number; markdownOnly?: boolean } = {}): DocsListing {
   const { openIndexReadOnly, getMeta } = require('./index/db') as typeof import('./index/db');
-  const opened = opts.catchUp ? (require('./index/api') as typeof import('./index/api')).useIndex({ budgetMs: opts.budgetMs, kick: true }) : openIndexReadOnly();
+  type Opened = ReturnType<typeof openIndexReadOnly> | ReturnType<typeof import('./index/api').useIndex>;
+  let opened: Opened = openIndexReadOnly();
+  // An idle Docs pane lists its session every few seconds, and a catch-up walks every source on the machine: catch up
+  // when the index cannot be read as it is, when this session's own files changed since it last caught up, or once in a
+  // while for what they do not show (a subagent's transcript, a sync).
+  if (opts.catchUp && (!opened.ok || Date.now() - listingCaughtUpAt >= LISTING_CATCH_UP_MS || sessionChanged(opened.db, session, getMeta))) {
+    if (opened.ok) opened.close();
+    opened = (require('./index/api') as typeof import('./index/api')).useIndex({ budgetMs: opts.budgetMs, kick: true });
+    if (opened.ok && (opened as { catchUp?: { caughtUp: boolean } }).catchUp?.caughtUp) listingCaughtUpAt = Date.now();
+  }
   if (!opened.ok) return { ok: false, reason: opened.reason };
   try {
     let files = sessionDocsFrom(opened.db, session, regularFile, opts.markdownOnly);

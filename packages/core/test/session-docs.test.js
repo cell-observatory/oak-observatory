@@ -63,6 +63,50 @@ test('session docs: warm discovery replays only appended events and revalidates 
   fs.truncateSync(transcript, 0); assert.deepEqual(list(), []);
 });
 
+// A cited path is a short piece of a long message; V8 keeps the whole message alive for it unless the piece is copied.
+test('session docs: the evidence cache keeps the cited paths, not the long messages they were read from', { skip }, t => {
+  require('node:v8').setFlagsFromString('--expose-gc');
+  const gc = require('node:vm').runInNewContext('gc');
+  const { clearFsCache } = require('../dist/fscache');
+  const f = indexFixture(t, core);
+  const sessions = Array.from({ length: 4 }, (_, i) => `0d0c0000-0000-4000-8000-00000000e0${String(i).padStart(2, '0')}`);
+  for (const [i, session] of sessions.entries()) {
+    f.claude(session, f.work, [ask('Inspect synthetic documents', 0), ...Array.from({ length: 4 }, (_, j) => {
+      put(f, `document-${i}-${j}-with-long-name.md`);
+      return reply(`m-${j}`, [{ type: 'text', text: `${'Synthetic explanatory text. '.repeat(38000)} See [it](document-${i}-${j}-with-long-name.md).` }], j + 1);
+    })]);
+  }
+  caughtUp().close();
+  const heap = () => { clearFsCache(); for (let i = 0; i < 4; i++) gc(); return process.memoryUsage().heapUsed; };
+  const before = heap();
+  for (const session of sessions) { const r = core.listSessionDocs(session); assert.ok(r.ok, r.reason); assert.equal(r.files.length, 4); }
+  // About 16 MiB of messages were read; the 16 paths kept are a few hundred bytes.
+  const kept = (heap() - before) / 1048576;
+  assert.ok(kept < 4, `the cache keeps ${kept.toFixed(1)} MiB after reading 4 sessions of 4 MiB each`);
+});
+
+// An idle Docs pane lists its session every few seconds: a catch-up walks every source, so it runs when the session changed.
+test('session docs: a listing that may catch up does so when its session changed, not on every unchanged poll', { skip }, t => {
+  const f = indexFixture(t, core);
+  const first = put(f, 'first.md'), second = put(f, 'second.md');
+  const transcript = f.claude(SESSION, f.work, [ask('Inspect synthetic files', 0), reply('links', [{ type: 'text', text: '[first](first.md)' }], 1)]);
+  caughtUp().close();
+  const api = require('../dist/index/api'), use = api.useIndex;
+  let catchUps = 0;
+  t.mock.method(api, 'useIndex', (...args) => { catchUps++; return use(...args); });
+  const list = () => { const r = core.listSessionDocs(SESSION, { catchUp: true, budgetMs: 5000 }); assert.ok(r.ok, r.reason); return r.files.map(d => d.file); };
+  assert.deepEqual(list(), [first]);
+  const settled = catchUps;
+  assert.deepEqual(list(), [first]);
+  assert.deepEqual(list(), [first]);
+  assert.equal(catchUps, settled, 'an unchanged session lists without catching up');
+  fs.appendFileSync(transcript, f.lines([reply('new-link', [{ type: 'text', text: '[second](second.md)' }], 2)]));
+  assert.deepEqual(list(), [second, first]);
+  assert.equal(catchUps, settled + 1, 'a changed session catches up once');
+  assert.deepEqual(list(), [second, first]);
+  assert.equal(catchUps, settled + 1, 'and then lists without catching up again');
+});
+
 test('session docs: patch results appended after their calls retain write evidence', { skip }, t => {
   const f = indexFixture(t, core), file = put(f, 'from-patch.txt');
   const transcript = f.rollout(SESSION, f.work, [

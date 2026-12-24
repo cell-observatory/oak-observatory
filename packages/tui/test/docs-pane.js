@@ -10,7 +10,7 @@ const { stripSgr, displayWidth } = require('../dist/textwidth');
 
 const key = (k, mods = {}) => ({ t: 'key', key: k, ctrl: false, alt: false, shift: false, ...mods });
 
-for (const check of ['reuse-focus', 'reuse-tick', 'reuse-transient', 'reuse-editing', 'retarget-order', 'retarget-aba', 'retarget-close', 'bounded-refresh', 'paste']) {
+for (const check of ['reuse-focus', 'reuse-tick', 'reuse-transient', 'reuse-editing', 'retarget-order', 'retarget-aba', 'retarget-close', 'bounded-refresh', 'paste', 'paste-cap', 'paste-end']) {
   test(`docs host regression: ${check}`, () => {
     const result = require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, 'fixtures/docs-pane-probe.cjs'), check],
       { encoding: 'utf8', timeout: 10000 });
@@ -254,6 +254,33 @@ test('docs summary: pending files request captured edit ids, never a working tre
   assert.equal(jumps.at(-1).tab, 'review', 'a pending diff jumps to Review regardless of the list cursor');
   c.resize(16, 24); assert.ok(c.snapshot().doc.rows.every(row => displayWidth(row) <= 16));
   assert.equal(spawned.length, 1, 'resizing reuses captured patches');
+});
+
+// A hidden pane brought back, or a pane restarted by an update, reopens its tabs before the worker has listed the session.
+test('docs pane: a transcript tab reopened before the session\'s transcripts are listed shows at once and is read once they are', async t => {
+  const core = require('@oak-observatory/core');
+  let release; const gate = new Promise(resolve => { release = resolve; });
+  const child = (id, title) => ({ kind: 'subagent', agent: 'claude', id, title, status: 'done', ts: 1, depth: 1, parent: null, file: `/missing-synthetic-${id}.jsonl` });
+  const reads = [];
+  const injected = { ...core, sessionHere: () => true, sessionReplica: () => null, logPath: () => '/missing-synthetic-source',
+    sessionTranscriptEvents: (tr) => { reads.push(tr.id); return { events: [], cursor: 1, truncated: 0 }; } };
+  const c = tui.createDocsController({ core: injected, depth: 'none',
+    listingRead: async ({ session }) => { await gate; return { session, listed: { ok: true, files: [], sources: [], cwd: '/workspace', agent: 'claude' },
+      store: { copy: null }, transcripts: { subagents: [child('child-1', 'Synthetic child')], sideChats: [] } }; } });
+  t.after(() => c.close());
+  c.retarget({ session: 'restore-session', cwd: '/workspace' });
+  c.openTranscript('child-1', 'Synthetic child');
+  c.openTranscript('child-gone', 'Removed child');
+  c.openTranscript('child-unsaved');
+  assert.deepEqual(c.state.tabs.map(tab => tab.view.kind === 'transcript' ? tab.view.id : tab.view.kind), ['chooser', 'child-1', 'child-gone'],
+    'saved tabs show at once; a transcript opened by hand still needs the listing');
+  c.prepare(); assert.match(c.snapshot().doc.rows.join('\n'), /Reading the session's transcripts/);
+  assert.deepEqual(reads, []);
+  release(); await c.ready();
+  assert.deepEqual(reads, ['child-1'], 'read once the listing names it');
+  c.prepare(); assert.match(c.snapshot().doc.rows.join('\n'), /This session no longer lists this transcript/);
+  c.state = { ...c.state, active: 1 };
+  c.prepare(); assert.match(c.snapshot().doc.rows.join('\n'), /Nothing in this transcript yet/);
 });
 
 test('docs summary: list order, explicit zeros, distinct pending edits and exact token semantics', () => {

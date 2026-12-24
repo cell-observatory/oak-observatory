@@ -61,6 +61,8 @@ export function takeSavedTabs(stateDir: string, session: string): SavedTabs | nu
     active: Number.isSafeInteger(s.active) ? s.active! : 0, byHand: Array.isArray(s.byHand) ? s.byHand.filter((f) => typeof f === 'string') : [] };
 }
 
+/** The most of the clipboard a Ctrl+V pastes, as in the Observatory. */
+const PASTE_MAX = 512 * 1024;
 /** How often a pane looks whether OAK's files changed under it (`oak update`, a rebuild). */
 const UPDATE_CHECK_MS = 2000;
 const TARGET_CHECK_MS = 2000;
@@ -169,7 +171,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
       const before = docs.state.tabs.length;
       if (view.kind === 'file' && typeof view.file === 'string') show({ file: view.file });
       else if (view.kind === 'diff') { docs.state = showDocsTab(docs.state, { kind: 'diff', title: view.title, file: view.file }); refreshDiff(view.file, true); }
-      else if (view.kind === 'transcript') openTranscript(view.id);
+      else if (view.kind === 'transcript') openTranscript(view.id, view.title);
       else if (view.kind === 'tracelet') openTracelet();
       else if (view.kind === 'summary') docs.openSummary(view.id);
       else if (view.kind === 'trace') openTrace(view.file);
@@ -252,9 +254,12 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
     if (!ended) paint();
   };
 
+  /** Stops a clipboard read under way (Ctrl+V): its child, and the timer that would otherwise stop it. */
+  let cancelPaste: (() => void) | null = null;
   const finish = (opts: { handClosed?: boolean; handoff?: string } = {}): void => {
     if (ended) return;
     ended = true;
+    cancelPaste?.();
     // A pane that ends on the rail was hidden by hand: its tabs are kept, and the agent's next focus does not open it.
     if (docs.state.collapsed && !opts.handClosed) { saveTabs(); opts = { ...opts, handClosed: true }; }
     // Recorded before the process exits: a pane that disappears without it was closed by hand.
@@ -291,6 +296,8 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
   const restart = (): void => {
     const execve = (process as { execve?: (file: string, args: string[], env: NodeJS.ProcessEnv) => never }).execve;
     if (typeof execve !== 'function') return refuseUpdate('OAK was updated: close this pane with herdr\'s close-pane key and open it again to use the new version.');
+    // execve keeps child processes but not timers: a clipboard read is stopped here, or nothing would stop it.
+    cancelPaste?.();
     docs.stop();
     leave();
     try {
@@ -314,7 +321,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
     const settled = stamp === seenStamp;
     seenStamp = stamp;
     if (!stamp || stamp === startStamp || stamp === refusedStamp || !settled) return;
-    if (docs.editing || docs.state.save || docs.state.picker || docs.building) return;
+    if (docs.editing || docs.state.save || docs.state.picker || docs.building || pasting) return;
     probing = true;
     // The new version loads the terminal app this pane would run: `--version` alone loads only the CLI's bundle.
     const probe = cliRun(['docs', '__pane', '--check'], 64 * 1024, (r) => {
@@ -465,19 +472,24 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
       const finish = (code: number | null): void => {
         if (settled) return;
         settled = true;
+        cancelPaste = null;
         clearTimeout(timer);
         if (code !== 0) return read(i + 1);
         pasting = false;
         if (!ended && owner === agent) docs.paste(text);
       };
       const timer = setTimeout(() => { finish(null); child.kill(); }, 2000);
+      // Stopped from outside (the pane ends or restarts): no next tool, and nothing pasted.
+      cancelPaste = () => { settled = true; cancelPaste = null; pasting = false; clearTimeout(timer); child.kill(); };
       child.stdout!.setEncoding('utf8');
       child.stdout!.on('data', (part: string) => {
         if (settled) return;
         text += part;
-        if (text.length > 512 * 1024) {
-          settled = true; pasting = false; clearTimeout(timer); child.kill();
-          say('Clipboard is too large to paste (limit 512 KB).');
+        // As the Observatory does: the first 512 KB, cut where a character ends, and said.
+        if (text.length > PASTE_MAX) {
+          settled = true; cancelPaste = null; pasting = false; clearTimeout(timer); child.kill();
+          if (!ended && owner === agent) docs.paste(core.graphemeHead(text, PASTE_MAX));
+          say(`Pasted the first ${PASTE_MAX / 1024} KB; the clipboard held more.`);
         }
       });
       child.on('error', () => finish(null));
