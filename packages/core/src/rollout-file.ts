@@ -108,10 +108,12 @@ export function rolloutHead(file: string, max: number): { bytes: Buffer; whole: 
       for (let take = max >> 2; ; take *= 4) {
         const prefix = Buffer.alloc(Math.min(take, st.size));
         const n = fs.readSync(fd, prefix, 0, prefix.length, 0);
+        // A short read is the file's end: one cut shorter since its stat was taken is all read here, not read again forever.
+        const end = n >= st.size || n < prefix.length;
         let out: Buffer | null = null;
         try { out = unzstd(prefix.subarray(0, n), { maxOutputLength: COMPRESSED_ROLLOUT_MAX_BYTES, finishFlush: cutShortOk() }); } catch { /* the whole file says why */ }
-        if (out && (out.length >= max || n >= st.size)) return { bytes: out.subarray(0, max), whole: out.length < max };
-        if (n >= st.size) break;
+        if (out && (out.length >= max || end)) return { bytes: out.subarray(0, max), whole: out.length < max };
+        if (end) break;
       }
     } finally {
       fs.closeSync(fd);

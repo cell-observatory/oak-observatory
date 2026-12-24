@@ -201,6 +201,50 @@ test('a compressed rollout damaged after its head keeps its head once a whole re
   assert.ok(!core.codexUnreadableRollouts().some((u) => u.file === file), 'restored, it is read again');
 });
 
+// The head read compared its reads with the size its stat gave: a rollout cut shorter after that stat was read again and
+// again, forever, holding up the listing (0.13.0 release review, round 5). In a child process, so a regression fails here.
+test('a compressed rollout cut shorter after its head read\'s stat still gives its head, and the read ends', () => {
+  home();
+  const id = '019a0000-0000-7000-8000-0000000000ef';
+  const file = place(rolloutText(id, PROMPTS), { id });
+  const script = `const fs = require('node:fs'); const core = require(${JSON.stringify(path.resolve(__dirname, '../dist'))});
+    const file = ${JSON.stringify(file)}, stat = fs.statSync;
+    // The stat taken before the file was cut: a megabyte longer than what is read.
+    fs.statSync = function (f, ...rest) { const st = stat.call(this, f, ...rest); return f === file ? Object.assign(Object.create(Object.getPrototypeOf(st)), st, { size: st.size + (1 << 20) }) : st; };
+    const head = core.codexRolloutHead(file, true);
+    process.stdout.write(String(head?.meta?.id));`;
+  const r = cp.spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', timeout: 20_000, env: process.env });
+  assert.equal(r.error?.code, undefined, 'the read ends');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, id);
+});
+
+// A memo of a rollout that decompressed is keyed on its change time too: replaced in place with its size and modification
+// time kept, its new content is read (0.13.0 release review, round 5).
+test('a compressed rollout replaced in place with its size and modification time kept is read anew', () => {
+  home();
+  // Two sessions' rollouts that compress to the same length: their lengths differ by a few bytes, so 64 hold a pair.
+  const byLength = new Map();
+  for (let i = 0; i < 64; i++) {
+    const id = `019a0000-0000-7000-8000-00000000b0${i.toString(16).padStart(2, '0')}`;
+    const bytes = zlib.zstdCompressSync(Buffer.from(rolloutText(id, PROMPTS)));
+    byLength.set(bytes.length, [...(byLength.get(bytes.length) ?? []), { id, bytes }]);
+  }
+  const [one, two] = [...byLength.values()].find((same) => same.length > 1) ?? [];
+  assert.ok(one && two && two.bytes.length === one.bytes.length, 'control: the replacement is as long');
+  const [a, b, next] = [one.id, two.id, two.bytes];
+  const file = place(rolloutText(a, PROMPTS), { id: a });
+  assert.ok(!core.codexUnreadableRollouts().some((u) => u.file === file), 'control: a whole read decompresses it, and is remembered');
+  assert.equal(core.codexRolloutHead(file, true)?.meta?.id, a, 'control: read from the memo');
+  const was = fs.statSync(file);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  fs.writeFileSync(file, next);
+  fs.utimesSync(file, MTIME, MTIME);
+  const now = fs.statSync(file);
+  assert.deepEqual([now.ino, now.size, now.mtimeMs], [was.ino, was.size, was.mtimeMs], 'control: a rewrite in place');
+  assert.equal(core.codexRolloutHead(file, true)?.meta?.id, b);
+});
+
 test('a compressed rollout that will not decompress crashes nothing and is reported with its reason', () => {
   home();
   const good = place(rolloutText('019a0000-0000-7000-8000-0000000000aa', ['Keep the egret importer']), { id: '019a0000-0000-7000-8000-0000000000aa' });
