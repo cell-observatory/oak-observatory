@@ -118,9 +118,10 @@ Ctrl+Q is not a docs pane key: OAK takes it to quit.
 
 **Updates.** A docs pane runs the OAK it started with. When `oak update` (or a rebuild) replaces
 OAK's files, the pane starts the new version in its place, beside the same agent, within a few
-seconds of the files settling: once the new version answers `--version`, and not while its editor,
-a save prompt, the file picker or a trace build is open, and opens the tabs it had. A new version that
-does not start is named in the pane, which keeps running the version it has.
+seconds of the files settling: once the new version's terminal app loads (`oak docs __pane --check`),
+and not while its editor, a save prompt, the file picker, a trace build or a paste is under way, and
+opens the tabs it had. A new version that does not start is named in the pane, which keeps running
+the version it has.
 
 **Tabs and keys.** The tab bar is laid out as Codex's sidebar's: files and diffs open in tabs
 from its left, the active one shaded, and `+` and `›` sit at its right end. Opening the same file

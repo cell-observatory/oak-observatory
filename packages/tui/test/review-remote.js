@@ -731,7 +731,7 @@ test('app: ^V cuts a paste past its cap where a character ends, and decodes a ch
     appPart('pasteFromClipboard', { takesPaste: () => true, state, schedulePaint() {}, keyForAction: () => '/', REMOTE_CLIPBOARD: false,
       PASTE_MAX: 512 * 1024, pastePlan: () => ({ via: 'tools', tools: [['fixture-paste', []]] }), charCount: tui.charCount, StringDecoder: require('node:string_decoder').StringDecoder,
       routePaste: (text) => setImmediate(() => resolve({ text, status: state.status })),
-      core: { spawnTool: () => child, graphemeHead: require('../../core/dist').graphemeHead } })();
+      core: { spawnTool: () => child, graphemeHead: require('../../core/dist').graphemeHead, graphemeHeadBytes: require('../../core/dist').graphemeHeadBytes } })();
     for (const c of chunks) child.stdout.write(c);
     child.stdout.end();
     child.stdout.on('end', () => setImmediate(() => child.emit('exit', 0)));
@@ -740,6 +740,10 @@ test('app: ^V cuts a paste past its cap where a character ends, and decodes a ch
   const big = await paste([Buffer.from(`${'a'.repeat(MAX - 1)}\u{1F600}tail`)]);
   assert.ok(big.text.isWellFormed() && big.text === 'a'.repeat(MAX - 1), `the paste ends before the emoji the cap fell inside: ${JSON.stringify(big.text.slice(-3))}`);
   assert.match(big.status, /pasted the first 512KB/);
+  // The cap is bytes of UTF-8: 307,200 CJK characters are 921,600 bytes, though fewer than 512 Ki UTF-16 units.
+  const cjk = await paste([Buffer.from('漢'.repeat(300 * 1024))]);
+  assert.equal(Buffer.byteLength(cjk.text), Math.floor(MAX / 3) * 3);
+  assert.match(cjk.status, /pasted the first 512KB/);
   const bytes = Buffer.from('ab\u{1F600}cd');
   const split = await paste([bytes.subarray(0, 3), bytes.subarray(3)]);
   assert.deepEqual(split, { text: 'ab\u{1F600}cd', status: 'pasted 5 chars' }, 'an emoji two reads split arrives whole');

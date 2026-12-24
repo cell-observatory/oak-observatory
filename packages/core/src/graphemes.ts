@@ -98,6 +98,18 @@ export function graphemeHead(s: string, max: number): string {
   return s.slice(0, at);
 }
 
+/** The longest head of `s` that ends where a character does and is at most `maxBytes` bytes of UTF-8: a paste capped
+ *  in bytes, as the terminal app's are. Each UTF-16 unit is one to three bytes, so the cut is searched for. */
+export function graphemeHeadBytes(s: string, maxBytes: number): string {
+  if (Buffer.byteLength(s) <= maxBytes) return s;
+  let lo = 0, hi = Math.min(s.length, Math.max(0, maxBytes));
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (Buffer.byteLength(s.slice(0, mid)) <= maxBytes) lo = mid; else hi = mid - 1;
+  }
+  return graphemeHead(s, lo);
+}
+
 /** `s.slice(-max)` starting where a character does: the longest tail of `s` at most `max` UTF-16 units long. */
 export function graphemeTail(s: string, max: number): string {
   if (max >= s.length) return s;

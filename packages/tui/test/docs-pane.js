@@ -10,7 +10,7 @@ const { stripSgr, displayWidth } = require('../dist/textwidth');
 
 const key = (k, mods = {}) => ({ t: 'key', key: k, ctrl: false, alt: false, shift: false, ...mods });
 
-for (const check of ['reuse-focus', 'reuse-tick', 'reuse-transient', 'reuse-editing', 'retarget-order', 'retarget-aba', 'retarget-close', 'bounded-refresh', 'paste']) {
+for (const check of ['reuse-focus', 'reuse-tick', 'reuse-transient', 'reuse-editing', 'retarget-order', 'retarget-aba', 'retarget-close', 'bounded-refresh', 'paste', 'paste-cap', 'paste-end', 'probe-idle', 'probe-paste', 'probe-editor', 'restore-transcript']) {
   test(`docs host regression: ${check}`, () => {
     const result = require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, 'fixtures/docs-pane-probe.cjs'), check],
       { encoding: 'utf8', timeout: 10000 });
@@ -190,14 +190,17 @@ test('docs listing: the real views worker returns full-text citations while sele
   const core = require('@oak-observatory/core');
   if (!core.indexRuntime().ok) return t.skip('requires node:sqlite');
   const { indexFixture, ask, reply } = require('../../core/test/fixtures/index-fixture.cjs');
+  // Closed before the fixture removes its home (hooks run in the order they are added): Windows refuses to remove the
+  // index while the worker holds it open, and a worker left running keeps this file's process from ever ending.
+  let c;
+  t.after(() => c?.close());
   const f = indexFixture(t, core), session = 'synthetic-worker-docs';
   const file = path.join(f.work, 'cited.md'); fs.writeFileSync(file, '# Synthetic document\n');
   f.claude(session, f.work, [ask('Inspect the document', 0), reply('long-answer', [{ type: 'text', text: 'Synthetic prose. '.repeat(100000) + '[document](cited.md)' }], 1)]);
   let synchronous = 0;
   const noRead = () => { synchronous++; assert.fail('synchronous listing during selection'); };
-  const c = tui.createDocsController({ core: { ...core, listSessionDocs: noRead, listSessionTranscripts: noRead, sessionHere: noRead },
+  c = tui.createDocsController({ core: { ...core, listSessionDocs: noRead, listSessionTranscripts: noRead, sessionHere: noRead },
     cli: path.resolve(__dirname, '../../cli/dist/index.js'), depth: 'none', summaryRead: async () => summaryFixture(session) });
-  t.after(() => c.close());
   let ticks = 0; const timer = setInterval(() => ticks++, 1); t.after(() => clearInterval(timer));
   c.retarget({ session, kind: 'claude', cwd: f.work });
   assert.equal(synchronous, 0); assert.equal(c.state.entries.length, 0);
@@ -254,6 +257,33 @@ test('docs summary: pending files request captured edit ids, never a working tre
   assert.equal(jumps.at(-1).tab, 'review', 'a pending diff jumps to Review regardless of the list cursor');
   c.resize(16, 24); assert.ok(c.snapshot().doc.rows.every(row => displayWidth(row) <= 16));
   assert.equal(spawned.length, 1, 'resizing reuses captured patches');
+});
+
+// A hidden pane brought back, or a pane restarted by an update, reopens its tabs before the worker has listed the session.
+test('docs pane: a transcript tab reopened before the session\'s transcripts are listed shows at once and is read once they are', async t => {
+  const core = require('@oak-observatory/core');
+  let release; const gate = new Promise(resolve => { release = resolve; });
+  const child = (id, title) => ({ kind: 'subagent', agent: 'claude', id, title, status: 'done', ts: 1, depth: 1, parent: null, file: `/missing-synthetic-${id}.jsonl` });
+  const reads = [];
+  const injected = { ...core, sessionHere: () => true, sessionReplica: () => null, logPath: () => '/missing-synthetic-source',
+    sessionTranscriptEvents: (tr) => { reads.push(tr.id); return { events: [], cursor: 1, truncated: 0 }; } };
+  const c = tui.createDocsController({ core: injected, depth: 'none',
+    listingRead: async ({ session }) => { await gate; return { session, listed: { ok: true, files: [], sources: [], cwd: '/workspace', agent: 'claude' },
+      store: { copy: null }, transcripts: { subagents: [child('child-1', 'Synthetic child')], sideChats: [] } }; } });
+  t.after(() => c.close());
+  c.retarget({ session: 'restore-session', cwd: '/workspace' });
+  c.openTranscript('child-1', 'Synthetic child');
+  c.openTranscript('child-gone', 'Removed child');
+  c.openTranscript('child-unsaved');
+  assert.deepEqual(c.state.tabs.map(tab => tab.view.kind === 'transcript' ? tab.view.id : tab.view.kind), ['chooser', 'child-1', 'child-gone'],
+    'saved tabs show at once; a transcript opened by hand still needs the listing');
+  c.prepare(); assert.match(c.snapshot().doc.rows.join('\n'), /Reading the session's transcripts/);
+  assert.deepEqual(reads, []);
+  release(); await c.ready();
+  assert.deepEqual(reads, ['child-1'], 'read once the listing names it');
+  c.prepare(); assert.match(c.snapshot().doc.rows.join('\n'), /This session no longer lists this transcript/);
+  c.state = { ...c.state, active: 1 };
+  c.prepare(); assert.match(c.snapshot().doc.rows.join('\n'), /Nothing in this transcript yet/);
 });
 
 test('docs summary: list order, explicit zeros, distinct pending edits and exact token semantics', () => {
@@ -1967,8 +1997,11 @@ test('docs pane: after its CLI is updated, a pane starts its new version in plac
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-docs-update-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const cli = path.join(dir, 'oak-cli.js');
-  // Each version answers --version as told; the length differs, so the files' stamp does too.
-  const version = (code, note) => fs.writeFileSync(cli, `if (process.argv[2] === '--version') { process.stderr.write(${JSON.stringify(note)}); process.exitCode = ${code}; }\n`);
+  // Each version answers --version, and the pane's check that its terminal app loads (`docs __pane --check`), as told; the
+  // length differs, so the files' stamp does too.
+  const version = (code, note, check = code, checkNote = note) => fs.writeFileSync(cli, `const asked = process.argv.slice(2).join(' ');
+if (asked === '--version') { process.stderr.write(${JSON.stringify(note)}); process.exitCode = ${code}; }
+if (asked === 'docs __pane --check') { process.stderr.write(${JSON.stringify(checkNote)}); process.exitCode = ${check}; }\n`);
   version(0, 'v1');
   const starts = path.join(dir, 'starts');
   const fake = path.join(dir, 'fake-herdr.cjs');
@@ -2034,6 +2067,10 @@ setInterval(() => {
   version(3, 'broken install');
   await until('the failed update was not reported', () => screen().replace(/\s/g, '').includes('itsnewversiondidnotstart(brokeninstall)'));
   assert.equal(lines().length, 1, 'a version that does not start is not started');
+  // One whose CLI answers but whose terminal app does not load (dist/tui.js missing or cut short): not started either.
+  version(0, 'v2 answers', 4, 'terminal app cut short');
+  await until('the broken terminal app was not reported', () => screen().replace(/\s/g, '').includes('itsnewversiondidnotstart(terminalappcutshort)'));
+  assert.equal(lines().length, 1, 'a version whose terminal app does not load is not started');
   // A file open in a tab: the new version opens it again.
   fs.writeFileSync(path.join(dir, 'kept.txt'), 'kept line\n');
   fs.writeFileSync(require('../../core/dist').docsLockFile(path.join(dir, 'plugin-state'), 'w1:t1').replace(/\.lock$/, '.request'), JSON.stringify({ kind: 'show', file: path.join(dir, 'kept.txt') }));

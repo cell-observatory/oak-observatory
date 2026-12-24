@@ -475,19 +475,32 @@ test('index build lock: a backoff an older OAK wrote is lifted once this OAK ope
     assert.ok(ix.ok, ix.reason);
     ix.close();
   };
+  // Lifted: dated now, not removed, so a kick of either version waits a minute, as after any build started (removed, a
+  // 0.12.1 hook started another doomed build at once for each lift); a kick for a moved hand goes ahead.
+  const lifted = (what) => {
+    assert.ok(Math.abs(fs.statSync(claim).mtimeMs - Date.now()) < 5000, `${what}: dated now, not an hour ahead`);
+    assert.equal(core.kickIndexBuild(stub), false, `${what}: a kick then waits its minute`);
+    assert.equal(core.kickIndexBuild(stub, { now: true }), true, `${what}: one for a moved hand goes ahead`);
+  };
   // As 0.12.1 writes one: its pid alone.
   backoff('4242');
   assert.equal(core.kickIndexBuild(stub), false, 'control: the backoff holds a kick off');
   opened();
-  assert.equal(core.kickIndexBuild(stub), true, 'lifted once this OAK opened the index');
+  lifted('lifted once this OAK opened the index');
   // One that names an older schema version than this OAK knows is lifted too, and so is one the status line's usage
   // readout finds, which opens the index as well.
   backoff(`4242 backoff schema ${core.SCHEMA_VERSION - 1}`);
   opened();
-  assert.equal(core.kickIndexBuild(stub), true, 'an older version\'s');
+  lifted('an older version\'s');
   backoff('4242');
   assert.ok(core.indexedUsageTotals({ fiveReset: null, weekReset: null }), 'control: the readout read the index');
-  assert.equal(core.kickIndexBuild(stub), true, 'lifted once the status line\'s readout opened the index');
+  lifted('lifted once the status line\'s readout opened the index');
+  // A kick's own claim, dated ahead by a file server's clock, is no backoff: it stays as it is.
+  fs.writeFileSync(claim, `4242 ${Date.now()} 0.5`);
+  const ahead = new Date(Date.now() + 5000);
+  fs.utimesSync(claim, ahead, ahead);
+  opened();
+  assert.ok(fs.statSync(claim).mtimeMs > Date.now() + 2000, 'a kick\'s claim dated ahead stays dated ahead');
   // This OAK's own stands, and a newer one's.
   core.backOffIndexBuild(core.SCHEMA_VERSION);
   assert.ok(fs.statSync(claim).mtimeMs > Date.now() + 60_000, 'control: this OAK\'s backoff is dated ahead');
@@ -1150,6 +1163,24 @@ test('index: a session written to while its listing is read is indexed as of the
 // CPU quota, 2026-12-10). A reader that never took the lease from a live process left the index behind a build stuck in
 // one long step, which holds the build lock as well, so no other build could start: for up to six hours (the build
 // lock's horizon), where 0.12.1's readers took a lapsed lease over after 30 s.
+// A no-wait lease attempt lowers the connection's busy timeout for that one transaction: left lowered, every later write
+// on that connection fails at once while another process writes, instead of waiting its 5 seconds.
+test('index: a lease attempt that does not wait restores the connection\'s busy timeout, taken or refused', { skip }, (t) => {
+  indexFixture(t, core);
+  const mine = core.openIndex(), other = core.openIndex();
+  assert.ok(mine.ok && other.ok);
+  const timeout = () => Object.values(mine.db.prepare('PRAGMA busy_timeout').get())[0];
+  try {
+    assert.equal(timeout(), 5000, 'control: the connection waits 5 s');
+    assert.equal(core.tryLease(mine.db, Date.now(), 'no-wait', 0, 0), true);
+    assert.equal(timeout(), 5000, 'restored after a lease taken');
+    other.db.exec('BEGIN IMMEDIATE');
+    try { assert.equal(core.tryLease(mine.db, Date.now(), 'no-wait', 0, 0), false, 'control: refused while another connection writes'); }
+    finally { other.db.exec('ROLLBACK'); }
+    assert.equal(timeout(), 5000, 'restored after a busy refusal');
+  } finally { mine.db.close(); other.db.close(); }
+});
+
 test('index: a reader or a build takes the lease from a live process only once it has renewed nothing for LEASE_HUNG_MS', { skip }, (t) => {
   const f = indexFixture(t, core);
   f.claude('fixture-lapsed', f.work, [ask('One'), reply('l1', [text('x')])]);
@@ -2854,9 +2885,16 @@ test('parity: the core tests that list, search or rank sessions hold with the in
 // converter's lock window; the index must not certify the missing output or an Auto-review title read from it.
 test('index: overlapping listings retry an unfinished Codex conversion and its dependent title', { skip }, async (t) => {
   const { worker, race } = require('./fixtures/listing-write-race.cjs');
+  // Stopped, and gone, before the fixture removes its home (hooks run in the order they are added): Windows refuses to
+  // remove the index a worker holds open, and a failing hook skips the later ones, so a live worker would hang the file.
+  const workers = [];
+  t.after(() => Promise.all(workers.map((w) => new Promise((done) => {
+    if (w.child.exitCode !== null || w.child.signalCode !== null) return done();
+    w.child.once('exit', done);
+    w.child.kill();
+  }))));
   const f = indexFixture(t, core);
-  const workers = [worker(), worker(), worker()];
-  t.after(() => { for (const w of workers) w.child.kill(); });
+  workers.push(worker(), worker(), worker());
   for (const mode of ['missing', 'review']) {
     const dir = path.join(f.dir, mode);
     fs.mkdirSync(dir);
@@ -2871,9 +2909,16 @@ test('index: overlapping listings retry an unfinished Codex conversion and its d
 
 test('index: overlapping listings of a just-written Claude transcript recover its complete title', { skip }, async (t) => {
   const { worker, race } = require('./fixtures/listing-write-race.cjs');
+  // Stopped, and gone, before the fixture removes its home (hooks run in the order they are added): Windows refuses to
+  // remove the index a worker holds open, and a failing hook skips the later ones, so a live worker would hang the file.
+  const workers = [];
+  t.after(() => Promise.all(workers.map((w) => new Promise((done) => {
+    if (w.child.exitCode !== null || w.child.signalCode !== null) return done();
+    w.child.once('exit', done);
+    w.child.kill();
+  }))));
   const f = indexFixture(t, core);
-  const workers = [worker(), worker(), worker()];
-  t.after(() => { for (const w of workers) w.child.kill(); });
+  workers.push(worker(), worker(), worker());
   const r = await race(f.dir, 'claude', workers);
   assert.equal(r.after.caught.caughtUp, true, JSON.stringify(r.after.caught));
   assert.equal(r.after.rows.find(r => r.id === '0199a000-0000-7000-8000-00000000c0de')?.title, 'Fix the synthetic exporter');

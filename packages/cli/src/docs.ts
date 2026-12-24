@@ -16,7 +16,15 @@ export interface DocsCli {
 export async function cmdDocs(args: string[], cli: DocsCli): Promise<void> {
   const sub = args[0];
   if (sub === '__open') return openDocs(args.slice(1), cli);
-  if (sub === '__pane') return require('@oak-observatory/tui').runDocsPane({ cli: process.argv[1] });
+  if (sub === '__pane') {
+    // A docs pane asks a new version this before it restarts into it: `--version` loads only dist/cli.js, and the pane
+    // runs the terminal app (dist/tui.js), which an interrupted install can leave missing or cut short.
+    if (args[1] === '--check') {
+      if (typeof require('@oak-observatory/tui').runDocsPane !== 'function') cli.fail('the terminal app has no docs pane');
+      return;
+    }
+    return require('@oak-observatory/tui').runDocsPane({ cli: process.argv[1] });
+  }
   if (sub === 'auto-open') return autoOpen(args.slice(1), cli);
   if (sub === 'open') {
     const paths = args[1] === '--' ? args.slice(2) : args.slice(1);

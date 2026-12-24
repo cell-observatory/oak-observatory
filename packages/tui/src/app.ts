@@ -4769,9 +4769,10 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
         state.status = 'nothing to paste';
         return schedulePaint();
       }
-      const cut = text.length > PASTE_MAX;
-      // Cut where a character ends: cut at a UTF-16 index, the paste could end in half of an emoji's surrogate pair.
-      const head = cut ? core.graphemeHead(text, PASTE_MAX) : text;
+      // 512 KB of UTF-8, cut where a character ends: cut at a UTF-16 index, the paste could end in half of an emoji's
+      // surrogate pair. The reader keeps reading past PASTE_MAX UTF-16 units, so a longer clipboard is longer here too.
+      const cut = Buffer.byteLength(text) > PASTE_MAX;
+      const head = cut ? core.graphemeHeadBytes(text, PASTE_MAX) : text;
       if (into) {
         into.paste?.(head);
         if (!cut) return;

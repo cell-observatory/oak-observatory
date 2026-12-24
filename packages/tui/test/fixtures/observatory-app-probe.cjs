@@ -164,6 +164,8 @@ const tool = (name, { exit = 0, hold = false, missing = false, exits = false } =
 };
 // A copy too large for OSC 52 goes to the system's tools only on a terminal of this machine, which these checks decide.
 if (check?.startsWith('copy-')) for (const k of ['SSH_CONNECTION', 'SSH_TTY', 'WSL_DISTRO_NAME', 'WSLENV']) delete process.env[k];
+// The app reads the clipboard's reach once, at start: a run over ssh would otherwise take Ctrl+V for the remote hint.
+if (check === 'session-docs-paste') for (const k of ['TMUX', 'SSH_CONNECTION', 'SSH_TTY', 'WSL_DISTRO_NAME', 'WSLENV']) delete process.env[k];
 if (check?.startsWith('copy-remote')) process.env.SSH_CONNECTION = '192.0.2.1 50000 192.0.2.2 22';
 // A keep fails here as one the store refuses does (copy-remote-ready).
 const keepFailed = 'keep failed: the store is locked by another oak process';
@@ -438,7 +440,6 @@ backend.createServeWorker = (...args) => {
       assert.match(state.status, /press ctrl\+q again to exit/);
       assert.ok(!doc().view.collapsed, 'quit is not a docs hide');
     } else if (check === 'session-docs-paste') {
-      for (const k of ['TMUX', 'SSH_CONNECTION', 'SSH_TTY', 'WSL_DISTRO_NAME', 'WSLENV']) delete process.env[k];
       const doc = () => state.docs['obs-docs'];
       const paste = text => key('\x1b[200~' + text + '\x1b[201~');
       let clipboard = '', reads = 0;

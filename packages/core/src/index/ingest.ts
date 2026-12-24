@@ -1190,10 +1190,10 @@ function editRow(machine: string, id: string, rec: EditRecord, root: { key: stri
  * kept and marked cleared, never deleted: the index keeps what a session did after the session is cleaned up.
  */
 function writeEdits(r: Run, machine: string, id: string, records: EditRecord[] | null, root: { key: string | null; root: string | null }): void {
-  const have = new Map<number, { json: string; cleared: number | null; uid: string | null; ts: number; file: string }>();
+  const have = new Map<number, { json: string; cleared: number | null; uid: string | null; ts: number; file: string; synced: number | null }>();
   let lowest = 0;
-  for (const row of r.db.prepare('SELECT id, uid, ts, file, record, cleared_ms FROM edits WHERE machine_id = ? AND session_id = ?').all(machine, id) as { id: number; uid: string | null; ts: number; file: string; record: string; cleared_ms: number | null }[]) {
-    have.set(row.id, { json: row.record, cleared: row.cleared_ms, uid: row.uid, ts: row.ts, file: row.file });
+  for (const row of r.db.prepare('SELECT id, uid, ts, file, record, cleared_ms, synced_ms FROM edits WHERE machine_id = ? AND session_id = ?').all(machine, id) as { id: number; uid: string | null; ts: number; file: string; record: string; cleared_ms: number | null; synced_ms: number | null }[]) {
+    have.set(row.id, { json: row.record, cleared: row.cleared_ms, uid: row.uid, ts: row.ts, file: row.file, synced: row.synced_ms });
     lowest = Math.min(lowest, row.id);
   }
   const up = r.db.prepare(upsertSql('edits', ['machine_id', 'session_id', 'id'], EDIT_COLS));
@@ -1222,8 +1222,11 @@ function writeEdits(r: Run, machine: string, id: string, records: EditRecord[] |
     if (r.txRows >= TX_ROWS) { commit(r); keepLease(r); begin(r); }
   }
   const clear = r.db.prepare('UPDATE edits SET cleared_ms = ? WHERE machine_id = ? AND session_id = ? AND id = ? AND cleared_ms IS NULL');
+  // Another machine's session whose store here is gone: what that machine's record log brought is that machine's, and
+  // stays as its log says; only what this machine recorded goes with the store.
+  const keepSynced = records === null && machine !== r.me;
   for (const [eid, prev] of have) {
-    if (live.has(eid) || prev.cleared !== null) continue;
+    if (live.has(eid) || prev.cleared !== null || (keepSynced && prev.synced !== null)) continue;
     clear.run(r.now, machine, id, eid);
     pubStored(r, 'edits', machine, { session_id: id, id: eid });
     count(r);
@@ -2832,7 +2835,8 @@ export function catchUp(db: DatabaseSync, opts: CatchUpOptions = {}): CatchUpRes
   // nothing): from a reader or a background build, until it has renewed nothing for LEASE_HUNG_MS (hung), so that a
   // reader never ends the pass of a build still at work; from OAK's cleanup, which records what it is about to remove,
   // not at all, as before. A hung build holds the build lock as well, so no background build starts until it ends: the
-  // readers take its lease over and keep the index current. It writes nothing more if it wakes (checkLease).
+  // readers take its lease over and index what fits their budget, which past a large backlog (READ_INLINE_BYTES unread) is
+  // nothing until that build ends. It writes nothing more if it wakes (checkLease).
   const lapsed = opts.only ? 0 : LEASE_HUNG_MS;
   // Not while another process catches up: it may be part way through rows it writes in more than one transaction (a
   // base's reset), which a reader must not take for whole.
@@ -3190,8 +3194,10 @@ export function catchUp(db: DatabaseSync, opts: CatchUpOptions = {}): CatchUpRes
         gone.run(now, why, row.machine_id, row.session_id);
         // Its edits went with its store, and its snapshots: in this machine's record log too, from which the other machines
         // and a new index file here read them (unpublished, they read the edits as pending and the snapshots as held).
-        const cleared = db.prepare('SELECT id FROM edits WHERE machine_id = ? AND session_id = ? AND cleared_ms IS NULL').all(row.machine_id, row.session_id) as { id: number }[];
-        db.prepare('UPDATE edits SET cleared_ms = ? WHERE machine_id = ? AND session_id = ? AND cleared_ms IS NULL').run(now, row.machine_id, row.session_id);
+        // Of another machine's session, only what this machine recorded: what that machine's record log brought stays.
+        const ours = row.machine_id === r.me ? '' : ' AND synced_ms IS NULL';
+        const cleared = db.prepare(`SELECT id FROM edits WHERE machine_id = ? AND session_id = ? AND cleared_ms IS NULL${ours}`).all(row.machine_id, row.session_id) as { id: number }[];
+        db.prepare(`UPDATE edits SET cleared_ms = ? WHERE machine_id = ? AND session_id = ? AND cleared_ms IS NULL${ours}`).run(now, row.machine_id, row.session_id);
         for (const e of cleared) pubStored(r, 'edits', row.machine_id, { session_id: row.session_id, id: e.id });
         const held = db.prepare('SELECT sha FROM blobs WHERE machine_id = ? AND session_id = ? AND present = 1').all(row.machine_id, row.session_id) as { sha: string }[];
         db.prepare('UPDATE blobs SET present = 0 WHERE machine_id = ? AND session_id = ?').run(row.machine_id, row.session_id);

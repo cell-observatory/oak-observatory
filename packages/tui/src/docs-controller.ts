@@ -173,6 +173,8 @@ export function createDocsController(o: DocsControllerOptions) {
   let listingBusy = false, listingNext = 0;
   let listingPending: Promise<void> | null = null;
   let listedAgent: string | null = null;
+  /** Reopened transcript tabs whose transcript the listing has not named yet, or did not name. */
+  const awaitingTranscripts = new Map<string, 'waiting' | 'gone'>();
   /** The cold listing and every refresh run in the views worker, including the store and subagent lookups. */
   const refreshList = (): void => {
     if (!agent.session) {
@@ -218,6 +220,10 @@ export function createDocsController(o: DocsControllerOptions) {
           state = keepCursor(state, { ...state, transcripts: list });
           if (summary) state = keepCursor(state, { ...state, observatory: observatoryRows(summary, list) });
         }
+        for (const [id] of awaitingTranscripts) {
+          const t = list.find((x) => x.id === id);
+          if (t) { awaitingTranscripts.delete(id); startTranscript(t); } else awaitingTranscripts.set(id, 'gone');
+        }
       }
       constrainScroll(); paint();
     }).catch(error => {
@@ -261,7 +267,9 @@ export function createDocsController(o: DocsControllerOptions) {
     }
     if (view.kind === 'transcript') {
       const tr = transcripts.get(view.id);
-      return tr ? transcriptDoc(tr) : null;
+      if (tr) return transcriptDoc(tr);
+      const awaiting = awaitingTranscripts.get(view.id);
+      return awaiting ? { rows: wrapVisible(awaiting === 'waiting' ? 'Reading the session\'s transcripts…' : 'This session no longer lists this transcript.', cols()), src: [] } : null;
     }
     if (view.kind === 'trace') return traceDoc(activeDocsTab(state).id, view);
     if (view.kind === 'tracelet') return traceletDoc();
@@ -385,13 +393,23 @@ export function createDocsController(o: DocsControllerOptions) {
     state = followDocsTail(state, tab, before, transcriptDoc(tr).rows.length, pageOf(tab));
     return true;
   };
-  const openTranscript = (id: string): void => {
+  const startTranscript = (t: core.SessionTranscript): void => {
+    if (transcripts.has(t.id)) return;
+    transcripts.set(t.id, { t, events: [], cursor: null, loadedAt: 0, stamp: '', rendered: null, width: 0 });
+    readTranscript(t.id);
+  };
+  /** `title` reopens a tab saved before a hide or an update: the session's transcripts are listed by then only if the
+   *  listing was quick, so the tab shows now and its transcript is read once the listing names it. */
+  const openTranscript = (id: string, title?: string): void => {
     const t = state.transcripts.find((x) => x.id === id);
-    if (!t) return;
+    if (!t) {
+      if (title === undefined) return;
+      state = showDocsTab(state, { kind: 'transcript', title, id });
+      if (!transcripts.has(id)) awaitingTranscripts.set(id, 'waiting');
+      return;
+    }
     state = showDocsTab(state, { kind: 'transcript', title: t.title, id });
-    if (transcripts.has(id)) return;
-    transcripts.set(id, { t, events: [], cursor: null, loadedAt: 0, stamp: '', rendered: null, width: 0 });
-    readTranscript(id);
+    startTranscript(t);
   };
 
   // --- traces: the session's own, built live from its tracelet, and trace files, each built by the CLI in a child process,
@@ -802,6 +820,7 @@ export function createDocsController(o: DocsControllerOptions) {
     for (const file of docs.keys()) if (!state.tabs.some(({ view }) => view.kind === 'file' && view.file === file)) docs.delete(file);
     for (const file of diffs.keys()) if (!state.tabs.some(({ view }) => view.kind === 'diff' && (view.file ?? '') === file)) diffs.delete(file);
     for (const id of transcripts.keys()) if (!state.tabs.some(({ view }) => view.kind === 'transcript' && view.id === id)) transcripts.delete(id);
+    for (const id of awaitingTranscripts.keys()) if (!state.tabs.some(({ view }) => view.kind === 'transcript' && view.id === id)) awaitingTranscripts.delete(id);
     for (const [id, tr] of traces) if (!state.tabs.some((tab) => tab.id === id)) { stopTrace(tr); traces.delete(id); }
     if (tracelet.started && !state.tabs.some((tab) => tab.view.kind === 'tracelet')) stopTracelet();
     git.keep(state.tabs.flatMap(({ view }): GitDetail[] => view.kind === 'git' && view.detail ? [view.detail] : []));
@@ -822,6 +841,7 @@ export function createDocsController(o: DocsControllerOptions) {
   const stop = (): void => {
     summaryGeneration++; summaryBusy = false; summaryNext = 0; listingBusy = false; listingNext = 0;
     listingPending = null;
+    awaitingTranscripts.clear();
     viewsWorker?.close(); viewsWorker = undefined;
     for (const child of pendingReads) child.kill(); pendingReads.clear();
     for (const tr of traces.values()) stopTrace(tr);

@@ -220,11 +220,9 @@ test('focus: live socket round trip', async t => {
 test('focus server: a zombie counts as stopped where the server is started, stopped and reported', { skip: process.platform === 'win32' && 'POSIX processes' }, async t => {
   const { spawn } = require('node:child_process');
   // The shell backgrounds a short process, then becomes `sleep`, which never collects it: a zombie for as long as it sleeps.
-  // The child exits only once the parent's new program has written `ready`: one that exited before the exec was reaped by
-  // the shell it replaced, and no zombie was left to read (seen on a loaded machine).
-  const ready = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'oak-zombie-')), 'ready');
-  t.after(() => fs.rmSync(path.dirname(ready), { recursive: true, force: true }));
-  const parent = spawn('/bin/sh', ['-c', '/bin/sh -c \'while [ ! -e "$1" ]; do sleep 0.01; done\' child "$1" & echo $!; exec /bin/sh -c \': > "$1"; exec sleep 30\' sh "$1"', 'sh', ready],
+  // The child exits only once its parent runs `sleep`: one that exited while the parent was still a shell was reaped by
+  // it (macOS's /bin/sh is bash, which reaps on SIGCHLD), and no zombie was left to read (seen on loaded runners).
+  const parent = spawn('/bin/sh', ['-c', '/bin/sh -c \'while :; do case "$(ps -o comm= -p "$PPID")" in *sleep*) exit 0;; esac; sleep 0.01; done\' & echo $!; exec sleep 30'],
     { stdio: ['ignore', 'pipe', 'ignore'] });
   t.after(() => parent.kill('SIGKILL'));
   const zombie = Number((await new Promise(resolve => parent.stdout.once('data', resolve))).toString().trim());

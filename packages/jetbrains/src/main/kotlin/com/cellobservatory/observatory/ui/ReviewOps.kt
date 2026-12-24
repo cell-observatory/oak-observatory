@@ -1100,8 +1100,9 @@ object ReviewOps {
         val id = session ?: svc.currentSession()
             ?: return notify(project, "No session is selected, so there is no tracelet to show.", NotificationType.WARNING)
         // The reviewed session of a saved machine, with no copy here: its tracelet is on that machine, as VS Code and the
-        // terminal say, rather than the CLI's "check the id" for a session this machine holds nothing of.
-        val machine = if (session == null) svc.currentMachine() else null
+        // terminal say, rather than the CLI's "check the id" for a session this machine holds nothing of. Whoever names it:
+        // the Review toolbar and the Timeline's session list pass the reviewed session's id.
+        val machine = svc.currentMachine()?.takeIf { id == svc.currentSession() }
         if (machine != null && com.cellobservatory.observatory.core.ClaudePaths.sessionReplica(id) == null)
             return notify(project, "${id.take(8)} is on $machine: fetch a copy with oak sync to view its tracelet here, or read it there with oak tracelet --session $id.", NotificationType.WARNING)
         // A pooled thread, as storeLocation reads it; the read runs on this machine (never --machine).
