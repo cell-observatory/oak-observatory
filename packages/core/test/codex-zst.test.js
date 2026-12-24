@@ -141,6 +141,35 @@ test('a hook-recorded rollout path that Codex has since compressed is found comp
   assert.equal(core.findCodexRollout(ID), zst);
 });
 
+// Every listing reads each rollout's head, and a head read of a damaged compressed rollout grows its prefix reads to the
+// whole file before it gives up: 58 MiB at every Docs pane listing for a 36 MiB file (0.13.0 release review, round 3).
+test('a compressed rollout that will not decompress is not read again for its head while it is unchanged; a passing read error is not remembered', (t) => {
+  home();
+  const bad = place('', { id: '019a0000-0000-7000-8000-0000000000cc' });
+  fs.writeFileSync(bad, Buffer.concat([Buffer.from([0x28, 0xb5, 0x2f, 0xfd]), Buffer.alloc(256 * 1024, 7)]));
+  let opens = 0;
+  const open = fs.openSync, readFile = fs.readFileSync;
+  t.mock.method(fs, 'openSync', (f, ...rest) => { if (f === bad) opens++; return open(f, ...rest); });
+  assert.equal(core.codexRolloutHead(bad, true), null, 'control: its head cannot be read');
+  assert.ok(opens > 0, 'control: the first read opened it');
+  opens = 0;
+  assert.equal(core.codexRolloutHead(bad, true), null);
+  assert.equal(opens, 0, 'unchanged, it is not read again');
+  // Rewritten whole, it is read again.
+  const good = rolloutText('019a0000-0000-7000-8000-0000000000cc', ['Keep the ibis importer']);
+  fs.writeFileSync(bad, zlib.zstdCompressSync(Buffer.from(good), { pledgedSrcSize: Buffer.byteLength(good) }));
+  assert.equal(core.codexRolloutHead(bad, true)?.meta?.id, '019a0000-0000-7000-8000-0000000000cc');
+  // A whole read that fails once (EMFILE) is not taken for a rollout that will not decompress: doctor's next look reads it.
+  const other = place(good, { id: '019a0000-0000-7000-8000-0000000000dd' });
+  let fail = true;
+  t.mock.method(fs, 'readFileSync', (f, ...rest) => {
+    if (f === other && fail) { fail = false; throw Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' }); }
+    return readFile(f, ...rest);
+  });
+  assert.deepEqual(core.codexUnreadableRollouts().map((u) => [path.basename(u.file), u.reason]), [[path.basename(other), 'EMFILE: too many open files']], 'control: the failing read');
+  assert.deepEqual(core.codexUnreadableRollouts(), [], 'read again once the error passed');
+});
+
 test('a compressed rollout that will not decompress crashes nothing and is reported with its reason', () => {
   home();
   const good = place(rolloutText('019a0000-0000-7000-8000-0000000000aa', ['Keep the egret importer']), { id: '019a0000-0000-7000-8000-0000000000aa' });

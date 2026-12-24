@@ -98,6 +98,10 @@ export function rolloutHead(file: string, max: number): { bytes: Buffer; whole: 
   const unzstd = isCompressedRollout(file) ? zstdDecompress() : null;
   const st = unzstd ? fs.statSync(file) : null;
   const kept = st && memo.get(file);
+  // One that would not decompress is not read again while it is unchanged: every listing reads each rollout's head, and
+  // the prefix reads below grow to the whole file before they give up.
+  const known = st && failed.get(file);
+  if (st && known && known.ino === st.ino && known.size === st.size && known.mtimeMs === st.mtimeMs) throw new Error(known.reason);
   if (unzstd && st && !(kept && kept.ino === st.ino && kept.size === st.size && kept.mtimeMs === st.mtimeMs)) {
     const fd = fs.openSync(file, 'r');
     try {
@@ -144,8 +148,10 @@ function rolloutContent(file: string, st: fs.Stats): { bytes: Buffer; damage: st
   const known = failed.get(file);
   if (known && same(known)) throw new Error(known.reason);
   let bytes: Buffer, damage: string | null;
+  // Read outside the try: a read that fails (a passing EMFILE or EIO) is not a rollout that will not decompress.
+  const raw = fs.readFileSync(file);
   try {
-    ({ bytes, damage } = decompress(fs.readFileSync(file)));
+    ({ bytes, damage } = decompress(raw));
     forgetFailure(file);
   } catch (e) {
     const reason = (e as Error).message;
