@@ -107,6 +107,24 @@ test('session docs: a listing that may catch up does so when its session changed
   assert.equal(catchUps, settled + 1, 'and then lists without catching up again');
 });
 
+// The rule compares times: the clock stepped back (a VM resumed, NTP corrected it) must not hold a listing's catch-ups
+// off for the length of the step, nor make the session's newly written files look older than the last catch-up.
+for (const back of [0, 3600e3]) test(`session docs: a file the session writes after the clock steps back ${back ? 'an hour' : '(control: no step)'} is listed at the next poll`, { skip }, t => {
+  const f = indexFixture(t, core);
+  const first = put(f, 'first.md');
+  f.claude(SESSION, f.work, [ask('Inspect synthetic files', 0), reply('links', [{ type: 'text', text: '[first](first.md)' }], 1)]);
+  const list = () => { const r = core.listSessionDocs(SESSION, { catchUp: true, budgetMs: 5000 }); assert.ok(r.ok, r.reason); return r.files.map(d => d.file); };
+  assert.deepEqual(list(), [first]);
+  const real = Date.now;
+  t.mock.method(Date, 'now', () => real() - back);
+  const wrote = put(f, 'wrote.md'), at = new Date(Date.now());
+  fs.utimesSync(wrote, at, at);
+  core.ensureStore(SESSION);
+  core.appendLog(SESSION, { ts: Date.now(), tool: 'Write', file: wrote, beforeBlob: null, afterBlob: core.writeBlob(SESSION, Buffer.from('# doc\n')), status: 'pending' });
+  fs.utimesSync(core.logPath(SESSION), at, at);
+  assert.ok(list().includes(wrote), 'the captured write is listed');
+});
+
 test('session docs: patch results appended after their calls retain write evidence', { skip }, t => {
   const f = indexFixture(t, core), file = put(f, 'from-patch.txt');
   const transcript = f.rollout(SESSION, f.work, [
