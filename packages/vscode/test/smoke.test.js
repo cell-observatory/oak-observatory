@@ -525,10 +525,13 @@ test('extension: three views, click commands, inline annotations, chat, status s
     assert.deepEqual(ctxMenu.map((m) => m.command), ['claudeObservatory.addReviewComment'], 'the reply button is addReviewComment, scoped to the review controller');
     for (const { command } of pkg.contributes.commands)
       assert.equal(typeof commands[command], 'function', `${command} is contributed and must be registered`);
+    // The Review view's ⋯ menu has the trace commands JetBrains' TraceMenu has (plugin.xml mirrors it).
+    const reviewMenu = (pkg.contributes.menus['view/title'] || []).filter((m) => m.when?.startsWith('view == claudeObservatory.reviewList') && m.group === '1_export').map((m) => m.command.replace('claudeObservatory.', ''));
+    for (const name of ['exportTrace', 'showTracelet', 'openTraceFile']) assert.ok(reviewMenu.includes(name), `${name} in the Review view menu: ${reviewMenu}`);
     for (const [name, title, old] of [
       ['cleanTracelets', 'Clean tracelets…', 'cleanStore'],
       ['traceletsLocation', 'Tracelets folder: show or move where OAK keeps its data', 'storeLocation'],
-      ['showTracelet', 'Show Tracelet'], ['exportTrace', 'Export Trace'],
+      ['showTracelet', 'Show Tracelet'], ['exportTrace', 'Export Trace…'],
     ]) {
       const id = 'claudeObservatory.' + name;
       assert.equal(pkg.contributes.commands.find(c => c.command === id)?.title, title);
@@ -2569,6 +2572,42 @@ esac\nexit 0\n`, { mode: 0o755 });
           for (const f of [hold, ran]) fs.rmSync(f, { force: true });
           https.get = realGet;
           process.env.CLAUDE_OBSERVATORY_BIN = TREE_OAK;
+        }
+      }
+
+      // ---- 0.13.0 review: the release list is read with the GitHub token the CLI sends -----------------
+      {
+        const https = require('https');
+        const realGet = https.get, saved = { GH_TOKEN: process.env.GH_TOKEN, GITHUB_TOKEN: process.env.GITHUB_TOKEN };
+        const seen = [];
+        https.get = (url, opts, cb) => {
+          seen.push({ host: new URL(String(url)).host, auth: opts?.headers?.Authorization ?? null });
+          const req = new (require('events'))(); req.setTimeout = () => req; req.destroy = () => {};
+          process.nextTick(() => { const res = new (require('stream').PassThrough)(); res.statusCode = 403; res.headers = {}; cb(res); res.end(''); });
+          return req;
+        };
+        // Update now's own leg reads the feed (the CLI's legs run the fake CLI): its skipped line carries the reason.
+        const check = async () => {
+          const before = [warnMessages.length, infoMessages.length];
+          await commands['claudeObservatory.updateNow']();
+          return [...warnMessages.slice(before[0]), ...infoMessages.slice(before[1])].join('\n');
+        };
+        const realBin = process.env.CLAUDE_OBSERVATORY_BIN;
+        process.env.CLAUDE_OBSERVATORY_BIN = path.join(os.tmpdir(), 'oak-no-such-cli');
+        try {
+          delete process.env.GH_TOKEN; delete process.env.GITHUB_TOKEN;
+          let said = await check();
+          assert.equal(seen.at(-1)?.host, 'api.github.com', `the check read the feed: ${JSON.stringify(seen)}`);
+          assert.equal(seen.at(-1).auth, null, 'no token, no header');
+          assert.match(said, /github api 403 \(GitHub allows 60 calls an hour per IP address without a token; set GH_TOKEN or GITHUB_TOKEN/, said);
+          process.env.GITHUB_TOKEN = 'synthetic-token';
+          said = await check();
+          assert.equal(seen.at(-1).auth, 'Bearer synthetic-token', 'the token goes with the feed request');
+          assert.doesNotMatch(said, /60 calls an hour/, said);
+        } finally {
+          https.get = realGet;
+          process.env.CLAUDE_OBSERVATORY_BIN = realBin;
+          for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
         }
       }
 

@@ -86,11 +86,15 @@ export function isTraceFile(file: string): boolean {
     const head = Buffer.alloc(4096);
     const n = fs.readSync(fd, head, 0, head.length, 0);
     if (/^\uFEFF?\s*\{\s*"format"\s*:\s*"oak-trace"/.test(head.subarray(0, n).toString('utf8'))) return true;
-    if (st.size <= n || st.size > core.DOCS_MAX_BYTES) return false;
-    const all = Buffer.alloc(st.size);
-    let read = 0;
-    for (let got = 1; read < all.length && got > 0; read += got) got = fs.readSync(fd, all, read, all.length - read, read);
-    const text = all.subarray(0, read);
+    if (st.size > core.DOCS_MAX_BYTES) return false;
+    let text = head.subarray(0, n);
+    if (st.size > n) {
+      // The first 4 KiB were not the whole file: read the rest within the bound.
+      const all = Buffer.alloc(st.size);
+      let read = 0;
+      for (let got = 1; read < all.length && got > 0; read += got) got = fs.readSync(fd, all, read, all.length - read, read);
+      text = all.subarray(0, read);
+    }
     if (!text.includes('"oak-trace"')) return false;
     const value = JSON.parse(text.toString('utf8').replace(/^\uFEFF/, '')) as unknown;
     return !!value && typeof value === 'object' && !Array.isArray(value)

@@ -58,7 +58,8 @@ export function renderDocsDiff(patch: string, cols: number, depth: string): { ro
     src.push(rows.length);
     const line = sanitizeCell(raw.replace(/\t/g, '    '));
     const color = diffLineSgr(line);
-    rows.push(...wrapVisible(color && depth !== 'none' ? `\x1b[${color}m${line}\x1b[0m` : line, Math.max(4, cols)));
+    // One push per row: spreading a very long line's rows into one call passes more arguments than V8 takes.
+    for (const row of wrapVisible(color && depth !== 'none' ? `\x1b[${color}m${line}\x1b[0m` : line, Math.max(4, cols))) rows.push(row);
   }
   return { rows, src };
 }

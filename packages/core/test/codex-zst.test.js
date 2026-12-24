@@ -241,3 +241,24 @@ test('`oak sessions --json` lists a compressed rollout as it lists the same roll
   assert.deepEqual(plain[1], plain[0]);
   assert.deepEqual(compressed, plain);
 });
+
+test('node:zlib loads only when a compressed rollout is read: a plain capture hook never loads it (0.13.0 review)', () => {
+  // The capture hook runs on every edit; loading zlib's bindings there cost every edit time for rollouts it never reads.
+  const dir = home();
+  const watch = path.join(dir, 'watch-zlib.cjs');
+  fs.writeFileSync(watch, "const M = require('module'), load = M._load; M._load = function (r, ...a) { if (r === 'zlib' || r === 'node:zlib') process.stderr.write('ZLIB-LOADED\\n'); return load.call(this, r, ...a); };\n");
+  const file = path.join(work, 'plain-edit.ts');
+  fs.writeFileSync(file, 'const value = false;\n');
+  const env = { ...process.env, OAK_NO_BACKGROUND: '1' };
+  const payload = { session_id: 'zlib-capture', cwd: work, hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_use_id: 'zlib-1', tool_input: { file_path: file, old_string: 'false', new_string: 'true' } };
+  const hook = cp.spawnSync(process.execPath, ['--require', watch, CLI, 'capture'], { input: JSON.stringify(payload), encoding: 'utf8', env, timeout: 60000 });
+  assert.equal(hook.status, 0, hook.stderr);
+  assert.ok(!hook.stderr.includes('ZLIB-LOADED'), 'a plain edit loads no zlib');
+  // Positive control: reading a compressed rollout loads it.
+  place(rolloutText(ID, PROMPTS));
+  const read = cp.spawnSync(process.execPath, ['--require', watch, '-e', `const c = require(${JSON.stringify(path.resolve(__dirname, '../dist'))}); process.stdout.write(String(c.conversationEvents(${JSON.stringify(ID)}).events.length))`],
+    { encoding: 'utf8', env, timeout: 60000 });
+  assert.equal(read.status, 0, read.stderr);
+  assert.ok(Number(read.stdout) > 0, `the compressed rollout was read: ${read.stdout}`);
+  assert.ok(read.stderr.includes('ZLIB-LOADED'), 'reading a compressed rollout loads zlib');
+});

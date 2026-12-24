@@ -313,7 +313,7 @@ export function herdrPrefixFrom(toml: string, version?: string): HerdrPrefix {
   return { prefix: everywhere[0] ?? null, prefixes, label, detach, oak: OAK_PREFIX_KEYS.filter((k) => !taken[k]), taken, tabTaken, bound: Object.fromEntries(bound), docs };
 }
 
-let cached: { file: string; mtimeMs: number; version?: string; value: HerdrPrefix } | null = null;
+let cached: { file: string; mtimeMs: number; version?: string; platform: NodeJS.Platform; value: HerdrPrefix } | null = null;
 
 /** herdr's config file: `$HERDR_CONFIG_PATH`, else herdr's own config dir. */
 export function herdrConfigFile(env: NodeJS.ProcessEnv = process.env): string {
@@ -321,15 +321,16 @@ export function herdrConfigFile(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 /** The reader's herdr prefix as the herdr client of `version` reads it, re-read only when the file changes (one stat
- *  per call). */
-export function herdrPrefix(env: NodeJS.ProcessEnv = process.env, version?: string): HerdrPrefix {
+ *  per call). On Windows there is no docs key: herdr loads no docs action of OAK's plugin there. */
+export function herdrPrefix(env: NodeJS.ProcessEnv = process.env, version?: string, platform: NodeJS.Platform = process.platform): HerdrPrefix {
   const file = herdrConfigFile(env);
   let mtimeMs = -1;
   try { mtimeMs = fs.statSync(file).mtimeMs; } catch { /* no config: herdr's defaults */ }
-  if (cached && cached.file === file && cached.mtimeMs === mtimeMs && cached.version === version) return cached.value;
+  if (cached && cached.file === file && cached.mtimeMs === mtimeMs && cached.version === version && cached.platform === platform) return cached.value;
   let text = '';
   if (mtimeMs >= 0) { try { text = fs.readFileSync(file, 'utf8'); } catch { /* unreadable: defaults */ } }
-  const value = herdrPrefixFrom(text, version);
-  cached = { file, mtimeMs, version, value };
+  const read = herdrPrefixFrom(text, version);
+  const value = platform === 'win32' ? { ...read, docs: null } : read;
+  cached = { file, mtimeMs, version, platform, value };
   return value;
 }

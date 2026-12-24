@@ -286,6 +286,30 @@ test('docs pane: lines wrap to the width and no control sequence from the file r
   assert.deepEqual(tui.renderDoc('# not markdown', 80, { markdown: false, depth: '256' }).rows, ['# not markdown']);
 });
 
+test('docs pane: one line as long as the byte bound allows opens in every view at four columns (0.13.0 review)', (t) => {
+  // Each wrapped row was spread into one push() call: a line of a million characters passed more arguments than V8
+  // takes and threw out of the controller.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-docs-long-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const long = 'x'.repeat(require('@oak-observatory/core').DOCS_MAX_BYTES - 64);
+  const files = {
+    'one.patch': `+${long}\n`,
+    'one.md': `| a | b |\n| - | - |\n| ${long} | b |\n`,
+    'one.txt': `${long}\n`,
+  };
+  for (const [name, body] of Object.entries(files)) {
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, body);
+    const c = tui.createDocsController({ depth: 'none' });
+    try {
+      c.resize(4, 24);
+      c.show({ file });
+      c.prepare();
+      assert.ok(c.snapshot().doc.rows.length > 100000, `${name}: ${c.snapshot().doc.rows.length} rows`);
+    } finally { c.close(); }
+  }
+});
+
 test('docs pane: a file is read within a byte bound; binary and unreadable files say why', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-docs-read-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -1186,6 +1210,7 @@ test('docs pane: a listed trace file is told apart by its first bytes; any other
   // Keys in another order (a tool that sorts them): the top level decides, past the first 4 KiB too.
   const sorted = { edits: [{ diff: 'x'.repeat(8000) }], format: 'oak-trace', formatVersion: 1, prompts: [] };
   assert.equal(tui.isTraceFile(write('sorted.json', JSON.stringify(sorted, null, 2))), true, 'a sorted trace');
+  assert.equal(tui.isTraceFile(write('small-sorted.json', JSON.stringify({ edits: [], format: 'oak-trace', formatVersion: 1 }))), true, 'a sorted trace within the first 4 KiB');
   assert.equal(tui.isTraceFile(write('nested.json', JSON.stringify({ data: { format: 'oak-trace', formatVersion: 1 } }))), false, 'a nested format');
   assert.equal(tui.isTraceFile(write('broken.json', '{"x": "' + 'y'.repeat(5000) + '", "format": "oak-trace", "formatVersion": 1')), false, 'JSON that does not parse');
   assert.equal(tui.isTraceFile(write('list.json', JSON.stringify([{ format: 'oak-trace', formatVersion: 1 }]))), false, 'a list');

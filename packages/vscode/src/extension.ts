@@ -12440,14 +12440,21 @@ function marketplaceManaged(channel?: core.UpdateChannel): boolean {
  *  pre-release), so the daily notifier and the Update flow track whatever channel the user switched
  *  to — the same resolution the CLI performs (core.resolveReleaseFromList, the shared backend). */
 function fetchReleaseList(): Promise<any[]> {
+  // A GitHub token from the extension host's environment, GH_TOKEN then GITHUB_TOKEN as gh and the CLI read them, sent with
+  // this one request (it follows no redirect): without one GitHub allows 60 calls an hour per IP address, which machines
+  // sharing one address use up together.
+  const token = (process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '').trim();
   return new Promise((resolve, reject) => {
     const req = https.get(
       `https://api.github.com/repos/${RELEASE_REPO}/releases?per_page=100`,
-      { headers: { 'User-Agent': 'oak-observatory-vscode', Accept: 'application/vnd.github+json' } },
+      { headers: { 'User-Agent': 'oak-observatory-vscode', Accept: 'application/vnd.github+json', ...(token ? { Authorization: `Bearer ${token}` } : {}) } },
       (res) => {
         if (res.statusCode && res.statusCode >= 400) {
           res.resume();
-          return reject(new Error(`github api ${res.statusCode}`));
+          const why = token && res.statusCode === 401 ? ' (GitHub refused the token in GH_TOKEN or GITHUB_TOKEN)'
+            : !token && (res.statusCode === 403 || res.statusCode === 429) ? ' (GitHub allows 60 calls an hour per IP address without a token; set GH_TOKEN or GITHUB_TOKEN to use your own allowance)'
+            : '';
+          return reject(new Error(`github api ${res.statusCode}${why}`));
         }
         let body = '';
         res.setEncoding('utf8');
@@ -12624,14 +12631,15 @@ async function runUpdate(target: core.UpdateChannel | null): Promise<void> {
       // The plan tells us the target; if the CLI could not produce one we fall back to our own
       // release lookup, so a missing CLI never blocks our own update.
       let release: any = null;
+      let unreached = '';
       try {
         release = await fetchLatestRelease(target ?? undefined);
-      } catch {
-        /* offline — reported below */
+      } catch (e) {
+        unreached = String((e as Error)?.message || e); // reported below, with why (a rate limit names its fix)
       }
       const latest = core.versionOfRelease(release) ?? '';
       if (!latest) {
-        skipped.push('could not reach the release feed');
+        skipped.push(`could not reach the release feed${unreached ? ` (${unreached})` : ''}`);
       } else if (core.compareVersions(latest, extensionVersion) !== 0 || switching) {
         const vsix = core.assetFor((release.assets || []) as { name?: string }[], 'vscode') as any;
         if (!vsix) skipped.push(`release ${latest} has no .vsix asset`);

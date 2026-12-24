@@ -666,6 +666,43 @@ async function installed(b, extra = {}) {
   return run(b, { env: { PATH: `${b.pathDir}:${path.dirname(b.dest)}`, OAK_TEST_CONFIG: path.join(b.configDir, 'config.toml') }, lock: lockFor(Buffer.from('unused')) });
 }
 
+test('herdr docs key: not on Windows, where herdr loads no docs action of OAK\'s plugin; the key row shows none there (0.13.0 review)', POSIX, async () => {
+  for (const platform of ['win32', 'linux']) {
+    const b = withPython(bed());
+    const exe = platform === 'win32' ? path.join(b.pathDir, 'herdr.exe') : b.dest;
+    writeExec(exe, fakeHerdr({ log: b.log }));
+    const cfg = path.join(b.configDir, 'config.toml');
+    const report = await run(b, {
+      platform, lock: lockFor(Buffer.alloc(0)),
+      env: { PATH: `${b.pathDir}:${path.dirname(b.dest)}`, OAK_TEST_CONFIG: cfg },
+      run: (file, args) => {
+        const r = require('node:child_process').spawnSync(file, args, { encoding: 'utf8', env: { PATH: b.pathDir, OAK_TEST_CONFIG: cfg } });
+        return { status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? '') };
+      },
+      spawnDetached: () => {},
+    });
+    const text = fs.existsSync(cfg) ? fs.readFileSync(cfg, 'utf8') : '';
+    if (platform === 'win32') {
+      assert.ok(!report.docsKeyConfigured, 'no docs key on Windows');
+      assert.ok(!text.includes('oak.observatory.docs-link'), text);
+      assert.ok(!fs.existsSync(`${cfg}.oak-docs-key`), 'no mark either');
+      assert.equal(report.themeConfigured, true, 'the other defaults still land');
+    } else {
+      assert.equal(report.docsKeyConfigured, true, 'positive control: Linux gets the key');
+      assert.ok(text.includes('oak.observatory.docs-link'), text);
+    }
+  }
+  // A config that binds the key anyway (by hand, or from an older OAK) shows no docs key on Windows.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-docs-key-row-'));
+  try {
+    const file = path.join(dir, 'config.toml');
+    fs.writeFileSync(file, KEY_BLOCK());
+    const env = { HERDR_CONFIG_PATH: file };
+    assert.equal(C.herdrPrefix(env, undefined, 'linux').docs?.afterPrefix, 'f');
+    assert.equal(C.herdrPrefix(env, undefined, 'win32').docs, null);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('herdr sidebar: no config yet → a [ui] table with OAK\'s widths, checked by herdr before it is kept', POSIX, async () => {
   const b = withPython(bed());
   const report = await installed(b);
