@@ -8,6 +8,11 @@ the release notes.
 
 ## [Unreleased]
 
+### Fixed
+- `oak update` goes on when OAK's agent-setup record names a file this release does not own, as a record written by
+  a newer OAK can. It used to stop there with an error before installing the release that reads the record. The
+  **Agent delegation guidance** row now names the record and `oak agent setup --check`.
+
 ## [0.13.0] — 2026-12-24
 
 ### Added

@@ -7849,7 +7849,15 @@ async function componentPlan(): Promise<UpdateComponent[]> {
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
   const row = (id: UpdateComponent['id'], label: string) => (state: ComponentState, detail: string): UpdateComponent => ({ id, label, state, detail });
   const out: UpdateComponent[] = [];
-  const setup = core.agentSetupStatus();
+  // A manifest this CLI cannot read, such as one a newer OAK wrote naming a file this release does not own, is
+  // the user's to settle. It used to throw here and end the whole update, before the CLI that can read it was
+  // installed.
+  let setup: ReturnType<typeof core.agentSetupStatus> = [];
+  try {
+    setup = core.agentSetupStatus();
+  } catch (e) {
+    out.push(row('agent-setup', 'Agent delegation guidance')('manual', `${(e as Error).message} — run \`oak agent setup --check\``));
+  }
   const setupItems = setup.flatMap(p => p.items);
   // The user's guidance is set up by default wherever OAK installed user capture hooks, unless the user removed it.
   const byDefault = userHooksInstalled() && core.defaultAgentSetupPending();
