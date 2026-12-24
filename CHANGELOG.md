@@ -263,10 +263,11 @@ the release notes.
   tracelet --move` keeps its place and name; only the default folder, which holds prefs.json, is renamed. If both names
   hold a real folder, OAK uses `oak/`, merges nothing, and `oak doctor` names the old one. `CLAUDE_CONFIG_DIR`, and a
   devcontainer's config folder, work the same way.
-- The preference for where the tracelets folder is, `storeDir` in prefs.json, is now `traceletsDir`. OAK writes both
-  with the same value, and keeps `storeDir` as a mirror for older versions: an OAK before 0.13.0 reads only `storeDir`,
-  and one that found none would write to the default folder. Where the two disagree, an older OAK moved the folder
-  (it rewrites `storeDir` and leaves `traceletsDir` as it was), so OAK follows `storeDir`.
+- OAK now also writes the preference for where the tracelets folder is as `traceletsDir` in prefs.json, beside
+  `storeDir`, which stays the key OAK reads: an OAK before 0.13.0 reads only `storeDir`, and one that found none would
+  write to the default folder. Where the two disagree, an older OAK moved the folder (it rewrites `storeDir` and leaves
+  `traceletsDir` as it was), so OAK follows `storeDir`. To move the folder by hand, set `storeDir`, or run
+  `oak tracelet --move`.
 - A repository's own OAK settings move from `.claude/claude-observatory/prefs.json` to `.claude/oak/prefs.json`. OAK
   reads the new file first and the old one while it is the only one, and writes to the file it reads, so a repository
   with only the old file keeps it: OAK never moves or rewrites a file in your repository on its own, and never leaves
@@ -416,9 +417,10 @@ the release notes.
   still reported.
 - A slow first build of the local database is no longer interrupted by readers. A build parsing a large transcript on
   a slow machine went past its 30-second lease, and the next listing, search or status line took the lease over, which
-  ended the build's pass and discarded its work on that session. A reader now never takes the lease from a process
-  that is still running; the build renews it between parses, and a background build takes it over only from one that
-  has renewed nothing for 10 minutes. `oak doctor` reports such a build as running until then.
+  ended the build's pass and discarded its work on that session. A reader or a background build now takes the lease
+  over only from a process that has renewed nothing for 10 minutes; the build renews it between parses. `oak doctor`
+  reports such a build as running until then. A build still running from an older OAK at the update, which cannot
+  open the index 0.13.0 migrated, no longer holds 0.13.0's builds off for an hour.
 - Listings and `oak query` no longer stall for seconds after an agent writes to a large session. A reader of the
   local database re-parsed the whole transcript to bring the session's tool calls up to date, about 4 seconds on a
   420 MB transcript against its 2-second budget. It now leaves that parse to the background build, which it starts,
