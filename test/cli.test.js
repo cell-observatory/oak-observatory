@@ -86,6 +86,46 @@ test('CLI launcher: unsupported Node is refused before loading OAK, while captur
   }
 });
 
+test('CLI launcher: a command that never draws the terminal app does not load it, and the terminal app runs on the CLI\'s own core (0.13.0 review)', t => {
+  // The status line runs `oak usage --session … --json` on every refresh. With the terminal app inside dist/cli.js, each
+  // call read and compiled it: 4.7 MB of bundle against 3.0 MB, about 10% more time and CPU a call.
+  const b = fixture(t), id = 'fixture-feed';
+  const dir = path.join(b.env.CLAUDE_CONFIG_DIR, 'projects', b.home.replace(/[^a-zA-Z0-9]/g, '-'));
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${id}.jsonl`), [
+    { type: 'user', cwd: b.home, sessionId: id, timestamp: '2025-03-04T12:00:00.000Z', message: { role: 'user', content: 'List the files' } },
+    { type: 'assistant', cwd: b.home, sessionId: id, timestamp: '2025-03-04T12:00:01.000Z', message: { id: 'fixture-m1', role: 'assistant',
+      content: [{ type: 'tool_use', id: 'fixture-tu1', name: 'Bash', input: { command: 'ls' } }] } },
+  ].map((r) => JSON.stringify(r)).join('\n') + '\n');
+  const probe = path.join(b.home, 'loaded.cjs'), log = path.join(b.home, 'loaded.json');
+  fs.writeFileSync(probe, `process.on('exit', () => require('fs').writeFileSync(${JSON.stringify(log)}, JSON.stringify(Object.keys(require.cache))));`);
+  const loaded = (args) => {
+    const r = run(b, process.execPath, ['--require', probe, cli, ...args]);
+    assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`);
+    return JSON.parse(fs.readFileSync(log, 'utf8')).filter((f) => f.endsWith('.js'));
+  };
+  // esbuild heads each module it bundles with its path: the terminal app's main module, and any of core's.
+  const holds = (file, module) => new RegExp(`^// \\.\\./${module}$`, 'm').test(fs.readFileSync(file, 'utf8'));
+  for (const args of [['usage', '--session', '00000000-0000-4000-8000-0000000000aa', '--json'], ['sessions', '--json'], ['query', 'sessions'], ['feed', '--session', id], ['--version']]) {
+    const files = loaded(args);
+    assert.ok(files.some((f) => path.basename(f) === 'cli.js'), `control: ${args[0]} ran the CLI bundle`);
+    assert.deepEqual(files.filter((f) => holds(f, 'tui/dist/app\\.js')), [], `${args[0]} loaded the terminal app: ${files.join(', ')}`);
+  }
+  const tui = loaded(['tui', '--once', '--no-mouse', '--cols', '80', '--rows', '10']);
+  const app = tui.filter((f) => holds(f, 'tui/dist/app\\.js'));
+  assert.equal(app.length, 1, `positive control: \`oak tui --once\` loads the terminal app: ${tui.join(', ')}`);
+  // One core in the process: the CLI bundle holds core, and the terminal app's bundle none of it.
+  assert.ok(holds(tui.find((f) => path.basename(f) === 'cli.js'), 'core/dist/index\\.js'), 'control: the CLI bundle holds core');
+  assert.equal(holds(app[0], 'core/dist/\\S+'), false, `${app[0]} holds a copy of core`);
+  // …and uses the core modules it is handed (dist/tui.js is called with the CLI's own).
+  const graphemes = require(path.join(root, 'packages/core/dist/graphemes.js'));
+  let asked = 0;
+  const handed = { '@oak-observatory/core': realCore, '@oak-observatory/core/dist/hidden': require(path.join(root, 'packages/core/dist/hidden.js')),
+    '@oak-observatory/core/dist/graphemes': { ...graphemes, graphemeEnd: (...a) => (asked++, graphemes.graphemeEnd(...a)) } };
+  assert.deepEqual(require(app[0])(handed).wrapVisible('漢字テスト', 4), ['漢字', 'テス', 'ト']);
+  assert.ok(asked > 0, 'the terminal app measured with the graphemes module it was handed');
+});
+
 /** `argv`, run so that it leaves no core dump: the CLI ends by SIGQUIT as that signal ends a process, which
  *  dumps core. A size limit of 0 does not stop the kernel piping the dump to systemd-coredump or apport; a
  *  limit of 1 byte does, where the hard limit is not already 0 (raising it is refused). On macOS, which has no
@@ -740,13 +780,14 @@ test('CLI machine add: works from a machine that machine add provisioned (packag
   // The layout machine add leaves on a remote: one flat directory, the manifest beside the bundle.
   const flat = path.join(b.home, 'remote-lib', 'oak');
   fs.mkdirSync(flat, { recursive: true });
-  for (const f of ['cli.js', 'capture.js', 'docs-open.js', 'webp_dec.wasm', 'THIRD_PARTY_NOTICES.md', 'index.js']) fs.copyFileSync(path.join(root, 'packages/cli/dist', f), path.join(flat, f));
+  for (const f of ['cli.js', 'tui.js', 'capture.js', 'docs-open.js', 'webp_dec.wasm', 'THIRD_PARTY_NOTICES.md', 'index.js']) fs.copyFileSync(path.join(root, 'packages/cli/dist', f), path.join(flat, f));
   fs.cpSync(path.join(root, 'packages/cli/dist/herdr-plugin'), path.join(flat, 'herdr-plugin'), { recursive: true });
   fs.copyFileSync(path.join(root, 'packages/cli/package.json'), path.join(flat, 'package.json'));
   const result = run(b, process.execPath, [path.join(flat, 'index.js'), 'machine', 'add', 'testlbl', 'testtgt']);
   assert.equal(result.status, 0, result.stderr + result.stdout);
   assert.match(fs.readFileSync(b.env.MACHINE_ADD_LOG, 'utf8'), /scp .*remote-lib\/oak\/package\.json testtgt:\.local\/lib\/oak\.oak-[a-f0-9]+\/package\.json/);
   assert.match(fs.readFileSync(b.env.MACHINE_ADD_LOG, 'utf8'), /scp .*remote-lib\/oak\/docs-open\.js testtgt:/, 'passes on the session docs opener');
+  assert.match(fs.readFileSync(b.env.MACHINE_ADD_LOG, 'utf8'), /scp .*remote-lib\/oak\/tui\.js testtgt:/, 'passes on the terminal app, which the CLI loads from beside it');
   assert.match(fs.readFileSync(b.env.MACHINE_ADD_LOG, 'utf8'), /scp .*remote-lib\/oak\/webp_dec\.wasm testtgt:/, 'passes on the WebP decoder');
   // …which the copied launcher loads for `oak docs __open`.
   const opener = run(b, process.execPath, [path.join(flat, 'index.js'), 'docs', '__open', '--reason', 'nope']);
@@ -1053,6 +1094,30 @@ Module._resolveFilename = function (request, ...rest) {
   const md = run(b, process.execPath, ['--require', preload, cli, 'doctor', '--markdown'], { timeout: 30_000 });
   assert.equal(md.status, 0, md.stderr);
   assert.match(md.stdout, /Native terminal PTY spawn/);
+});
+
+// A docs pane restarts into a new version only once that version's terminal app loads (`oak docs __pane --check`), and
+// `oak doctor` names one an install left missing or cut short (0.13.0 release review, round 3).
+test('CLI docs __pane --check and doctor: a terminal app that is missing or cut short fails the check and is a doctor row', t => {
+  const b = fixture(t);
+  const copy = path.join(b.home, 'dist');
+  fs.cpSync(path.dirname(cli), copy, { recursive: true });
+  const entry = path.join(copy, path.basename(cli)), tui = path.join(copy, 'tui.js');
+  b.env = { ...b.env, HERDR_BIN: path.join(b.home, 'absent-herdr'), HERDR_SOCKET_PATH: path.join(b.home, 'no-socket'), OAK_NO_BACKGROUND: '1' };
+  const check = () => run(b, process.execPath, [entry, 'docs', '__pane', '--check'], { timeout: 60_000 });
+  const whole = check();
+  assert.equal(whole.status, 0, `control: a whole copy passes: ${whole.stderr}`);
+  const doctor = () => JSON.parse(run(b, process.execPath, [entry, 'doctor', '--json'], { timeout: 60_000 }).stdout).checks.find((c) => c.id === 'native-spawn');
+  fs.truncateSync(tui, 100 * 1024);
+  const cut = check();
+  assert.equal(cut.status, 1, `a terminal app cut short fails: ${cut.stderr}`);
+  const row = doctor();
+  assert.equal(row?.level, 'fail');
+  assert.match(row.detail, /the terminal app \(dist\/tui\.js beside the CLI\) could not be loaded: /);
+  assert.match(row.fix, /reinstall OAK/);
+  fs.rmSync(tui);
+  assert.equal(check().status, 1, 'and so does a missing one');
+  assert.equal(doctor()?.level, 'fail');
 });
 
 test('CLI doctor: names an `oak` a login shell finds before this installation, since Codex runs its hooks through one (2026-10-06)', { skip: process.platform === 'win32' && 'POSIX login shell' }, async t => {
@@ -5264,7 +5329,7 @@ test('CLI update: the copy `oak machine add` pushed is left to `oak machine add`
     fs.mkdirSync(bin, { recursive: true });
     fs.mkdirSync(lib, { recursive: true });
     // As installOakStack leaves it: the bundle and its manifest in ~/.local/lib/oak, and its launcher.
-    for (const file of ['cli.js', 'capture.js', 'THIRD_PARTY_NOTICES.md', 'index.js']) fs.copyFileSync(path.join(root, 'packages/cli/dist', file), path.join(lib, file));
+    for (const file of ['cli.js', 'tui.js', 'capture.js', 'THIRD_PARTY_NOTICES.md', 'index.js']) fs.copyFileSync(path.join(root, 'packages/cli/dist', file), path.join(lib, file));
     fs.cpSync(path.join(root, 'packages/cli/dist/herdr-plugin'), path.join(lib, 'herdr-plugin'), { recursive: true });
     fs.copyFileSync(path.join(root, 'packages/cli/package.json'), path.join(lib, 'package.json'));
     fs.writeFileSync(path.join(bin, 'oak'), oak ?? '#!/bin/sh\nexec "$(command -v node 2>/dev/null || echo "$HOME/.local/bin/node")" "$HOME/.local/lib/oak/index.js" "$@"\n', { mode: 0o755 });

@@ -12,8 +12,9 @@ import * as os from 'os';
 import * as path from 'path';
 import type { DatabaseSync } from 'node:sqlite';
 import { indexRuntime, INDEX_NODE_FLOOR, INDEX_NODES, type IndexUnavailable } from './runtime';
-import { indexFile, indexFiles, kickIndexBuild, INDEX_FORMAT } from './location';
+import { indexFile, indexFiles, kickIndexBuild, liftOlderBackoff, INDEX_FORMAT } from './location';
 import { openIndex, openIndexReadOnly, leaseHolder, getMeta, dataVersion, forgetInLog, forgetElsewhere, isCorrupt, LEASE_HUNG_MS } from './db';
+import { SCHEMA_VERSION } from './schema';
 import { syncedSessionRows, syncedSessionRow, syncedHands, indexedMachineListings, indexedMachineSearch as searchMachineRecords, indexedSessionMeta, type MachineListing } from './listing';
 import { catchUp, beforeCleanup, forgetSession, catchUpUsage, failedSessions, usageRecordsSince, applyUsageRecords, usagePullCursor as ingestPullCursor, logState, ownLogLost, missingRecordParts, type CatchUpResult, type UsageRecords } from './ingest';
 import { codexAccountOf, codexWindowTotals, usageTotals, machineReadingEntries, holdsOtherUsage, type UsageTotals } from './usage';
@@ -77,6 +78,8 @@ export const LISTING_WORK_REFRESH_MS = 30_000;
 export function useIndex(opts: { budgetMs?: number; inlineBytes?: number; kick?: boolean; workRefreshMs?: number } = {}): IndexSession | IndexUnavailable {
   const opened = openIndex();
   if (!opened.ok) return opened;
+  // Opened here: a backoff an older OAK's build wrote, which could not open it, holds this one's builds off no longer.
+  liftOlderBackoff(SCHEMA_VERSION);
   const { db, file } = opened;
   try {
     const carried = carryArchive(db, file);
@@ -249,6 +252,7 @@ export function indexedUsageTotals(opts: { fiveReset: number | null; weekReset: 
   rollout?: string | null }): (UsageTotals & { caughtUp: boolean; indexedAt: number | null }) | null {
   const opened = openIndex();
   if (!opened.ok) return null;
+  liftOlderBackoff(SCHEMA_VERSION); // as useIndex
   try {
     carryArchive(opened.db, opened.file);
     catchUpUsage(opened.db, { session: opts.session, transcript: opts.transcript, rollout: opts.rollout });

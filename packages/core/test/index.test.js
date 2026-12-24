@@ -450,6 +450,72 @@ test('index build lock: a kick starts a build past a lock left behind, and past 
   assert.ok(!pids().some(alive), 'and each has ended');
 });
 
+// A build of an older OAK still running at the update (0.12.1, between passes) could not open the index this one had
+// migrated past what it knows, and held every build off for an hour (backOffIndexBuild): the hour in which the
+// migration's work waits for one. Once this OAK opens the index itself, a backoff an older OAK wrote is lifted; one that
+// this OAK or a newer one wrote, whose build could not open the index, stands.
+test('index build lock: a backoff an older OAK wrote is lifted once this OAK opens the index; its own stands', { skip }, async (t) => {
+  const f = indexFixture(t, core);
+  const claim = path.join(core.indexDir(), 'build.kick');
+  const stub = path.join(f.dir, 'oak-stub.js');
+  // Each build a kick starts says who it is, so the test waits for it to end (Windows will not remove the folder of a
+  // script a process still has open).
+  const started = path.join(f.dir, 'started');
+  fs.writeFileSync(stub, `require('fs').appendFileSync(${JSON.stringify(started)}, process.pid + '\\n');\n`);
+  delete process.env.OAK_NO_BACKGROUND;
+  t.after(() => { process.env.OAK_NO_BACKGROUND = '1'; });
+  withIndex(() => {});
+  const backoff = (text) => {
+    fs.writeFileSync(claim, text);
+    const until = new Date(Date.now() + 3_600_000);
+    fs.utimesSync(claim, until, until);
+  };
+  const opened = () => {
+    const ix = core.useIndex({ kick: false });
+    assert.ok(ix.ok, ix.reason);
+    ix.close();
+  };
+  // Lifted: dated now, not removed, so a kick of either version waits a minute, as after any build started (removed, a
+  // 0.12.1 hook started another doomed build at once for each lift); a kick for a moved hand goes ahead.
+  const lifted = (what) => {
+    assert.ok(Math.abs(fs.statSync(claim).mtimeMs - Date.now()) < 5000, `${what}: dated now, not an hour ahead`);
+    assert.equal(core.kickIndexBuild(stub), false, `${what}: a kick then waits its minute`);
+    assert.equal(core.kickIndexBuild(stub, { now: true }), true, `${what}: one for a moved hand goes ahead`);
+  };
+  // As 0.12.1 writes one: its pid alone.
+  backoff('4242');
+  assert.equal(core.kickIndexBuild(stub), false, 'control: the backoff holds a kick off');
+  opened();
+  lifted('lifted once this OAK opened the index');
+  // One that names an older schema version than this OAK knows is lifted too, and so is one the status line's usage
+  // readout finds, which opens the index as well.
+  backoff(`4242 backoff schema ${core.SCHEMA_VERSION - 1}`);
+  opened();
+  lifted('an older version\'s');
+  backoff('4242');
+  assert.ok(core.indexedUsageTotals({ fiveReset: null, weekReset: null }), 'control: the readout read the index');
+  lifted('lifted once the status line\'s readout opened the index');
+  // A kick's own claim, dated ahead by a file server's clock, is no backoff: it stays as it is.
+  fs.writeFileSync(claim, `4242 ${Date.now()} 0.5`);
+  const ahead = new Date(Date.now() + 5000);
+  fs.utimesSync(claim, ahead, ahead);
+  opened();
+  assert.ok(fs.statSync(claim).mtimeMs > Date.now() + 2000, 'a kick\'s claim dated ahead stays dated ahead');
+  // This OAK's own stands, and a newer one's.
+  core.backOffIndexBuild(core.SCHEMA_VERSION);
+  assert.ok(fs.statSync(claim).mtimeMs > Date.now() + 60_000, 'control: this OAK\'s backoff is dated ahead');
+  opened();
+  assert.equal(core.kickIndexBuild(stub), false, 'this OAK\'s own backoff stands');
+  backoff(`4242 backoff schema ${core.SCHEMA_VERSION + 1}`);
+  opened();
+  assert.equal(core.kickIndexBuild(stub), false, 'and a newer one\'s');
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+  const pids = () => (fs.existsSync(started) ? fs.readFileSync(started, 'utf8').split('\n').filter(Boolean).map(Number) : []);
+  for (let i = 0; i < 200 && (pids().length < 3 || pids().some(alive)); i++) await new Promise((done) => setTimeout(done, 50));
+  assert.equal(pids().length, 3, 'the three kicks that start a build each started one');
+  assert.ok(!pids().some(alive), 'and each has ended');
+});
+
 // Issue #179, bug 2: a session that regenerated a large file (a plot a script rewrites), every line changed each time, held
 // a background build in one diff for hours (units.ts hopShape, through the session's review units and counts), until the
 // line diffs were bounded (line-diff.ts). Its catch-up now finishes promptly, and counts each rewrite as the replacement
@@ -524,6 +590,64 @@ test('index: counts and units a schema 13 index holds of edits past the diff\'s 
   const settled = log().length;
   withIndex((db) => assert.deepEqual(held(db), right));
   assert.equal(log().length, settled, 'once');
+});
+
+// A session oak sync pulled here keeps no store here: its edits are its machine's, from that machine's log kept under
+// sync/replicas. Schema version 14 read every session's store again, this one's too, and the store it lacks marked
+// those edits cleared, for good: the copy of the log, unchanged, is not applied again. A catch-up that finds its log
+// unit due for another reason (a session brought back from the archive) cleared them the same way.
+test('index: the edits of a session oak sync pulled here stay as its machine\'s log says, through schema version 14 and a due log unit', { skip }, (t) => {
+  const f = indexFixture(t, core);
+  const origin = 'a1b2c3d4e5f6';
+  const pulled = (id) => {
+    const file = f.claude(id, f.work, [ask('Work done on the other machine'), reply(`${id}-1`, [text('Done there.')])], f.work, false);
+    const st = fs.statSync(file);
+    fs.mkdirSync(core.syncDir(), { recursive: true });
+    fs.appendFileSync(path.join(core.syncDir(), 'manifest.jsonl'), JSON.stringify({ family: 'transcripts', name: `${path.basename(path.dirname(file))}/${id}.jsonl`, size: st.size, mtime: Math.floor(st.mtimeMs), origin }) + '\n');
+  };
+  const id = 'fixture-pulled-edits';
+  pulled(id);
+  const rep = path.join(core.syncDir(), 'replicas', origin, id);
+  fs.mkdirSync(rep, { recursive: true });
+  fs.writeFileSync(path.join(rep, 'log.jsonl'), [1, 2].map((n) => JSON.stringify({ id: n, uid: `u${n}`, ts: 1000 * n, tool: 'Edit', file: `/remote/${n}.ts`, beforeBlob: null, afterBlob: 'f'.repeat(64), status: 'pending' }) + '\n').join(''));
+  // Controls: this machine's own session, and one oak sync pulled that was resumed here (its store here), each with a
+  // store that then goes; their edits are this machine's records, which stay, marked cleared.
+  const own = 'fixture-own-edits';
+  f.claude(own, f.work, [ask('Own work here'), reply('o1', [text('ok')])]);
+  f.store(own, f.work, [['own.ts', 'a\n', 'b\n', 3000]]);
+  const resumed = 'fixture-pulled-resumed';
+  pulled(resumed);
+  f.store(resumed, f.work, [['resumed.ts', 'c\n', 'd\n', 4000]]);
+  const edits = (db, sid) => rows(db, 'SELECT machine_id, id, cleared_ms IS NOT NULL AS cleared FROM edits WHERE session_id = ? ORDER BY id', sid).map((r) => [r.machine_id, r.id, r.cleared]);
+  const theirs = [[origin, 1, 0], [origin, 2, 0]];
+  const logUnit = `unit:log:${origin}:${id}`;
+  const unitAt = (db, source = logUnit) => one(db, 'SELECT updated_ms FROM ingest_state WHERE source = ?', source)?.updated_ms;
+  const captured = [`unit:log:${core.machineHostTag()}:${own}`, `unit:log:${origin}:${resumed}`];
+  const read = withIndex((db) => {
+    assert.deepEqual(rows(db, 'SELECT session_id, machine_id, origin FROM sessions WHERE session_id IN (?, ?) ORDER BY session_id', id, resumed).map((r) => [r.session_id, r.machine_id, r.origin]),
+      [[id, origin, 'pulled'], [resumed, origin, 'pulled']], 'control: both filed under their machine, as pulled');
+    assert.deepEqual(edits(db, id), theirs, 'control: its machine\'s edits, pending');
+    assert.ok(unitAt(db), 'control: its log unit was read');
+    db.exec('PRAGMA user_version = 13');
+    return unitAt(db);
+  });
+  const t0 = Date.now();
+  while (Date.now() === t0) { /* a later millisecond than the units' read */ }
+  withIndex((db) => {
+    assert.equal(one(db, 'PRAGMA user_version').user_version, core.SCHEMA_VERSION, 'control: migrated');
+    assert.deepEqual(edits(db, id), theirs, 'its machine\'s edits stay pending through the migration');
+    assert.equal(unitAt(db), read, 'and its log unit, of a store it never had here, is not read again');
+    for (const source of captured) assert.ok(unitAt(db, source) > read, `control: ${source}, of a store kept here, is read again`);
+  });
+  withIndex((db) => db.prepare('DELETE FROM ingest_state WHERE source = ?').run(logUnit));
+  for (const sid of [own, resumed]) fs.rmSync(core.storeDir(sid), { recursive: true });
+  withIndex((db) => {
+    assert.ok(unitAt(db) > read, 'control: its log unit was due, and read');
+    assert.deepEqual(edits(db, id), theirs, 'its machine\'s edits stay pending when its log unit is due');
+    assert.deepEqual(edits(db, own), [[core.machineHostTag(), 1, 1]], 'control: this machine\'s own session\'s store went, its edits marked cleared');
+    assert.deepEqual(edits(db, resumed), [[origin, 1, 1]], 'control: so did the store of the one resumed here');
+  });
+  assert.deepEqual(core.queryIndex('edits', { machine: origin }).rows.map((r) => [r.session, r.id]).sort(), [[id, 1], [id, 2]], 'oak query edits lists them as pending');
 });
 
 // --- the listings, with parity ------------------------------------------------------------------------------------
@@ -1036,8 +1160,28 @@ test('index: a session written to while its listing is read is indexed as of the
 
 // A build's lease lapses while it parses a large transcript, which renews nothing; a reader that found it expired took it,
 // and the build's next write found the lease gone and ended its pass, losing that session's work (reproduced at an 8 %
-// CPU quota, 2026-12-10).
-test('index: a reader never takes the lease from a live process past its lease; a build takes it only from one hung past LEASE_HUNG_MS', { skip }, (t) => {
+// CPU quota, 2026-12-10). A reader that never took the lease from a live process left the index behind a build stuck in
+// one long step, which holds the build lock as well, so no other build could start: for up to six hours (the build
+// lock's horizon), where 0.12.1's readers took a lapsed lease over after 30 s.
+// A no-wait lease attempt lowers the connection's busy timeout for that one transaction: left lowered, every later write
+// on that connection fails at once while another process writes, instead of waiting its 5 seconds.
+test('index: a lease attempt that does not wait restores the connection\'s busy timeout, taken or refused', { skip }, (t) => {
+  indexFixture(t, core);
+  const mine = core.openIndex(), other = core.openIndex();
+  assert.ok(mine.ok && other.ok);
+  const timeout = () => Object.values(mine.db.prepare('PRAGMA busy_timeout').get())[0];
+  try {
+    assert.equal(timeout(), 5000, 'control: the connection waits 5 s');
+    assert.equal(core.tryLease(mine.db, Date.now(), 'no-wait', 0, 0), true);
+    assert.equal(timeout(), 5000, 'restored after a lease taken');
+    other.db.exec('BEGIN IMMEDIATE');
+    try { assert.equal(core.tryLease(mine.db, Date.now(), 'no-wait', 0, 0), false, 'control: refused while another connection writes'); }
+    finally { other.db.exec('ROLLBACK'); }
+    assert.equal(timeout(), 5000, 'restored after a busy refusal');
+  } finally { mine.db.close(); other.db.close(); }
+});
+
+test('index: a reader or a build takes the lease from a live process only once it has renewed nothing for LEASE_HUNG_MS', { skip }, (t) => {
   const f = indexFixture(t, core);
   f.claude('fixture-lapsed', f.work, [ask('One'), reply('l1', [text('x')])]);
   const holder = core.openIndex();
@@ -1045,27 +1189,63 @@ test('index: a reader never takes the lease from a live process past its lease; 
   assert.ok(holder.ok && other.ok);
   const lease = () => one(holder.db, 'SELECT holder FROM lease WHERE id = 1').holder;
   const lapse = (ms) => holder.db.prepare('UPDATE lease SET until_ms = ? WHERE id = 1').run(Date.now() - ms);
-  try {
+  // A live process, not this one, holds the lease as a build does, `ms` past its expiry.
+  const hold = (ms) => {
     assert.ok(core.tryLease(holder.db, Date.now(), 'live-build'));
-    holder.db.prepare('UPDATE lease SET pid = ? WHERE id = 1').run(process.ppid); // a live process, not this one
-    lapse(1);
+    holder.db.prepare('UPDATE lease SET pid = ? WHERE id = 1').run(process.ppid);
+    lapse(ms);
+  };
+  try {
+    // A build still at work: a minute past, and a minute short of LEASE_HUNG_MS. Nothing takes its lease.
+    for (const ms of [60_000, core.LEASE_HUNG_MS - 60_000]) {
+      hold(ms);
+      const ix = core.useIndex({ inlineBytes: 1 << 20 });
+      assert.ok(ix.ok, ix.reason);
+      assert.deepEqual([ix.catchUp.ran, ix.catchUp.caughtUp, ix.catchUp.left], [false, false, 0], `the reader answered from what is there (${ms} ms past)`);
+      ix.close();
+      assert.equal(core.indexStatus().building?.pid, process.ppid, 'oak doctor says the build is running');
+      assert.equal(lease(), 'live-build', 'and left the lease to its holder');
+      assert.equal(core.catchUpUsage(other.db, {}).ran, false, 'the status line\'s usage catch-up, a reader, too');
+      assert.equal(lease(), 'live-build');
+      assert.equal(core.catchUp(other.db).ran, false, 'a build leaves it to a holder that may still be at work');
+      assert.equal(lease(), 'live-build');
+    }
+    // One hung inside its write transaction holds SQLite's write lock as well: a reader answers at once from what is
+    // there, rather than wait out the busy timeout (5 s) on every read.
+    hold(core.LEASE_HUNG_MS + 1);
+    holder.db.exec('BEGIN IMMEDIATE');
+    try {
+      let t0 = Date.now();
+      const stuck = core.useIndex({ inlineBytes: 1 << 20 });
+      assert.deepEqual([stuck.catchUp.ran, stuck.catchUp.caughtUp], [false, false], 'a reader cannot write past the hung one\'s lock');
+      stuck.close();
+      assert.ok(Date.now() - t0 < 2000, `and answered at once (${Date.now() - t0} ms)`);
+      t0 = Date.now();
+      assert.equal(core.catchUpUsage(other.db, {}).ran, false, 'the status line\'s usage catch-up neither');
+      assert.ok(Date.now() - t0 < 2000, `which answered at once too (${Date.now() - t0} ms)`);
+    } finally {
+      holder.db.exec('ROLLBACK');
+    }
+    assert.equal(lease(), 'live-build', 'control: the lease is still the hung holder\'s');
+    // One that has renewed nothing for LEASE_HUNG_MS is hung: the status line's usage catch-up takes its lease over, and
+    // a reader takes it over and catches up, the session begun meanwhile included.
+    f.claude('fixture-hung-new', f.work, [ask('Begun while the build hung'), reply('h1', [text('y')])]);
+    hold(core.LEASE_HUNG_MS + 1);
+    assert.equal(core.indexStatus().building, null, 'oak doctor no longer counts a hung one as running');
+    assert.equal(core.catchUpUsage(other.db, {}).ran, true, 'the status line\'s usage catch-up took the lease over');
+    assert.notEqual(lease(), 'live-build');
+    hold(core.LEASE_HUNG_MS + 1);
     const ix = core.useIndex({ inlineBytes: 1 << 20 });
     assert.ok(ix.ok, ix.reason);
-    assert.deepEqual([ix.catchUp.ran, ix.catchUp.caughtUp, ix.catchUp.left], [false, false, 0], 'the reader answered from what is there');
+    assert.deepEqual([ix.catchUp.ran, ix.catchUp.caughtUp], [true, true], `the reader took the hung holder's lease over: ${JSON.stringify(ix.catchUp)}`);
+    assert.ok(one(ix.db, "SELECT 1 AS x FROM sessions WHERE session_id = 'fixture-hung-new'"), 'and indexed the session begun meanwhile');
     ix.close();
-    assert.equal(core.indexStatus().building?.pid, process.ppid, 'oak doctor says the build is running');
-    assert.equal(lease(), 'live-build', 'and left the lease to its holder');
-    assert.equal(core.catchUpUsage(other.db, {}).ran, false, 'the status line\'s usage catch-up, a reader, too');
-    assert.equal(lease(), 'live-build');
-    assert.equal(core.catchUp(other.db).ran, false, 'a build leaves it to a holder that may still be at work');
-    assert.equal(lease(), 'live-build');
-    // One that has renewed nothing for LEASE_HUNG_MS is hung: a reader asks for a build, which takes the lease over.
-    lapse(core.LEASE_HUNG_MS + 1);
-    const asks = core.useIndex({ inlineBytes: 1 << 20 });
-    assert.deepEqual([asks.catchUp.ran, asks.catchUp.left], [false, 1], 'the reader asks for a build (useIndex kicks one)');
-    asks.close();
-    assert.equal(core.indexStatus().building, null, 'oak doctor no longer counts a hung one as running');
-    assert.equal(lease(), 'live-build', 'and still takes nothing itself');
+    assert.notEqual(lease(), 'live-build');
+    // The hung build, woken, writes nothing more: each of its writes finds the lease gone.
+    assert.throws(() => core.indexWrite(holder.db, () => holder.db.prepare("INSERT INTO meta (key, value) VALUES ('hung-build-wrote', '1')").run()), { name: 'LeaseLostError' });
+    assert.equal(one(other.db, "SELECT count(*) AS n FROM meta WHERE key = 'hung-build-wrote'").n, 0);
+    // A build takes it over too.
+    hold(core.LEASE_HUNG_MS + 1);
     const build = core.catchUp(other.db);
     assert.deepEqual([build.ran, build.caughtUp], [true, true], 'the build took the hung holder\'s lease over');
     // A holder whose process is gone (a crash) is anyone's at once, a reader's too, as before.
@@ -2705,9 +2885,16 @@ test('parity: the core tests that list, search or rank sessions hold with the in
 // converter's lock window; the index must not certify the missing output or an Auto-review title read from it.
 test('index: overlapping listings retry an unfinished Codex conversion and its dependent title', { skip }, async (t) => {
   const { worker, race } = require('./fixtures/listing-write-race.cjs');
+  // Stopped, and gone, before the fixture removes its home (hooks run in the order they are added): Windows refuses to
+  // remove the index a worker holds open, and a failing hook skips the later ones, so a live worker would hang the file.
+  const workers = [];
+  t.after(() => Promise.all(workers.map((w) => new Promise((done) => {
+    if (w.child.exitCode !== null || w.child.signalCode !== null) return done();
+    w.child.once('exit', done);
+    w.child.kill();
+  }))));
   const f = indexFixture(t, core);
-  const workers = [worker(), worker(), worker()];
-  t.after(() => { for (const w of workers) w.child.kill(); });
+  workers.push(worker(), worker(), worker());
   for (const mode of ['missing', 'review']) {
     const dir = path.join(f.dir, mode);
     fs.mkdirSync(dir);
@@ -2722,9 +2909,16 @@ test('index: overlapping listings retry an unfinished Codex conversion and its d
 
 test('index: overlapping listings of a just-written Claude transcript recover its complete title', { skip }, async (t) => {
   const { worker, race } = require('./fixtures/listing-write-race.cjs');
+  // Stopped, and gone, before the fixture removes its home (hooks run in the order they are added): Windows refuses to
+  // remove the index a worker holds open, and a failing hook skips the later ones, so a live worker would hang the file.
+  const workers = [];
+  t.after(() => Promise.all(workers.map((w) => new Promise((done) => {
+    if (w.child.exitCode !== null || w.child.signalCode !== null) return done();
+    w.child.once('exit', done);
+    w.child.kill();
+  }))));
   const f = indexFixture(t, core);
-  const workers = [worker(), worker(), worker()];
-  t.after(() => { for (const w of workers) w.child.kill(); });
+  workers.push(worker(), worker(), worker());
   const r = await race(f.dir, 'claude', workers);
   assert.equal(r.after.caught.caughtUp, true, JSON.stringify(r.after.caught));
   assert.equal(r.after.rows.find(r => r.id === '0199a000-0000-7000-8000-00000000c0de')?.title, 'Fix the synthetic exporter');

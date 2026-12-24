@@ -94,7 +94,9 @@ function trim(buf, bg = [13,13,16], slack = 26) {
 
 
 const TABS = [
-  { id: 'observatory', out: 'tui-observatory', cols: 120, rows: 34 },
+  // 42 rows: the Docs pane's list keeps its cursor on the newest file, so a shorter frame scrolls the Tracelet row and
+  // the session summary off its top.
+  { id: 'observatory', out: 'tui-observatory', cols: 120, rows: 42 },
   { id: 'review',      out: 'tui-review',      cols: 128, rows: 52 },
   // herdr is a real native terminal; capture it with --herdr in an unrestricted terminal.
   ...(process.argv.includes('--herdr') ? [{ id: 'herdr', out: 'tui-herdr', cols: 120, rows: 34 }] : []),

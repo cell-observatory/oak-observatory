@@ -53,11 +53,25 @@ export function createObservatoryDocs(c: typeof core, state: DashState, o: Omit<
         } else entry.controller.tick();
       }
     },
+    /** `oak tui --once`: the host's tick, until the visible panes' summary and git reads are in or `ms` passes. The live app
+     *  paints each read as it lands; the one frame is painted once, after this. */
+    async settle(ms: number): Promise<void> {
+      const until = Date.now() + ms;
+      for (;;) {
+        const shown = [...panes].filter(([id]) => visible.has(id)).map(([, p]) => p.controller);
+        for (const controller of shown) controller.tick();
+        if (!shown.some(controller => controller.reading) || Date.now() >= until) return;
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+    },
     handle(id: string, ev: KeyEvent | MouseEvent): void { panes.get(id)?.controller.handle(ev); },
+    takesPaste(id: string): boolean { return panes.get(id)?.controller.takesPaste() ?? false; },
+    paste(id: string, text: string): void { panes.get(id)?.controller.paste(text); },
     /** OAK's Ctrl+C on a Docs pane: true when it copied the pane's selection, so the key is not OAK's quit. */
     copySelection(id: string): boolean { return panes.get(id)?.controller.copySelection() ?? false; },
     imagesChanged(): void { for (const [id, p] of panes) if (visible.has(id)) p.controller.imagesChanged(); },
     images() { return [...visible].flatMap(id => state.docs![id]?.doc?.images ?? []); },
+    async ready(): Promise<void> { await Promise.all([...panes.values()].map(p => p.controller.ready())); },
     close(): void { for (const id of panes.keys()) remove(id); },
   };
 }

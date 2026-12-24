@@ -10,6 +10,39 @@ const { stripSgr, displayWidth } = require('../dist/textwidth');
 
 const key = (k, mods = {}) => ({ t: 'key', key: k, ctrl: false, alt: false, shift: false, ...mods });
 
+for (const check of ['reuse-focus', 'reuse-tick', 'reuse-transient', 'reuse-editing', 'retarget-order', 'retarget-aba', 'retarget-close', 'bounded-refresh', 'paste', 'paste-cap', 'paste-end', 'probe-idle', 'probe-paste', 'probe-editor', 'restore-transcript']) {
+  test(`docs host regression: ${check}`, () => {
+    const result = require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, 'fixtures/docs-pane-probe.cjs'), check],
+      { encoding: 'utf8', timeout: 10000 });
+    assert.equal(result.status, 0, result.stderr || result.error?.message);
+    assert.match(result.stderr, new RegExp(`PASS: ${check}`));
+  });
+}
+
+test('docs paste: text fields take one sanitized insertion and no document commands', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-docs-paste-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'note.txt'); fs.writeFileSync(file, 'first\nneedle λ\n');
+  let commands = 0;
+  const c = tui.createDocsController({ depth: 'none', hide: () => commands++, jump: () => { commands++; return ''; } });
+  t.after(() => c.close());
+  c.resize(80, 10); c.show({ file });
+  assert.equal(c.takesPaste(), false);
+  const before = c.state;
+  c.paste('>exT\r\x03'); assert.equal(c.state, before); assert.equal(commands, 0);
+  c.handle(key('f', { ctrl: true })); c.paste('needle\tλ\x00\x9b');
+  assert.deepEqual(tui.activeDocsTab(c.state).search, { query: 'needle λ', match: 0 });
+  c.state = { ...c.state, picker: { filter: '', choices: [], cursor: 2, top: 3 } };
+  c.paste('note\nname'); assert.deepEqual(c.state.picker, { filter: 'note name', choices: [], cursor: 0, top: null });
+  c.state = { ...c.state, picker: null, save: { file: '', lines: [], scroll: 0, overwrites: false } };
+  c.paste(file); assert.equal(c.state.save.file, file); assert.equal(c.state.save.overwrites, true);
+  c.state = { ...c.state, save: null, active: 0 };
+  c.paste('λ'.repeat(20000)); assert.equal(c.state.filter, 'λ'.repeat(20000), 'the insertion is complete');
+  c.state = { ...c.state, collapsed: true };
+  assert.equal(c.takesPaste(), false); c.paste('ignored'); assert.equal(c.state.filter.length, 20000);
+  c.close(); assert.equal(c.takesPaste(), false);
+});
+
 test('docs source: gutter paint, find across wraps, citation and link clicks share text coordinates', async t => {
   const { Terminal } = require('@xterm/headless');
   const file = '/synthetic/example.ts', cols = 43, height = 22;
@@ -103,6 +136,79 @@ const summaryFixture = (session = 'summary-session') => ({ session, phase: 'work
   edits: [{ id: 1, file: '/workspace/a.txt' }, { id: 2, file: '/workspace/a.txt' }, { id: 3, file: '/workspace/b.txt' }],
   usage: { available: true, total: 1200000, input: 900000, output: 200000, cacheCreation: 100000, cacheRead: 9000000, hitPct: 90, cost: 3.4 } });
 
+test('docs listing: cold selection and refresh use the worker, coalesce, and discard late sessions', async t => {
+  const core = require('@oak-observatory/core'), backend = require('../dist/backend');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-docs-list-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const first = path.join(dir, 'first.md'), second = path.join(dir, 'second.md'), manual = path.join(dir, 'manual.md');
+  for (const file of [first, second, manual]) fs.writeFileSync(file, '# Synthetic document\n');
+  let now = 10000, reads = 0, closed = 0;
+  t.mock.method(Date, 'now', () => now);
+  const requests = [];
+  t.mock.method(backend, 'createServeWorker', () => ({
+    request: (views, args) => new Promise(resolve => requests.push({ views, args, resolve })), close: () => { closed++; },
+  }));
+  const noRead = () => { reads++; assert.fail('whole-history listing on the input thread'); };
+  const injected = { ...core, sessionHere: noRead, sessionReplica: noRead, listSessionDocs: noRead, listSessionTranscripts: noRead,
+    readGitLocal: async () => ({ ok: false, reason: 'not-a-repo', error: '' }) };
+  const c = tui.createDocsController({ core: injected, cli: 'synthetic-cli', depth: 'none', summaryRead: async session => summaryFixture(session) });
+  t.after(() => c.close());
+  c.retarget({ session: 'first-session', kind: 'codex', cwd: dir });
+  assert.equal(reads, 0); assert.equal(c.state.entries.length, 0);
+  c.handle(key('x')); assert.equal(c.state.filter, 'x', 'input works before the cold listing answers');
+  c.handle(key('escape'));
+  await new Promise(setImmediate);
+  assert.deepEqual(requests[0].views, ['docs-list']);
+  for (let i = 0; i < 3; i++) { now += 3000; c.tick(); }
+  await new Promise(setImmediate); assert.equal(requests.length, 1, 'one read remains in flight');
+  c.show({ file: manual }, true);
+  const answer = (session, files) => ({ 'docs-list': { session, store: { copy: null },
+    listed: { ok: true, files: files.map((file, i) => ({ file, ts: 3 - i, kind: 'markdown', access: 'read' })),
+      sources: [], cwd: dir, title: session, agent: 'codex', behind: false, indexBehind: false },
+    transcripts: { subagents: [{ id: 'child', title: 'Synthetic child', status: 'running', agent: 'codex', kind: 'subagent', parent: session, depth: 1, ts: 1, file: '/synthetic/child.jsonl' }], sideChats: [] } } });
+  requests[0].resolve(JSON.stringify(answer('first-session', [second, first])));
+  await c.ready();
+  assert.deepEqual(c.state.entries.map(e => e.file), [second, first, manual]);
+  assert.equal(c.state.transcripts[0].id, 'child'); assert.equal(tui.activeDocsTab(c.state).view.file, manual);
+  c.tick(); await new Promise(setImmediate); assert.equal(requests.length, 1, 'refresh delay begins at completion');
+  now += 30000; c.tick(); await new Promise(setImmediate); assert.equal(requests.length, 2);
+  c.retarget({ session: 'next-session', cwd: dir }); await new Promise(setImmediate);
+  assert.equal(requests.length, 3); assert.equal(closed, 1);
+  requests[1].resolve(JSON.stringify(answer('first-session', [first]))); await new Promise(setImmediate);
+  assert.deepEqual(c.state.entries, [], 'an old session cannot populate the new pane');
+  requests[2].resolve(JSON.stringify(answer('next-session', [second]))); await c.ready();
+  assert.deepEqual(c.state.entries.map(e => e.file), [second]);
+  now += 3000; c.tick(); await new Promise(setImmediate);
+  requests[3].resolve(null); await c.ready(); assert.match(c.state.notice, /Docs worker did not answer/);
+  assert.deepEqual(c.state.entries.map(e => e.file), [second], 'failure retains the last reading');
+  now += 3000; c.tick(); await new Promise(setImmediate); assert.equal(requests.length, 5, 'a failed read is retried');
+  c.close(); requests[4].resolve(JSON.stringify(answer('next-session', [first]))); await new Promise(setImmediate);
+  assert.deepEqual(c.state.entries.map(e => e.file), [second], 'closed panes discard late reads'); assert.equal(reads, 0);
+});
+
+test('docs listing: the real views worker returns full-text citations while selection yields', async t => {
+  const core = require('@oak-observatory/core');
+  if (!core.indexRuntime().ok) return t.skip('requires node:sqlite');
+  const { indexFixture, ask, reply } = require('../../core/test/fixtures/index-fixture.cjs');
+  // Closed before the fixture removes its home (hooks run in the order they are added): Windows refuses to remove the
+  // index while the worker holds it open, and a worker left running keeps this file's process from ever ending.
+  let c;
+  t.after(() => c?.close());
+  const f = indexFixture(t, core), session = 'synthetic-worker-docs';
+  const file = path.join(f.work, 'cited.md'); fs.writeFileSync(file, '# Synthetic document\n');
+  f.claude(session, f.work, [ask('Inspect the document', 0), reply('long-answer', [{ type: 'text', text: 'Synthetic prose. '.repeat(100000) + '[document](cited.md)' }], 1)]);
+  let synchronous = 0;
+  const noRead = () => { synchronous++; assert.fail('synchronous listing during selection'); };
+  c = tui.createDocsController({ core: { ...core, listSessionDocs: noRead, listSessionTranscripts: noRead, sessionHere: noRead },
+    cli: path.resolve(__dirname, '../../cli/dist/index.js'), depth: 'none', summaryRead: async () => summaryFixture(session) });
+  let ticks = 0; const timer = setInterval(() => ticks++, 1); t.after(() => clearInterval(timer));
+  c.retarget({ session, kind: 'claude', cwd: f.work });
+  assert.equal(synchronous, 0); assert.equal(c.state.entries.length, 0);
+  await c.ready();
+  assert.deepEqual(c.state.entries.map(e => e.file), [file], c.state.notice);
+  assert.ok(ticks > 0, 'the cold child process leaves the input event loop free');
+});
+
 test('docs summary: core reads only the selected session and uses per-message list prices across models', t => {
   const core = require('@oak-observatory/core');
   if (!core.indexRuntime().ok) return t.skip('requires node:sqlite');
@@ -138,7 +244,8 @@ test('docs summary: pending files request captured edit ids, never a working tre
       setImmediate(() => { child.stdout.write(JSON.stringify({ patches: { 1: '-old\n+new', 2: '-new\n+newer' }, errors: {} })); child.emit('close', 0); });
       return child;
     } };
-  const c = tui.createDocsController({ core: injected, cli: 'synthetic-cli', depth: 'none', summaryRead: async () => summaryFixture(),
+  const c = tui.createDocsController({ core: injected, cli: 'synthetic-cli', depth: 'none',
+    listingRead: async ({ session }) => ({ session, listed: injected.listSessionDocs(), store: { copy: null }, transcripts: injected.listSessionTranscripts() }), summaryRead: async () => summaryFixture(),
     jump: target => { jumps.push(target); return 'Opened fixture'; } });
   t.after(() => c.close()); c.retarget({ session: 'summary-session', cwd: null }); await new Promise(setImmediate);
   c.openSummary('pending'); c.prepare(); c.handle(key('enter')); await new Promise(setImmediate);
@@ -150,6 +257,33 @@ test('docs summary: pending files request captured edit ids, never a working tre
   assert.equal(jumps.at(-1).tab, 'review', 'a pending diff jumps to Review regardless of the list cursor');
   c.resize(16, 24); assert.ok(c.snapshot().doc.rows.every(row => displayWidth(row) <= 16));
   assert.equal(spawned.length, 1, 'resizing reuses captured patches');
+});
+
+// A hidden pane brought back, or a pane restarted by an update, reopens its tabs before the worker has listed the session.
+test('docs pane: a transcript tab reopened before the session\'s transcripts are listed shows at once and is read once they are', async t => {
+  const core = require('@oak-observatory/core');
+  let release; const gate = new Promise(resolve => { release = resolve; });
+  const child = (id, title) => ({ kind: 'subagent', agent: 'claude', id, title, status: 'done', ts: 1, depth: 1, parent: null, file: `/missing-synthetic-${id}.jsonl` });
+  const reads = [];
+  const injected = { ...core, sessionHere: () => true, sessionReplica: () => null, logPath: () => '/missing-synthetic-source',
+    sessionTranscriptEvents: (tr) => { reads.push(tr.id); return { events: [], cursor: 1, truncated: 0 }; } };
+  const c = tui.createDocsController({ core: injected, depth: 'none',
+    listingRead: async ({ session }) => { await gate; return { session, listed: { ok: true, files: [], sources: [], cwd: '/workspace', agent: 'claude' },
+      store: { copy: null }, transcripts: { subagents: [child('child-1', 'Synthetic child')], sideChats: [] } }; } });
+  t.after(() => c.close());
+  c.retarget({ session: 'restore-session', cwd: '/workspace' });
+  c.openTranscript('child-1', 'Synthetic child');
+  c.openTranscript('child-gone', 'Removed child');
+  c.openTranscript('child-unsaved');
+  assert.deepEqual(c.state.tabs.map(tab => tab.view.kind === 'transcript' ? tab.view.id : tab.view.kind), ['chooser', 'child-1', 'child-gone'],
+    'saved tabs show at once; a transcript opened by hand still needs the listing');
+  c.prepare(); assert.match(c.snapshot().doc.rows.join('\n'), /Reading the session's transcripts/);
+  assert.deepEqual(reads, []);
+  release(); await c.ready();
+  assert.deepEqual(reads, ['child-1'], 'read once the listing names it');
+  c.prepare(); assert.match(c.snapshot().doc.rows.join('\n'), /This session no longer lists this transcript/);
+  c.state = { ...c.state, active: 1 };
+  c.prepare(); assert.match(c.snapshot().doc.rows.join('\n'), /Nothing in this transcript yet/);
 });
 
 test('docs summary: list order, explicit zeros, distinct pending edits and exact token semantics', () => {
@@ -223,6 +357,7 @@ test('docs summary: refresh is coalesced, late session reads discarded, caches a
     listSessionDocs: () => ({ ok: true, files: [], sources: [], cwd: '/workspace', agent: 'claude' }),
     listSessionTranscripts: () => ({ subagents: [], sideChats: [] }) };
   const c = tui.createDocsController({ core: injected, depth: 'none',
+    listingRead: async ({ session }) => ({ session, listed: injected.listSessionDocs(), store: { copy: null }, transcripts: injected.listSessionTranscripts() }),
     summaryRead: session => new Promise(resolve => reads.push({ session, resolve })),
     jump: target => { jumps.push(target); return 'Opened fixture'; }, expand: () => { expanded = tui.activeDocsTab(c.state).view.id; } });
   t.after(() => c.close());
@@ -1283,7 +1418,16 @@ const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');
 fs.appendFileSync(${JSON.stringify(log + '-cwd')}, process.cwd() + '\\n');
 const has = (a) => args.includes(a);
-if (args[0] === 'open' && has('--session') && has('--json')) {
+if (args[0] === 'views') {
+  const core = require(${JSON.stringify(path.resolve(__dirname, '../../core/dist'))});
+  require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+    const req = JSON.parse(line), session = req.args[req.args.indexOf('--session') + 1];
+    const data = req.views.includes('docs-list') ? { 'docs-list': { session, listed: core.listSessionDocs(session, { catchUp: true }),
+      store: { copy: null }, transcripts: { subagents: [], sideChats: [] } } } : { '__problems': { 'docs-summary': 'No synthetic summary' } };
+    process.stdout.write(JSON.stringify(data) + '\\n');
+  });
+}
+else if (args[0] === 'open' && has('--session') && has('--json')) {
   // A big session: seconds to build.
   setTimeout(() => { process.stdout.write(${JSON.stringify(JSON.stringify(view))}); fs.writeFileSync(${JSON.stringify(built)}, ''); }, 3000);
 } else if (args[0] === 'open' && has('--raw')) process.stdout.write(JSON.stringify({ format: 'oak-trace', title: ${JSON.stringify(hostile('Raw'))} }, null, 2) + '\\n');
@@ -1853,8 +1997,11 @@ test('docs pane: after its CLI is updated, a pane starts its new version in plac
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-docs-update-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const cli = path.join(dir, 'oak-cli.js');
-  // Each version answers --version as told; the length differs, so the files' stamp does too.
-  const version = (code, note) => fs.writeFileSync(cli, `if (process.argv[2] === '--version') { process.stderr.write(${JSON.stringify(note)}); process.exitCode = ${code}; }\n`);
+  // Each version answers --version, and the pane's check that its terminal app loads (`docs __pane --check`), as told; the
+  // length differs, so the files' stamp does too.
+  const version = (code, note, check = code, checkNote = note) => fs.writeFileSync(cli, `const asked = process.argv.slice(2).join(' ');
+if (asked === '--version') { process.stderr.write(${JSON.stringify(note)}); process.exitCode = ${code}; }
+if (asked === 'docs __pane --check') { process.stderr.write(${JSON.stringify(checkNote)}); process.exitCode = ${check}; }\n`);
   version(0, 'v1');
   const starts = path.join(dir, 'starts');
   const fake = path.join(dir, 'fake-herdr.cjs');
@@ -1920,6 +2067,10 @@ setInterval(() => {
   version(3, 'broken install');
   await until('the failed update was not reported', () => screen().replace(/\s/g, '').includes('itsnewversiondidnotstart(brokeninstall)'));
   assert.equal(lines().length, 1, 'a version that does not start is not started');
+  // One whose CLI answers but whose terminal app does not load (dist/tui.js missing or cut short): not started either.
+  version(0, 'v2 answers', 4, 'terminal app cut short');
+  await until('the broken terminal app was not reported', () => screen().replace(/\s/g, '').includes('itsnewversiondidnotstart(terminalappcutshort)'));
+  assert.equal(lines().length, 1, 'a version whose terminal app does not load is not started');
   // A file open in a tab: the new version opens it again.
   fs.writeFileSync(path.join(dir, 'kept.txt'), 'kept line\n');
   fs.writeFileSync(require('../../core/dist').docsLockFile(path.join(dir, 'plugin-state'), 'w1:t1').replace(/\.lock$/, '.request'), JSON.stringify({ kind: 'show', file: path.join(dir, 'kept.txt') }));

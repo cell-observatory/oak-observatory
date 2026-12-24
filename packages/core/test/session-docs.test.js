@@ -32,6 +32,113 @@ function put(f, rel, body = '# doc\n') {
 const call = (id, name, input, s) => reply(`m-${id}`, [{ type: 'tool_use', id, name, input }], s);
 const result = (id, isError, s) => ({ type: 'user', timestamp: `2026-10-01T11:00:${String(s).padStart(2, '0')}.000Z`, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: isError ? 'failed' : 'ok', ...(isError ? { is_error: true } : {}) }] } });
 
+test('session docs: warm discovery replays only appended events and revalidates citations', { skip }, t => {
+  const f = indexFixture(t, core);
+  const first = put(f, 'first.md'), second = put(f, 'second.md'), late = path.join(f.work, 'late.md');
+  const records = [ask('Inspect synthetic files', 0), ...Array.from({ length: 30 }, (_, i) =>
+    reply(`long-${i}`, [{ type: 'text', text: 'Synthetic explanatory text. '.repeat(500) }], i + 1)),
+    reply('links', [{ type: 'text', text: 'Long line '.repeat(2000) + '[first](first.md) and [later](late.md)' }], 32)];
+  const transcript = f.claude(SESSION, f.work, records);
+  caughtUp().close();
+  const conversation = require('../dist/conversation'), read = conversation.conversationEvents;
+  let events = [], bytes = 0;
+  t.mock.method(conversation, 'conversationEvents', (...args) => {
+    const r = read(...args); events.push(...r.events);
+    bytes += r.events.reduce((n, e) => n + (e.update.content?.text?.length ?? 0), 0); return r;
+  });
+  const list = () => { const r = core.listSessionDocs(SESSION); assert.ok(r.ok, r.reason); return r.files; };
+  const initial = list(); assert.deepEqual(initial.map(d => d.file), [first]); assert.ok(bytes > 400000);
+  events = []; bytes = 0;
+  assert.deepEqual(list(), initial); assert.equal(events.length, 0, 'unchanged history emits no events');
+  fs.appendFileSync(transcript, f.lines([reply('new-link', [{ type: 'text', text: '[second](second.md)' }], 33)]));
+  assert.deepEqual(list().map(d => d.file), [second, first]);
+  assert.ok(bytes < 100, `a tiny append replayed ${bytes} characters`);
+  assert.equal(events.filter(e => e.update.sessionUpdate === 'agent_message_chunk').length, 1);
+  put(f, 'late.md'); events = []; bytes = 0;
+  assert.deepEqual(list().map(d => d.file), [second, first, late]); assert.equal(events.length, 0);
+  fs.unlinkSync(first); assert.deepEqual(list().map(d => d.file), [second, late]);
+  // A rewritten and then truncated source must replace its evidence, including old citations.
+  fs.writeFileSync(transcript, f.lines([ask('Replacement', 0), reply('replacement', [{ type: 'text', text: '[second](second.md)' }], 1)]));
+  assert.deepEqual(list().map(d => d.file), [second]);
+  fs.truncateSync(transcript, 0); assert.deepEqual(list(), []);
+});
+
+// A cited path is a short piece of a long message; V8 keeps the whole message alive for it unless the piece is copied.
+test('session docs: the evidence cache keeps the cited paths, not the long messages they were read from', { skip }, t => {
+  require('node:v8').setFlagsFromString('--expose-gc');
+  const gc = require('node:vm').runInNewContext('gc');
+  const { clearFsCache } = require('../dist/fscache');
+  const f = indexFixture(t, core);
+  const sessions = Array.from({ length: 4 }, (_, i) => `0d0c0000-0000-4000-8000-00000000e0${String(i).padStart(2, '0')}`);
+  for (const [i, session] of sessions.entries()) {
+    f.claude(session, f.work, [ask('Inspect synthetic documents', 0), ...Array.from({ length: 4 }, (_, j) => {
+      put(f, `document-${i}-${j}-with-long-name.md`);
+      return reply(`m-${j}`, [{ type: 'text', text: `${'Synthetic explanatory text. '.repeat(38000)} See [it](document-${i}-${j}-with-long-name.md).` }], j + 1);
+    })]);
+  }
+  caughtUp().close();
+  const heap = () => { clearFsCache(); for (let i = 0; i < 4; i++) gc(); return process.memoryUsage().heapUsed; };
+  const before = heap();
+  for (const session of sessions) { const r = core.listSessionDocs(session); assert.ok(r.ok, r.reason); assert.equal(r.files.length, 4); }
+  // About 16 MiB of messages were read; the 16 paths kept are a few hundred bytes.
+  const kept = (heap() - before) / 1048576;
+  assert.ok(kept < 4, `the cache keeps ${kept.toFixed(1)} MiB after reading 4 sessions of 4 MiB each`);
+});
+
+// An idle Docs pane lists its session every few seconds: a catch-up walks every source, so it runs when the session changed.
+test('session docs: a listing that may catch up does so when its session changed, not on every unchanged poll', { skip }, t => {
+  const f = indexFixture(t, core);
+  const first = put(f, 'first.md'), second = put(f, 'second.md');
+  const transcript = f.claude(SESSION, f.work, [ask('Inspect synthetic files', 0), reply('links', [{ type: 'text', text: '[first](first.md)' }], 1)]);
+  caughtUp().close();
+  const api = require('../dist/index/api'), use = api.useIndex;
+  let catchUps = 0;
+  t.mock.method(api, 'useIndex', (...args) => { catchUps++; return use(...args); });
+  const list = () => { const r = core.listSessionDocs(SESSION, { catchUp: true, budgetMs: 5000 }); assert.ok(r.ok, r.reason); return r.files.map(d => d.file); };
+  assert.deepEqual(list(), [first]);
+  const settled = catchUps;
+  assert.deepEqual(list(), [first]);
+  assert.deepEqual(list(), [first]);
+  assert.equal(catchUps, settled, 'an unchanged session lists without catching up');
+  fs.appendFileSync(transcript, f.lines([reply('new-link', [{ type: 'text', text: '[second](second.md)' }], 2)]));
+  assert.deepEqual(list(), [second, first]);
+  assert.equal(catchUps, settled + 1, 'a changed session catches up once');
+  assert.deepEqual(list(), [second, first]);
+  assert.equal(catchUps, settled + 1, 'and then lists without catching up again');
+});
+
+// The rule compares times: the clock stepped back (a VM resumed, NTP corrected it) must not hold a listing's catch-ups
+// off for the length of the step, nor make the session's newly written files look older than the last catch-up.
+for (const back of [0, 3600e3]) test(`session docs: a file the session writes after the clock steps back ${back ? 'an hour' : '(control: no step)'} is listed at the next poll`, { skip }, t => {
+  const f = indexFixture(t, core);
+  const first = put(f, 'first.md');
+  f.claude(SESSION, f.work, [ask('Inspect synthetic files', 0), reply('links', [{ type: 'text', text: '[first](first.md)' }], 1)]);
+  const list = () => { const r = core.listSessionDocs(SESSION, { catchUp: true, budgetMs: 5000 }); assert.ok(r.ok, r.reason); return r.files.map(d => d.file); };
+  assert.deepEqual(list(), [first]);
+  const real = Date.now;
+  t.mock.method(Date, 'now', () => real() - back);
+  const wrote = put(f, 'wrote.md'), at = new Date(Date.now());
+  fs.utimesSync(wrote, at, at);
+  core.ensureStore(SESSION);
+  core.appendLog(SESSION, { ts: Date.now(), tool: 'Write', file: wrote, beforeBlob: null, afterBlob: core.writeBlob(SESSION, Buffer.from('# doc\n')), status: 'pending' });
+  fs.utimesSync(core.logPath(SESSION), at, at);
+  assert.ok(list().includes(wrote), 'the captured write is listed');
+});
+
+test('session docs: patch results appended after their calls retain write evidence', { skip }, t => {
+  const f = indexFixture(t, core), file = put(f, 'from-patch.txt');
+  const transcript = f.rollout(SESSION, f.work, [
+    { type: 'response_item', timestamp: '2026-10-01T10:00:01Z', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Write the fixture' }] } },
+    { type: 'response_item', timestamp: '2026-10-01T10:00:02Z', payload: { type: 'custom_tool_call', name: 'apply_patch', call_id: 'patch', input: '*** Begin Patch\n*** Add File: from-patch.txt\n+synthetic\n*** End Patch' } },
+  ]);
+  caughtUp().close();
+  assert.deepEqual(core.listSessionDocs(SESSION).files, []);
+  fs.appendFileSync(transcript, f.lines([{ type: 'response_item', timestamp: '2026-10-01T10:00:03Z', payload: { type: 'custom_tool_call_output', call_id: 'patch', output: 'Success' } }]));
+  const listed = core.listSessionDocs(SESSION);
+  assert.ok(listed.ok, listed.reason); assert.deepEqual(listed.files.map(d => [d.file, d.access]), [[file, 'written']]);
+  assert.deepEqual(core.listSessionDocs(SESSION).files, listed.files);
+});
+
 test('session docs: every indexed file type is listed, with read and written access and markdown-only opening', { skip }, async (t) => {
   const f = indexFixture(t, core);
   const plan = put(f, 'docs/plan.md');
@@ -985,7 +1092,7 @@ test('session docs: Codex unified exec uses its last polled result', { skip: ski
   const otherDoc = path.join(otherWorkdir, 'other.md');
   fs.writeFileSync(otherDoc, '# report');
   stampDoc(otherDoc, 30);
-  f.rollout(SESSION, f.work, [
+  const records = [
     codexEvent(1, { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Generate a report' }] }),
     codexCall('sh', 2, 'exec_command', { cmd: './generate' }),
     codexOutput('sh', 4, 'Chunk ID: fixture\nProcess running with session ID 123\nOutput:\nStarting'),
@@ -997,8 +1104,13 @@ test('session docs: Codex unified exec uses its last polled result', { skip: ski
     codexOutput('other', 25, 'Process exited with code 0\nOutput:\nOther'),
     codexCall('second', 29, 'shell_command', { command: './generate', workdir: otherWorkdir }),
     codexOutput('second', 30, 'Process exited with code 0\nOutput:\nOther directory'),
-  ]);
+  ];
+  const transcript = f.rollout(SESSION, f.work, records.slice(0, 3));
   caughtUp().close();
+  assert.ok(!core.listSessionDocs(SESSION).files.some(d => d.file === generated));
+  fs.appendFileSync(transcript, f.lines(records.slice(3, 6)));
+  assert.ok(!core.listSessionDocs(SESSION).files.some(d => d.file === generated), 'the final poll has no result yet');
+  fs.appendFileSync(transcript, f.lines(records.slice(6)));
   const listing = core.listSessionDocs(SESSION);
   assert.equal(listing.files.find(d => d.file === generated)?.access, 'written');
   assert.equal(listing.files.find(d => d.file === otherDoc)?.access, 'written');

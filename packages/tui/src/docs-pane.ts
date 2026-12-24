@@ -22,6 +22,7 @@ import { createKittyImages } from './doc-images';
 import { createClipboard, remoteClipboard } from './clipboard';
 import { traceText } from './shared-trace';
 import { jumpFromDocs } from './docs-focus';
+import { pastePlan } from './frame';
 export * from './docs-view';
 export * from './docs-content';
 export * from './docs-controller';
@@ -60,15 +61,19 @@ export function takeSavedTabs(stateDir: string, session: string): SavedTabs | nu
     active: Number.isSafeInteger(s.active) ? s.active! : 0, byHand: Array.isArray(s.byHand) ? s.byHand.filter((f) => typeof f === 'string') : [] };
 }
 
+/** The most of the clipboard a Ctrl+V pastes, as in the Observatory. */
+const PASTE_MAX = 512 * 1024;
 /** How often a pane looks whether OAK's files changed under it (`oak update`, a rebuild). */
 const UPDATE_CHECK_MS = 2000;
+const TARGET_CHECK_MS = 2000;
 
-/** What `oak update` or a rebuild changes of the CLI a pane runs: its entry point (links followed) and the bundle beside
- *  it, each by inode, size and modification time. Empty while the entry point is missing, as during an install. */
+/** What `oak update` or a rebuild changes of the CLI a pane runs: its entry point (links followed) and the bundles beside
+ *  it (the CLI, and the terminal app the pane runs), each by inode, size and modification time. Empty while the entry
+ *  point is missing, as during an install. */
 export function cliStamp(cli: string): string {
   let entry: string;
   try { entry = fs.realpathSync(cli); } catch { return ''; }
-  return [entry, path.join(path.dirname(entry), 'cli.js')].map((file) => {
+  return [entry, path.join(path.dirname(entry), 'cli.js'), path.join(path.dirname(entry), 'tui.js')].map((file) => {
     try { const st = fs.statSync(file); return `${file}\t${st.ino}\t${st.size}\t${st.mtimeMs}`; } catch { return `${file}\t-`; }
   }).join('\n');
 }
@@ -110,7 +115,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
   const docs = createDocsController({ cli: o.cli, env, depth, editor: () => prefs.editor, images: () => kitty.caps,
     jump: target => jumpFromDocs(core, target, env),
     changed: () => paint(), write: text => { out.write(text); }, copy: (text, what) => copyText(text, what), suspend: () => leave(), resume: () => enter(),
-    editorDone: () => controller.editorDone(), hide: () => { void collapse(); }, expand: () => { void expand(); } });
+    editorDone: () => { controller.editorDone(); refreshAgent(true); }, hide: () => { void collapse(); }, expand: () => { void expand(); } });
   const { show, refreshDiff, openTranscript, openTracelet, openTrace, openGit, constrainScroll, cliRun } = docs;
 
   const lock = (st: core.DocsLock['state']): void => {
@@ -166,7 +171,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
       const before = docs.state.tabs.length;
       if (view.kind === 'file' && typeof view.file === 'string') show({ file: view.file });
       else if (view.kind === 'diff') { docs.state = showDocsTab(docs.state, { kind: 'diff', title: view.title, file: view.file }); refreshDiff(view.file, true); }
-      else if (view.kind === 'transcript') openTranscript(view.id);
+      else if (view.kind === 'transcript') openTranscript(view.id, view.title);
       else if (view.kind === 'tracelet') openTracelet();
       else if (view.kind === 'summary') docs.openSummary(view.id);
       else if (view.kind === 'trace') openTrace(view.file);
@@ -184,7 +189,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
 
   // --- the terminal
   const enter = (): void => {
-    out.write(ALT_ON + CURSOR_HIDE + MOUSE_ON);
+    out.write(ALT_ON + CURSOR_HIDE + MOUSE_ON + '\x1b[?2004h');
     if (process.stdin.isTTY) process.stdin.setRawMode(true);
     process.stdin.resume();
     // Ask again what the terminal draws, and send images again: the editor had the screen.
@@ -195,7 +200,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
   const leave = (): void => {
     try { if (process.stdin.isTTY) process.stdin.setRawMode(false); } catch { /* gone */ }
     process.stdin.pause();
-    out.write(MOUSE_OFF + CURSOR_SHOW + ALT_OFF);
+    out.write('\x1b[?2004l' + MOUSE_OFF + CURSOR_SHOW + ALT_OFF);
   };
 
   // --- the rail. Hidden, the pane stays, held by herdr at its narrowest (a tenth of the split it shares with the agent):
@@ -249,9 +254,12 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
     if (!ended) paint();
   };
 
+  /** Stops a clipboard read under way (Ctrl+V): its child, and the timer that would otherwise stop it. */
+  let cancelPaste: (() => void) | null = null;
   const finish = (opts: { handClosed?: boolean; handoff?: string } = {}): void => {
     if (ended) return;
     ended = true;
+    cancelPaste?.();
     // A pane that ends on the rail was hidden by hand: its tabs are kept, and the agent's next focus does not open it.
     if (docs.state.collapsed && !opts.handClosed) { saveTabs(); opts = { ...opts, handClosed: true }; }
     // Recorded before the process exits: a pane that disappears without it was closed by hand.
@@ -288,6 +296,8 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
   const restart = (): void => {
     const execve = (process as { execve?: (file: string, args: string[], env: NodeJS.ProcessEnv) => never }).execve;
     if (typeof execve !== 'function') return refuseUpdate('OAK was updated: close this pane with herdr\'s close-pane key and open it again to use the new version.');
+    // execve keeps child processes but not timers: a clipboard read is stopped here, or nothing would stop it.
+    cancelPaste?.();
     docs.stop();
     leave();
     try {
@@ -304,6 +314,8 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
       refuseUpdate(`OAK was updated, but this pane could not start its new version (${firstLine(String((e as Error).message || e))}): close it with herdr's close-pane key and open it again.`);
     }
   };
+  // What a restart would cut short: the editor, a save prompt, the file picker, a trace build or a clipboard read.
+  const busy = (): boolean => !!(docs.editing || docs.state.save || docs.state.picker || docs.building || pasting);
   const restartIfUpdated = (): void => {
     if (!o.cli || !startStamp || probing || Date.now() - lastUpdateCheck < UPDATE_CHECK_MS) return;
     lastUpdateCheck = Date.now();
@@ -311,13 +323,16 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
     const settled = stamp === seenStamp;
     seenStamp = stamp;
     if (!stamp || stamp === startStamp || stamp === refusedStamp || !settled) return;
-    if (docs.editing || docs.state.save || docs.state.picker || docs.building) return;
+    if (busy()) return;
     probing = true;
-    const probe = cliRun(['--version'], 64 * 1024, (r) => {
+    // The new version loads the terminal app this pane would run: `--version` alone loads only the CLI's bundle.
+    const probe = cliRun(['docs', '__pane', '--check'], 64 * 1024, (r) => {
       clearTimeout(timer);
       probing = false;
       if (ended || cliStamp(o.cli!) !== stamp) return;
       if (r.code !== 0) return refuseUpdate(`OAK was updated, but its new version did not start (${firstLine(r.stderr) || `exit ${r.code ?? 'on a signal'}`}): this pane keeps the version it started with.`);
+      // Begun while the new version was checked: the update waits for a later tick, as it does for one begun before.
+      if (busy()) return;
       restart();
     });
     const timer = setTimeout(() => probe?.kill(), 15000);
@@ -359,6 +374,35 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
   };
 
   // --- focus
+  let targetGeneration = 0, lastTargetCheck = Date.now();
+  let describing = 0;
+  const retarget = async (pane: string): Promise<void> => {
+    const generation = ++targetGeneration;
+    describing++;
+    lastTargetCheck = Date.now();
+    try {
+      const next = await describe(pane);
+      if (ended || controller.ended() || generation !== targetGeneration || controller.agent() !== pane || docs.editing) return;
+      if (next.pane === agent.pane) {
+        if (next.terminal === agent.terminal && next.session === agent.session) return;
+        // A read that failed (herdr busy past its timeout) or found no session (Codex's server slow) proves nothing about
+        // the pane: following it would empty the view and reset its tabs until the next read found the session again.
+        if (next.terminal === '-' || (next.terminal === agent.terminal && next.session === null)) return;
+      }
+      agent = next;
+      lock('open');
+      docs.retarget(agent, true);
+      paint();
+    } finally {
+      describing--;
+    }
+  };
+  // A herdr pane can start another session, or another terminal, without changing its pane id. One bounded read at a
+  // time on the tick catches that even when focus stays put. A focus event asks again immediately.
+  const refreshAgent = (force = false): void => {
+    if (ended || controller.ended() || docs.editing || (!force && (describing || Date.now() - lastTargetCheck < TARGET_CHECK_MS))) return;
+    void retarget(controller.agent());
+  };
   const controller = core.docsPaneController(self, firstAgent, {
     editing: () => docs.editing,
     async facts(focused) {
@@ -372,12 +416,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
       return { focusedAgent: !!session, focusedFiles: files, neighbour, agentGone: !(await paneInfo(controller.agent())) };
     },
     retarget(pane) {
-      void (async () => {
-        agent = await describe(pane);
-        lock('open');
-        docs.retarget(agent, true);
-        paint();
-      })();
+      void retarget(pane);
     },
     end(handoff) {
       finish({ handoff });
@@ -405,23 +444,71 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
     if (ev.event === 'pane_focused') {
       lastFocused = data.pane_id;
       controller.focus(data.pane_id);
+      if (data.pane_id === controller.agent()) refreshAgent(true);
     } else if (ev.event === 'pane_closed' && data.pane_id === controller.agent()) controller.focus(lastFocused ?? self, true);
   }, { onError: () => { /* reconnects */ } });
 
   tick = setInterval(() => {
     if (ended || docs.editing) return;
     restartIfUpdated();
+    refreshAgent();
     void takeRequests();
     docs.tick();
   }, 400);
 
   const decoder = createDecoder();
   let escTimer: NodeJS.Timeout | null = null;
+  let pasting = false;
+  const pasteFromClipboard = (): void => {
+    if (!docs.takesPaste() || pasting) return;
+    const plan = pastePlan({ tmux: false, remote: remoteClipboard(env), platform: process.platform });
+    if (plan.via !== 'tools') return say('Clipboard is on the other machine; paste with the terminal\'s paste command.');
+    const owner = agent;
+    pasting = true;
+    const read = (i: number): void => {
+      if (ended || owner !== agent) { pasting = false; return; }
+      if (i >= plan.tools.length) { pasting = false; return say('Nothing to paste; use the terminal\'s paste command.'); }
+      const [file, args] = plan.tools[i];
+      let child;
+      try { child = core.spawnTool(file, [...args], { stdio: ['ignore', 'pipe', 'ignore'] }); }
+      catch { return read(i + 1); }
+      let text = '', bytes = 0, settled = false;
+      const finish = (code: number | null): void => {
+        if (settled) return;
+        settled = true;
+        cancelPaste = null;
+        clearTimeout(timer);
+        if (code !== 0) return read(i + 1);
+        pasting = false;
+        if (!ended && owner === agent) docs.paste(text);
+      };
+      const timer = setTimeout(() => { finish(null); child.kill(); }, 2000);
+      // Stopped from outside (the pane ends or restarts): no next tool, and nothing pasted.
+      cancelPaste = () => { settled = true; cancelPaste = null; pasting = false; clearTimeout(timer); child.kill(); };
+      child.stdout!.setEncoding('utf8');
+      child.stdout!.on('data', (part: string) => {
+        if (settled) return;
+        text += part;
+        bytes += Buffer.byteLength(part); // whole characters: the stream decodes UTF-8
+        // As the Observatory does: the first 512 KB, cut where a character ends, and said.
+        if (bytes > PASTE_MAX) {
+          settled = true; cancelPaste = null; pasting = false; clearTimeout(timer); child.kill();
+          if (!ended && owner === agent) docs.paste(core.graphemeHeadBytes(text, PASTE_MAX));
+          say(`Pasted the first ${PASTE_MAX / 1024} KB; the clipboard held more.`);
+        }
+      });
+      child.on('error', () => finish(null));
+      child.on('close', finish);
+    };
+    read(0);
+  };
   const handle = (events: ReturnType<typeof decoder.push>): void => {
     if (docs.editing) return;
     for (const ev of events) {
       if (ev.t === 'reply' && kitty.reply(ev.raw)) docs.imagesChanged();
-      if (ev.t === 'key' || ev.t === 'mouse') docs.handle(ev);
+      if (ev.t === 'paste') docs.paste(ev.text);
+      else if (ev.t === 'key' && ev.ctrl && !ev.alt && ev.key === 'v') pasteFromClipboard();
+      else if (ev.t === 'key' || ev.t === 'mouse') docs.handle(ev);
     }
     paint();
   };

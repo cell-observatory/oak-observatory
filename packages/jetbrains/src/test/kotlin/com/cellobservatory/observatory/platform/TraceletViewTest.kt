@@ -202,9 +202,16 @@ esac
         val svc = com.cellobservatory.observatory.services.ObservatoryService.getInstance(project)
         svc.remotePin = com.cellobservatory.observatory.services.ObservatoryService.RemotePin("s-remote", "build-box")
         try {
+            val where = "s-remote is on build-box: fetch a copy with oak sync to view its tracelet here, or read it there with oak tracelet --session s-remote."
             ReviewOps.showTracelet(project, null)
-            until("the machine is named") { said.any { it == "s-remote is on build-box: fetch a copy with oak sync to view its tracelet here, or read it there with oak tracelet --session s-remote." } }
+            until("the machine is named") { said.any { it == where } }
+            // The Review toolbar and the Timeline's session list name the reviewed session by its id: the same answer.
+            ReviewOps.showTracelet(project, "s-remote")
+            until("the machine is named again") { said.count { it == where } == 2 }
             assertTrue("nothing is read here: ${calls()}", calls().none { it.startsWith("tracelet --session") })
+            // Another session, named while this one is pinned, is read here as before.
+            ReviewOps.showTracelet(project, "s-gone")
+            until("another session is read here") { calls().any { it == "tracelet --session s-gone --json" } }
         } finally { svc.remotePin = null }
     }
 

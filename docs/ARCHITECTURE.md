@@ -142,7 +142,7 @@ foreign checkpoint costs a replay of the preceding turn; a guard that disagrees,
 of the file, means the transcript was REPLACED, and the read answers a fresh bounded window with
 `reset: true` instead of continuing a conversation that no longer exists.
 
-- `rootDir()` = `<config>/oak`, or `prefs.traceletsDir` once the tracelets folder has been moved (`oak tracelet
+- `rootDir()` = `<config>/oak`, or `prefs.storeDir` once the tracelets folder has been moved (`oak tracelet
   --move`, the terminal app's Options, either editor's Tracelets folder command); `storeDir(session)` = `<root>/<session_id>`;
   `logPath(session)` = `<storeDir>/log.jsonl`. The root is memoized on `prefs.json`'s inode, size and modification
   time, checked with one `stat` per turn of the event loop, so a process that outlives a move (the terminal app's
@@ -210,9 +210,12 @@ Windows uses junctions and defers a rename while open files prevent it. If both 
 folders, the new one wins without a merge, and doctor reports the old folder. A relocated tracelets
 folder keeps its name and location; the database retains its file.
 
-`traceletsDir` names a relocated folder in `prefs.json`. OAK writes `storeDir` with the same value
-for older readers and follows it if the two differ. Project preferences prefer `.claude/oak/prefs.json`,
-but continue reading and writing `.claude/claude-observatory/prefs.json` while it is the only file.
+`storeDir` names a relocated folder in `prefs.json`, and it is the key to set by hand;
+`oak tracelet --move` moves the folder and writes it. OAK writes `traceletsDir` beside it with the
+same value. A `traceletsDir` set alone is ignored: an OAK older than 0.13.0 that moves the folder
+rewrites only `storeDir`, so OAK follows `storeDir` when the two differ or `traceletsDir` stands
+alone. Project preferences prefer `.claude/oak/prefs.json`, but continue reading and writing
+`.claude/claude-observatory/prefs.json` while it is the only file.
 Migration never rewrites a repository's preferences. Internal identifiers such as `storeDir`, `StoreReader`
 and the JSON field `store` remain compatible; public labels use tracelet or tracelets folder.
 
@@ -669,7 +672,7 @@ ExperimentalWarning as `node:sqlite` loads, which would land on the terminal app
 dropped while the module loads. Where the database is unavailable (no `node:sqlite`, no FTS5, or `OAK_INDEX=off`), every
 reader lists the way it did before the database existed.
 
-**Schema** (version 14, `PRAGMA user_version`). Ordinary tables are STRICT. Session records carry the source machine
+**Schema** (version 15, `PRAGMA user_version`). Ordinary tables are STRICT. Session records carry the source machine
 (machineHostTag), so a session id can repeat across machines; usage messages are deduplicated by message id. Times are epoch milliseconds; every field a query filters or
 sorts on is a typed column with an index; text is searched through FTS5, and a row's whole record rides beside its
 columns for display only.
@@ -711,6 +714,12 @@ deriving them again would only be undone by the newer OAK, and the two would tak
 files as before, and `oak doctor` names the update. A change none can make raises the format in the file's name, and a
 new file is built.
 
+Version 14 derives the line counts, review units and workflow-run counts of each session this machine captured that
+holds edits again from its snapshots, once: an earlier OAK counted every line between a large edit's first and last
+change as replaced and merged the edits made there into one unit (`line-diff.ts`). Version 15 reads every other
+machine's record log again, once, where that machine's edits are marked cleared: a 0.13.0 pre-release could mark a
+pulled session's edits cleared after it cleaned that session's store here, and their machine's log gives them back.
+
 **Derivation version.** `INGEST_VERSION` is 9. Session listing facts use the source stamps taken just before their read. If an agent appends while they are read, the facts are published at those stamps and the next catch-up reads the additions. A source that disappears, or a Codex conversion still in progress, is deferred and reported. Upgrading to version 5 derives older facts again, including prompt cursors whose source files have not changed. Version 6 starts file paths at the current worktree's root and keeps a native child session's parent. Claude Code continues a session resumed after its workspace moved in a new project folder that starts with a copy of the old history; in version 7 such a session is read from its most recently written transcript, with its latest recorded working directory. Version 8 uses the recorded working directory that the session's project folder names instead of the latest one, so a session that changes directory with `cd` stays under the workspace it was started in. Version 9 labels project folders under the home directory with `~/` when no working directory was recorded. Each upgrade derives every session's facts again once.
 
 **Catching up.** A read first catches the database up with the files on disk (`ingest.ts`):
@@ -731,9 +740,9 @@ new file is built.
   waiting) and hold each transaction to at most 5,000 rows or about 50 ms.
 - One process at a time catches up: it holds the lease, a row naming it that expires, which it renews as it commits
   and between the parses of a session's tool calls, workers and workflow runs. A process that has died loses it at
-  once. A live one past its lease (still parsing a large transcript on a slow machine) keeps it from every reader, and
-  from a background build until it has renewed nothing for 10 minutes (hung); a reader that finds a hung holder
-  starts a build. One that lost it (it stalled past it while another process took it over) writes nothing more:
+  once. A live one past its lease (still parsing a large transcript on a slow machine) keeps it from a reader or a
+  background build until it has renewed nothing for 10 minutes (hung); a reader takes a hung one over without waiting
+  for its write lock, and indexes what fits its budget. One that lost it (it stalled past it while another process took it over) writes nothing more:
   each of its write transactions first checks that the lease is still its own. A reader that finds the lease held
   answers from what the database holds and says so (`caughtUp: false`). OAK's cleanup, which must record the sessions
   it removes, asks for the lease instead: the holder hands it over at its next session, and the cleanup says so when it
@@ -758,7 +767,9 @@ new file is built.
   (the build the claim stands for may have read the hand before it moved): it starts one, or the build running then
   takes another pass. None starts under `OAK_INDEX=off`, and a build that cannot open the database
   (this Node cannot run it, a newer OAK wrote it, its file is damaged) dates the claim an hour ahead, which holds the next
-  ones off. A permission prompt still inside its wait is published by a later pass (the build waits it out, 95 seconds
+  ones off. An OAK that opens the database itself dates now a backoff an older OAK wrote (one that names an older schema
+  version, or none): that build could not open a file this one had migrated, and the next kick waits a minute, not an
+  hour. A permission prompt still inside its wait is published by a later pass (the build waits it out, 95 seconds
   at most, and ends once the prompt is down: the hook that lowered it asked for a pass, which this build or a new one
   takes; any catch-up after it publishes it too): `ingestAttention` marks its unit deferred until then.
 - A catch-up that finds nothing to do (every file's stamp the one it recorded, no record log to read, nothing to

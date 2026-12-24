@@ -11,6 +11,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import type { DocsShellCall } from './docs-discovery';
+import type { ConversationResult } from './conversation';
 import type { DatabaseSync } from 'node:sqlite';
 // The index modules are required where a listing reads them: the focus hook's opener, which loads this module, decides most
 // focuses from the "no markdown" cache without them.
@@ -63,33 +64,62 @@ export function sessionDocsFrom(db: DatabaseSync, session: string, isFile: (file
 /** Markdown destinations in conversation messages, including local file URLs and cited line ranges. */
 export function docsCitations(text: string, cwd: string): string[] {
   const files = new Set<string>();
-  for (const [, angled, plain] of text.matchAll(/\]\((?:<([^<>\r\n]+)>|([^\s()]+))\)/g)) {
-    const r = resolveDocsLink(angled ?? plain, { cwd });
+  for (const target of citationTargets(text)) {
+    const r = resolveDocsLink(target, { cwd });
     if (r.ok) files.add(r.file);
   }
   return [...files];
 }
 
-function addConversationFiles(files: SessionDoc[], db: DatabaseSync, session: string, cwd: string, agent: string) {
+const citationTargets = (text: string): string[] =>
+  [...text.matchAll(/\]\((?:<([^<>\r\n]+)>|([^\s()]+))\)/g)].map(([, angled, plain]) => angled ?? plain);
+/** A copy of `s` that shares no storage with the string it was cut from: V8 keeps a whole message alive for a short piece
+ *  of it, and the evidence cache keeps the pieces. The JSON round trip keeps lone surrogates as they were. */
+const ownString = (s: string): string => JSON.parse(JSON.stringify(s)) as string;
+
+interface DocsEvidence {
+  cursor: number | null;
+  source?: string;
+  citations: Map<string, number>;
+  written: Map<string, number>;
+  calls: Map<string, DocsShellCall>;
+  polls: Map<string, DocsShellCall>;
+  running: Map<string, DocsShellCall>;
+  patches: Map<string, string[]>;
+  start: number;
+  end: number;
+}
+const newEvidence = (): DocsEvidence => ({ cursor: null, citations: new Map(), written: new Map(), calls: new Map(),
+  polls: new Map(), running: new Map(), patches: new Map(), start: Infinity, end: 0 });
+// Only citation targets and tool evidence survive a read. Long conversation messages are released.
+const docsEvidence = new Map<string, DocsEvidence>();
+
+function addConversationFiles(files: SessionDoc[], db: DatabaseSync, session: string, cwd: string, agent: string, sources: string[]) {
   const { conversationEvents } = require('./conversation') as typeof import('./conversation');
   const { extractPatchText, parseCodexPatch } = require('./codex') as typeof import('./codex');
   const { discoverDocs, docsShellCall, otherDocsWrites } = require('./docs-discovery') as typeof import('./docs-discovery');
   const found = new Map(files.map((f) => [f.file, f]));
   const inferred: DocsDiscoveryCache['inferred'] = [];
-  const calls = new Map<string, DocsShellCall>();
-  const polls = new Map<string, DocsShellCall>();
-  const running = new Map<string, DocsShellCall>();
-  let start = Infinity;
-  let end = 0;
-  const patches = new Map<string, string[]>();
+  const key = JSON.stringify([session, cwd, agent, sources]);
+  let evidence = docsEvidence.get(key) ?? newEvidence();
+  // Remove first so an interrupted fold cannot leave a partly advanced cursor in the cache.
+  docsEvidence.delete(key);
+  const read: ConversationResult = conversationEvents(session, { root: cwd, limit: Number.MAX_SAFE_INTEGER, fullText: true,
+    includeSource: true, ...(evidence.cursor !== null ? { since: evidence.cursor, source: evidence.source } : {}) });
+  if (read.reset || read.cursor === null) evidence = newEvidence();
+  const { calls, polls, running, patches, citations, written } = evidence;
+  let { start, end } = evidence;
   const add = (file: string, ts: number, access: SessionDoc['access']): void => {
     const have = found.get(file);
     found.set(file, { file, ts: Math.max(ts, have?.ts ?? 0), kind: docFileKind(file), access: have?.access === 'written' ? 'written' : access });
   };
-  for (const { ts, update } of conversationEvents(session, { root: cwd, limit: Number.MAX_SAFE_INTEGER, fullText: true }).events) {
+  for (const { ts, update } of read.events) {
     if (ts > 0) { start = Math.min(start, ts); end = Math.max(end, ts); }
     if (update.sessionUpdate === 'agent_message_chunk' || update.sessionUpdate === 'user_prompt') {
-      for (const file of docsCitations(update.content.text, cwd)) add(file, ts, 'read');
+      for (const target of citationTargets(update.content.text)) {
+        const had = citations.get(target);
+        citations.set(had === undefined ? ownString(target) : target, Math.max(ts, had ?? 0));
+      }
     } else if (update.sessionUpdate === 'tool_call' && /^Bash(?: |$)/.test(update.title)) {
       const input = update.rawInput as { command?: unknown; workdir?: unknown; cwd?: unknown } | undefined;
       const workdir = input?.workdir ?? input?.cwd;
@@ -122,10 +152,19 @@ function addConversationFiles(files: SessionDoc[], db: DatabaseSync, session: st
         polls.delete(update.toolCallId);
       }
       const patch = patches.get(update.toolCallId);
-      if (patch && update.status === 'completed') for (const file of patch) if (regularFile(file)) add(file, ts, 'written');
+      if (patch && update.status === 'completed') for (const file of patch) written.set(file, Math.max(ts, written.get(file) ?? 0));
       patches.delete(update.toolCallId);
     }
   }
+  Object.assign(evidence, { cursor: read.cursor, source: read.source, start, end });
+  if (docsEvidence.size >= 32) docsEvidence.delete(docsEvidence.keys().next().value!);
+  docsEvidence.set(key, evidence);
+  // A cited file may appear or disappear without a transcript append. Resolve targets and shell write evidence again.
+  for (const [target, ts] of citations) {
+    const r = resolveDocsLink(target, { cwd });
+    if (r.ok) add(r.file, ts, 'read');
+  }
+  for (const [file, ts] of written) if (regularFile(file)) add(file, ts, 'written');
   const behind = calls.size > 0 && discoverDocs({
     calls: [...calls.values()], workspace: cwd, written: (file) => found.get(file)?.access === 'written',
     excluded: otherDocsWrites(db, session, start, end),
@@ -144,6 +183,23 @@ export type DocsListing =
   | { ok: true; files: SessionDoc[]; behind: boolean; indexBehind: boolean; agent: string | null; title: string | null; cwd: string | null; sources: string[] }
   | { ok: false; reason: string };
 
+/** When this process last caught the index up fully for a listing (on the monotonic clock: a wall clock stepped back
+ *  would hold catch-ups off for as long as the step), and how long a listing of an unchanged session goes without doing
+ *  so again. */
+let listingCaughtUpAt = -Infinity;
+const LISTING_CATCH_UP_MS = 30_000;
+
+/** Whether `session` is missing from the index, or one of its own files changed after the index last caught up. */
+function sessionChanged(db: DatabaseSync, session: string, getMeta: typeof import('./index/db').getMeta): boolean {
+  const meta = db.prepare(`SELECT transcript_path, rollout_path FROM sessions WHERE session_id = ? AND machine_id IN (SELECT machine_id FROM machines WHERE is_self = 1)`).get(session) as
+    { transcript_path: string | null; rollout_path: string | null } | undefined;
+  if (!meta) return true;
+  const sources = [meta.transcript_path, meta.rollout_path, logPath(session)].filter((file): file is string => !!file);
+  const caughtUp = Number(getMeta(db, 'caught_up_ms') ?? 0);
+  // A catch-up dated after now: the clock has stepped back since, and a file it dates looks older than that catch-up.
+  return caughtUp > Date.now() || newestChange(sources) > caughtUp;
+}
+
 /** The newest change to any of `files`, ms. */
 function newestChange(files: string[]): number {
   let newest = 0;
@@ -159,7 +215,16 @@ function newestChange(files: string[]): number {
  */
 export function listSessionDocs(session: string, opts: { catchUp?: boolean; budgetMs?: number; markdownOnly?: boolean } = {}): DocsListing {
   const { openIndexReadOnly, getMeta } = require('./index/db') as typeof import('./index/db');
-  const opened = opts.catchUp ? (require('./index/api') as typeof import('./index/api')).useIndex({ budgetMs: opts.budgetMs, kick: true }) : openIndexReadOnly();
+  type Opened = ReturnType<typeof openIndexReadOnly> | ReturnType<typeof import('./index/api').useIndex>;
+  let opened: Opened = openIndexReadOnly();
+  // An idle Docs pane lists its session every few seconds, and a catch-up walks every source on the machine: catch up
+  // when the index cannot be read as it is, when this session's own files changed since it last caught up, or once in a
+  // while for what they do not show (a subagent's transcript, a sync).
+  if (opts.catchUp && (!opened.ok || performance.now() - listingCaughtUpAt >= LISTING_CATCH_UP_MS || sessionChanged(opened.db, session, getMeta))) {
+    if (opened.ok) opened.close();
+    opened = (require('./index/api') as typeof import('./index/api')).useIndex({ budgetMs: opts.budgetMs, kick: true });
+    if (opened.ok && (opened as { catchUp?: { caughtUp: boolean } }).catchUp?.caughtUp) listingCaughtUpAt = performance.now();
+  }
   if (!opened.ok) return { ok: false, reason: opened.reason };
   try {
     let files = sessionDocsFrom(opened.db, session, regularFile, opts.markdownOnly);
@@ -191,7 +256,7 @@ export function listSessionDocs(session: string, opts: { catchUp?: boolean; budg
           behind ||= cache.behind;
         } else behind = true;
       } else {
-        const discovered = addConversationFiles(files, opened.db, session, meta.cwd, meta.agent);
+        const discovered = addConversationFiles(files, opened.db, session, meta.cwd, meta.agent, sources);
         files = discovered.files;
         behind ||= discovered.behind;
         if (stamp === stampsOf(sources)) saveDocsDiscovery(session, { ...discovered, stamp });

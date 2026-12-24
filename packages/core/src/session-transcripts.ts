@@ -22,7 +22,7 @@ import { codexHome, codexRolloutHead, codexThreadNames, recentCodexRollouts } fr
 import { codexPromptText, codexTranscriptFile } from './codex-events';
 import { conversationEvents, type ConversationOptions, type ConversationResult } from './conversation';
 import { graphemeHead } from './graphemes';
-import { openRollout } from './rollout-file';
+import { isCompressedRollout, openRollout } from './rollout-file';
 import { isMirroredTranscript } from './session';
 import { isSafeSessionId } from './store';
 import { findSubagentsDir, subagentDigests } from './subagents';
@@ -100,21 +100,61 @@ function codexAgentName(m: ChildMeta, id: string): string {
   return nick && role ? `${nick} [${role}]` : nick || (role ? `[${role}]` : id);
 }
 
+/** Only the current home's file stamps and parent/name facts, not rollout text. Entries go when their files do.
+ *  Keeping this inventory together avoids evicting the next head needed by a listing of more than 1,024 rollouts. */
+let childHome = '';
+interface ChildHead { stamp: string; meta: ChildMeta | null; provenance?: ReturnType<typeof isMirroredTranscript>; cwdExists?: boolean }
+let childHeads = new Map<string, ChildHead>();
+
+function codexChildren(): Map<string, ChildHead> {
+  const home = codexHome();
+  if (home !== childHome) { childHome = home; childHeads.clear(); }
+  const current: typeof childHeads = new Map();
+  for (const file of recentCodexRollouts(Number.MAX_SAFE_INTEGER)) {
+    let st: fs.Stats;
+    try { st = fs.statSync(file); } catch { continue; }
+    const stamp = `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+    const cached = childHeads.get(file);
+    if (cached?.stamp === stamp) { current.set(file, cached); continue; }
+    // A head that could not be read (a passing EMFILE or EIO) is not kept: a finished subagent's file never changes again,
+    // so it would stay out of the list for good. The next listing reads it again.
+    const head = codexRolloutHead(file, true);
+    if (!head) continue;
+    const m = head.meta as ChildMeta | null | undefined;
+    const spawn = (m?.source as { subagent?: { thread_spawn?: Record<string, unknown> } } | undefined)?.subagent?.thread_spawn;
+    // Retain just the fields the chooser needs, including a null for an unreadable or unrelated head.
+    const meta: ChildMeta | null = m && (str(spawn?.parent_thread_id) || m.attached_thread === true) ? { id: str(m.id), timestamp: str(m.timestamp),
+      forked_from_id: str(m.forked_from_id), attached_thread: m.attached_thread === true,
+      agent_path: str(m.agent_path), agent_nickname: str(m.agent_nickname), agent_role: str(m.agent_role),
+      subagent_history_start_ordinal: typeof m.subagent_history_start_ordinal === 'number' ? m.subagent_history_start_ordinal : undefined,
+      source: { subagent: { thread_spawn: { parent_thread_id: str(spawn?.parent_thread_id),
+        agent_path: str(spawn?.agent_path), agent_nickname: str(spawn?.agent_nickname),
+        agent_role: str(spawn?.agent_role), agent_type: str(spawn?.agent_type) } } } } : null;
+    current.set(file, { stamp, meta });
+  }
+  childHeads = current;
+  return current;
+}
+
 function codexTranscripts(session: string): { subagents: SessionTranscript[]; sideChats: SessionTranscript[] } {
   const children = new Map<string, { id: string; file: string; meta: ChildMeta }[]>();
   const side: { id: string; file: string; meta: ChildMeta }[] = [];
   const archive = path.join(codexHome(), 'archived_sessions') + path.sep;
   const ids = new Set<string>([session]);
-  // Every rollout's head (cached), and the mirror check (which reads the file) only for the few that qualify: the
-  // check on every rollout, as codexSessionSources makes it, was most of a cold listing (1.0 of 1.6 s, 1,000 rollouts).
-  for (const file of recentCodexRollouts(Number.MAX_SAFE_INTEGER)) {
-    const meta = codexRolloutHead(file)?.meta as ChildMeta | null | undefined;
+  for (const [file, head] of codexChildren()) {
+    const meta = head.meta;
     const id = str(meta?.id);
     if (!meta || ids.has(id) || !isSafeSessionId(id)) continue;
     const spawn = (meta.source as { subagent?: { thread_spawn?: { parent_thread_id?: unknown } } } | undefined)?.subagent?.thread_spawn;
     const parent = str(spawn?.parent_thread_id);
     const sideChat = !parent && meta.attached_thread === true && meta.forked_from_id === session && !file.startsWith(archive);
-    if ((!parent && !sideChat) || isMirroredTranscript(file).mirrored) continue;
+    if (!parent && !sideChat) continue;
+    const cwdExists = !!head.provenance?.recordedCwd && fs.existsSync(head.provenance.recordedCwd);
+    if (!head.provenance || head.cwdExists !== cwdExists) {
+      head.provenance = isMirroredTranscript(file);
+      head.cwdExists = !!head.provenance.recordedCwd && fs.existsSync(head.provenance.recordedCwd);
+    }
+    if (head.provenance.mirrored) continue;
     ids.add(id);
     if (sideChat) side.push({ id, file, meta });
     else children.set(parent, [...(children.get(parent) ?? []), { id, file, meta }]);
@@ -166,7 +206,9 @@ interface ThreadFacts {
   prompt: string;
 }
 
-interface ThreadScan extends ThreadFacts { ino: number; size: number; mtimeMs: number; offset: number; key: string }
+interface ThreadScan extends ThreadFacts { ino: number; size: number; mtimeMs: number; offset: number; key: string; stamp: string }
+
+const threadStamp = (st: fs.Stats): string => `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
 
 /** Rollouts scanned, each with where its scan stopped: a growing rollout is read on from there. Entries are small
  *  (offsets, a status and a prompt of at most PROMPT_CHARS UTF-16 units), so a count bounds the bytes. */
@@ -188,13 +230,20 @@ function inputText(p: { content?: unknown; message?: unknown }): string {
  */
 function codexThreadFacts(file: string, own: OwnStart): ThreadFacts {
   const key = JSON.stringify(own);
+  // Opening a compressed rollout can decode it all. The derived facts outlive that decoded-byte cache.
+  let scan = scans.get(file);
+  try {
+    if (scan?.key === key && scan.stamp === threadStamp(fs.statSync(file))) {
+      scans.delete(file); scans.set(file, scan);
+      return { start: scan.start, status: scan.status, prompt: scan.prompt };
+    }
+  } catch { return { start: -1, status: null, prompt: '' }; }
   let r: ReturnType<typeof openRollout>;
   try { r = openRollout(file); } catch { return { start: -1, status: null, prompt: '' }; }
   try {
     const st = r.stat;
-    let scan = scans.get(file);
-    if (!scan || scan.key !== key || scan.ino !== st.ino || r.size < scan.size || (r.size === scan.size && st.mtimeMs !== scan.mtimeMs)) {
-      scan = { key, ino: st.ino, size: 0, mtimeMs: 0, offset: 0, start: own ? -1 : 0, status: null, prompt: '' };
+    if (!scan || scan.key !== key || isCompressedRollout(file) || scan.ino !== st.ino || r.size < scan.size || (r.size === scan.size && scan.stamp !== threadStamp(st))) {
+      scan = { key, ino: st.ino, size: 0, mtimeMs: 0, stamp: '', offset: 0, start: own ? -1 : 0, status: null, prompt: '' };
     }
     const chunk = Buffer.alloc(1 << 20);
     let carry = Buffer.alloc(0);
@@ -251,6 +300,7 @@ function codexThreadFacts(file: string, own: OwnStart): ThreadFacts {
     scan.offset = lineAt;
     scan.size = r.size;
     scan.mtimeMs = st.mtimeMs;
+    scan.stamp = threadStamp(st);
     scans.delete(file);
     if (scans.size >= SCANS_MAX) scans.delete(scans.keys().next().value!);
     scans.set(file, scan);

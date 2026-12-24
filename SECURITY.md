@@ -24,10 +24,11 @@ connection and permissions. OAK’s network paths are:
   `https://api.github.com/repos/cell-observatory/oak-observatory/releases` to learn
   whether a newer version exists. The request carries no session data. When `GH_TOKEN`
   or `GITHUB_TOKEN` is set, the CLI's reads of this list (`oak update`,
-  `install-extensions`, `oak version --check` and its daily check) carry that token,
-  which raises GitHub's limit of 60 reads an hour per IP address. Nothing else carries
-  it: not the asset downloads, not the VS Code extension's own reads, and not the
-  saved machines, which read the list with their own environment.
+  `install-extensions`, `oak version --check` and its daily check) and the VS Code
+  extension's (its daily update check, version chip and **Update**, from the editor's
+  environment) carry that token, which raises GitHub's limit of 60 reads an hour per IP
+  address. Nothing else carries it: not the asset downloads, and not the saved machines,
+  which read the list with their own environment.
   - The CLI checks at most once a day, and only in an interactive terminal;
     `CLAUDE_OBSERVATORY_NO_UPDATE_CHECK=1` turns it off.
   - The VS Code extension's update notifier checks when a window opens, at most once a
@@ -68,8 +69,8 @@ connection and permissions. OAK’s network paths are:
   and otherwise first downloads the target's binary from herdr's GitHub releases and
   verifies its checksum. On macOS it removes the binary's quarantine attribute. It
   saves the machine in herdr (`herdr machine add`). When the target has Node.js 24 or newer,
-  it then copies OAK's own files (`cli.js`, `capture.js`, `index.js`,
-  `package.json`, `THIRD_PARTY_NOTICES.md` and OAK's herdr plugin) to
+  it then copies OAK's own files (`cli.js`, `tui.js`, `capture.js`, `docs-open.js`, `index.js`,
+  `webp_dec.wasm`, `package.json`, `THIRD_PARTY_NOTICES.md` and OAK's herdr plugin) to
   `~/.local/lib/oak`, writes an `oak` launcher to `~/.local/bin`, appends a line that
   puts `~/.local/bin` on the PATH to `~/.profile`, `~/.bashrc` and `~/.zprofile`
   (creating any that are missing), and runs `oak init` there, which writes OAK's capture

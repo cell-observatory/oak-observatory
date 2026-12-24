@@ -217,6 +217,8 @@ const FOCUS_OFF = '\x1b[?1004l';
 /** The focus server's reconnect: the first wait after a disconnect, and the longest a run of failures doubles it to. */
 const FOCUS_RETRY_MS = 3_000;
 const FOCUS_RETRY_MAX_MS = 60_000;
+/** The longest `oak tui --once` waits for a Docs pane's summary and git reads before it paints without them. */
+const ONCE_DOCS_SETTLE_MS = 5_000;
 /** The keys a reader HOLDS DOWN — movement, and the two that edit text. See `repeatActs`. */
 /** The rebindable verbs the Observatory answers too, with the meaning they have on Review. */
 const OBSERVATORY_SHARED: ReadonlySet<string> = new Set(['help', 'options', 'filter', 'session', 'inbox', 'nextHand', 'refresh']);
@@ -1527,13 +1529,16 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       state.now = Date.now();
       state.status = state.error || (views ? `${target.slice(0, 8)} · one frame (--once)` : target ? 'no view data for this session' : noSessionStatus());
       const root = tabs[active]?.root;
-      const onceDocs = root ? createObservatoryDocs(core, state, { depth: colorDepth }) : null;
+      const onceDocs = root ? createObservatoryDocs(core, state, { cli: process.argv[1], depth: colorDepth }) : null;
       if (root && onceDocs) {
         const empty = emptyLeaves(state, root, cols, glyphs, colorDepth);
         const places = resolveZoomedTree(root, { x: 0, y: 0, w: cols, h: rows - chromeBottom(rows) }, tabs[active].treeFocus, tabs[active].treeZoom, empty).placements;
         onceDocs.sync(places.filter(p => p.view === 'docs' && !tabs[active].treeMinimized?.has(p.id)).map(p => {
           const r = docsPaneBody(p, glyphs); return { id: p.id, cols: r.w, rows: r.h };
         }), new Set(leafIds(root)));
+        // The file list, the summary rows (Session, Pending edits, Usage, Agents) and the git rows come from reads the live
+        // app paints as they land: the frame used to print before any had started.
+        await onceDocs.settle(ONCE_DOCS_SETTLE_MS);
       }
       for (const line of renderDashFrame(state, { cols, rows, color: colorDepth, glyphs })) {
         out.write(line + '\n');
@@ -3333,6 +3338,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
    * picked: a worker opens its own log. */
   function pinSession(sessionId: string, machineId?: string, leaf?: string, within?: Pick<ObservatorySelection, 'agentId' | 'workers' | 'processId'>): void {
     if (!sessionId || state.confirm) return;
+    tabKeySeq++;
     const tab = tabs.find(t => t.id === 'observatory')!;
     const detailLeaf = (id?: string) => leafPanes(tab.root!).find(p => p.id === id && p.view === 'session-detail');
     let paneId = (detailLeaf(tab.treeFocus) ?? detailLeaf(leaf) ?? leafPanes(tab.root!).find(p => p.view === 'session-detail'))?.id;
@@ -3393,6 +3399,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   function targetReview(session: string, selection?: ObservatorySelection): number {
     const ri = tabs.findIndex((t) => t.id === 'review');
     if (ri < 0 || !session) return -1;
+    tabKeySeq++;
     adoptOpen = false; // the reader chose what Review shows
 
     const from = selection?.machineId ? state.observatory?.machines.find((m) => m.id === selection.machineId) : undefined;
@@ -4104,6 +4111,8 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       return;
     }
     if (ev.t === 'key' && 'event' in ev && (ev.event === 'release' || ev.super || ev.hyper || ev.meta)) return;
+    // A newer choice or navigation wins over a pending F2/F3 lookup; terminal replies and pointer motion do not.
+    if (ev.t === 'key' || ev.t === 'paste' || (ev.t === 'mouse' && ev.kind !== 'move' && ev.kind !== 'up')) tabKeySeq++;
     // Acting in the Review tab settles what it reviews: the launch no longer moves it (adoptNewestAnywhere).
     // Leaving it is not acting in it: quit, the tab-switch keys (Tab, shift+Tab, ctrl+n/ctrl+p,
     // alt+<digit>, F1 to F3), the tab bar and a click's release are exempt.
@@ -4679,6 +4688,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
    *  destructive verbs. One door for the terminal's bracketed paste AND the app's own ^V. */
   const routePaste = (raw: string): void => {
     const replyPane = focusedReplyPane();
+    const docsPane = focusedDocs();
     // One line of text, as each of the boxes below takes.
     const line = (): string => raw.replace(/[\r\n\t]+/g, ' ').replace(/[\x00-\x1f\x7f-\x9f]/g, '');
     if (traceSave) {
@@ -4707,11 +4717,13 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       diffFind += line();
       state.status = `find in diff: ${diffFind}`;
       schedulePaint();
+    } else if (docsPane) {
+      sessionDocs?.paste(docsPane, raw);
     }
   };
   /** Whether anything on screen takes text a paste would go into (routePaste's list). */
   const takesPaste = (): boolean => !!traceSave || !!focusedReplyPane() || filterOpen || !!(state.overlay && pickerFilter !== null && !state.confirm)
-    || paletteOpen || !!(state.overlay && helpFilter !== null) || diffFindOpen;
+    || paletteOpen || !!(state.overlay && helpFilter !== null) || diffFindOpen || !!sessionDocs?.takesPaste(focusedDocs() ?? '');
 
   /** How much of a clipboard ^V will take. A runaway buffer pasted into the prompt would wrap
    *  megabytes per paint; half a MB is far past any real prompt and still instant. */
@@ -4757,9 +4769,10 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
         state.status = 'nothing to paste';
         return schedulePaint();
       }
-      const cut = text.length > PASTE_MAX;
-      // Cut where a character ends: cut at a UTF-16 index, the paste could end in half of an emoji's surrogate pair.
-      const head = cut ? core.graphemeHead(text, PASTE_MAX) : text;
+      // 512 KB of UTF-8, cut where a character ends: cut at a UTF-16 index, the paste could end in half of an emoji's
+      // surrogate pair. The reader keeps reading past PASTE_MAX UTF-16 units, so a longer clipboard is longer here too.
+      const cut = Buffer.byteLength(text) > PASTE_MAX;
+      const head = cut ? core.graphemeHeadBytes(text, PASTE_MAX) : text;
       if (into) {
         into.paste?.(head);
         if (!cut) return;
@@ -7457,7 +7470,7 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
     pinSession(session, sessionMachine(state, session)?.id);
   }
 
-  /** Counts tab key presses: a session F2 or F3 is still looking up is opened only if no tab key came after it. */
+  /** A session F2 or F3 is looking up opens only if no newer input or explicit pin came after it. */
   let tabKeySeq = 0;
   /** F2 and F3 from the herdr tab raise their tab at once and, when herdr answers, show the session in herdr's focused
    *  pane there, as herdr's prefix then `M` or `V` opens it. A pane with no session (a shell) leaves the tab as it stands,
@@ -8808,7 +8821,7 @@ export function helpLines(prefs: import('@oak-observatory/core').Prefs, herdr: i
       "    T                   the session's tracelet: activity, edits, logs, file versions and sync, read again",
       '                        every 2 s; t its trace, x export the trace, o its folder (a copy oak sync fetched too)',
       '    B                   show or hide archived sessions (no pane, no pending edits and no worker at it)',
-      '    buttons             ↗ herdr · ⌕ review · ⚑ resolve · ■ stop · ↗ tracelet, under the session title',
+      '    buttons             ↗ herdr · ⌕ review · ⚑ resolve · ■ stop · ↓ export · ↗ tracelet, under the session title',
       '    F4, F5, …           focus a pane; press again to zoom, again to restore',
       '    ←/→                 focus master / detail; wheel or PgUp/PgDn scroll each pane',
       "                        (on a session's workers row, → opens its group and ← closes it)",

@@ -19,8 +19,9 @@
  * made the old one again, or a person copied one back) is never merged: the new one is used, and `oak doctor` names the
  * old one (strandedOakFolders).
  *
- * Only these default locations are renamed. A tracelets folder moved elsewhere (`oak tracelet --move`, prefs.json
- * `traceletsDir`) keeps its own place and name; the folder renamed is the default one, which holds prefs.json.
+ * Only these default locations are renamed. A tracelets folder moved elsewhere (`oak tracelet --move`, or prefs.json's
+ * `storeDir`, which OAK mirrors as `traceletsDir`; parsePrefs) keeps its own place and name; the folder renamed is the
+ * default one, which holds prefs.json.
  */
 import * as fs from 'fs';
 import * as path from 'path';
