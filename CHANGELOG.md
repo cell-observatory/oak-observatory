@@ -415,9 +415,9 @@ the release notes.
 - `oak agent start` no longer marks an agent gone when its CLI shows no composer within two minutes, as when Codex starts
   slow MCP servers or a first `claude` run is slow. The row was final, `oak agent wait --until done` exited 1, the
   brief was never sent once the composer appeared, and a retry opened a second tab. While the CLI still runs, the start
-  now returns with the row `starting`, its reason saying the CLI is still starting, and the job that waits out a
-  folder-trust prompt sends the brief, once, when the composer shows. If the folder-trust prompt shows first, the row
-  waits on the user, as when the start sees it. A CLI that has ended is still gone.
+  now returns with the row `starting`, its reason saying the CLI is still starting, and a background job sends the
+  brief, once, when the composer shows. If a folder-trust prompt, or another prompt that asks a person, shows first, it
+  closes the agent's tab and marks the row gone with the reason, as the start does. A CLI that has ended is still gone.
 - `oak agent start --machine` no longer loses the agent, or starts it twice, when the start there takes more than two
   minutes. ssh was stopped at the 120-second deadline of other `--machine` commands while the start there went on:
   this machine kept no row, a retry started a second agent there, and a queued (`--after`) start was marked gone while
