@@ -8,9 +8,11 @@ the release notes.
 
 ## [Unreleased]
 
+## [0.13.0] — 2026-12-24
+
 ### Added
 - The session docs pane draws a `.patch` or `.diff` file, and a `diff` or `patch` code block in markdown, in its diff
-  tab's colours: file headers bold, hunk headers cyan, additions green and removals red. Both were plain text.
+  tab's colours: file headers bold, hunk headers cyan, additions green and removals red.
 - Docs in herdr and the Observatory draw bounded Mermaid sequence, flat state, class and ER diagrams as text.
   Messages keep their order and endpoints; class members, ER attributes, relationship kinds and cardinalities stay
   visible. Labels wrap to the pane. Unsupported syntax, size limits or a diagram that cannot fit retain the source
@@ -56,14 +58,14 @@ the release notes.
   sidebar*, with the session the pane follows; each file shows its name and then its folder, dimmed, each section's
   heading gives its count, and the selected row is a bar across the pane. It is drawn in OAK's colours, in the theme
   chosen in OAK's options: the selected row and the list's `+` on OAK's coral, the active tab on the theme's grey, code
-  in amber, and links and list numbers in coral, where they were blue and cyan.
-- `›` or `>` hides the docs pane to a rail: herdr narrows it as far as it allows (a tenth of the width it shares
-  with the agent), and the rail shows `‹` and the open tabs' names. `‹`, a tab's name, `<`, or a file opened from a
-  link or `oak docs open` widens it back to its width. Ctrl+Q no longer hides it: OAK takes Ctrl+Q to quit, so a
-  second press quit OAK. Where herdr cannot narrow it (the agent zoomed over it), it
-  closes instead, and the next docs pane for the session (*Show session docs*, a file link, `oak docs open`) opens the
-  tabs it had. A pane that starts a new version of OAK after `oak update` opens its tabs again too, on the rail if it
-  was hidden; before, they started over.
+  in amber, and links and list numbers in coral.
+- `›` or `>` hides the docs pane to a rail: herdr narrows it as far as it allows (a tenth of the width it shares with
+  the agent), and the rail shows `‹` and the open tabs' names. `‹`, a tab's name, `<`, or a file opened from a link or
+  `oak docs open` widens it back to its width. Where herdr cannot narrow it (the agent zoomed over it), it closes
+  instead, and the next docs pane for the session (*Show session docs*, a file link, `oak docs open`) opens the tabs
+  it had. After `oak update`, an open docs pane starts the new version in its place, beside the same agent, once the
+  new version's terminal app loads and nothing in the pane is under way, and opens its tabs again, on the rail if it
+  was hidden.
 
 - The terminal app's herdr tab names OAK docs' key on its key row (`ctrl+b f OAK docs`) and in the status after herdr's
   prefix (`f OAK docs`), as herdr's config binds it; before, only OAK's tab keys were named there.
@@ -81,13 +83,14 @@ the release notes.
   with their edits and each edit's diff, and the prompts and actions. None offers keep, undo, comment or send, or opens
   a file the trace names; a file the CLI refuses shows its reason.
 - The session docs pane (OAK docs, in OAK's herdr plugin on Linux and macOS) opens the session's trace from its
-  tracelet, and shows it read-only as `oak open` shows an exported trace: the files with each edit's diff, the prompts,
-  the actions and the likely secrets. `oak open --session <id> [--json]` builds that view live from the session's
-  tracelet, and the pane runs it in a separate process, so a large session no longer holds up its keys while it builds;
-  `r` builds it again. `v` switches to the trace document's JSON (`oak open --raw`), `x` exports it with the preview and
-  confirm of the terminal palette's `export`, and `o` shows the tracelet folder. A `.json` file in the list that is an
-  exported trace, or one opened with `oak docs open <path>`, renders the same way instead of as plain text, beyond the
-  pane's 1 MiB preview limit; any other `.json` file is pretty-printed. A trace's text is drawn without terminal
+  tracelet, and shows it read-only as `oak open` shows an exported trace: the files with each edit's diff, the
+  prompts, the actions and the likely secrets. `oak open --session <id> [--json]` builds that view live from the
+  session's tracelet, and the pane runs it in a separate process, so a large session no longer holds up its keys while
+  it builds; `r` builds it again. `v` switches to the trace document's JSON (`oak open --raw`), `x` exports it with
+  the preview and confirm of the terminal palette's `export`, and `o` shows the tracelet folder. A `.json` file in the
+  list that is an exported trace, or one opened with `oak docs open <path>`, renders the same way instead of as plain
+  text, beyond the pane's 1 MiB preview limit when `format` is its first key; one whose keys come in another order
+  renders up to that limit. Any other `.json` file is pretty-printed. A trace's text is drawn without terminal
   controls or bidirectional characters.
 - Export Trace shows the preview first on every surface, then saves the trace to a file you choose: VS Code,
   JetBrains (Tools > OAK, the Traces window's options menu, and Find Action as **OAK: Export Trace…**), the
@@ -95,9 +98,9 @@ the release notes.
   `oak sync fetch` brought and another machine's session offer too. The palette also gains `summary`, which saves the Markdown review summary. VS Code no longer opens the trace as an
   untitled JSON document.
 - Copy a session's full id, and for this machine's own session the path of its tracelet folder: row buttons in VS Code's
-  Switch Session and Timeline pickers, a right-click in JetBrains' session chooser, and the copy key (`y`, whose help
-  now says so) on a terminal Observatory row, whose session detail also gains a **↗ tracelet** button. Another machine's
-  session, or a copy `oak sync fetch` brought, offers its id only.
+  Switch Session and Timeline pickers, and a right-click in JetBrains' session chooser. Another machine's session, or a
+  copy `oak sync fetch` brought, offers its id only. In the terminal, the copy key (`y`, whose help now says so) copies
+  an Observatory row's full id, and the session detail gains a **↗ tracelet** button.
 - The guided tour has four more steps in VS Code and JetBrains, for **Show Tracelet**, copying a session's id and
   tracelet path, **Export Trace** and **Open Trace File…**: 46 steps, the short track still 14 and the rest 32. They act
   on the demo session only and open no file chooser or save dialog. The tracelet and the saved trace open beside the tour
@@ -106,12 +109,15 @@ the release notes.
 - Session Docs discovers Markdown written through shell commands and scripts in Claude and Codex sessions.
   It checks write targets and scans working folders within each command’s time window, skipping unchanged
   tracked files in the scan. Focus auto-open reuses the latest discovery for unchanged transcripts.
-- Session docs now has file and diff tabs, mouse navigation, in-preview search, cited line highlights, absolute path
+- Session docs has file and diff tabs, mouse navigation, in-preview search, cited line highlights, absolute path
   copying, and clear preview errors. The chooser and `oak docs --json` include non-Markdown files, successful reads and
-  conversation links. Agents can open files beside their panes with `oak docs open <path>[:L[-M]]`.
-- A session docs pane in OAK's herdr plugin (Linux and macOS). It lists the `.md` and `.markdown` files the focused
-  agent's session wrote on this machine, newest first, and shows them beside the agent's pane, with markdown laid
-  out as Codex's sidebar lays it out.
+  conversation links. Agents can open files beside their panes with `oak docs open <path>[:L[-M]]`. Paste, bracketed
+  or Ctrl+V, goes into Find, the file filter, the location picker and the export destination, in herdr's Docs pane and
+  the Observatory's.
+- A session docs pane in OAK's herdr plugin (Linux and macOS). It lists the files the focused agent's session wrote on
+  this machine, newest first, and shows them beside the agent's pane, with markdown laid out as Codex's sidebar lays
+  it out.
+
   It opens on its own when an agent pane at least 120 columns wide takes focus and its session has written
   markdown known to the index or discovery cache, or when OAK captures the session’s first Markdown tool write.
   It splits off half the agent pane, leaves focus on
@@ -120,30 +126,39 @@ the release notes.
   runs. `e` edits the shown file in a terminal editor (OAK's editor setting, `$VISUAL`, `$EDITOR`, then nvim, vim,
   vi or nano), and the pane reloads a file that changes on disk. `oak docs auto-open off` stops the automatic
   opening; `oak docs --session <id>` prints the list.
-- `prefix+f` in herdr opens a path selected in herdr's copy mode in the docs pane: press the prefix, `[`, move to
-  the path, `v`, extend the selection, then `prefix+f`. Without a selection it offers the file paths on the agent
-  pane's screen and the session's markdown files. A mouse selection cannot be used: herdr 0.9.5 copies it to the
-  clipboard and does not pass it to plugins. The installers, `oak update` and `oak doctor --fix` bind the key in
-  herdr's `config.toml` only where herdr and the person's bindings leave it free, check the file with herdr,
-  restore it if herdr rejects it, and reload herdr's config. They add it once: a binding the person removes stays
-  removed.
+- The session docs pane finds the files an agent's scripts write anywhere in a repository: git names the changed, new
+  and ignored files under each folder a command ran in, at any depth, and OAK searches the ignored folders, where
+  generated output often goes. Outside a repository it searches six folders deep. It skips dependency, build, cache
+  and editor folders, searches the latest command's folders first, and leaves out the home folder, the filesystem root
+  and folders that hold the workspace.
+- The session docs pane shows a Codex session's files when the session runs on the shared Codex server but OAK did not
+  start or resume it, for example a `codex --remote … resume <id>` typed in a pane or reopened by herdr. Such a
+  session runs its hooks in the server, so herdr does not know which pane holds it; OAK reads the session from the
+  pane's Codex process: the id `resume` names, or, for a new session, the one thread the server made in that folder as
+  the window started. OAK reports the session to herdr from the docs pane, the Observatory, `oak docs --pane` and the
+  docs pane's focus opener.
+- `prefix+f` in herdr opens a path selected in herdr's copy mode in the docs pane: press the prefix, `[`, move to the
+  path, `v`, extend the selection, then `prefix+f`. Without a selection it offers the file paths on the agent pane's
+  screen and the session's markdown files. A mouse selection cannot be used: herdr 0.9.5 copies it to the clipboard and
+  does not pass it to plugins. On Linux and macOS, the installers, `oak update` and `oak doctor --fix` bind the key in
+  herdr's `config.toml` only where herdr and the person's bindings leave it free, check the file with herdr, restore it
+  if herdr rejects it, and reload herdr's config. They add it once: a binding the person removes stays removed.
 - Ctrl+click on a `file://` link (OSC 8) opens it in the docs pane; herdr keeps opening web links. This works only
   where a program prints file paths as such links, which has not been established for Claude Code or Codex.
 - When herdr's server restarts, the plugin's startup hook closes a docs pane that herdr restored as a plain shell,
   and only such a pane: one labelled `OAK docs`, in the plugin's directory, with a shell at its prompt and nothing
   running.
-- The docs pane draws images, Mermaid flowcharts and math, as Codex's sidebar does. An image file opened in it
-  (PNG, JPEG, GIF, WebP) is drawn scaled to the pane through the kitty graphics protocol, which herdr 0.9.5 supports
-  unless `[terminal] kitty_graphics = false`; a large JPEG is read from its DC coefficients, so a 48-megapixel photo
-  previews without being decoded whole. A local `![alt](path)` image in markdown is drawn in place; a remote one
-  shows its alt text and URL and is never fetched. Where images cannot be drawn, an image shows as
-  `[image: name, W×H]`. WebP, lossy or lossless, is decoded with libwebp built to WebAssembly (`@jsquash/webp`),
-  whose decoder the CLI package ships beside its bundle. A fenced `mermaid` flowchart is drawn as a text diagram,
-  with its nodes in ranks, several side by side, each label wrapped inside its box and edge labels, multiline
-  included, on their edges. Subgraphs are drawn as titled frames, and each node shape has its own corners or mark. A
-  left-to-right diagram that does not fit the pane's width is drawn top to bottom under a line that says so; other
-  diagram types, nested subgraphs, and diagrams too wide even top to bottom stay code blocks under a line that says
-  why. TeX math in `$…$`, `\(…\)`,
+- The docs pane draws images, Mermaid flowcharts and math, as Codex's sidebar does. An image file opened in it (PNG,
+  JPEG, GIF, WebP) is drawn scaled to the pane through the kitty graphics protocol, which herdr 0.9.5 supports unless
+  `[terminal] kitty_graphics = false`; a large JPEG is read from its DC coefficients, so a 48-megapixel photo previews
+  without being decoded whole. A local `![alt](path)` image in markdown is drawn in place; a remote one shows its alt
+  text and URL and is never fetched. Where images cannot be drawn, an image shows as `[image: name, W×H]`. WebP, lossy
+  or lossless, is decoded with libwebp built to WebAssembly (`@jsquash/webp`), whose decoder the CLI package ships
+  beside its bundle. A fenced `mermaid` flowchart is drawn as a text diagram, with its nodes in ranks, several side by
+  side, each label wrapped inside its box and edge labels, multiline included, on their edges. Subgraphs are drawn as
+  titled frames, and each node shape has its own corners or mark. A left-to-right diagram that does not fit the pane's
+  width is drawn top to bottom under a line that says so; diagram types it does not draw, nested subgraphs, and
+  diagrams too wide even top to bottom stay code blocks under a line that says why. TeX math in `$…$`, `\(…\)`,
   `$$…$$` and `\[…\]` is drawn in Unicode (Greek letters, sub- and superscripts, fractions, `\widetilde`, labelled
   underbraces), and a `$` in prose, such as a price or a shell variable, stays text, by Codex's rule.
 - Not available in the VS Code or JetBrains extensions, or on Windows.
@@ -162,28 +177,31 @@ the release notes.
   leave them free: Ctrl+K, Ctrl+F (a page down), Home and End in the list, and Ctrl+U (half a page up) and F3
   (find) in any preview.
 
-- The CLI sends `GH_TOKEN`, or else `GITHUB_TOKEN`, with its reads of the GitHub release list (`oak update`,
-  `install-extensions`, `oak version --check` and its daily check). Without a token GitHub allows 60 reads an hour
-  per IP address, and machines that share one address ran out during a round of `oak update`; a rate-limited read
-  now says to set one. The token goes to the release list only; saved machines read it with their own.
+- The CLI and VS Code send `GH_TOKEN`, or else `GITHUB_TOKEN`, with their reads of the GitHub release list
+  (`oak update`, `install-extensions`, `oak version --check` and its daily check; VS Code's update check and
+  **Update**). Without a token GitHub allows 60 reads an hour per IP address, and machines that share one address ran
+  out during a round of `oak update`; a rate-limited read now says to set one. The token goes to the release list
+  only; saved machines read it with their own.
 
 - Markdown in the docs pane is read by a markdown parser (markdown-it: CommonMark, GitHub's tables, task lists,
-  strikethrough and autolinks, and footnotes) and laid out as Codex's sidebar lays it out. Headings keep their `#`
-  marks; lists are numbered or bulleted with `•`, nest and hang wrapped lines under their text; task items show ☐
-  and ☑; quotes nest; code blocks keep their syntax colours without the fences; HTML is shown as text; footnotes are
-  numbered where cited. Tables fit the pane: numbers align right under a heavy header rule, cells wrap at word
-  boundaries, a path column wraps before a prose column is squeezed, and a table that would not read as a grid is
-  shown as one record per row. A web link shows its address after its label and a local file link its label; links
-  are OSC 8 hyperlinks, and a click on a local file link, or on a cited range such as `src/parse.ts:10-20` in prose,
-  opens it in the pane at those lines. With colour off, emphasis, code spans and fences keep their markers.
+  strikethrough and autolinks, and footnotes) and laid out as Codex's sidebar lays it out. Headings show without their
+  `#` marks; lists are numbered or bulleted with `•`, nest and hang wrapped lines under their text; task items show ☐
+  and ☑; quotes nest, with a dim bar on every wrapped line; code blocks keep their syntax colours without the fences;
+  basic inline HTML is formatted and block HTML shown as text; footnotes are numbered where cited. Tables fit the
+  pane: numbers align right under a heavy header rule, cells wrap at word boundaries, a path column wraps before a
+  prose column is squeezed, and a table that would not read as a grid is shown as one record per row. A link shows its
+  label (Ctrl+click a web link's label in herdr to open its address); links are OSC 8 hyperlinks, and a click on a
+  local file link, or on a cited range such as `src/parse.ts:10-20` in prose, opens it in the pane at those lines.
+  With colour off, emphasis, code spans and fences keep their markers.
 - The terminal app and the session docs pane show a session's tracelet, read-only, as `oak tracelet` shows it: its
-  activity, edits, logs, file versions and sync state under their headings, each entry on one line with its time, oldest
-  first, and a section holding only its newest entries says how many older ones it left out. In the Observatory, `T` or
-  the session detail's **↗ tracelet** button shows it over the detail, on every terminal and with or without herdr; in
-  the docs pane, its **Tracelet** row opens it in a tab. Both read it again every 2 seconds while it is shown, and
-  never while it is not. From it, `t` opens the session's trace, `x` exports the trace and `o` shows the tracelet
-  folder. A copy `oak sync fetch` brought says which machine it came from; another machine's session says its
-  tracelet is read there. `T` joins the Observatory's own keys, which a Review verb cannot be rebound to.
+  activity, edits, logs, file versions and sync state under their headings, each entry on one line with its time,
+  oldest first, and a section holding only its newest entries says how many older ones it left out. In the
+  Observatory, `T` or the session detail's **↗ tracelet** button shows it over the detail, on every terminal and with
+  or without herdr; in the docs pane, its **Tracelet** row, first in the list above the files under **Files**, opens
+  it in a tab. Both read it again every 2 seconds while it is shown, and never while it is not. From it, `t` opens the
+  session's trace, `x` exports the trace and `o` shows the tracelet folder. A copy `oak sync fetch` brought says which
+  machine it came from; another machine's session says its tracelet is read there. `T` joins the Observatory's own
+  keys, which a Review verb cannot be rebound to.
 - `oak tracelet --session <id> [--section <name>] [--limit <n>] [--json]` shows one session's tracelet in sections, each
   in time order: **activity** (the prompts, replies and tool calls, as the Feed shows them), **edits** (the edit log:
   file, time, tool, and whether it is pending, kept or undone), **logs** (OAK's own records of the session, each
@@ -231,18 +249,6 @@ the release notes.
   panel in VS Code, because Cursor refuses view containers in its secondary sidebar.
 - **Open workspace window** no longer opens a terminal running `oak`. It also leaves File History folded and folds the
   Overview's Tasks and Workflows columns, matching the new default layout.
-- The session docs pane lists **Tracelet** first, with the files after it under **Files**. Last in the list, the
-  session's trace was off screen in a session with more files than the pane has rows. The cursor still starts on the
-  newest file.
-- The session docs pane finds the markdown an agent's scripts write anywhere in a repository: git names the changed, new
-  and ignored files under each folder a command ran in, at any depth, and OAK searches the ignored folders, where
-  generated output often goes. Outside a repository it searches six folders deep instead of two. It skips dependency,
-  build, cache and editor folders, searches the latest command's folders first, and leaves out the home folder, the
-  filesystem root and folders that hold the workspace, so a session that ran a command there is no longer reported as
-  incomplete for them.
-- The Docs pane hides heading marks, draws dim quote bars on every wrapped line and formats basic inline HTML.
-  Web links show just their labels. Ctrl+click a label in herdr to open the address.
-
 - **OAK's store is now called the tracelets.** A session's whole record (its edit log, the file versions in `blobs/`,
   OAK's logs of it and its sync state) is its *tracelet*, and the folder that holds them is the *tracelets folder*.
   `oak tracelet` replaces `oak store`: `oak tracelet` shows the folder, `--move <dir>` moves it, `--default` puts it
@@ -261,10 +267,11 @@ the release notes.
   tracelet --move` keeps its place and name; only the default folder, which holds prefs.json, is renamed. If both names
   hold a real folder, OAK uses `oak/`, merges nothing, and `oak doctor` names the old one. `CLAUDE_CONFIG_DIR`, and a
   devcontainer's config folder, work the same way.
-- The preference for where the tracelets folder is, `storeDir` in prefs.json, is now `traceletsDir`. OAK writes both
-  with the same value, and keeps `storeDir` as a mirror for older versions: an OAK before 0.13.0 reads only `storeDir`,
-  and one that found none would write to the default folder. Where the two disagree, an older OAK moved the folder
-  (it rewrites `storeDir` and leaves `traceletsDir` as it was), so OAK follows `storeDir`.
+- OAK now also writes the preference for where the tracelets folder is as `traceletsDir` in prefs.json, beside
+  `storeDir`, which stays the key OAK reads: an OAK before 0.13.0 reads only `storeDir`, and one that found none would
+  write to the default folder. Where the two disagree, an older OAK moved the folder (it rewrites `storeDir` and leaves
+  `traceletsDir` as it was), so OAK follows `storeDir`. To move the folder by hand, set `storeDir`, or run
+  `oak tracelet --move`.
 - A repository's own OAK settings move from `.claude/claude-observatory/prefs.json` to `.claude/oak/prefs.json`. OAK
   reads the new file first and the old one while it is the only one, and writes to the file it reads, so a repository
   with only the old file keeps it: OAK never moves or rewrites a file in your repository on its own, and never leaves
@@ -276,16 +283,19 @@ the release notes.
   keymaps keep working. The plugin runs `oak tracelet` where it ran `oak store`, and reads prefs.json in `oak/`, or in
   `claude-observatory/` while only that folder is there.
 
-- A Codex agent from `oak agent start` now runs on the shared Codex server that `codex remote-control start` runs,
-  so Codex remote control on your phone can follow and drive it; before, the agent's own Codex held its thread, and
-  the phone was refused with "already has an active writer". OAK makes the agent's thread on that server with the
-  model, effort, sandbox and writable folders (the output folder among them) the agent was given, and its tab runs
+- A Codex agent from `oak agent start` now runs on the shared Codex server that `codex remote-control start` runs, so
+  Codex remote control on your phone can follow and drive it; before, the agent's own Codex held its thread, and the
+  phone was refused with "already has an active writer". OAK makes the agent's thread on that server with the model,
+  effort, sandbox and writable folders (the output folder among them) the agent was given, and its tab runs
   `codex --remote … resume <id>` with the same flags. `oak agent close` stops the agent's turn on the server before it
   closes the tab; the thread stays. The terminal app resumes a Codex session through the shared server as well. When
   no shared server runs, OAK starts one with remote control (`codex remote-control start`) and says so in one line.
   When it does not start, when Codex does not trust the agent's folder yet, or when the server does not save the new
   thread, the agent starts as before, in its tab's own Codex, and `oak agent start` says why in one line (for a server
-  that did not start, with Codex's own reason). On Windows Codex agents and resumes keep their own Codex, as before.
+  that did not start, with Codex's own reason). On Windows Codex agents and resumes keep their own Codex, as before. A
+  server OAK starts does not inherit the pane, tab, OAK agent or session it was started from, and a hook running in it
+  ignores a pane it is not in; inside its threads, `oak agent start` and `oak agent tell` ignore an `OAK_DELEGATED`
+  that names an agent that has ended with another session.
 
 ### Performance
 
@@ -325,21 +335,10 @@ the release notes.
 - JetBrains' Overview wraps Workers, long session titles and Processes rows within their columns, including after a
   divider moves. The default layout gives Sessions and Workers more room beside the folded Tasks and Workflows
   rails; Processes previously took most of that space while worker rows were cut off.
+- JetBrains names a working subagent's state once in its Workers row. It read "▶ working working": the row put the
+  phase badge, which already holds the word, before the state.
 - herdr's prefix then `M` pins a session that runs on a saved machine on that machine. It pinned it on this machine,
   where no copy exists, so the conversation stayed empty.
-- The session docs pane shows a Codex session's files when the session runs on the shared Codex server but OAK did not
-  start or resume it, for example a `codex --remote … resume <id>` typed in a pane or reopened by herdr. Such a session
-  runs its hooks in the server, so herdr did not know which pane held it, and the pane said the session had none. OAK now
-  reads the session from the pane's Codex process: the id `resume` names, or, for a new session, the one thread the
-  server made in that folder as the window started. OAK reports the session to herdr from the docs pane, the
-  Observatory, `oak docs --pane` and the docs pane's focus opener.
-- A shared Codex server that OAK starts no longer inherits the pane, tab, OAK agent or session it was started from.
-  Before, a server started from an agent's pane ran every thread's hooks and shells as that pane's and that agent's.
-  Every session's docs pane opened beside the agent's pane, if it opened at all, and agents those sessions started were
-  recorded as that agent's children. A hook running in such a server now ignores a pane it is not in. Inside a Codex
-  thread, `oak agent start` and `oak agent tell` ignore an `OAK_DELEGATED` that names an agent that has ended with
-  another session, and record the thread instead. Restart a server started that way (`codex app-server daemon
-  restart`, or stop it and let OAK start the next one) to clear what it inherited.
 - JetBrains reads oak sync's status again when sync's settings in prefs.json change, for example from the terminal.
   The check for a change looked at the folder names in prefs.json's path, relative to the IDE's own folder, instead
   of at the file, so a settings change showed only once another of sync's files changed or the day turned.
@@ -348,8 +347,6 @@ the release notes.
   either spelling: `--machine=<label>` used to attach to this one.
 - `oak --json finding list` and other command lines with `finding` after a flag now say that the command goes first,
   as every other command does.
-- The session docs pane opens a trace whose keys another tool wrote in another order, with `format` no longer first,
-  as a trace, not as plain JSON.
 - `oak agent close` on a Codex agent now stops the commands the agent's thread started. On Linux they kept running
   after the close, some for hours: a command still running when the turn is interrupted, or one Codex left running in
   the background, outlives the turn, the tab and the Codex server. Codex's own stop ends only the outer process of its
@@ -357,28 +354,10 @@ the release notes.
   thread's background commands. It then ends, on this machine, every process whose environment carries both the
   thread's id (`CODEX_THREAD_ID`, which Codex sets) and the agent's id (`OAK_DELEGATED`): SIGTERM first, then SIGKILL
   after 2 seconds. This covers an agent in its tab's own Codex too. Processes of other threads or agents are left
-  running. On macOS only the server's stop applies.
-- Reviewing or exporting a file with thousands of scattered changes could stall for seconds per edit. OAK now limits a
-  search for matching lines to 512 added and removed lines. Past the limit it splits the file at the lines that occur
-  once on each side and searches between them, so scattered changes keep their own lines, line counts and undo. A span
-  with no such line, as in a data file of repeated values, is searched once more, as deep as the rest of the limit for
-  the whole file allows. A span still too far apart, or left when that limit is reached, counts as replaced, and undo
-  treats every line of it as changed, so it can take back other edits of the same prompt there, or refuse. The patch
-  `oak diff <id>` prints, and the one in an exported trace, then says `simplified`, unless the span's two sides share
-  no line: replacing it is then the exact change. Line counts, warnings and
-  review units that earlier dev builds stored are worked out again.
-- JetBrains disables its decisions on a copy `oak sync fetch` brought. Keep, undo, redo, accept and reject (an edit, a
-  file, a folder, a prompt or the session), rewind, clear resolved, the task decisions, an Overview file row's ✓ and ✗,
-  Clean Tracelets, Add Review Comment, Analyze Edit and Refresh Recap stayed enabled on its toolbars, context menus,
-  floating review bar, Review tab and stacked review, and said the session was a copy only after the click. Each is
-  now disabled there, and its tooltip says the session is a copy from its machine, to be decided on that machine. The
-  refusal stays for any path that reaches one without asking.
+  running. On macOS only the server's stop applies, and on Windows neither does.
 - JetBrains' Review All opens a page holding a block too large for the IDE to compare, such as a regenerated file of
   tens of thousands of lines. The page said it could not be read, and none of its blocks showed. Such a block now says
   it is too large to preview there, and the others show as before; Review's View diff still opens it in the IDE's diff.
-- An open session docs pane kept running the OAK it started with after `oak update`, so it lacked what the update
-  brought until it was closed and opened again. It now starts the new version in its place, beside the same agent, once
-  the new version answers `--version` and nothing in the pane is under way.
 - `oak export` run outside a session's workspace has its prompts, actions, tasks and subagents. It looked for the
   transcript from the current folder, so an editor exporting a session of another workspace got the edits alone,
   with no error. It now reads the session's own workspace, and names a transcript it cannot find in `errors`. The
@@ -391,6 +370,8 @@ the release notes.
   `blob` returns its bytes unchanged. `export --out <file> --machine <label>` writes the file here, only once that
   machine's export has succeeded, and that machine writes no file; an export there has 600 seconds rather than 120. Any
   other verb given `--machine` exits 2 and says it does not run on a saved machine.
+- The terminal app's Ctrl+V pastes the first 512 KB of a larger clipboard, as it says. It counted UTF-16 units, so a
+  clipboard of CJK text could paste up to 1.5 MB.
 - The 8-character session id the terminal app and the editors show is a session id. `oak export --session <8
   characters>` wrote an empty trace with exit 0, and `oak diff 1 --session <8 characters>` said "no edit #1". A prefix
   of 8 or more characters now names the one session here it begins (a tracelet, a transcript, a Codex rollout or a copy
@@ -405,8 +386,9 @@ the release notes.
   the task decisions, `assign`, `analyze`, `recap`, `suggest`, the ignore sweep, `oplog --revert-last` and every comment
   change refuse it, saying it is the other machine's copy, and nothing follows its file paths. A diff whose content was
   evicted from the copy says so and names `oak sync fetch` instead of showing a wrong patch. VS Code, JetBrains and the
-  terminal app label such a session as a copy from its machine and refuse its decisions before any dialog (VS Code and
-  the terminal app also hide or disable them). JetBrains, which showed it as an empty session, reads it too.
+  terminal app label such a session as a copy from its machine and refuse its decisions before any dialog. VS Code and
+  the terminal app also hide or disable them, and JetBrains disables them, with a tooltip that says the session is to
+  be decided on its machine. JetBrains, which showed it as an empty session, reads it too.
 - Export Trace and Export Review Summary of a saved machine's session come from that machine, with progress
   and a Cancel. VS Code built both from this machine's store, which holds nothing of that session; JetBrains forwarded
   them with a 45-second limit (`OAK_MACHINE_TIMEOUT_MS`), which cut off an export the CLI allows 600 seconds, and
@@ -421,14 +403,10 @@ the release notes.
   still reported.
 - A slow first build of the local database is no longer interrupted by readers. A build parsing a large transcript on
   a slow machine went past its 30-second lease, and the next listing, search or status line took the lease over, which
-  ended the build's pass and discarded its work on that session. A reader now never takes the lease from a process
-  that is still running; the build renews it between parses, and a background build takes it over only from one that
-  has renewed nothing for 10 minutes. `oak doctor` reports such a build as running until then.
-- Background builds of the local database no longer pile up until the machine runs out of memory (issue #179). A build
-  stuck in one long step did not stop the next: one started every minute, each holding about 1 GB and a core. Now one
-  build runs at a time. It holds `build.lock` beside the database while it runs, and a build started meanwhile exits at
-  once. A status line, listing or capture hook that would have started another asks the running build for one more
-  pass instead. The lock of a build that crashed is broken, and so is one still held after six hours.
+  ended the build's pass and discarded its work on that session. A reader or a background build now takes the lease
+  over only from a process that has renewed nothing for 10 minutes; the build renews it between parses. `oak doctor`
+  reports such a build as running until then. A build still running from an older OAK at the update, which cannot
+  open the index 0.13.0 migrated, no longer holds 0.13.0's builds off for an hour.
 - Listings and `oak query` no longer stall for seconds after an agent writes to a large session. A reader of the
   local database re-parsed the whole transcript to bring the session's tool calls up to date, about 4 seconds on a
   420 MB transcript against its 2-second budget. It now leaves that parse to the background build, which it starts,
@@ -437,9 +415,10 @@ the release notes.
 - `oak agent start` no longer marks an agent gone when its CLI shows no composer within two minutes, as when Codex starts
   slow MCP servers or a first `claude` run is slow. The row was final, `oak agent wait --until done` exited 1, the
   brief was never sent once the composer appeared, and a retry opened a second tab. While the CLI still runs, the start
-  now returns with the row `starting`, its reason saying the CLI is still starting, and the job that waits out a
-  folder-trust prompt sends the brief, once, when the composer shows. If the folder-trust prompt shows first, the row
-  waits on the user, as when the start sees it. A CLI that has ended is still gone.
+  now returns with the row `starting`, its reason saying the CLI is still starting, and a background job sends the
+  brief, once, when the composer shows. If a folder-trust prompt shows first, Claude Code shows a permission mode that
+  asks a person, or herdr refuses the brief, it closes the agent's tab and marks the row gone with the reason, as the
+  start does. A CLI that has ended is still gone.
 - `oak agent start --machine` no longer loses the agent, or starts it twice, when the start there takes more than two
   minutes. ssh was stopped at the 120-second deadline of other `--machine` commands while the start there went on:
   this machine kept no row, a retry started a second agent there, and a queued (`--after`) start was marked gone while
@@ -458,10 +437,10 @@ the release notes.
   the next one.
 - `oak machine add` warns when capture hook setup fails or times out and leaves the working OAK bundle in place.
   SSH and bundle copy timeouts name the step or file and the time limit.
-- OAK's herdr plugin starts OAK with the Node it was installed with. On a machine whose system Node is older than OAK
-  needs (a `/usr/bin/node` ahead of a newer one under `~/.local`), every plugin action failed with "needs Node.js 24 or
-  newer", so **Open in OAK**, `prefix+f` and the docs pane did nothing; herdr runs plugins with its server's PATH,
-  where the system directories come first.
+- On Linux and macOS, OAK's herdr plugin starts OAK with the Node it was installed with. On a machine whose system Node
+  is older than OAK needs (a `/usr/bin/node` ahead of a newer one under `~/.local`), every plugin action failed with
+  "needs Node.js 24 or newer", so **Open in OAK** did nothing; herdr runs plugins with its server's PATH, where the
+  system directories come first.
 - A session's derived caches no longer outlive it. `oak clean` removes the caches of a session that has neither a
   tracelet nor a conversation on this machine, as when Claude Code's retention deleted its transcript or Codex's
   rollout, plain or compressed, is gone: the search index, the change map's payloads, the sibling summary, the
@@ -516,11 +495,6 @@ the release notes.
   server OAK reported as started was gone by the next command, and herdr's commands to that machine from another one
   failed until something else started a server. OAK now starts it the way herdr does when it brings up a server on
   another machine, and says so when the start fails instead of reporting it as started.
-- `oak fleet` and the terminal app's background views no longer run out of memory on a machine whose tracelets hold
-  many large binary files written by an agent. Review units read each binary file as text and kept every large block
-  in memory: 1,368 image writes of 12 MB each took `oak fleet` past 4 GB in 16 seconds and past 30 GB in 190
-  seconds. A binary record now counts as a change to the whole file without its contents being read, and a block
-  over 32 KB is no longer kept in memory between records.
 - A delegated agent no longer reads as `done` while it is still writing its report. A nonempty report counted as
   completion at once, so `oak agent wait` and `--after` went on while the agent was still working, and a parent that
   closed the agent on `done` could cut its report off. The report now counts once the turn that wrote it has ended,
