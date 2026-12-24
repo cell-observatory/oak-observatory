@@ -734,9 +734,9 @@ new file is built.
   waiting) and hold each transaction to at most 5,000 rows or about 50 ms.
 - One process at a time catches up: it holds the lease, a row naming it that expires, which it renews as it commits
   and between the parses of a session's tool calls, workers and workflow runs. A process that has died loses it at
-  once. A live one past its lease (still parsing a large transcript on a slow machine) keeps it from every reader, and
-  from a background build until it has renewed nothing for 10 minutes (hung); a reader that finds a hung holder
-  starts a build. One that lost it (it stalled past it while another process took it over) writes nothing more:
+  once. A live one past its lease (still parsing a large transcript on a slow machine) keeps it from a reader or a
+  background build until it has renewed nothing for 10 minutes (hung); a reader takes a hung one over without waiting
+  for its write lock, and indexes what fits its budget. One that lost it (it stalled past it while another process took it over) writes nothing more:
   each of its write transactions first checks that the lease is still its own. A reader that finds the lease held
   answers from what the database holds and says so (`caughtUp: false`). OAK's cleanup, which must record the sessions
   it removes, asks for the lease instead: the holder hands it over at its next session, and the cleanup says so when it
@@ -761,7 +761,9 @@ new file is built.
   (the build the claim stands for may have read the hand before it moved): it starts one, or the build running then
   takes another pass. None starts under `OAK_INDEX=off`, and a build that cannot open the database
   (this Node cannot run it, a newer OAK wrote it, its file is damaged) dates the claim an hour ahead, which holds the next
-  ones off. A permission prompt still inside its wait is published by a later pass (the build waits it out, 95 seconds
+  ones off. An OAK that opens the database itself dates now a backoff an older OAK wrote (one that names an older schema
+  version, or none): that build could not open a file this one had migrated, and the next kick waits a minute, not an
+  hour. A permission prompt still inside its wait is published by a later pass (the build waits it out, 95 seconds
   at most, and ends once the prompt is down: the hook that lowered it asked for a pass, which this build or a new one
   takes; any catch-up after it publishes it too): `ingestAttention` marks its unit deferred until then.
 - A catch-up that finds nothing to do (every file's stamp the one it recorded, no record log to read, nothing to

@@ -21,7 +21,7 @@ import { demoFrame } from './demo-frame.mjs';
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const CLI = path.join(ROOT, 'packages', 'cli', 'dist', 'index.js');
-const COLS = 120, ROWS = 34;
+const COLS = 120, ROWS = 42;
 
 const herdrBinary = require(path.join(ROOT, 'packages/core/dist')).findHerdrBin();
 
