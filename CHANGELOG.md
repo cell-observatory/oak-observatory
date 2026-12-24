@@ -88,9 +88,10 @@ the release notes.
   session's tracelet, and the pane runs it in a separate process, so a large session no longer holds up its keys while
   it builds; `r` builds it again. `v` switches to the trace document's JSON (`oak open --raw`), `x` exports it with
   the preview and confirm of the terminal palette's `export`, and `o` shows the tracelet folder. A `.json` file in the
-  list that is an exported trace, whatever order its keys are in, or one opened with `oak docs open <path>`, renders
-  the same way instead of as plain text, beyond the pane's 1 MiB preview limit; any other `.json` file is
-  pretty-printed. A trace's text is drawn without terminal controls or bidirectional characters.
+  list that is an exported trace, or one opened with `oak docs open <path>`, renders the same way instead of as plain
+  text, beyond the pane's 1 MiB preview limit when `format` is its first key; one whose keys come in another order
+  renders up to that limit. Any other `.json` file is pretty-printed. A trace's text is drawn without terminal
+  controls or bidirectional characters.
 - Export Trace shows the preview first on every surface, then saves the trace to a file you choose: VS Code,
   JetBrains (Tools > OAK, the Traces window's options menu, and Find Action as **OAK: Export Trace…**), the
   terminal palette's `export`, and an **export** button in a terminal Observatory session's detail, which a copy
@@ -354,12 +355,6 @@ the release notes.
   thread's id (`CODEX_THREAD_ID`, which Codex sets) and the agent's id (`OAK_DELEGATED`): SIGTERM first, then SIGKILL
   after 2 seconds. This covers an agent in its tab's own Codex too. Processes of other threads or agents are left
   running. On macOS only the server's stop applies, and on Windows neither does.
-- JetBrains disables its decisions on a copy `oak sync fetch` brought. Keep, undo, redo, accept and reject (an edit, a
-  file, a folder, a prompt or the session), rewind, clear resolved, the task decisions, an Overview file row's ✓ and ✗,
-  Clean Tracelets, Add Review Comment, Analyze Edit and Refresh Recap stayed enabled on its toolbars, context menus,
-  floating review bar, Review tab and stacked review, and said the session was a copy only after the click. Each is
-  now disabled there, and its tooltip says the session is a copy from its machine, to be decided on that machine. The
-  refusal stays for any path that reaches one without asking.
 - JetBrains' Review All opens a page holding a block too large for the IDE to compare, such as a regenerated file of
   tens of thousands of lines. The page said it could not be read, and none of its blocks showed. Such a block now says
   it is too large to preview there, and the others show as before; Review's View diff still opens it in the IDE's diff.
@@ -375,6 +370,8 @@ the release notes.
   `blob` returns its bytes unchanged. `export --out <file> --machine <label>` writes the file here, only once that
   machine's export has succeeded, and that machine writes no file; an export there has 600 seconds rather than 120. Any
   other verb given `--machine` exits 2 and says it does not run on a saved machine.
+- The terminal app's Ctrl+V pastes the first 512 KB of a larger clipboard, as it says. It counted UTF-16 units, so a
+  clipboard of CJK text could paste up to 1.5 MB.
 - The 8-character session id the terminal app and the editors show is a session id. `oak export --session <8
   characters>` wrote an empty trace with exit 0, and `oak diff 1 --session <8 characters>` said "no edit #1". A prefix
   of 8 or more characters now names the one session here it begins (a tracelet, a transcript, a Codex rollout or a copy
@@ -389,8 +386,9 @@ the release notes.
   the task decisions, `assign`, `analyze`, `recap`, `suggest`, the ignore sweep, `oplog --revert-last` and every comment
   change refuse it, saying it is the other machine's copy, and nothing follows its file paths. A diff whose content was
   evicted from the copy says so and names `oak sync fetch` instead of showing a wrong patch. VS Code, JetBrains and the
-  terminal app label such a session as a copy from its machine and refuse its decisions before any dialog (VS Code and
-  the terminal app also hide or disable them). JetBrains, which showed it as an empty session, reads it too.
+  terminal app label such a session as a copy from its machine and refuse its decisions before any dialog. VS Code and
+  the terminal app also hide or disable them, and JetBrains disables them, with a tooltip that says the session is to
+  be decided on its machine. JetBrains, which showed it as an empty session, reads it too.
 - Export Trace and Export Review Summary of a saved machine's session come from that machine, with progress
   and a Cancel. VS Code built both from this machine's store, which holds nothing of that session; JetBrains forwarded
   them with a 45-second limit (`OAK_MACHINE_TIMEOUT_MS`), which cut off an export the CLI allows 600 seconds, and
@@ -440,8 +438,8 @@ the release notes.
   SSH and bundle copy timeouts name the step or file and the time limit.
 - On Linux and macOS, OAK's herdr plugin starts OAK with the Node it was installed with. On a machine whose system Node
   is older than OAK needs (a `/usr/bin/node` ahead of a newer one under `~/.local`), every plugin action failed with
-  "needs Node.js 24 or newer", so **Open in OAK**, `prefix+f` and the docs pane did nothing; herdr runs plugins with its
-  server's PATH, where the system directories come first.
+  "needs Node.js 24 or newer", so **Open in OAK** did nothing; herdr runs plugins with its server's PATH, where the
+  system directories come first.
 - A session's derived caches no longer outlive it. `oak clean` removes the caches of a session that has neither a
   tracelet nor a conversation on this machine, as when Claude Code's retention deleted its transcript or Codex's
   rollout, plain or compressed, is gone: the search index, the change map's payloads, the sibling summary, the
