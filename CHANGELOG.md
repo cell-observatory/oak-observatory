@@ -97,9 +97,9 @@ the release notes.
   `oak sync fetch` brought and another machine's session offer too. The palette also gains `summary`, which saves the Markdown review summary. VS Code no longer opens the trace as an
   untitled JSON document.
 - Copy a session's full id, and for this machine's own session the path of its tracelet folder: row buttons in VS Code's
-  Switch Session and Timeline pickers, a right-click in JetBrains' session chooser, and the copy key (`y`, whose help
-  now says so) on a terminal Observatory row, whose session detail also gains a **↗ tracelet** button. Another machine's
-  session, or a copy `oak sync fetch` brought, offers its id only.
+  Switch Session and Timeline pickers, and a right-click in JetBrains' session chooser. Another machine's session, or a
+  copy `oak sync fetch` brought, offers its id only. In the terminal, the copy key (`y`, whose help now says so) copies
+  an Observatory row's full id, and the session detail gains a **↗ tracelet** button.
 - The guided tour has four more steps in VS Code and JetBrains, for **Show Tracelet**, copying a session's id and
   tracelet path, **Export Trace** and **Open Trace File…**: 46 steps, the short track still 14 and the rest 32. They act
   on the demo session only and open no file chooser or save dialog. The tracelet and the saved trace open beside the tour
@@ -122,13 +122,12 @@ the release notes.
   runs. `e` edits the shown file in a terminal editor (OAK's editor setting, `$VISUAL`, `$EDITOR`, then nvim, vim,
   vi or nano), and the pane reloads a file that changes on disk. `oak docs auto-open off` stops the automatic
   opening; `oak docs --session <id>` prints the list.
-- `prefix+f` in herdr opens a path selected in herdr's copy mode in the docs pane: press the prefix, `[`, move to
-  the path, `v`, extend the selection, then `prefix+f`. Without a selection it offers the file paths on the agent
-  pane's screen and the session's markdown files. A mouse selection cannot be used: herdr 0.9.5 copies it to the
-  clipboard and does not pass it to plugins. The installers, `oak update` and `oak doctor --fix` bind the key in
-  herdr's `config.toml` only where herdr and the person's bindings leave it free, check the file with herdr,
-  restore it if herdr rejects it, and reload herdr's config. They add it once: a binding the person removes stays
-  removed.
+- `prefix+f` in herdr opens a path selected in herdr's copy mode in the docs pane: press the prefix, `[`, move to the
+  path, `v`, extend the selection, then `prefix+f`. Without a selection it offers the file paths on the agent pane's
+  screen and the session's markdown files. A mouse selection cannot be used: herdr 0.9.5 copies it to the clipboard and
+  does not pass it to plugins. On Linux and macOS, the installers, `oak update` and `oak doctor --fix` bind the key in
+  herdr's `config.toml` only where herdr and the person's bindings leave it free, check the file with herdr, restore it
+  if herdr rejects it, and reload herdr's config. They add it once: a binding the person removes stays removed.
 - Ctrl+click on a `file://` link (OSC 8) opens it in the docs pane; herdr keeps opening web links. This works only
   where a program prints file paths as such links, which has not been established for Claude Code or Codex.
 - When herdr's server restarts, the plugin's startup hook closes a docs pane that herdr restored as a plain shell,
@@ -164,10 +163,11 @@ the release notes.
   leave them free: Ctrl+K, Ctrl+F (a page down), Home and End in the list, and Ctrl+U (half a page up) and F3
   (find) in any preview.
 
-- The CLI sends `GH_TOKEN`, or else `GITHUB_TOKEN`, with its reads of the GitHub release list (`oak update`,
-  `install-extensions`, `oak version --check` and its daily check). Without a token GitHub allows 60 reads an hour
-  per IP address, and machines that share one address ran out during a round of `oak update`; a rate-limited read
-  now says to set one. The token goes to the release list only; saved machines read it with their own.
+- The CLI and VS Code send `GH_TOKEN`, or else `GITHUB_TOKEN`, with their reads of the GitHub release list
+  (`oak update`, `install-extensions`, `oak version --check` and its daily check; VS Code's update check and
+  **Update**). Without a token GitHub allows 60 reads an hour per IP address, and machines that share one address ran
+  out during a round of `oak update`; a rate-limited read now says to set one. The token goes to the release list
+  only; saved machines read it with their own.
 
 - Markdown in the docs pane is read by a markdown parser (markdown-it: CommonMark, GitHub's tables, task lists,
   strikethrough and autolinks, and footnotes) and laid out as Codex's sidebar lays it out. Headings keep their `#`
@@ -361,16 +361,7 @@ the release notes.
   thread's background commands. It then ends, on this machine, every process whose environment carries both the
   thread's id (`CODEX_THREAD_ID`, which Codex sets) and the agent's id (`OAK_DELEGATED`): SIGTERM first, then SIGKILL
   after 2 seconds. This covers an agent in its tab's own Codex too. Processes of other threads or agents are left
-  running. On macOS only the server's stop applies.
-- Reviewing or exporting a file with thousands of scattered changes could stall for seconds per edit. OAK now limits a
-  search for matching lines to 512 added and removed lines. Past the limit it splits the file at the lines that occur
-  once on each side and searches between them, so scattered changes keep their own lines, line counts and undo. A span
-  with no such line, as in a data file of repeated values, is searched once more, as deep as the rest of the limit for
-  the whole file allows. A span still too far apart, or left when that limit is reached, counts as replaced, and undo
-  treats every line of it as changed, so it can take back other edits of the same prompt there, or refuse. The patch
-  `oak diff <id>` prints, and the one in an exported trace, then says `simplified`, unless the span's two sides share
-  no line: replacing it is then the exact change. Line counts, warnings and
-  review units that earlier dev builds stored are worked out again.
+  running. On macOS only the server's stop applies, and on Windows neither does.
 - JetBrains disables its decisions on a copy `oak sync fetch` brought. Keep, undo, redo, accept and reject (an edit, a
   file, a folder, a prompt or the session), rewind, clear resolved, the task decisions, an Overview file row's ✓ and ✗,
   Clean Tracelets, Add Review Comment, Analyze Edit and Refresh Recap stayed enabled on its toolbars, context menus,
@@ -428,11 +419,6 @@ the release notes.
   ended the build's pass and discarded its work on that session. A reader now never takes the lease from a process
   that is still running; the build renews it between parses, and a background build takes it over only from one that
   has renewed nothing for 10 minutes. `oak doctor` reports such a build as running until then.
-- Background builds of the local database no longer pile up until the machine runs out of memory (issue #179). A build
-  stuck in one long step did not stop the next: one started every minute, each holding about 1 GB and a core. Now one
-  build runs at a time. It holds `build.lock` beside the database while it runs, and a build started meanwhile exits at
-  once. A status line, listing or capture hook that would have started another asks the running build for one more
-  pass instead. The lock of a build that crashed is broken, and so is one still held after six hours.
 - Listings and `oak query` no longer stall for seconds after an agent writes to a large session. A reader of the
   local database re-parsed the whole transcript to bring the session's tool calls up to date, about 4 seconds on a
   420 MB transcript against its 2-second budget. It now leaves that parse to the background build, which it starts,
@@ -462,10 +448,10 @@ the release notes.
   the next one.
 - `oak machine add` warns when capture hook setup fails or times out and leaves the working OAK bundle in place.
   SSH and bundle copy timeouts name the step or file and the time limit.
-- OAK's herdr plugin starts OAK with the Node it was installed with. On a machine whose system Node is older than OAK
-  needs (a `/usr/bin/node` ahead of a newer one under `~/.local`), every plugin action failed with "needs Node.js 24 or
-  newer", so **Open in OAK**, `prefix+f` and the docs pane did nothing; herdr runs plugins with its server's PATH,
-  where the system directories come first.
+- On Linux and macOS, OAK's herdr plugin starts OAK with the Node it was installed with. On a machine whose system Node
+  is older than OAK needs (a `/usr/bin/node` ahead of a newer one under `~/.local`), every plugin action failed with
+  "needs Node.js 24 or newer", so **Open in OAK**, `prefix+f` and the docs pane did nothing; herdr runs plugins with its
+  server's PATH, where the system directories come first.
 - A session's derived caches no longer outlive it. `oak clean` removes the caches of a session that has neither a
   tracelet nor a conversation on this machine, as when Claude Code's retention deleted its transcript or Codex's
   rollout, plain or compressed, is gone: the search index, the change map's payloads, the sibling summary, the
@@ -520,11 +506,6 @@ the release notes.
   server OAK reported as started was gone by the next command, and herdr's commands to that machine from another one
   failed until something else started a server. OAK now starts it the way herdr does when it brings up a server on
   another machine, and says so when the start fails instead of reporting it as started.
-- `oak fleet` and the terminal app's background views no longer run out of memory on a machine whose tracelets hold
-  many large binary files written by an agent. Review units read each binary file as text and kept every large block
-  in memory: 1,368 image writes of 12 MB each took `oak fleet` past 4 GB in 16 seconds and past 30 GB in 190
-  seconds. A binary record now counts as a change to the whole file without its contents being read, and a block
-  over 32 KB is no longer kept in memory between records.
 - A delegated agent no longer reads as `done` while it is still writing its report. A nonempty report counted as
   completion at once, so `oak agent wait` and `--after` went on while the agent was still working, and a parent that
   closed the agent on `done` could cut its report off. The report now counts once the turn that wrote it has ended,
