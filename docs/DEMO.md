@@ -1401,7 +1401,7 @@ $ oak export --out trace.json
 $ oak open trace.json
 Pipeline: scaling, validation, tests
 Session demo-7f87d39b
-Exported 2026-12-23T19:43:30.984Z by oak 0.13.0-dev.0
+Exported 2026-12-23T19:43:30.984Z by oak 0.13.0
 Root /tmp/obs-demo/ws
 
 9 edits · 7 files · 3 prompts · 41 actions · 1 subagents

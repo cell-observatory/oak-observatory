@@ -407,7 +407,11 @@ test('tracelet view: cheap enough to refresh every few seconds on a session of a
   assert.equal(cold.v.sections.activity.entries.length, core.TRACELET_LIMIT, 'the conversation\'s newest rows');
   assert.ok(cold.v.sections.activity.total > 3000, String(cold.v.sections.activity.total));
   // A fresh process pays the cold read on every refresh (`oak tracelet --session … --json`): measured in one.
-  const proc = cp.spawnSync(process.execPath, ['-e', `const c = require(${JSON.stringify(DIST)}); const t0 = process.hrtime.bigint(); c.traceletView(${JSON.stringify(id)}, { cwd: ${JSON.stringify(f.work)} }); process.stdout.write(String(Number(process.hrtime.bigint() - t0) / 1e6))`], { encoding: 'utf8', env: process.env });
+  const proc = cp.spawnSync(process.execPath, ['-e', `const c = require(${JSON.stringify(DIST)}); const t0 = process.hrtime.bigint(); c.traceletView(${JSON.stringify(id)}, { cwd: ${JSON.stringify(f.work)} }); process.stdout.write(String(Number(process.hrtime.bigint() - t0) / 1e6))`], { encoding: 'utf8', env: process.env, timeout: 60000 });
+  // A child that failed before it printed its time would read as 0 ms: its exit and its output are checked first.
+  assert.equal(proc.error, undefined, String(proc.error));
+  assert.equal(proc.status, 0, `the fresh process failed: ${proc.stderr}`);
+  assert.match(proc.stdout, /^\d+(\.\d+)?$/, `the fresh process printed no time: ${JSON.stringify(proc.stdout)}`);
   const fresh = Number(proc.stdout);
   t.diagnostic(`traceletView over 3,000 edits, a 6,001-line transcript and 3,000 log lines: ${cold.ms.toFixed(1)} ms cold in this process, ${warm.toFixed(1)} ms warm, ${fresh.toFixed(1)} ms in a fresh process`);
   assert.ok(fresh < 1500, `a fresh process took ${fresh} ms`);

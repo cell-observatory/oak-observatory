@@ -148,7 +148,8 @@ test('heads-up: remote evidence expires even after a new catch-up; resolved loca
   core.writeAttention('peer', { kind: 'idle-done', message: '', ts: now });
   core.buildIndex();
   const heads = require('../dist/edit-heads-up');
-  assert.match(heads.editHeadsUp('editor', main, [payload.tool_input.file_path], now + 100), /remote-peer/);
+  // Read after the build: the board is dated when it is published, and a read dated before it is refused as from the future.
+  assert.match(heads.editHeadsUp('editor', main, [payload.tool_input.file_path], Date.now()), /remote-peer/);
   fs.unlinkSync(path.join(core.storeDir('editor'), '.heads-up.json'));
   const opened = core.openIndex();
   assert.equal(opened.ok, true);

@@ -1286,7 +1286,7 @@ function columnWidths(metrics: ColumnMetrics[], available: number): number[] | n
 
 function wrapCell(cell: Cell, width: number): Run[][] {
   const out: Run[][] = [];
-  for (const line of cell.lines) out.push(...wrapRuns(line, width, width, 'cell'));
+  for (const line of cell.lines) for (const row of wrapRuns(line, width, width, 'cell')) out.push(row);
   return out.length ? out : [[]];
 }
 
