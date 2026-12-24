@@ -3,6 +3,12 @@
 // Shared by scripts/build-tui-shots.mjs (the docs PNGs) and scripts/build-tui-demo.mjs (the homepage
 // interactive player), so the same terminal frame renders identically on both. It lived as two copies
 // that had already drifted (dim opacity, reverse-video colors) — one source now.
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+// The TUI's own rules for where a character ends and how many columns it takes: the frame was laid out by them.
+const { graphemes } = require('../packages/core/dist/graphemes');
+const { displayWidth } = require('../packages/tui/dist/textwidth');
+
 const SGR = { 30: '#101010', 31: '#e5534b', 32: '#3fb950', 33: '#d9a441', 34: '#4c8bf5', 35: '#9a6ac2', 36: '#39c5cf', 37: '#cccccc' };
 
 function xterm256(n) {
@@ -16,6 +22,15 @@ function xterm256(n) {
 }
 
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+// A terminal gives every character the same cell, whatever font draws it; a page gives each glyph its font's own
+// advance. The web font has no box-drawing glyphs, so a fallback font draws them, and its advance is not the web
+// font's: a row of 120 `─` ended 4.4 cells short of the row above it (DejaVu Sans Mono at 16px). So every character
+// outside ASCII sits in a box exactly as many `ch` wide as the TUI counted it, and no glyph moves the ones after it.
+const cells = (s) => s.replace(/[^\x00-\x7e]+/g, (run) => graphemes(run).map((g) => {
+  const w = displayWidth(g);
+  return w ? `<span style="display:inline-block;width:${w}ch">${g}</span>` : g;
+}).join(''));
 
 function ansiToHtml(line) {
   // STATEFUL: SGR is a state machine, not a stack. `39`/`49` restore the default colour, `22` ends
@@ -39,7 +54,7 @@ function ansiToHtml(line) {
   let out = '', open = false, last = 0, m; const re = /\x1b\[([0-9;]*)m/g;
   const reopen = () => { if (open) { out += '</span>'; open = false; } const css = style(); if (css) { out += `<span style="${css}">`; open = true; } };
   while ((m = re.exec(line))) {
-    out += esc(line.slice(last, m.index)); last = m.index + m[0].length;
+    out += cells(esc(line.slice(last, m.index))); last = m.index + m[0].length;
     const codes = m[1].split(';').filter(Boolean).map(Number);
     if (!codes.length) codes.push(0);
     for (let k = 0; k < codes.length; k++) {
@@ -62,7 +77,7 @@ function ansiToHtml(line) {
     }
     reopen();
   }
-  out += esc(line.slice(last));
+  out += cells(esc(line.slice(last)));
   if (open) out += '</span>';
   return out;
 }

@@ -1185,7 +1185,7 @@ error). One that may still be running stays listed before its first reply: the c
 pinned one, a Claude Code session whose process is still running, a session waiting on you, a Codex
 turn in progress, or any session active in the last five minutes.
 
-![The Overview's Sessions tab — one list ordered by newest activity, with machine state lines above Auto and machine badges on remote rows](media/sessions.png)
+![The Overview's Sessions column, the other lists folded to rails — one list ordered by newest activity, with machine state lines above Auto, machine badges on remote rows, and each row's buttons: Open workspace window, conversation, Show Tracelet, resolve and delete](media/sessions.png)
 
 Clicking a local row does something the other tabs do not: it **pins what the whole observatory reviews**,
 the same choice **Switch Session** makes, so every panel follows it at once. The other tabs only

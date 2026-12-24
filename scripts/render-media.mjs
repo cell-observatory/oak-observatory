@@ -320,31 +320,6 @@ const actionsCol = `
   <div class="obsrow"><span style="color:var(--orange)">▸</span><span class="id">Outside the workspace</span><span class="r">1 file · 1 edit</span></div>
   <div class="obsrow"><span>▸</span><span class="id">Egress</span><span class="r">3</span></div>`;
 
-// Change Map — two labeled sections (Folders strip · Files ledger) + a bottom summary
-const cmCap = (label) => `<div style="font-size:9px;letter-spacing:.6px;text-transform:uppercase;color:var(--faint);margin:0 0 3px 1px">${label}</div>`;
-// Mirrors renderSummary in the extension. Two shapes, and they differ in more than the name:
-//   prompt-scoped:  #<index> · N pending · N accepted [· N reverted] · N EDITS · N files · N folders
-//   folder/none:    [folder] · N pending · N accepted [· N reverted] · N files · N folders
-// The prompt-scoped form names the ask by its INDEX only — the ask's text lives in the element's
-// title attribute, because the scope bar above already spells it out. This mockup used to inline the
-// full prompt text AND omit the mandatory edits term, so layout.png (the README's lead image)
-// advertised a summary line the product cannot produce.
-const cmSummary = (name, pending, accepted, edits, files, folders) => `
-  <div style="border-top:1px solid var(--border);margin-top:8px;padding-top:6px;font-family:'SF Mono',Menlo,monospace;font-size:10.5px;color:var(--dim)">
-${name ? `<b style="color:var(--accent)">${name}</b> · ` : ''}<b style="color:var(--pending)">${pending}</b> pending · <b style="color:var(--kept)">${accepted}</b> accepted${edits == null ? '' : ` · <b style="color:var(--ink)">${edits}</b> edits`} · <b style="color:var(--ink)">${files}</b> files · <b style="color:var(--ink)">${folders}</b> folders</div>`;
-const cmSeg = (color, name) => `<button class="cm-sg" style="background:${color};opacity:.9"><span class="cm-sl">${name}</span></button>`;
-// No churn bar — the name takes the width; ⧉ is the row's stacked opener.
-const cmRow = (color, file, mod, _barPct, num, pend, age = '') => `
-  <div style="display:flex;align-items:center;gap:8px;font-size:11.5px;padding:2.5px 0">
-    <span class="mono" style="font-size:9.5px;color:var(--faint);width:46px;text-align:right;flex:none;white-space:nowrap">${age}</span>
-    <span style="width:6px;height:6px;border-radius:2px;background:${color};flex:none"></span>
-    <span class="mono" style="color:var(--ink);flex:1 1 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:60px">${file}</span>
-    <span style="font-size:9px;color:var(--faint);flex:none">${mod}</span>
-    <span class="mono" style="font-size:10px;color:var(--faint);width:40px;text-align:right;flex:none">${num}</span>
-    <span class="mono" style="font-size:10px;width:26px;text-align:right;flex:none;color:${pend ? 'var(--pending)' : 'var(--kept)'}">${pend || '✓'}</span>
-    <span style="font-size:10px;color:var(--blue);flex:none">⧉</span>
-  </div>`;
-
 // The terminal front-end, quoted from a real `oak demo --fast` session: status → one file's list → a
 // surgical undo that leaves the rest of the file alone.
 const terminalBody = () => `
@@ -535,10 +510,10 @@ const spark = (vals) => {
     `<rect x="${i * step}" y="${16 - (v / max) * 16}" width="${step * .72}" height="${(v / max) * 16}"/>`).join('')}</svg>`;
 };
 // One column of a grouped panel (p: the Overview's `ov`, the Timeline's `tl`), open or folded to its rail.
-const column = (p, name, count, body, { hot = false, weight = 1 } = {}) => `
-  <div class="${p}-groupcol" style="--${p}-cw:${weight}"><div class="${p}-ghead">${name}<span class="${p}-tn${hot ? ' hot' : ''}">${count}</span><button class="${p}-cfold">${cod('chevron-left')}</button></div>
+const column = (p, name, count, body, { hot = false, weight = 1, fold = true } = {}) => `
+  <div class="${p}-groupcol" style="--${p}-cw:${weight}"><div class="${p}-ghead">${name}<span class="${p}-tn${hot ? ' hot' : ''}">${count}</span>${fold ? `<button class="${p}-cfold">${cod('chevron-left')}</button>` : ''}</div>
     <div class="${p === 'ov' ? 'ov-list' : 'tl-host'}">${body}</div></div>`;
-const rail = (p, name, count) => `<div class="${p}-groupcol rail"><button class="${p}-rail">${cod('chevron-right')}<span>${name}</span><span class="${p}-tn">${count}</span></button></div>`;
+const rail = (p, name, count, { hot = false } = {}) => `<div class="${p}-groupcol rail"><button class="${p}-rail">${cod('chevron-right')}<span>${name}</span><span class="${p}-tn${hot ? ' hot' : ''}">${count}</span></button></div>`;
 
 const navButton = (icon, id = '') => `<button class="ov-nb"${id && ` id="ov-${id}"`}>${cod(icon)}</button>`;
 const overviewToolbar = (activeOnly) => `
@@ -555,10 +530,17 @@ const overviewToolbar = (activeOnly) => `
     </div>
   </div>`;
 
-const sessRow = ({ glyph, title, badges, waits = '', added, removed, pending, facts, size, effort = '', when, reviewing = false }) => `
-  <div class="mt-trow${reviewing ? ' sel' : ''}"><span class="mt-tg">${glyph}</span><span class="mt-ts">${title}</span>${badges.map((b) => `<span class="mt-agentbadge">${b}</span>`).join('')}${waits && `<span class="mt-pend">${waits}</span>`}${delta('mt-diff', added, removed)}<span class="mt-meta"><span class="mt-pend">${pending} pending</span> · ${facts} · <span class="mt-store">${size}</span></span>${effort && `<span class="mt-schip">${effort} effort</span>`}<span class="mt-tct">${when}${reviewing ? ' · reviewing' : ''}</span>${['Open workspace window', 'conversation', 'Show Tracelet', 'resolve', '🗑'].map((b) => `<button class="mt-resolve">${b}</button>`).join('')}</div>`;
+// One local Sessions row, as renderSessions writes it: no ± when nothing changed, ✓ when every edit is reviewed,
+// and resolve only when edits are pending. `facts` starts with the edit count.
+const sessRow = ({ glyph, title, badges, waits = '', added = 0, removed = 0, pending = 0, facts, size, effort = '', when, reviewing = false }) => `
+  <div class="mt-trow${reviewing ? ' sel' : ''}"><span class="mt-tg">${glyph}</span><span class="mt-ts">${title}</span>${badges.map((b) => `<span class="mt-agentbadge">${b}</span>`).join('')}${waits && `<span class="mt-pend">${waits}</span>`}${added || removed ? delta('mt-diff', added, removed) : ''}<span class="mt-meta">${pending ? `<span class="mt-pend">${pending} pending</span> · ` : parseInt(facts, 10) ? '<span class="mt-done">✓</span> · ' : ''}${facts} · <span class="mt-store">${size}</span></span>${effort && `<span class="mt-schip">${effort} effort</span>`}<span class="mt-tct">${when}${reviewing ? ' · reviewing' : ''}</span>${['Open workspace window', 'conversation', 'Show Tracelet', ...(pending ? ['resolve'] : [])].map((b) => `<button class="mt-resolve">${b}</button>`).join('')}<button class="mt-resolve mt-del">🗑</button></div>`;
+// Another machine's row (savedSessionHtml): its machine and model badges, workspace and time, what is pending, and
+// Open workspace window. Only pending work there offers resolve, which runs on that machine.
+const savedSessRow = ({ title, machine, model, workspace, when, pending = 0 }) => `
+  <div class="mt-trow"><span class="mt-tg">○</span><span class="mt-ts">${title}</span><span class="mt-agentbadge">on ${machine}</span><span class="mt-agentbadge">${model}</span><span class="mt-tct">${workspace} · ${when}</span>${pending ? `<span class="mt-pend">${pending} pending</span>` : ''}<button class="mt-resolve">Open workspace window</button>${pending ? '<button class="mt-resolve">resolve</button>' : ''}</div>`;
+const autoRow = '<div class="mt-trow sel"><span class="mt-tg">●</span><span class="mt-ts">Auto — newest session in this workspace</span><span class="mt-tct">following</span></div>';
 const sessionsList = `
-  <div class="mt-trow sel"><span class="mt-tg">●</span><span class="mt-ts">Auto — newest session in this workspace</span><span class="mt-tct">following</span></div>
+  ${autoRow}
   ${sessRow({ glyph: '⚠', title: 'Check model inputs', badges: ['codex', 'gpt-6'], waits: 'permission', added: 42, removed: 7, pending: 2, facts: '4 edits · 58k tok · 11m', size: '31 KB', when: '14:42:40' })}
   ${sessRow({ glyph: '●', title: 'Extend the training pipeline', badges: ['Opus 5'], added: 30, removed: 4, pending: 3, facts: '5 edits · 190k tok · 22m', size: '48 KB', effort: 'xhigh', when: '14:43:36', reviewing: true })}
   <div class="mt-foldhdr mt-wkgrp">▸ 1 worker · ${badge('1 working', 'mt-working', 'sm')}</div>`;
@@ -609,7 +591,8 @@ const workflowsList = `
   ${runCard('done', 'mt-done', 'Seed the demo tasks', 'seed-demo-tasks', [6, 8, 4, 7, 5, 3, 2, 1], 0, 0, '3 ag · 23k tok · 4m · 0 edits', 'Seed 3/3', runPhase('Seed', '3/3'))}`;
 
 // The five lists. Tasks and Workflows start folded to rails; `opened` unfolds one of them. Workflows is drawn with
-// its left edge dragged toward Processes: at an even split its agent rows run past the column's edge.
+// its left edge dragged toward Processes, so each agent's metrics fit on its row: at an even split they wrap to a
+// second line, and the second run scrolls below the panel's foot.
 const overviewLists = ({ activeOnly = true, opened = '' } = {}) => {
   const shown = activeOnly ? 2 : 3;
   const [processesWeight, openedWeight] = opened === 'Workflows' ? [.6, 1.4] : [1, 1];
@@ -619,16 +602,23 @@ const overviewLists = ({ activeOnly = true, opened = '' } = {}) => {
   <div class="ov-ctl"><label class="mt-toggle"><input type="checkbox"${activeOnly ? ' checked' : ''}> Active only</label><button class="mt-clear">Clear completed</button></div>
   <div class="ov-pane ov-group">${column('ov', 'Sessions', 2, sessionsList)}${column('ov', 'Workers', shown, workersList(activeOnly))}${column('ov', 'Processes', '1/2', processesList(activeOnly), { hot: true, weight: processesWeight })}${list('Tasks', 3, tasksList)}${list('Workflows', 2, workflowsList)}</div>`;
 };
-// The file rows are the short form (name, folder, + lines, pending, stacked view): the product's row also has
-// − lines, an accepted count and ✓ ✗, which do not fit a pane this narrow.
+// One Files row, as renderLedger writes it: the time, the file target (status dot, name, folder), the counts
+// (+ and − lines, pending and accepted) as one unit and the three buttons as another. Each unit wraps whole, so
+// in a pane this narrow the counts and buttons take a second line under the name.
+const ledgerRow = (age, status, file, folder, added, removed, pending, kept) => `
+  <div class="cm-row"><span class="cm-age">${age}</span><button class="cm-open"><span class="cm-dot" style="background:var(--cm-${status})"></span><span class="cm-fn">${file}</span><span class="cm-md">${folder}</span></button><span class="cm-nums"><span class="cm-n"><span style="color:var(--cm-kept)">+${added}</span></span><span class="cm-n"><span style="color:var(--cm-reverted)">−${removed}</span></span><span class="cm-pd"><span style="color:var(--cm-pending)">${pending}⧗</span></span><span class="cm-pd"><span style="color:var(--cm-kept)">${kept}✓</span></span></span><span class="cm-acts"><button class="cm-act cm-stk">⧉</button><button class="cm-act cm-keep"${pending ? '' : ' disabled'}>✓</button><button class="cm-act cm-undo"${pending ? '' : ' disabled'}>✗</button></span></div>`;
+const folderTile = (status, name) => `<button class="cm-sg" style="background:var(--cm-${status});opacity:.9"><span class="cm-sl">${name}</span></button>`;
+// Active only is on, so the ledger lists the three files with pending edits; the strip still shows every folder.
 const changeMap = `
-  ${cmCap('Folders')}
-  <div class="cm-strip">${cmSeg('var(--pending)', 'src')}${cmSeg('var(--kept)', 'tests')}${cmSeg('var(--kept)', 'docs')}${cmSeg('var(--pending)', 'src/models')}</div>
-  ${cmCap('Files')}
-  ${cmRow('var(--pending)', 'features.py', 'src', 55, '+6', '1⧗', '14:43:02')}
-  ${cmRow('var(--pending)', 'train.py', 'src', 30, '+3', '1⧗', '14:42:07')}
-  ${cmRow('var(--pending)', 'dataset.py', 'src/models', 58, '+7', '1⧗', '14:40:16')}
-  <div style="margin-top:auto">${cmSummary('', 3, 0, null, 3, 2)}</div>`;
+  <div class="cm-caption">Folders</div>
+  <div class="cm-strip">${folderTile('pending', 'src')}${folderTile('kept', 'tests')}${folderTile('kept', 'docs')}${folderTile('pending', 'src/models')}</div>
+  <div class="cm-caption">Files</div>
+  <div class="cm-ledger">
+    ${ledgerRow('14:43:02', 'pending', 'features.py', 'src', 6, 1, 1, 0)}
+    ${ledgerRow('14:42:07', 'pending', 'train.py', 'src', 3, 2, 1, 0)}
+    ${ledgerRow('14:40:16', 'pending', 'dataset.py', 'src/models', 7, 0, 1, 0)}
+  </div>
+  <div class="cm-summary"><b style="color:var(--cm-pending)">3</b> pending · <b style="color:var(--cm-kept)">0</b> accepted · <b>3</b> files · <b>2</b> folders</div>`;
 // The whole panel as it first opens: the lists on the left 73%, the change map on the right.
 const overviewPanel = (h) => view('overview', h, `${overviewToolbar(true)}<div class="ov" style="--ov-nav:73%"><div class="ov-nav">${overviewLists()}</div><div class="ov-detail">${changeMap}</div></div>`);
 const overviewSide = (h, opts) => view('overview', h, `<div class="ov"><div class="ov-nav" style="flex:1;border:0">${overviewLists(opts)}</div></div>`);
@@ -674,32 +664,6 @@ const procRow = (state, color, id, desc, meta) => `
     <span class="mono" style="margin-left:auto;color:var(--faint);font-size:10px;flex:none">${meta}</span>
   </div>`;
 
-// One Sessions-tab row, as the Overview draws it: ● live / ○ past · the session's title · the agent (when
-// it is not Claude) and model chips · ± lines · what is left to review, edits, tokens and duration, then
-// the tracelet's size, which opens the tracelet folder · the effort chip · when it was last active · and the row's
-// conversation, resolve (only with pending edits) and 🗑 delete buttons.
-const sChip = (text, color, ink = color) => `<span class="mono" style="flex:none;font-size:9.5px;border:1px solid ${color};color:${ink};border-radius:3px;padding:0 4px;white-space:nowrap">${text}</span>`;
-const sBtn = (text) => `<span style="flex:none;font-size:9.5px;border:1px solid var(--border2);border-radius:3px;padding:0 5px;color:var(--dim);white-space:nowrap">${text}</span>`;
-const sessionRow = (live, title, agent, model, stats, tracelet, effort, when, reviewing, pending) => `
-  <div class="mt-trow${reviewing ? ' sel' : ''}" style="display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;padding:5px 16px;font-size:12px${reviewing ? ';background:var(--side);box-shadow:inset 2px 0 0 var(--accent)' : ''}">
-    <span style="color:var(--${live ? 'blue' : 'faint'});flex:none">${live ? '●' : '○'}</span>
-    <span style="color:var(--${reviewing ? 'ink' : 'dim'});min-width:0;overflow-wrap:anywhere">${title}</span>
-    ${agent ? sChip(agent, 'var(--pending)') : ''}${sChip(model, 'var(--pending)')}
-    <span class="mono" style="color:var(--faint);font-size:10px">${stats} · <span style="text-decoration:underline dotted;text-underline-offset:2px">${tracelet}</span></span>
-    ${effort ? sChip(effort + ' effort', 'var(--border2)', 'var(--dim)') : ''}
-    <span class="mono" style="margin-left:auto;color:var(--faint);font-size:10.5px;flex:none">${when}${reviewing ? ' · reviewing' : ''}</span>
-    ${sBtn('conversation')}${pending ? sBtn('resolve') : ''}${sBtn('🗑')}
-  </div>`;
-// savedSessionHtml carries the machine and workspace; only a saved (not indexed) row can resolve there.
-const remoteSessionRow = (title, machine, model, workspace, when, pending, synced) => `
-  <div class="mt-trow" style="display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;padding:5px 16px;font-size:12px">
-    <span style="color:var(--faint);flex:none">○</span>
-    <span style="color:var(--dim);min-width:0;overflow-wrap:anywhere">${title}</span>
-    ${sChip('on ' + machine, 'var(--pending)')}${sChip(model, 'var(--pending)')}
-    <span class="mono" style="margin-left:auto;color:var(--faint);font-size:10.5px">${workspace} · ${when}</span>
-    ${pending ? `<span style="color:var(--pending);font-size:10px">${pending} pending</span>` : ''}
-    ${pending && !synced ? sBtn('resolve') : ''}
-  </div>`;
 // ---------- scenes ----------
 const scenes = {
   // Per-window diagrams — the real panel mockup + a numbered legend of its parts.
@@ -863,25 +827,22 @@ const scenes = {
   'overview-tasks': scene(1240, `<div class="window">${overviewSide(400, { activeOnly: false, opened: 'Tasks' })}</div>`),
   'overview-tabs': scene(1240, `<div class="window">${overviewPanel(480)}</div>`),
 
-  // L. the Sessions tab: machine state, then Auto, then one newest-first list across machines and
-  //    workspaces. Remote rows carry their machine badge; live and reviewing remain separate marks.
-  'sessions': scene(900, `
-    <div class="window" style="padding-bottom:10px;">
-      <div class="viewhead" style="padding-top:12px;">OVERVIEW · SESSIONS <span style="float:right;color:var(--faint)">6 sessions</span></div>
-      <div style="font-size:10.5px;color:var(--faint);padding:0 16px 8px;line-height:1.45;border-bottom:1px solid var(--border)">Sessions from every machine, newest activity first. Search, Active and Sort cover the whole list; select a session to review it.</div>
-      <div class="mt-scope" style="font-size:10px;line-height:1.35;color:var(--dim);border-left:2px solid var(--border);padding:2px 0 2px 6px;margin:5px 16px">laptop · read 14:42:58 (1)</div>
-      <div class="mt-scope" style="font-size:10px;line-height:1.35;color:var(--dim);border-left:2px solid var(--border);padding:2px 0 2px 6px;margin:5px 16px">build-box · from its records, synced 14:40:02 (1)</div>
-      <div class="mt-trow" style="display:flex;align-items:center;gap:9px;padding:5px 16px;font-size:12px">
-        <span style="color:var(--faint);flex:none">○</span>
-        <span style="color:var(--dim)">Auto — newest session in this workspace</span>
-      </div>
-      ${sessionRow(true, 'Extend the training pipeline', '', 'Opus 5', '<span style="color:var(--kept)">+412</span> <span style="color:var(--reverted)">−96</span> · <span style="color:var(--pending)">5 pending</span> · 14 edits · 190k tok · 22m', '3.1 MB', 'xhigh', '14:43:10', true, true)}
-      ${remoteSessionRow('Check the training artifacts', 'build-box', 'gpt-6', '~/projects/training', '14:38:22', 2, true)}
-      ${sessionRow(false, 'Explain the dataset validation rules', 'codex', 'gpt-6', '0 edits · 12k tok · 4m', '88 KB', '', '14:20:05', false, false)}
-      ${remoteSessionRow('Tighten the dataset checks', 'laptop', 'Sonnet 5', '~/projects/data-tools', '13:10:44', 1, false)}
-      ${sessionRow(false, 'Split the training loop out of models.py', '', 'Opus 5', '<span style="color:var(--kept)">+188</span> <span style="color:var(--reverted)">−41</span> · <span style="color:var(--kept)">✓</span> · 8 edits · 120k tok · 31m', '1.4 MB', 'high', '12:41:07', false, false)}
-      ${sessionRow(false, 'Add type hints to the dataset module', '', 'Sonnet 5', '<span style="color:var(--kept)">+94</span> <span style="color:var(--reverted)">−12</span> · <span style="color:var(--kept)">✓</span> · 4 edits · 58k tok · 11m', '640 KB', '', 'Sep 25 16:05', false, false)}
-    </div>`),
+  // L. the Sessions column, the other lists folded to rails: machine state, then Auto, then one newest-first list
+  //    across machines and workspaces (renderSessions). Remote rows carry their machine badge; the dot marks the
+  //    live session and the highlight the one under review. Active only is off, so finished sessions show.
+  'sessions': scene(900, `<div class="window">${view('overview', 372, `<div class="ov"><div class="ov-nav" style="flex:1;border:0">
+    <div class="ov-navtabrow"><div class="ov-navtabs"><button class="ov-tab on">Sessions · Workers · Processes · Tasks · Workflows<span class="ov-tn hot">4 · 3 · 1/2 · 3 · 2</span></button></div><button class="ov-tb ov-toggle on">${cod('split-horizontal')} Group tabs</button></div>
+    <div class="ov-ctl"><label class="mt-toggle"><input type="checkbox"> Active only</label><button class="mt-clear">Clear completed</button></div>
+    <div class="ov-pane ov-group">${column('ov', 'Sessions', 4, `
+      <div class="mt-scope">laptop · read 14:42:58 (1)</div>
+      <div class="mt-scope">build-box · from its records, synced 14:40:02 (1)</div>
+      ${autoRow}
+      ${sessRow({ glyph: '●', title: 'Extend the training pipeline', badges: ['Opus 5'], added: 412, removed: 96, pending: 5, facts: '14 edits · 190k tok · 22m', size: '3.1 MB', effort: 'xhigh', when: '14:43:10', reviewing: true })}
+      ${savedSessRow({ title: 'Check the training artifacts', machine: 'build-box', model: 'gpt-6', workspace: '~/projects/training', when: '14:38:22' })}
+      ${sessRow({ glyph: '○', title: 'Explain the dataset validation rules', badges: ['codex', 'gpt-6'], facts: '0 edits · 12k tok · 4m', size: '88 KB', when: '14:20:05' })}
+      ${savedSessRow({ title: 'Tighten the dataset checks', machine: 'laptop', model: 'Sonnet 5', workspace: '~/projects/data-tools', when: '13:10:44', pending: 1 })}
+      ${sessRow({ glyph: '○', title: 'Split the training loop out of models.py', badges: ['Opus 5'], added: 188, removed: 41, facts: '8 edits · 120k tok · 31m', size: '1.4 MB', effort: 'high', when: '12:41:07' })}
+      ${sessRow({ glyph: '○', title: 'Add type hints to the dataset module', badges: ['Sonnet 5'], added: 94, removed: 12, facts: '4 edits · 58k tok · 11m', size: '640 KB', when: 'Sep 25 16:05' })}`, { fold: false })}${rail('ov', 'Workers', 3)}${rail('ov', 'Processes', '1/2', { hot: true })}${rail('ov', 'Tasks', 3)}${rail('ov', 'Workflows', 2)}</div></div></div>`)}</div>`),
 
   // L2. the grouped Timeline, its Feed following the session under review.
   'feed': scene(1000, `<div class="window">${timelinePanel(560, false)}</div>`),
@@ -974,7 +935,7 @@ const SIZE = {
   'file-history': '768,130',
   multitasking: '1148,480', 'overview-tabs': '1288,560', prompts: '1048,640',
   'overview-workflows': '1288,480', 'overview-tasks': '1288,480',
-  sessions: '948,430', feed: '1048,640', processes: '868,205', chat: '908,640', demo: '1008,900',
+  sessions: '948,470', feed: '1048,640', processes: '868,205', chat: '908,640', demo: '1008,900',
 };
 const tmp = mkdtempSync(join(tmpdir(), 'obs-media-')); // one per run: concurrent renders never share it
 // Optional scene filter: `node scripts/render-media.mjs stacked-diffs diffs` renders only those.
