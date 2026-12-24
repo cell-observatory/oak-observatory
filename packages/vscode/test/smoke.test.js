@@ -2580,10 +2580,11 @@ esac\nexit 0\n`, { mode: 0o755 });
         const https = require('https');
         const realGet = https.get, saved = { GH_TOKEN: process.env.GH_TOKEN, GITHUB_TOKEN: process.env.GITHUB_TOKEN };
         const seen = [];
+        let status = 403;
         https.get = (url, opts, cb) => {
           seen.push({ host: new URL(String(url)).host, auth: opts?.headers?.Authorization ?? null });
           const req = new (require('events'))(); req.setTimeout = () => req; req.destroy = () => {};
-          process.nextTick(() => { const res = new (require('stream').PassThrough)(); res.statusCode = 403; res.headers = {}; cb(res); res.end(''); });
+          process.nextTick(() => { const res = new (require('stream').PassThrough)(); res.statusCode = status; res.headers = {}; cb(res); res.end(''); });
           return req;
         };
         // Update now's own leg reads the feed (the CLI's legs run the fake CLI): its skipped line carries the reason.
@@ -2604,6 +2605,10 @@ esac\nexit 0\n`, { mode: 0o755 });
           said = await check();
           assert.equal(seen.at(-1).auth, 'Bearer synthetic-token', 'the token goes with the feed request');
           assert.doesNotMatch(said, /60 calls an hour/, said);
+          // A token GitHub refuses: said, so a stale token is not taken for an outage.
+          status = 401;
+          said = await check();
+          assert.match(said, /github api 401 \(GitHub refused the token in GH_TOKEN or GITHUB_TOKEN\)/, said);
         } finally {
           https.get = realGet;
           process.env.CLAUDE_OBSERVATORY_BIN = realBin;

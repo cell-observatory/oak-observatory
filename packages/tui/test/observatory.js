@@ -4285,7 +4285,7 @@ test('docs summary: Observatory host polls only visible panes and routes jumps w
 });
 
 // `oak tui --once` paints one frame after `settle`: it waits for a summary that lands late, and gives up on one that never does.
-test('docs summary: settle waits for the visible pane\'s summary read, up to its deadline (0.13.0)', async t => {
+test('docs summary: settle waits for the visible pane\'s summary read, up to its deadline (0.13.0)', { timeout: 20000 }, async t => {
   const { root } = isolated(t);
   const injected = { ...core, sessionHere: () => true, sessionReplica: () => null,
     logPath: () => path.join(root, 'absent'), listSessionDocs: () => ({ ok: true, files: [], sources: [], cwd: root, agent: 'claude' }),
@@ -4564,6 +4564,23 @@ test('an edit preview\'s "+N lines · click here for the full diff" wraps at wor
     assert.ok(blob.moreRows > 1, `the hint wraps at ${width} columns`);
     const hint = blob.rows.slice(blob.moreRow, blob.moreRow + blob.moreRows).map(row => row.replace(/^\W\s?|\s*\W$/g, '').trim()).join(' ');
     assert.match(hint, /\+\d+ lines · click here for the full diff$/, `every word of the hint is kept at ${width} columns`);
+  }
+});
+
+test('every row of a wrapped full-diff hint in the conversation is the button that opens the diff', () => {
+  const { conversationRows } = require('../dist/observatory-rows');
+  const state = pin(fixture()); state.screen = 'session-detail';
+  const detail = state.observatory.details['obs-detail'];
+  detail.loading = false; detail.cursor = 1;
+  detail.events = [turn([{ id: 1, file: 'x.py' }])];
+  detail.previews = { 1: ['--- a/x.py', '+++ b/x.py', '@@ -0,0 +1,30 @@', ...Array.from({ length: 30 }, (_, i) => `+line ${i}`)].join('\n') + '\n' };
+  for (const width of [80, 30]) {
+    const rows = conversationRows(state, detail, width, g, 'none');
+    const buttons = rows.filter(row => row.buttons?.some(b => b.action === 'conversation-diff:1'));
+    const hint = buttons.map(row => row.cells.replace(/^\W\s?|\s*\W$/g, '').trim()).join(' ');
+    assert.match(hint, /\+\d+ lines · click here for the full diff$/, `at ${width} columns the button rows are the hint, whole: ${JSON.stringify(hint)}`);
+    if (width === 30) assert.ok(buttons.length > 1, 'control: the hint wraps at 30 columns');
+    assert.equal(rows.filter(row => /click here|full diff/.test(row.cells)).length, buttons.length, 'no hint row without the button');
   }
 });
 
