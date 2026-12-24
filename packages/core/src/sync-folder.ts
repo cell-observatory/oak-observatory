@@ -49,6 +49,7 @@ import { readSyncKey, folderKeys, keyedName, objectName, seal, unseal, SyncSealE
 import { noteFolderEvictions, restoringSession, parseStoreName, markSessionGeneration, ownGeneration } from './sync-store';
 import { rootDir, earlierGenerationId } from './store';
 import { expandHome } from './prefs';
+import { existingRollout, isCompressedRollout, openRollout } from './rollout-file';
 
 export const FOLDER_FORMAT = 1;
 /** Files are cut at multiples of this. */
@@ -220,7 +221,7 @@ export function openBackupFolder(p: string, key: Buffer | null = readSyncKey()):
   const marker = readMarker(dir);
   if (!marker) return { ok: false, code: 'not-backup', error: `${dir} holds no OAK backup: \`oak sync backup --folder ${dir}\` makes one there` };
   if (!key) return { ok: false, code: 'no-key', error: `this machine has no backup key, so it cannot read ${dir}: copy it from a machine that has it (\`oak sync key --from <machine>\`), or \`oak sync key --import\`` };
-  if (keyInside(dir)) return { ok: false, code: 'key-inside', error: `this machine's backup key would be inside ${dir}, where the backup is: move OAK's store elsewhere first` };
+  if (keyInside(dir)) return { ok: false, code: 'key-inside', error: `this machine's backup key would be inside ${dir}, where the backup is: move OAK's tracelets folder elsewhere first (\`oak tracelet --move\`)` };
   const keys = folderKeys(key);
   let check: Buffer;
   try {
@@ -245,7 +246,7 @@ export function initBackupFolder(p: string, key: Buffer): { check: FolderCheck; 
     fs.mkdirSync(dir);
     created = true;
   } else if (!fs.statSync(dir).isDirectory()) return { check: { ok: false, code: 'missing', error: `${dir} is not a folder` }, created };
-  if (keyInside(dir)) return { check: { ok: false, code: 'key-inside', error: `this machine's backup key would be inside ${dir}: choose a folder outside OAK's store` }, created };
+  if (keyInside(dir)) return { check: { ok: false, code: 'key-inside', error: `this machine's backup key would be inside ${dir}: choose a folder outside OAK's tracelets folder` }, created };
   if (!readMarker(dir)) {
     // A marker an earlier setup did not finish writing is no other file: it goes.
     const leftover = (n: string): boolean => new RegExp(`^${MARKER}\\.[0-9a-f]{12}\\.tmp$`).test(n);
@@ -932,11 +933,19 @@ class FolderWriter {
    * read: the next run takes it.
    */
   file(fam: SyncFamily, e: SyncFile, file: string, prev: FolderEntry | undefined): { entry: FolderEntry; bytes: number } | null {
-    const fd = fs.openSync(file, 'r');
+    // A Codex rollout is written as its content, from the file Codex compressed it into where the plain one is not here,
+    // as the inventory lists it (sync.ts).
+    const src = fam.id === 'rollouts' ? existingRollout(file) ?? file : file;
+    const content = isCompressedRollout(src) ? openRollout(src) : null;
+    const fd = fs.openSync(src, 'r');
+    const read = (buf: Buffer, len: number, pos: number): void => {
+      if (!content) readFull(fd, buf, len, pos);
+      else if (content.read(buf.subarray(0, len), pos) !== len) throw new Error('it ended early');
+    };
     try {
       const st = fs.fstatSync(fd);
       if (!st.isFile()) throw new Error('it is not a file');
-      const size = st.size;
+      const size = content?.size ?? st.size;
       const fullEnd = Math.floor(size / FOLDER_CHUNK) * FOLDER_CHUNK;
       const whole = fam.strategy === 'text' || fam.strategy === 'cas' ? createHash('sha256') : null;
       const chunks: Chunk[] = [];
@@ -949,7 +958,7 @@ class FolderWriter {
       let same = !!prev && fam.strategy !== 'cas';
       const buf = Buffer.alloc(Math.min(FOLDER_CHUNK, Math.max(1, fullEnd)));
       for (let pos = 0; pos < fullEnd; pos += FOLDER_CHUNK) {
-        readFull(fd, buf, FOLDER_CHUNK, pos);
+        read(buf, FOLDER_CHUNK, pos);
         whole?.update(buf);
         const sha = sha256(buf);
         const k = pos / FOLDER_CHUNK;
@@ -960,7 +969,7 @@ class FolderWriter {
       }
       if (size > fullEnd) {
         const tail = Buffer.alloc(size - fullEnd);
-        readFull(fd, tail, tail.length, fullEnd);
+        read(tail, tail.length, fullEnd);
         whole?.update(tail);
         let pieces: Chunk[] | null = null;
         if (same && prev && prev.size >= fullEnd && prev.size <= size) {

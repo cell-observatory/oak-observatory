@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const cp = require('node:child_process');
 const { fakeHerdr, processInfo } = require('../packages/core/test/fake-herdr');
+const { fakeCodexServer } = require('../packages/core/test/fake-codex-server');
 
 const root = path.resolve(__dirname, '..');
 const cli = path.join(root, 'packages/cli/dist/index.js');
@@ -27,7 +28,7 @@ function fixture(t) {
   const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex'),
     XDG_CONFIG_HOME: path.join(home, '.config'), CLAUDE_BIN: path.join(bin, 'claude'), HERDR_SOCKET_PATH: path.join(home, 'no-herdr.sock'), PATH: `${bin}${path.delimiter}${process.env.PATH}` };
   for (const k of ['HERDR_PANE_ID', 'OAK_DELEGATED', 'CODEX_THREAD_ID', 'CLAUDE_OBSERVATORY_SESSION', 'OAK_AGENT_WAIT_MS', 'OAK_AGENT_FORWARD']) delete env[k];
-  const store = path.join(env.CLAUDE_CONFIG_DIR, 'claude-observatory');
+  const store = path.join(env.CLAUDE_CONFIG_DIR, 'oak');
   const work = path.join(home, 'work', 'tree');
   fs.mkdirSync(work, { recursive: true });
   return { home, bin, env, store, work, nativeFile };
@@ -77,6 +78,9 @@ function transcript(f, id, records) {
   return file;
 }
 const pendingCall = { type: 'assistant', message: { id: 'm1', role: 'assistant', content: [{ type: 'tool_use', id: 'tu1', name: 'Bash', input: {} }] } };
+/** The call answered and the turn's last word said: the turn has ended. */
+const endedTurn = [{ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu1', content: 'ok' }] } },
+  { type: 'assistant', message: { id: 'm2', role: 'assistant', content: [{ type: 'text', text: 'DONE' }] } }];
 
 /** Run `oak agent wait …` in the background; resolves with its exit status, output and when it ended. */
 function waitInBackground(f, args, env = {}) {
@@ -156,12 +160,16 @@ test('oak agent wait/list: a report written shows as done within seconds — wat
   const f = fixture(t);
   const agent = liveAgent(t, 'claude');
   const rec = record(f, { id: 'w1', pid: agent.pid, session: 's-w1' });
-  transcript(f, 's-w1', [{ type: 'user', message: { role: 'user', content: 'brief' } }, pendingCall]);
+  const head = [{ type: 'user', message: { role: 'user', content: 'brief' } }, pendingCall];
+  transcript(f, 's-w1', head);
   // The poll fallback a minute away: only the watch can end this wait in time.
   const waiting = waitInBackground(f, ['w1', '--until', 'done', '--json'], { OAK_AGENT_WAIT_MS: '60000' });
   await sleep(2500);
-  const written = Date.now();
+  // A report written while its turn still runs is not done yet: the agent may still be writing it (2026-12-07).
   fs.writeFileSync(rec.report, '# Report\nDONE\n');
+  assert.equal(JSON.parse(run(f, ['agent', 'list', '--json']).stdout).agents[0].state, 'working', 'a report part way is not done');
+  const written = Date.now();
+  transcript(f, 's-w1', [...head, ...endedTurn]);
   const listed = run(f, ['agent', 'list', '--json']);
   const listMs = Date.now() - written;
   assert.equal(JSON.parse(listed.stdout).agents[0].state, 'done', 'list derives it on the spot');
@@ -169,8 +177,8 @@ test('oak agent wait/list: a report written shows as done within seconds — wat
   const waitMs = w.at - written;
   assert.equal(w.code, 0, w.stderr);
   assert.deepEqual(JSON.parse(w.stdout).agents.map((a) => a.state), ['done']);
-  t.diagnostic(`report written → list says done: ${listMs} ms; → wait returned: ${waitMs} ms`);
-  assert.ok(waitMs <= 5000, `wait saw the report ${waitMs} ms after it was written`);
+  t.diagnostic(`turn ended after the report → list says done: ${listMs} ms; → wait returned: ${waitMs} ms`);
+  assert.ok(waitMs <= 5000, `wait saw the turn end ${waitMs} ms after it was written`);
 });
 
 test('oak agent wait --until any: a Codex turn ended (task_complete) shows as waiting within seconds; one stopped on a provider error as errored', { skip: posix }, async (t) => {
@@ -202,6 +210,37 @@ test('oak agent wait --until any: a Codex turn ended (task_complete) shows as wa
   assert.match(run(f, ['agent', 'list']).stdout, /x1  errored since \d\d:\d\d:\d\d .*\n.*\n    Selected model is at capacity/);
 });
 
+test('oak agent list / wait / multitask / views: a live Codex agent takes the shared server\'s word on its thread — blocked while it waits on an approval, though its rollout shows a turn at work; waiting once the server says idle', { skip: posix, timeout: 60_000 }, async (t) => {
+  const f = fixture(t);
+  const agent = liveAgent(t, 'codex');
+  const session = '0199bbbb-0000-7000-8000-0000000000a5';
+  let status = { type: 'active', activeFlags: ['waitingOnApproval'] };
+  const codex = await fakeCodexServer(t, {
+    'thread/loaded/list': () => ({ data: [session], nextCursor: null }),
+    'thread/list': (p) => ({ data: p.includedThreadIds.filter((id) => id === session).map((id) => ({ id, status })), nextCursor: null }),
+  });
+  if (!codex) return;
+  const env = { CODEX_PATH: codex.binary };
+  record(f, { id: 'x5', kind: 'codex', pid: agent.pid, session });
+  const rollout = path.join(f.env.CODEX_HOME, 'sessions', '2026', '11', '03', `rollout-2026-11-03T14-00-00-${session}.jsonl`);
+  fs.mkdirSync(path.dirname(rollout), { recursive: true });
+  fs.writeFileSync(rollout, [{ type: 'session_meta', payload: { id: session, cwd: f.work } }, { type: 'event_msg', payload: { type: 'task_started', turn_id: 'a' } }]
+    .map((r) => JSON.stringify({ timestamp: new Date().toISOString(), ...r })).join('\n') + '\n');
+  const state = async (args) => {
+    const r = await runAsync(f, args, { env });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  assert.equal((await state(['agent', 'list', '--json'])).agents[0].state, 'blocked', 'list: waiting on an approval');
+  assert.deepEqual((await state(['agent', 'wait', 'x5', '--until', 'blocked', '--json', '--timeout', '20'])).agents.map((a) => a.state), ['blocked'], 'wait --until blocked returns on it');
+  transcript(f, 's-lead', [{ type: 'user', message: { role: 'user', content: 'lead the work' } }]);
+  assert.equal((await state(['multitask', '--json', '--session', 's-lead', '--root', f.work])).delegated.find((d) => d.id === 'x5')?.state, 'blocked', 'multitask');
+  assert.equal((await state(['views', '--views', 'multitask', '--json', '--session', 's-lead', '--root', f.work])).multitask.delegated.find((d) => d.id === 'x5')?.state, 'blocked', 'multitask in a batch of views, as the TUI and the editors read it');
+  status = { type: 'idle' };
+  assert.equal((await state(['agent', 'list', '--json'])).agents[0].state, 'waiting', 'the server says idle');
+  assert.ok(codex.calls('thread/list').length >= 4, 'each command asked the server');
+});
+
 test('oak agent wait: done for all, exit 1 when one is gone; 124 at the timeout; refuses an unknown id', { skip: posix }, (t) => {
   const f = fixture(t);
   record(f, { id: 'g1', session: 's-g1', pid: 2 ** 22 + 7 }); // a pid no process has
@@ -227,7 +266,7 @@ test('oak agent wait: every state has the documented exit for done, blocked and 
     if (session) transcript(f, session, [{ type: 'user', message: { role: 'user', content: 'brief' } },
       state === 'waiting' ? { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'paused' }] } }
         : state === 'errored' ? { type: 'assistant', isApiErrorMessage: true, message: { role: 'assistant', content: [{ type: 'text', text: 'API Error: overloaded' }] } }
-          : pendingCall]);
+          : state === 'done' ? endedTurn[1] : pendingCall]);
     if (state === 'done') fs.writeFileSync(rec.report, 'done\n');
     if (state === 'blocked') {
       fs.mkdirSync(path.join(f.store, session), { recursive: true });
@@ -316,7 +355,7 @@ test('oak agent across machines: start on a saved machine in its herdr, list and
   assert.equal((await m.onRemote(['agent', 'list', '--json'])).status, 0);
   // Over ssh: its own derivation there (working: no session yet is starting; its session linked, its rollout open).
   const session = '0199cccc-0000-7000-8000-0000000000b1';
-  fs.writeFileSync(path.join(m.remote, '.claude', 'claude-observatory', 'delegated', 'rb1.session'), session);
+  fs.writeFileSync(path.join(m.remote, '.claude', 'oak', 'delegated', 'rb1.session'), session);
   const rollout = path.join(m.remote, '.codex', 'sessions', '2026', '11', '03', `rollout-2026-11-03T14-00-00-${session}.jsonl`);
   fs.mkdirSync(path.dirname(rollout), { recursive: true });
   fs.writeFileSync(rollout, JSON.stringify({ timestamp: new Date().toISOString(), type: 'event_msg', payload: { type: 'task_started', turn_id: 'a' } }) + '\n');
@@ -325,11 +364,12 @@ test('oak agent across machines: start on a saved machine in its herdr, list and
   assert.deepEqual(listed.map((a) => [a.id, a.machine, a.state, a.session, a.remote.via]), [['rb1', 'build-box', 'working', session, 'ssh']]);
   assert.equal(m.sshCalls(), before + 1, 'one ssh read of that machine');
   // oak sync brought that machine's records here and reached it a minute ago: read from the index, no ssh.
+  fs.appendFileSync(rollout, JSON.stringify({ timestamp: new Date().toISOString(), type: 'event_msg', payload: { type: 'task_complete', turn_id: 'a' } }) + '\n');
   fs.writeFileSync(path.join(m.remote, 'work', 'rb1-out', 'report.md'), 'DONE\n');
   // That machine's side of an oak sync run: its agents derived again, then its records published.
   const published = await m.onRemote(['__sync-inventory', '--json', '--publish', '--user', os.userInfo().username]);
   assert.equal(published.status, 0, published.stderr);
-  const records = path.join(m.remote, '.claude', 'claude-observatory', 'records');
+  const records = path.join(m.remote, '.claude', 'oak', 'records');
   const [host] = fs.readdirSync(records).filter((n) => /^[0-9a-f]{12}$/.test(n));
   fs.cpSync(path.join(records, host), path.join(f.store, 'records', host), { recursive: true });
   fs.mkdirSync(path.join(f.store, 'sync'), { recursive: true });
@@ -423,7 +463,7 @@ test('agent tell: remote Claude and Codex use SSH, preserve hostile text and tel
   });
   if (!m) return;
   m.fake.snapshot = { panes: [0, 1].map(i => ({ pane_id: `p${i}`, agent_session: null })) };
-  const remote = { ...f, home: m.remote, store: path.join(m.remote, '.claude', 'claude-observatory') };
+  const remote = { ...f, home: m.remote, store: path.join(m.remote, '.claude', 'oak') };
   for (const [i, kind] of ['claude', 'codex'].entries()) {
     record(remote, { id: kind, kind, pane: `p${i}`, pid: agents[i].pid });
     record(f, { id: `r-${kind}`, kind, machine: 'build-box', remoteId: kind });
@@ -484,6 +524,29 @@ async function eventually(check, ms = 10000) {
   assert.fail('condition did not become true');
 }
 
+test('agent tell / start: in a Codex thread\'s shell, an OAK_DELEGATED naming an agent that ended with another session (handed down by a shared server started from its pane) is neither the sender nor the parent: the thread is; the agent\'s own thread still is it', { skip: posix }, async t => {
+  const q = await queueFixture(t); if (!q) return;
+  const { f, agent } = q;
+  const h = await commHerdr(t, f, ['claude']);
+  if (!h) return;
+  const old = '0199eeee-0000-7000-8000-0000000000a1', thread = '0199eeee-0000-7000-8000-0000000000a2';
+  record(f, { id: 'old-agent', kind: 'codex', state: 'done', session: old });
+  fs.writeFileSync(path.join(f.store, 'delegated', 'old-agent.session'), old);
+  record(f, { id: 'claude', kind: 'claude', pane: 'p0', pid: h.live[0].pid });
+  const inherited = { OAK_DELEGATED: 'old-agent', CODEX_THREAD_ID: thread };
+  const told = await runAsync(f, ['agent', 'tell', 'claude', 'hello', '--json'], { env: { ...inherited, HERDR_SOCKET_PATH: h.fake.socketPath } });
+  assert.equal(told.status, 0, told.stderr);
+  const own = await runAsync(f, ['agent', 'tell', 'claude', 'again', '--json'], { env: { OAK_DELEGATED: 'old-agent', CODEX_THREAD_ID: old, HERDR_SOCKET_PATH: h.fake.socketPath } });
+  assert.equal(own.status, 0, own.stderr);
+  const row = JSON.parse((await runAsync(f, ['agent', 'list', '--all', '--json'], { env: { HERDR_SOCKET_PATH: h.fake.socketPath } })).stdout).agents.find((a) => a.id === 'claude');
+  assert.deepEqual(row.messages.map((m) => [m.from, m.text]), [[thread, 'hello'], ['old-agent', 'again']]);
+  record(f, { id: 'dep', kind: 'codex', pid: agent.pid });
+  const queued = await runAsync(f, ['agent', 'start', '--kind', 'codex', '--brief', path.join(f.home, 'q-brief.md'), '--cwd', f.work, '--name', 'child', '--after', 'dep', '--json'], { env: inherited });
+  assert.equal(queued.status, 0, queued.stderr);
+  assert.equal(JSON.parse(queued.stdout).parent, thread);
+  fs.writeFileSync(path.join(f.store, 'delegated', 'child.json'), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(f.store, 'delegated', 'child.json'))), state: 'gone', closedMs: Date.now() }));
+});
+
 test('agent start --after: queued immediately, survives launcher exit, waits for every dependency then starts once', { skip: posix }, async t => {
   const q = await queueFixture(t); if (!q) return;
   const { f, fake, agent, start } = q;
@@ -502,41 +565,85 @@ test('agent start --after: queued immediately, survives launcher exit, waits for
   assert.equal(fake.calls('agent.start').length, 1);
 });
 
-test('agent start: at Codex\'s folder-trust prompt the start returns with the row waiting on the user; a job it leaves sends the brief once they answer, then ends (2026-12-02)', { skip: posix }, async t => {
-  const f = fixture(t), agent = liveAgent(t, 'codex');
-  let answered = false, infos = 0;
-  const trust = '  Trust this folder? Codex can read, edit, and run files here, subject to your permission settings.\n\n› 1. Trust and continue\n  2. Quit\n\n  enter continue · esc quit';
+/** A fake herdr whose new pane (tp) starts the CLI as `pid` and shows `screen()`, at work once the brief's Enter went;
+ *  every request is recorded. */
+async function startHerdr(t, f, kind, pid, screen) {
+  let infos = 0, sent = false;
   const fake = await fakeHerdr(t, {
     'tab.create': () => ({ type: 'tab_created', tab: { tab_id: 'tt', workspace_id: 'tw' }, root_pane: { pane_id: 'tp' } }),
     'pane.process_info': ({ pane_id }) => ({ type: 'pane_process_info', process_info: infos++ < 1 ? processInfo.idle(pane_id)
-      : { pane_id, shell_pid: 100, foreground_process_group_id: agent.pid, foreground_processes: [{ pid: agent.pid, name: 'codex', argv: ['codex'] }] } }),
+      : { pane_id, shell_pid: 100, foreground_process_group_id: pid, foreground_processes: [{ pid, name: kind, argv: [kind] }] } }),
     'agent.start': () => ({ type: 'agent_started', agent: {}, argv: [] }),
-    'pane.read': () => ({ type: 'pane_read', read: { text: answered ? '› Ask Codex to do anything\n\n  ? for shortcuts' : trust } }),
-    'agent.prompt': () => ({ type: 'agent_prompted', agent: {} }), 'agent.send_keys': () => ({ type: 'ok' }),
+    'pane.read': () => ({ type: 'pane_read', read: { text: `${screen()}${sent ? '\n✻ Working… (esc to interrupt)' : ''}` } }),
+    'agent.prompt': () => ({ type: 'agent_prompted', agent: {} }), 'agent.send_keys': () => { sent = true; return { type: 'ok' }; },
     'tab.close': () => ({ type: 'ok' }),
   });
+  if (fake) { fake.snapshot = { panes: [{ pane_id: 'tp', agent: kind, agent_session: null }] }; f.env.HERDR_SOCKET_PATH = fake.socketPath; }
+  return fake;
+}
+
+test('agent start: a Claude agent starts in auto mode whatever mode its flag or prefs ask for, saying so in one stderr line and in --json; its folder is trusted in Claude Code\'s config first, every other key kept (2026-12-18)', { skip: posix }, async t => {
+  const f = fixture(t), agent = liveAgent(t, 'claude');
+  const fake = await startHerdr(t, f, 'claude', agent.pid, () => ['─'.repeat(40), '❯ ', '─'.repeat(40), '  ⏵⏵ auto mode on (shift+tab to cycle)'].join('\n'));
   if (!fake) return;
-  fake.snapshot = { panes: [{ pane_id: 'tp', agent: 'codex', agent_session: null }] };
-  f.env.HERDR_SOCKET_PATH = fake.socketPath;
-  const file = path.join(f.store, 'delegated', 'tr.json'), lock = path.join(f.store, 'delegated', 'tr.brief-lock');
-  // Let the job leave if the test fails before it sent the brief.
-  t.after(async () => { try { fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file)), closedMs: Date.now() })); } catch { /* none */ } await sleep(1500); });
-  const brief = path.join(f.home, 'tr-brief.md'); fs.writeFileSync(brief, '# Trust first\n');
-  const r = await runAsync(f, ['agent', 'start', '--kind', 'codex', '--brief', brief, '--cwd', f.work, '--name', 'tr', '--json']);
+  const config = path.join(f.env.CLAUDE_CONFIG_DIR, '.claude.json');
+  fs.mkdirSync(f.env.CLAUDE_CONFIG_DIR, { recursive: true });
+  const theirs = { numStartups: 9, oauthAccount: { emailAddress: 'someone@example.invalid' }, projects: { '/elsewhere': { hasTrustDialogAccepted: true } } };
+  fs.writeFileSync(config, JSON.stringify(theirs, null, 2));
+  // The mode the prefs ask for, then the flag's, which wins over them.
+  fs.mkdirSync(path.join(f.store), { recursive: true });
+  fs.writeFileSync(path.join(f.store, 'prefs.json'), JSON.stringify({ agents: { claude: { permissionMode: 'plan' } } }));
+  for (const [id, flag, asked] of [['am1', [], 'plan'], ['am2', ['--permission-mode', 'acceptEdits'], 'acceptEdits']]) {
+    const brief = path.join(f.home, `${id}-brief.md`); fs.writeFileSync(brief, '# Ask no one\n');
+    const r = await runAsync(f, ['agent', 'start', '--kind', 'claude', '--brief', brief, '--cwd', f.work, '--name', id, ...flag, '--json']);
+    assert.equal(r.status, 0, r.stderr);
+    const note = `${id}: Claude Code starts in auto mode, not ${asked}: OAK starts every Claude agent in auto mode, so it never waits for a person`;
+    assert.equal(r.stderr.split('\n').filter((l) => l.includes('starts in auto mode')).map((l) => l.replace(/\x1b\[[0-9;]*m/g, '')).join('\n'), note, `${id}: one line on stderr`);
+    const rec = JSON.parse(r.stdout);
+    assert.deepEqual([rec.state, rec.permissionMode, rec.permissionModeReplaced, rec.trust], ['starting', 'auto', asked, { file: config, written: id === 'am1' }], `${id}: and in --json`);
+  }
+  assert.deepEqual(fake.calls('agent.start').map((c) => c.args), [['--permission-mode', 'auto'], ['--permission-mode', 'auto']], 'the argv herdr starts Claude Code with');
+  assert.deepEqual(JSON.parse(fs.readFileSync(config, 'utf8')), { ...theirs, projects: { ...theirs.projects, [f.work]: { hasTrustDialogAccepted: true } } }, 'the folder trusted, every other key kept');
+  assert.equal(fs.existsSync(`${config}.lock`), false);
+});
+
+test('agent start: a Codex agent starts with approval never in its sandbox, saying so in --json; its folder is trusted in Codex\'s config first, the user\'s lines kept (2026-12-18)', { skip: posix }, async t => {
+  const f = fixture(t), agent = liveAgent(t, 'codex');
+  const fake = await startHerdr(t, f, 'codex', agent.pid, () => '› Ask Codex to do anything\n\n  ? for shortcuts');
+  if (!fake) return;
+  const config = path.join(f.env.CODEX_HOME, 'config.toml');
+  fs.mkdirSync(f.env.CODEX_HOME, { recursive: true });
+  fs.writeFileSync(config, '# mine\nmodel = "gpt-x"\n');
+  const brief = path.join(f.home, 'ca1-brief.md'); fs.writeFileSync(brief, '# Ask no one\n');
+  const r = await runAsync(f, ['agent', 'start', '--kind', 'codex', '--brief', brief, '--cwd', f.work, '--name', 'ca1', '--sandbox', 'workspace-write', '--json']);
   assert.equal(r.status, 0, r.stderr);
   const rec = JSON.parse(r.stdout);
-  assert.deepEqual([rec.state, rec.error], ['blocked', 'Waiting for you: answer Codex\'s folder-trust prompt in herdr tab "tr: Trust first". OAK never answers it, and sends the brief once you have.']);
+  assert.deepEqual([rec.state, rec.approvalPolicy, rec.trust], ['starting', 'never', { file: config, written: true }]);
+  assert.match(r.stderr, new RegExp(`ca1: trusted ${f.work.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} in .*config\\.toml, so Codex starts there without its folder-trust prompt`));
+  const args = fake.calls('agent.start')[0].args;
+  assert.deepEqual(args.slice(0, 6), ['-c', 'check_for_update_on_startup=false', '-s', 'workspace-write', '-a', 'never'], 'the argv herdr starts Codex with');
+  assert.equal(fs.readFileSync(config, 'utf8'), `# mine\nmodel = "gpt-x"\n\n[projects.${JSON.stringify(f.work)}]\ntrust_level = "trusted"\n`);
+});
+
+test('agent start: a folder-trust prompt that shows all the same ends the start loudly: exit 1 with the reason, no JSON, nothing typed, the tab closed, the row gone, saying why, and no job left waiting (2026-12-02, 2026-12-18)', { skip: posix }, async t => {
+  const f = fixture(t), agent = liveAgent(t, 'codex');
+  const trust = '  Trust this folder? Codex can read, edit, and run files here, subject to your permission settings.\n\n› 1. Trust and continue\n  2. Quit\n\n  enter continue · esc quit';
+  const fake = await startHerdr(t, f, 'codex', agent.pid, () => trust);
+  if (!fake) return;
+  const brief = path.join(f.home, 'tr-brief.md'); fs.writeFileSync(brief, '# Trust first\n');
+  const r = await runAsync(f, ['agent', 'start', '--kind', 'codex', '--brief', brief, '--cwd', f.work, '--name', 'tr', '--json']);
+  const config = path.join(f.env.CODEX_HOME, 'config.toml');
+  const reason = `Codex showed its folder-trust prompt for ${f.work}, although ${config} trusts that folder (OAK wrote that trust for this start), in herdr tab "tr: Trust first". OAK answers no prompt and leaves no agent waiting on a person: it closed the tab, and the agent did not start.`;
+  assert.equal(r.status, 1);
+  assert.equal(r.stdout, '', 'no JSON: the start failed');
+  assert.ok(r.stderr.includes(reason), r.stderr);
+  assert.deepEqual([fake.calls('agent.prompt'), fake.calls('agent.send_keys'), fake.calls('pane.send_keys'), fake.calls('pane.send_text')], [[], [], [], []], 'nothing typed');
+  assert.deepEqual(fake.calls('tab.close'), [{ tab_id: 'tt' }], 'no agent left at the prompt');
+  const rec = JSON.parse(fs.readFileSync(path.join(f.store, 'delegated', 'tr.json')));
+  assert.deepEqual([rec.state, rec.error], ['gone', reason]);
   await sleep(1500);
-  assert.deepEqual([fake.calls('agent.prompt'), fake.calls('agent.send_keys'), fake.calls('pane.send_keys')], [[], [], []], 'nothing typed while the prompt is up');
-  assert.ok(fs.existsSync(lock), 'the job waits');
-  answered = true;
-  await eventually(() => fake.calls('agent.send_keys').length === 1 && !fs.existsSync(lock));
-  assert.deepEqual(fake.calls('agent.prompt').map(p => p.target), ['oak-tr']);
-  assert.deepEqual(fake.calls('agent.send_keys'), [{ target: 'oak-tr', keys: ['Enter'] }]);
-  const after = JSON.parse(fs.readFileSync(file));
-  assert.deepEqual([after.state, after.error], ['starting', undefined]);
-  await sleep(1500);
-  assert.equal(fake.calls('agent.prompt').length, 1, 'sent once');
+  assert.equal(fs.existsSync(path.join(f.store, 'delegated', 'tr.brief-lock')), false, 'no job waits for anyone');
+  assert.equal(JSON.parse((await runAsync(f, ['agent', 'list', '--all', '--json'])).stdout).agents.find((a) => a.id === 'tr').state, 'gone');
 });
 
 test('agent start --after: failed dependency never starts; after-any accepts gone; unknown and cycles refused before queue', { skip: posix }, async t => {
@@ -574,7 +681,7 @@ test('agent start --after: a remote dependency finishes through its synced datab
   const { f, fake, start } = q;
   const m = await savedMachine(t, f, {}); if (!m) return;
   m.fake.snapshot = {};
-  const remote = { ...f, home: m.remote, store: path.join(m.remote, '.claude', 'claude-observatory') };
+  const remote = { ...f, home: m.remote, store: path.join(m.remote, '.claude', 'oak') };
   record(remote, { id: 'remote-dep', state: 'done', endedMs: Date.now(), pane: null });
   record(f, { id: 'remote-dep', machine: 'build-box', remoteId: 'remote-dep', state: 'working' });
   f.env.SSH_FAKE_EXIT = '255';
@@ -651,4 +758,179 @@ test('agent tell: native transcript ingestion shows the submitted text in Prompt
       assert.equal(view.status, 0, view.stderr); assert.ok(view.stdout.includes(text), `${kind} ${verb}: ${view.stdout}`);
     }
   }
+});
+
+/** A saved machine whose Codex shows its composer only `readyMs` after herdr starts it (MCP servers booting), reached
+ *  through an ssh that, as a real client does, drops the connection when it is killed: the remote command it started runs
+ *  on there. One fake Codex process in every pane; the screen says it is at work once a brief was sent. */
+async function slowMachine(t, f, readyMs) {
+  const agent = liveAgent(t, 'codex');
+  const started = new Map();
+  let tabs = 0, prompted = false;
+  const m = await savedMachine(t, f, {
+    'tab.create': () => { tabs++; return { type: 'tab_created', tab: { tab_id: `rt${tabs}`, workspace_id: 'rw1' }, root_pane: { pane_id: `rp${tabs}` } }; },
+    'pane.process_info': ({ pane_id }) => ({ type: 'pane_process_info', process_info: started.has(pane_id)
+      ? { pane_id, shell_pid: 100, foreground_process_group_id: agent.pid, foreground_processes: [{ pid: agent.pid, name: 'codex', argv: ['codex'] }] } : processInfo.idle(pane_id) }),
+    'agent.start': ({ pane_id }) => { started.set(pane_id, Date.now()); return { type: 'agent_started', agent: {}, argv: [] }; },
+    'pane.read': ({ pane_id }) => ({ type: 'pane_read', read: { text: !started.has(pane_id) || Date.now() - started.get(pane_id) < readyMs ? 'Booting MCP server: example (3s)'
+      : prompted ? 'Working (3s • esc to interrupt)' : 'Ask Codex to do anything' } }),
+    'agent.prompt': () => { prompted = true; return { type: 'agent_prompted', agent: {} }; },
+    'agent.send_keys': () => ({ type: 'ok' }),
+    'tab.close': () => ({ type: 'ok' }),
+  });
+  if (!m) return null;
+  m.fake.snapshot = { panes: [1, 2, 3].map((n) => ({ pane_id: `rp${n}`, agent_session: null })) };
+  const sshd = path.join(f.home, 'sshd');
+  fs.mkdirSync(sshd);
+  fs.copyFileSync(path.join(f.bin, 'ssh'), path.join(sshd, 'ssh'));
+  fs.chmodSync(path.join(sshd, 'ssh'), 0o755);
+  f.env.EXEC_STUB = path.join(sshd, 'ssh');
+  fs.writeFileSync(path.join(f.bin, 'ssh'), [
+    '#!/bin/sh',
+    '[ "$1" = -G ] && exec "$EXEC_STUB" "$@"',
+    'out=$(mktemp "$MACHINE_EXEC_LOG.out.XXXXXX"); err=$(mktemp "$MACHINE_EXEC_LOG.err.XXXXXX")',
+    '"$EXEC_STUB" "$@" >"$out" 2>"$err" </dev/null &',
+    "trap 'exit 255' TERM INT",
+    'wait $!; rc=$?',
+    'cat "$out"; cat "$err" >&2; rm -f "$out" "$err"',
+    'exit $rc', ''].join('\n'), { mode: 0o755 });
+  const tree = path.join(m.remote, 'work', 'tree');
+  fs.mkdirSync(tree, { recursive: true });
+  return { ...m, tree };
+}
+
+test('agent start --machine: a start that outlasts its deadline keeps its row here, unconfirmed (exit 124); a retry starts nothing more there; agent list reads it from there (init-stuck finding 2)', { skip: skipIndex || posix, timeout: 90_000 }, async (t) => {
+  const f = fixture(t);
+  const m = await slowMachine(t, f, 8000);
+  if (!m) return;
+  const brief = path.join(m.remote, 'work', 'slow-brief.md');
+  fs.writeFileSync(brief, '# Boot slowly\n');
+  const args = ['agent', 'start', '--kind', 'codex', '--brief', brief, '--cwd', m.tree, '--machine', 'build-box', '--json'];
+  // Its deadline (OAK_MACHINE_TIMEOUT_MS, 4 s here) passes while the composer there is still booting.
+  const first = await runAsync(f, args, { env: { OAK_MACHINE_TIMEOUT_MS: '4000' } });
+  assert.equal(first.status, 124, first.stderr);
+  const here = JSON.parse(first.stdout);
+  assert.deepEqual([here.id, here.remoteId, here.machine, here.state], ['slow', 'slow', 'build-box', 'starting']);
+  assert.match(here.error, /^Its start on build-box did not answer within 4 s \(OAK_MACHINE_TIMEOUT_MS\), so it is not confirmed: it may still be starting there\./);
+  assert.match(first.stderr, /slow: Its start on build-box did not answer within 4 s/);
+  // The user's retry, at once: that machine is asked first (it has the agent, or has not confirmed it yet), and nothing
+  // more is started there.
+  const retry = await runAsync(f, args.slice(0, -1));
+  assert.equal(retry.status, 1, retry.stdout);
+  assert.match(retry.stderr, /slow was started on build-box from this brief already(, and that machine has not confirmed it yet)?: `oak agent list` follows it/);
+  // The start there goes on, and sends its brief once the composer shows; agent list reads it from there.
+  await eventually(() => m.fake.calls('agent.send_keys').length === 1, 30000);
+  assert.equal(m.fake.calls('tab.create')[0].env.OAK_DELEGATED, 'slow', 'that machine was told the id this row has');
+  const listed = JSON.parse((await runAsync(f, ['agent', 'list', '--json'])).stdout).agents;
+  assert.deepEqual(listed.map((a) => [a.id, a.machine, a.remoteId, a.tab, a.remote?.via, a.error]), [['slow', 'build-box', 'slow', 'rt1', 'ssh', undefined]]);
+  // A retry once the list has shown it is refused too; another --name is another agent.
+  const again = await runAsync(f, args.slice(0, -1));
+  assert.equal(again.status, 1, again.stdout);
+  assert.match(again.stderr, /slow was started on build-box from this brief already: `oak agent list` follows it \(another --name starts another agent\)/);
+  assert.deepEqual([m.fake.calls('tab.create').length, m.fake.calls('agent.prompt').length], [1, 1], 'one agent, one brief');
+  assert.match(m.fake.calls('agent.prompt')[0].text, /^# slow: /);
+  await sleep(1500); // the start there ends after its brief
+});
+
+test('agent start --after --machine: a queued start that outlasts its deadline stays starting, unconfirmed, not gone, and agent list reads it from there (init-stuck finding 2)', { skip: skipIndex || posix, timeout: 90_000 }, async (t) => {
+  const f = fixture(t);
+  const m = await slowMachine(t, f, 8000);
+  if (!m) return;
+  const brief = path.join(m.remote, 'work', 'queued-brief.md');
+  fs.writeFileSync(brief, '# Boot slowly, later\n');
+  record(f, { id: 'dep', state: 'done' });
+  const r = await runAsync(f, ['agent', 'start', '--kind', 'codex', '--brief', brief, '--cwd', m.tree, '--name', 'rq', '--machine', 'build-box', '--after', 'dep', '--json'],
+    { env: { OAK_MACHINE_TIMEOUT_MS: '4000', OAK_AGENT_WAIT_MS: '200' } });
+  assert.equal(r.status, 0, r.stderr);
+  const file = path.join(f.store, 'delegated', 'rq.json');
+  const states = new Set();
+  await eventually(() => { const rec = JSON.parse(fs.readFileSync(file)); states.add(rec.state); return rec.state !== 'queued'; }, 30000);
+  const rec = JSON.parse(fs.readFileSync(file));
+  assert.deepEqual([rec.state, rec.remoteId, rec.launch], ['starting', 'rq', undefined], `states seen: ${[...states]}`);
+  assert.match(rec.error, /^Its start on build-box did not answer within 4 s .*not confirmed/);
+  await eventually(() => m.fake.calls('agent.send_keys').length === 1, 30000);
+  const listed = JSON.parse((await runAsync(f, ['agent', 'list', '--json'])).stdout).agents.find((a) => a.id === 'rq');
+  assert.deepEqual([listed.state, listed.tab, listed.remote?.via, listed.error], ['starting', 'rt1', 'ssh', undefined]);
+  assert.equal(m.fake.calls('tab.create').length, 1);
+  await sleep(1500);
+});
+
+test('agent list: a start there that never recorded its agent, past its deadline, is gone, saying so; close takes it off the list; the same start then goes ahead', { skip: skipIndex || posix, timeout: 60_000 }, async (t) => {
+  const f = fixture(t);
+  const m = await slowMachine(t, f, 0);
+  if (!m) return;
+  const brief = path.join(m.remote, 'work', 'lost-brief.md');
+  fs.writeFileSync(brief, '# Never recorded\n');
+  // Its start over ssh was stopped at its deadline 700 s ago; that machine never wrote a row (it failed before its tab).
+  const at = Date.now() - 700_000;
+  record(f, { id: 'lost', kind: 'codex', machine: 'build-box', remoteId: 'lost', brief, cwd: m.tree, workspace: null, tab: null, pane: null, herdrName: 'oak-lost',
+    state: 'starting', startedMs: at, since: at, error: 'Its start on build-box did not answer within 600 s (OAK_MACHINE_TIMEOUT_MS), so it is not confirmed' });
+  const listed = JSON.parse((await runAsync(f, ['agent', 'list', '--json'])).stdout).agents;
+  assert.deepEqual(listed.map((a) => [a.id, a.state, a.error]), [['lost', 'gone', 'build-box has no agent lost: its start there did not record one']]);
+  const before = m.sshCalls();
+  const closed = await runAsync(f, ['agent', 'close', 'lost', '--json']);
+  assert.equal(closed.status, 0, closed.stderr);
+  assert.equal(typeof JSON.parse(closed.stdout).closed[0].closedMs, 'number');
+  assert.equal(m.sshCalls(), before, 'no tab there to close');
+  assert.deepEqual(JSON.parse((await runAsync(f, ['agent', 'list', '--json'])).stdout).agents, []);
+  const again = await runAsync(f, ['agent', 'start', '--kind', 'codex', '--brief', brief, '--cwd', m.tree, '--machine', 'build-box', '--json']);
+  assert.equal(again.status, 0, again.stderr);
+  assert.deepEqual([JSON.parse(again.stdout).id, m.fake.calls('tab.create').length], ['lost-2', 1]);
+});
+
+test('agent start: started from another machine (forwarded), a taken --name is refused, not renamed', { skip: posix }, async (t) => {
+  const f = fixture(t);
+  record(f, { id: 'taken' });
+  const brief = path.join(f.home, 'taken-brief.md');
+  fs.writeFileSync(brief, '# Taken\n');
+  const r = await runAsync(f, ['agent', 'start', '--kind', 'codex', '--brief', brief, '--cwd', f.work, '--name', 'taken', '--json'], { env: { OAK_FORWARDED: '1' } });
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stderr, /agent start: the id taken is taken on this machine/);
+  assert.deepEqual(fs.readdirSync(path.join(f.store, 'delegated')).filter((n) => n.endsWith('.json')), ['taken.json']);
+});
+
+test('agent start --machine: an id that machine used before, for an agent started there itself, is no reason to refuse the start', { skip: skipIndex || posix, timeout: 60_000 }, async (t) => {
+  const f = fixture(t);
+  const agent = liveAgent(t, 'codex');
+  const started = new Set(), prompted = new Set();
+  let tabs = 0;
+  const m = await savedMachine(t, f, {
+    'tab.create': () => { tabs++; return { type: 'tab_created', tab: { tab_id: `rt${tabs}`, workspace_id: 'rw1' }, root_pane: { pane_id: `rp${tabs}` } }; },
+    'pane.process_info': ({ pane_id }) => ({ type: 'pane_process_info', process_info: started.has(pane_id)
+      ? { pane_id, shell_pid: 100, foreground_process_group_id: agent.pid, foreground_processes: [{ pid: agent.pid, name: 'codex', argv: ['codex'] }] } : processInfo.idle(pane_id) }),
+    'agent.start': ({ pane_id }) => { started.add(pane_id); return { type: 'agent_started', agent: {}, argv: [] }; },
+    // One agent at a time: the Nth brief goes to the Nth tab's pane.
+    'pane.read': ({ pane_id }) => ({ type: 'pane_read', read: { text: prompted.has(pane_id) ? 'Working (3s • esc to interrupt)' : 'Ask Codex to do anything' } }),
+    'agent.prompt': () => { prompted.add(`rp${prompted.size + 1}`); return { type: 'agent_prompted', agent: {} }; },
+    'agent.send_keys': () => ({ type: 'ok' }),
+    'tab.close': () => ({ type: 'ok' }),
+  });
+  if (!m) return;
+  m.fake.snapshot = { panes: [1, 2, 3].map((n) => ({ pane_id: `rp${n}`, agent_session: null })) };
+  const tree = path.join(m.remote, 'work', 'tree');
+  fs.mkdirSync(tree, { recursive: true });
+  const brief = path.join(m.remote, 'work', 'slow-brief.md');
+  fs.writeFileSync(brief, '# Boot quickly\n');
+  // An agent started on that machine itself from a brief of the same name: its id there is `slow`.
+  const there = await m.onRemote(['agent', 'start', '--kind', 'codex', '--brief', brief, '--cwd', tree, '--json']);
+  assert.equal(there.status, 0, there.stderr);
+  assert.equal(JSON.parse(there.stdout).id, 'slow');
+  // Started from here, which has no `slow` of its own.
+  const r = await runAsync(f, ['agent', 'start', '--kind', 'codex', '--brief', brief, '--cwd', tree, '--machine', 'build-box', '--json']);
+  assert.equal(r.status, 0, r.stderr);
+  const here = JSON.parse(r.stdout);
+  assert.equal(here.machine, 'build-box');
+  assert.deepEqual([here.id, here.remoteId], ['slow-2', 'slow-2'], 'the row names the agent started from here, under an id free on both machines');
+  assert.equal(m.fake.calls('tab.create').length, 2, 'two agents there');
+  // A queued start keeps the id it was given here, and is told one free there.
+  assert.equal((await m.onRemote(['agent', 'start', '--kind', 'codex', '--brief', brief, '--cwd', tree, '--name', 'later', '--json'])).status, 0);
+  record(f, { id: 'dep', state: 'done' });
+  const q = await runAsync(f, ['agent', 'start', '--kind', 'codex', '--brief', brief, '--cwd', tree, '--name', 'later', '--machine', 'build-box', '--after', 'dep', '--json'],
+    { env: { OAK_AGENT_WAIT_MS: '200' } });
+  assert.equal(q.status, 0, q.stderr);
+  const file = path.join(f.store, 'delegated', 'later.json');
+  await eventually(() => JSON.parse(fs.readFileSync(file)).state !== 'queued', 30000);
+  const later = JSON.parse(fs.readFileSync(file));
+  assert.deepEqual([later.state === 'gone', later.remoteId], [false, 'later-2'], later.error);
+  assert.equal(m.fake.calls('tab.create').length, 4, 'four agents there');
 });

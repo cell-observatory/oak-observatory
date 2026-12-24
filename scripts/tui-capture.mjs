@@ -91,7 +91,7 @@ export async function startCaptureServer(binary, home, cwd) {
         try {
           child = require('node-pty').spawn(process.execPath, [cli, 'tui', '--tab', 'herdr', '--root', cwd, '--no-server'],
             { cols, rows, cwd, env, name: 'xterm-256color' });
-          let exited = false, continued = false, settingsClosed = false;
+          let exited = false, continued = false, settingsEscapes = 0;
           child.onExit(() => { exited = true; });
           child.onData(data => term.write(data));
           for (let i = 0; i < 100; i++) {
@@ -103,9 +103,11 @@ export async function startCaptureServer(binary, home, cwd) {
               if (!continued) { child.write('\r'); continued = true; }
               continue;
             }
-            // Welcome opens the optional integration settings; dismiss without installing anything.
-            if (continued && !settingsClosed && /integrations/i.test(frame)) {
-              child.write('\x1b'); settingsClosed = true; continue;
+            // Welcome opens the optional integration settings, and a taller terminal can show them without the welcome first;
+            // dismiss them without installing anything.
+            // Escape again while they stay open (a frame drawn before the first one took effect), a few times at most.
+            if (settingsEscapes < 5 && /integrations/i.test(frame)) {
+              child.write('\x1b'); settingsEscapes++; await pause(300); continue;
             }
             // The gate is the seeded pane plus today's tab bar. It waited on the word "cockpit" —
             // deleted from the hint line — so a perfectly healthy frame timed out for a day and the

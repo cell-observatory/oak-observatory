@@ -11,13 +11,16 @@
  * monospace font on macOS; and review states carried by SHAPE as well as colour, so accept and reject
  * never depend on hue.
  */
+
+import { docsLayout, emptyDocsView } from './docs-view';
+import type { DocsSnapshot } from './docs-controller';
 import { displayWidth, fitVisible, fuzzyMatch, highlightVisible, middleOut, reverseVisibleSpan, sanitizeCell, stripSgr, trimTrailing, wrapVisible } from './textwidth';
 import {
   resolveLayout, PANE_SPECS, TAB_SCREEN, BAR_ENTRIES, chromeBottom, statuslineWant,
   type Layout, type PaneBox, type PaneId,
 } from './layout';
 import { observatoryMasterRows, observatoryDetailRows, observatoryReplyRow } from './observatory-rows';
-import type { ObservatoryState, ObservatorySelection, SyncView } from './observatory';
+import { replicaMachine, type ObservatoryState, type ObservatorySelection, type SyncView } from './observatory';
 import { relTime, compactTokens, compactDuration, agentKindLabel, mdInline, mdClassify, mdIsFence, mdIsTableRow, mdIsTableSep, realSessionTitle, graphemeHead, type UsageLine } from '@oak-observatory/core';
 
 /**
@@ -26,7 +29,7 @@ import { relTime, compactTokens, compactDuration, agentKindLabel, mdInline, mdCl
  * render dim (line-based rendering carries no cross-line state on this screen — a code block's
  * body lines still read monospaced, which a terminal gives for free).
  */
-function mdAnsiLine(line: string, depth: 'none' | string): string {
+export function mdAnsiLine(line: string, depth: 'none' | string): string {
   if (depth === 'none') return line; // colour off = markers stay, exactly what a pipe wants
   if (mdIsFence(line)) return `\x1b[2m${line}\x1b[0m`;
   // Tables: agents emit them PRE-PADDED, so keeping each cell's own spacing
@@ -155,8 +158,8 @@ const defaultKey = (action: string): string => REBINDABLE.find((r) => r.action =
 /** The OBSERVATORY tab's own key hints — its session blobs and master/detail panes answer to different
  *  keys than the review dock, so its footer says so. Widest-that-fits, like KEY_HINTS. */
 const OBS_HINT_TEMPLATES: readonly string[] = [
-  '↑↓ session · ←→ pane · ↵ pin · c reply · esc leave reply · t ↗herdr · W window · R resolve · X stop · B archived · F4/F5 zoom · : palette · Tab tabs · {help} keys',
-  '↑↓ · ←→ · ↵ pin · c reply/esc leave · t herdr · W window · R/X · B archived · : · {help}',
+  '↑↓ session · ←→ pane · ↵ pin · c reply · esc leave reply · t ↗herdr · T tracelet · W window · R resolve · X stop · B archived · F4/F5 zoom · : palette · Tab tabs · {help} keys',
+  '↑↓ · ←→ · ↵ pin · c reply/esc leave · t herdr · T tracelet · W window · R/X · B archived · : · {help}',
   '↑↓ · ↵ pin · c reply/esc leave · W window · t herdr · {help}',
   'c reply · esc leave · {help}',
 ];
@@ -174,8 +177,9 @@ export function tabKeysHint(free: readonly string[], named = false): string {
 /** The herdr tab's key hints, naming herdr's prefix as its config sets it (each one, `ctrl+space or ctrl+s`,
  *  where it lists several), the key after it that goes back to OAK's tabs (`m`, or `M` or `V` when herdr's config
  *  took `m`; null when it took all three, and only a click on OAK's tab bar or a tab key leaves), and the tab keys
- *  herdr's config leaves to OAK (`tabs`, f1 to f3). */
-export function herdrHints(prefix: string, tmux = false, back: string | null = 'm', tabs: readonly string[] = Object.keys(TAB_KEYS)): string[] {
+ *  herdr's config leaves to OAK (`tabs`, f1 to f3), and how OAK's session docs action is pressed (`docs`, `ctrl+b f`) when
+ *  herdr's config binds it. */
+export function herdrHints(prefix: string, tmux = false, back: string | null = 'm', tabs: readonly string[] = Object.keys(TAB_KEYS), docs: string | null = null): string[] {
   // Inside tmux a prefix tmux also uses reaches herdr only when pressed twice; which one tmux uses is
   // tmux's setting, so the row says so rather than assuming ctrl+b.
   const twice = tmux ? ' (twice if tmux uses it too)' : '';
@@ -191,12 +195,14 @@ export function herdrHints(prefix: string, tmux = false, back: string | null = '
   const prefixes = `${prefix} ${prefix.includes(' or ') ? "are herdr's prefixes" : "is herdr's prefix"}${twice}`;
   // Whole segments, so a narrower tier drops a part rather than cutting one; no tab keys free, no segment for them.
   const row = (...parts: string[]): string => parts.filter(Boolean).join(' · ');
+  const doc = docs ? `${docs} OAK docs` : '', shortDoc = docs ? `${docs} docs` : '';
   return [...new Set([
-    row("herdr's tab bar below starts agents", prefixes, leave, named, quit),
-    row("herdr's tab bar below starts agents", prefixes, leave, keys, quit),
+    row("herdr's tab bar below starts agents", prefixes, leave, named, doc, quit),
+    row("herdr's tab bar below starts agents", prefixes, leave, keys, doc, quit),
     // Inside tmux the prefix's note outranks the agents hint: pressed once there, the prefix may never reach herdr.
-    twice ? row(prefixes, leave, keys, quit) : '',
-    row("herdr's tab bar below starts agents", leave, keys, quit),
+    twice ? row(prefixes, leave, keys, doc, quit) : '',
+    row("herdr's tab bar below starts agents", leave, keys, doc, quit),
+    row('herdr bar starts agents', short, keys, shortDoc, q),
     row('herdr bar starts agents', short, keys, q),
     row(short, keys, q),
     back && keys ? row(`${prefix} ${back} or ${keys}`, q) : '',
@@ -206,10 +212,11 @@ export function herdrHints(prefix: string, tmux = false, back: string | null = '
 }
 /** The status row after herdr's prefix on the herdr tab, widest first: the keys OAK takes after it (`oak`, the ones herdr's
  *  config leaves unbound) and its tab keys (`tabs`, likewise), then that every other key is herdr's. With none of them left,
- *  a click on OAK's tab bar is the way out. */
-export function herdrPrefixHints(label: string, oak: readonly string[], tabs: readonly string[]): string[] {
+ *  a click on OAK's tab bar is the way out. `docs` is the key after the prefix that herdr's config binds to OAK's session
+ *  docs action, if any: herdr's key, named because it is OAK's. */
+export function herdrPrefixHints(label: string, oak: readonly string[], tabs: readonly string[], docs: string | null = null): string[] {
   const what: Readonly<Record<string, string>> = { m: 'OAK tabs', M: 'Observatory', V: 'Review' };
-  const offer = (tabKeys: string): string => [...oak.map((k) => `${k} ${what[k] ?? ''}`.trim()), tabKeys].filter(Boolean).join(' · ') || "click OAK's tab bar to leave";
+  const offer = (tabKeys: string): string => [...oak.map((k) => `${k} ${what[k] ?? ''}`.trim()), docs ? `${docs} OAK docs` : '', tabKeys].filter(Boolean).join(' · ') || "click OAK's tab bar to leave";
   const named = tabKeysHint(tabs, true), keys = tabKeysHint(tabs), bare = keys.replace(/ OAK tabs$/, '');
   return [...new Set([
     `${label} — ${offer(named)} · any other key is herdr's`,
@@ -247,6 +254,8 @@ export const SCREENS: { id: ScreenId; label: string }[] = [
 ];
 
 export interface DashState {
+  /** Prepared off the paint path by the session docs controllers. */
+  docs?: Record<string, DocsSnapshot>;
   /** The `views --json` payload, or null while the first build is still running. */
   views: Record<string, unknown> | null;
   /** The observatory's selected worker, when a reader has scoped to one. When set (with a tree tab
@@ -264,6 +273,7 @@ export interface DashState {
    *  where they are reading from, and name the failure (`error`) when that machine does not answer,
    *  rather than a "building…" that never ends. Absent for this machine's sessions. */
   reviewMachine?: { label: string; error?: string };
+  localReplica?: (session: string) => string | undefined;
   /** The reviewed session's facts from its own machine; never the Observatory's local catalog. */
   reviewSession?: Record<string, unknown>;
   /** Set while the reviewed session is on neither this machine nor any saved machine known to hold it, or
@@ -280,6 +290,8 @@ export interface DashState {
   herdrBack?: string | null;
   /** OAK's tab keys (f1 to f3) herdr's config leaves to OAK on its tab, for that tab's key row. */
   herdrTabs?: readonly string[];
+  /** How OAK's session docs action is pressed on the herdr tab (`ctrl+b f`), or null/absent when herdr's config does not bind it. */
+  herdrDocs?: string | null;
   /** How the `agents` producer draws: `mini` is the compact sidebar — active agents,
    *  a status dot and a name, nothing else — and undefined is the full Workers board (every agent, its
    *  subagents nested, grouped by agent kind). */
@@ -517,6 +529,7 @@ export interface TabState {
   /** When set (a pane id), that pane fills the whole tree body — the tree's zoom, toggled by the
    *  Observatory's zoom key. Cleared by any structural change (close/split). */
   treeZoom?: string | null;
+  treeMinimized?: ReadonlySet<string>;
   /** A `native` tab's command line — the CLI it runs under a PTY (`['bash']`, `['claude','--resume',id]`).
    *  Spawned lazily by the runtime; the tab shows an empty state until then, and "exited" after. */
   command?: readonly string[];
@@ -1777,7 +1790,8 @@ function sessionBar(state: DashState, cols: number, g: Glyphs, depth: ColorDepth
  */
 function sessionChipText(state: DashState): { title: string; id: string; machine: string } {
   const short = state.session.slice(0, 8);
-  const title = state.sessionTitle || short;
+  const copy = replicaMachine(state.views) || (!state.reviewMachine && state.localReplica?.(state.session));
+  const title = [copy && `Copy from ${copy}`, state.sessionTitle || short].filter(Boolean).join(' · ');
   // The machine a session is reviewed ON when that is not this one: every keep and undo below runs
   // there, against its files, so which machine is as much a part of "which session" as the id is.
   return { title: sanitizeCell(title), id: state.sessionTitle && short !== state.sessionTitle ? short : '', machine: sanitizeCell(state.reviewMachine?.label ?? '') };
@@ -2723,11 +2737,12 @@ export function agentBlob(
      *  body inside `│…│`, a foot — like every pane. Off = the flat rail form. */
     box?: boolean;
   }
-): { rows: string[]; thought: string; moreRow?: number } {
+): { rows: string[]; thought: string; moreRow?: number; moreRows?: number } {
   const { g, depth } = o;
   const isOpen = o.open;
   let lastThought = o.lastThought ?? '';
   let moreIdx = -1; // the fold-hint row's index within `rows` — the click target for the full diff
+  let moreCount = 0; // how many rows the fold hint wraps to
   const out: string[] = [];
   // Box mode: the identity rides the box's top edge instead of a content row — set in the head block,
   // read at the return.
@@ -2939,7 +2954,17 @@ export function agentBlob(
           // build records its line so the click opens the whole patch as the overlay.
           moreIdx = out.length;
           const more = `${g.fold} +${cut.hidden} line${cut.hidden === 1 ? '' : 's'} · click here for the full diff`;
-          out.push(dimRow(more));
+          // Wrapped at words, never cut: a narrow box clipped it to "…the full dif". Every row of it is the button. A box
+          // has no rail, so the hint has the box's whole inside.
+          const room = o.box ? wrapW : bodyW;
+          const parts: string[] = [];
+          for (const word of more.split(' ')) {
+            const last = parts.length - 1;
+            if (last >= 0 && displayWidth(parts[last]) + 1 + displayWidth(word) <= room) parts[last] += ` ${word}`;
+            else parts.push(word);
+          }
+          for (const part of parts) out.push(dimRow(part));
+          moreCount = parts.length;
         }
       }
   // Boxed: the whole blob in a herdr-style outline, identity on the top edge, counts
@@ -2948,7 +2973,7 @@ export function agentBlob(
   return {
     rows: o.box ? boxAround(boxTitle, out, o.width, false, g, depth, boxRight, true) : out,
     thought: lastThought,
-    ...(moreIdx >= 0 ? { moreRow: o.box ? moreIdx + 1 : moreIdx } : {}),
+    ...(moreIdx >= 0 ? { moreRow: o.box ? moreIdx + 1 : moreIdx, moreRows: moreCount } : {}),
   };
 }
 /** Shared live/transcript text grammar: shell rows, dim thought, markdown tables. A user's prompt is
@@ -3340,6 +3365,7 @@ export const VIEW_SCREEN: Record<ViewId, ScreenId | null> = {
   // The master/detail pair — each its own producer, both reading `multitask` (see `feeds`).
   'sessions-nav': 'sessions-nav',
   'session-detail': 'session-detail',
+  docs: null,
   tasks: 'tasks',
   workflows: 'workflows',
   processes: 'processes',
@@ -3387,13 +3413,13 @@ export function treePaneRows(state: DashState, view: ViewId, w: number, g: Glyph
  *  tree producers) width-normalised in its key, so this probe and the pane's own render share one build
  *  — even in box mode, where the pane renders two columns narrower. */
 export function emptyLeaves(state: DashState, root: PaneNode, cols: number, g: Glyphs, depth: ColorDepth): Set<string> {
-  const empty = new Set<string>();
+  const empty = new Set<string>(state.tabs?.[state.activeTab ?? 0]?.treeMinimized);
   for (const { id, view } of leafPanes(root)) {
     // The conversation detail is never empty (its header alone is rows) and is the one producer whose
     // build is expensive — 780 ms on a 4,100-event session, paid a second time per paint here (TUI
     // sweep, 2026-09-23). It is not probed. Neither is the master: it always has a machine's header, or
     // says it is connecting, and at the full width asked here it was a second build every frame.
-    if (view === 'session-detail' || view === 'sessions-nav') continue;
+    if (view === 'docs' || view === 'session-detail' || view === 'sessions-nav') continue;
     if (treePaneRows(state, view, cols, g, depth, id).length === 0) empty.add(id);
   }
   return empty;
@@ -3475,6 +3501,18 @@ export function treePaneTextRows(state: DashState, pl: Placement, g: Glyphs, dep
   return out;
 }
 
+/** The docs content rect relative to its pane; shared by rendering and mouse routing. */
+export function docsPaneBody(pl: Placement, g: Glyphs): { x: number; y: number; w: number; h: number } {
+  const boxed = g.boxes && pl.rect.w >= 4 && pl.rect.h >= 3;
+  return { x: boxed ? 1 : 0, y: 1, w: Math.max(0, pl.rect.w - (boxed ? 2 : 0)), h: Math.max(0, pl.rect.h - (boxed ? 2 : 1)) };
+}
+export function docsPaneLines(snapshot: DocsSnapshot | undefined, cols: number, rows: number, depth: ColorDepth): string[] {
+  if (cols < 1 || rows < 1) return [];
+  const message = snapshot?.message ?? (!snapshot ? 'No session is pinned. Pin a session to read its docs.' : '');
+  const lines = message ? [sanitizeCell(message)] : docsLayout(snapshot?.view ?? emptyDocsView('', null), cols, rows, snapshot?.doc ?? null, depth, true).lines;
+  return Array.from({ length: rows }, (_, i) => fitVisible(pad(lines[i] ?? '', cols), cols));
+}
+
 function treePaneBox(state: DashState, pl: Placement, g: Glyphs, depth: ColorDepth): string[] {
   const iw = pl.rect.w - 2; // between the │ │
   const bodyH = treePaneBodyHeight(state, pl, g);
@@ -3506,6 +3544,12 @@ function treePaneBox(state: DashState, pl: Placement, g: Glyphs, depth: ColorDep
 
 function treePaneLines(state: DashState, pl: Placement, g: Glyphs, depth: ColorDepth): string[] {
   const w = pl.rect.w;
+  if (pl.view === 'docs') {
+    const rect = docsPaneBody(pl, g);
+    const lines = docsPaneLines(state.docs?.[pl.id], rect.w, rect.h, depth);
+    return rect.x ? boxAround(VIEW.docs.title, lines, w, pl.focused, g, depth)
+      : [treeTitle('docs', pl.focused, w, g, depth), ...lines];
+  }
   // The MASTER (sessions-nav) drops its pane box: each blob is its own box now, so a
   // box around the boxes was redundant chrome — and it ate two columns off a 25% pane. Every OTHER tree
   // pane keeps its herdr-style box when boxes are on and it can hold one (top + bottom + a content row).
@@ -3562,7 +3606,8 @@ export function renderTreeBody(
   // Zoom lives in the resolver (resolveZoomedTree), shared with the hit-test so the two never drift.
   const placements = resolveZoomedTree(root, { x: 0, y: 0, w: cols, h: bodyH }, focus, zoom, empty).placements;
   const lines = new Map<string, string[]>();
-  for (const pl of placements) lines.set(pl.id, treePaneLines(state, pl, g, depth));
+  for (const pl of placements) lines.set(pl.id, state.tabs?.[state.activeTab ?? 0]?.treeMinimized?.has(pl.id)
+    ? Array.from({ length: pl.rect.h }, (_, i) => i ? ' '.repeat(pl.rect.w) : treeTitle(pl.view, pl.focused, pl.rect.w, g, depth, 'minimized')) : treePaneLines(state, pl, g, depth));
   // With boxes on, each pane draws its own │ edges, so the seam between them is just a space — a
   // `▐` there would be a third vertical line between two box walls.
   const seamCell = depth === 'none' || g.boxes ? ' ' : `\x1b[2m${g.bar}\x1b[0m`;
@@ -3702,7 +3747,7 @@ function renderNativeFrame(state: DashState, opts: FrameOpts, lay: Layout, g: Gl
   for (let i = 0; i < bodyH; i++) out.push(fitVisible(grid[i] ?? '', cols));
   const status = state.nativeNote ? tint(state.nativeNote, 'accent', depth) : state.status === 'ready' ? '' : state.status;
   const hints = state.tabs?.[state.activeTab ?? 0]?.id === 'herdr'
-    ? herdrHints(state.herdrPrefix ?? 'ctrl+b', !!process.env.TMUX, state.herdrBack === undefined ? 'm' : state.herdrBack, state.herdrTabs) : NATIVE_HINTS;
+    ? herdrHints(state.herdrPrefix ?? 'ctrl+b', !!process.env.TMUX, state.herdrBack === undefined ? 'm' : state.herdrBack, state.herdrTabs, state.herdrDocs ?? null) : NATIVE_HINTS;
   const keys = hints.find(s => displayWidth(s) <= cols - 1) ?? '?';
   return bottomChrome(state, out, cols, rows, status, keys, g, depth, opts.bottom);
 }

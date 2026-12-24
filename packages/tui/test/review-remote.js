@@ -67,6 +67,29 @@ test('backend: a session on this machine reads through the warm worker with its 
   assert.deepEqual(b.data, [{ payload: { list: { edits: [] } }, err: null, session: 's', machine: undefined }]);
 });
 
+test('backend: the filesystem watcher is armed after the caller paints, not inside createBackend', async (t) => {
+  // On Linux the watcher's fanout lists the folders of every session of the workspace's repository (watch.ts
+  // relevantProjectDirs), measured at ~350 ms with 521 sessions, and the app paints its first frame only once
+  // createBackend has returned.
+  let armed = 0;
+  const b = backendFor(t, { createWatcher: () => { armed++; return { stats: () => [{ mode: 'fanout' }], close() {} }; } });
+  assert.equal(armed, 0, 'createBackend returns before the watcher arms');
+  assert.equal(b.backend.watcherMode(), 'native', 'a mode that shows nothing on the status row meanwhile');
+  b.backend.request(['list'], 's');
+  await tick();
+  assert.equal(armed, 1, 'armed on the next turn of the event loop');
+  assert.equal(b.backend.watcherMode(), 'fanout');
+  assert.equal(b.calls.length, 1, 'the first read did not wait for it');
+});
+
+test('backend: a backend closed before its watcher armed never arms it', async () => {
+  let armed = 0;
+  const f = fakeCore({ createWatcher: () => { armed++; return { stats: () => [{ mode: 'fanout' }], close() {} }; } });
+  createBackend({ core: f.core, cwd: '/workspace', session: 's', onDegrade() {} }).close();
+  await tick();
+  assert.equal(armed, 0);
+});
+
 test('backend: behind an identical read in flight, a poll is coalesced but a read after a write still runs', async (t) => {
   const b = backendFor(t);
   b.backend.request(['list'], 's');
@@ -361,14 +384,16 @@ function appPart(name, bindings, out = {}) {
   const text = name === 'once' ? 'function once() ' + found.getText(tree) : name === 'onData' ? 'const onData = ' + found.getText(tree)
     : ts.isCaseClause(found) ? `function ${name = 'caseAction'}() {${found.statements.map(st => st.getText(tree)).join('\n')}}`
     : ts.isVariableDeclaration(found) ? 'const ' + found.getText(tree) : found.getText(tree);
-  const context = { ...bindings, Buffer, process, console, setTimeout, clearTimeout, module: { exports: {} } };
+  const context = { refuseReplica: () => false, ...bindings, Buffer, process, console, setTimeout, clearTimeout, module: { exports: {} } };
   vm.runInNewContext(ts.transpileModule(text + '; module.exports = ' + name, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);
   out.context = context;
   return context.module.exports;
 }
 
-/** `e`'s openInEditor, with the local launch it hands the file to (launchEditorHere) under the same bindings. */
-const editorPart = (bindings) => appPart('openInEditor', { ...bindings, launchEditorHere: appPart('launchEditorHere', bindings) });
+/** `e`'s openInEditor, with the local launch it hands the file to (launchEditorHere) under the same bindings, and the
+ *  launcher app.ts imports from editor.ts (the session docs pane's too) as built. */
+const editorPart = (bindings) => appPart('openInEditor', { ...bindings,
+  launchEditorHere: appPart('launchEditorHere', { ...bindings, launchEditor: require('../dist/editor').launchEditorHere }) });
 
 test('app: a focus reconnect that fails is tried again, waiting longer each time, and said once', async () => {
   // A reconnect that failed (the focus server it starts not up yet where the store went) was never tried again: focus
@@ -597,6 +622,25 @@ test('app: e refuses a machine name two saved machines answer to, as --machine d
   assert.match(state.status, /^could not open a on build-box: ambiguous saved machine "build-box"/);
 });
 
+test('app: e refuses a terminal editor on a Windows host, whose login shell cannot run its ssh command; a POSIX host runs it', async () => {
+  for (const platform of ['windows', 'posix']) {
+    const state = {}; const spawned = [];
+    const launch = appPart('launchOnMachine', { state, path, cwd: '/', schedulePaint() {}, keyForAction: () => 'o',
+      suspendTerminal() {}, resumeTerminal() {},
+      core: { remoteEditorKind: () => 'tty', findHerdrBin: () => 'herdr', machinePlatform: (target) => (target === 'a@one' ? platform : 'posix'),
+        remoteEditorLaunch: () => ({ command: 'ssh', args: ['-t', 'a@one', 'nvim'], kind: 'tty' }),
+        herdrMachines: async () => [{ id: 'm1', label: 'build-box', target: 'a@one', enabled: true }],
+        machineSshEnv: () => ({}), spawnTool: (cmd) => { spawned.push(cmd); const child = { on() {}, once(e, f) { if (e === 'close') setImmediate(() => f(0, null)); return child; } }; return child; } } });
+    await launch('build-box', 'nvim', '/w/a', false);
+    if (platform === 'windows') {
+      assert.deepEqual(spawned, []);
+      assert.equal(state.status, 'nvim cannot open a file on build-box: a terminal editor over ssh is not supported on a Windows host');
+    } else {
+      assert.deepEqual(spawned, ['ssh'], 'with no Windows record the same editor runs there');
+    }
+  }
+});
+
 test('app: e opens the focused row, and the diff on screen only from the Diff or a row that names no file', () => {
   const spawned = [];
   const state = { session: 's', cursor: 0, panes: { focus: 'map' }, diffMeta: { path: '/work/shown.ts' } };
@@ -632,7 +676,8 @@ test('app: the editor, a remote GUI editor and the file manager ask for their wi
       remoteEditorLaunch: () => ({ command: 'code', args: ['--remote', 'ssh-remote+a@one', '/w/a'], kind: 'gui' }),
       herdrMachines: async () => [{ id: 'm1', label: 'build-box', target: 'a@one', enabled: true }] } });
   await launch('build-box', 'code', '/w/a', false);
-  appPart('revealStore', { state, schedulePaint() {}, core: { storeDir: () => '/store/s', spawnTool } })('s');
+  appPart('revealStore', { fs: { statSync: () => ({ isDirectory: () => true }) }, state, schedulePaint() {}, revealStoreFolder: require('../dist/shared-trace').revealStoreFolder,
+    core: { storeDir: () => '/store/s', spawnTool, sessionReplica: () => null } })('s');
   const fileManager = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
   assert.deepEqual(asked, [['gui-editor', false], ['tty-editor', false], ['code', false], [fileManager, false]]);
 });
@@ -686,7 +731,7 @@ test('app: ^V cuts a paste past its cap where a character ends, and decodes a ch
     appPart('pasteFromClipboard', { takesPaste: () => true, state, schedulePaint() {}, keyForAction: () => '/', REMOTE_CLIPBOARD: false,
       PASTE_MAX: 512 * 1024, pastePlan: () => ({ via: 'tools', tools: [['fixture-paste', []]] }), charCount: tui.charCount, StringDecoder: require('node:string_decoder').StringDecoder,
       routePaste: (text) => setImmediate(() => resolve({ text, status: state.status })),
-      core: { spawnTool: () => child, graphemeHead: require('../../core/dist').graphemeHead } })();
+      core: { spawnTool: () => child, graphemeHead: require('../../core/dist').graphemeHead, graphemeHeadBytes: require('../../core/dist').graphemeHeadBytes } })();
     for (const c of chunks) child.stdout.write(c);
     child.stdout.end();
     child.stdout.on('end', () => setImmediate(() => child.emit('exit', 0)));
@@ -695,6 +740,10 @@ test('app: ^V cuts a paste past its cap where a character ends, and decodes a ch
   const big = await paste([Buffer.from(`${'a'.repeat(MAX - 1)}\u{1F600}tail`)]);
   assert.ok(big.text.isWellFormed() && big.text === 'a'.repeat(MAX - 1), `the paste ends before the emoji the cap fell inside: ${JSON.stringify(big.text.slice(-3))}`);
   assert.match(big.status, /pasted the first 512KB/);
+  // The cap is bytes of UTF-8: 307,200 CJK characters are 921,600 bytes, though fewer than 512 Ki UTF-16 units.
+  const cjk = await paste([Buffer.from('漢'.repeat(300 * 1024))]);
+  assert.equal(Buffer.byteLength(cjk.text), Math.floor(MAX / 3) * 3);
+  assert.match(cjk.status, /pasted the first 512KB/);
   const bytes = Buffer.from('ab\u{1F600}cd');
   const split = await paste([bytes.subarray(0, 3), bytes.subarray(3)]);
   assert.deepEqual(split, { text: 'ab\u{1F600}cd', status: 'pasted 5 chars' }, 'an emoji two reads split arrives whole');
@@ -1185,12 +1234,106 @@ test('app: the Observatory cursor retargets Review, as a pin does', () => {
   assert.deepEqual(retargeted, []);
 });
 
+test('palette export previews flags and writes only on confirmation, to the edited path', async t => {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'trace-palette-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'edited trace.json');
+  const state = {};
+  const calls = [];
+  const preview = { counts: { edits: 1 }, sizeBytes: 650,
+    dropped: ['size limit: one section'], errors: [],
+    secrets: [{ kind: 'api-key', section: 'prompts', index: 0, field: 'text', preview: 'sk-…' }] };
+  const backend = { async run(args, machine) {
+    calls.push({ args, machine });
+    if (args.includes('--preview')) return JSON.stringify(preview);
+    fs.writeFileSync(args[args.indexOf('--out') + 1], '{"format":"oak-trace"}');
+    return '';
+  } };
+  const context = { state, backend, fs, path, schedulePaint() {}, closeOverlay() { state.overlay = null; },
+    traceTarget: () => ({ session: 'synthetic-id', machine: 'build-box' }),
+    ...require('../dist/shared-trace'), traceSave: null };
+  const prepare = {};
+  const render = {};
+  context.renderTraceSave = appPart('renderTraceSave', context, render);
+  // Run the functions in the same model state, as the palette does.
+  await appPart('prepareTraceSave', { ...context, renderTraceSave(scroll) {
+    render.context.traceSave = prepare.context.traceSave;
+    context.renderTraceSave(scroll);
+  } }, prepare)('export');
+  assert.match(state.overlay.head, /oak-trace-syntheti\.json/);
+  assert.match(state.overlay.lines.join('\n'), /650 bytes[\s\S]*api-key[\s\S]*edits · 1[\s\S]*size limit/);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{ args: ['export', '--session', 'synthetic-id', '--preview', '--json'], machine: 'build-box' }]);
+  assert.equal(fs.existsSync(file), false);
+  await appPart('saveTrace', { ...context, traceSave: { ...prepare.context.traceSave, file } })();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[1])), { args: ['export', '--session', 'synthetic-id', '--out', file], machine: 'build-box' });
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { format: 'oak-trace' });
+  assert.equal(state.status, `wrote ${file}`);
+});
+
+test('Observatory copy uses the selected session’s entire id', () => {
+  const id = 'full-synthetic-session-id';
+  const copied = [];
+  const key = appPart('observatoryKey', { tabs: [{ id: 'observatory', root: {} }], active: 0,
+    state: { scopeWorker: { session: id } }, leafPanes: () => [], keys: () => new Map([['y', 'copy']]),
+    copyText: text => copied.push(text) });
+  assert.equal(key('y'), true);
+  assert.deepEqual(copied, [id]);
+});
+
+test('the tracelet folder\'s reveal reports a missing folder, and a fetched copy\'s, whose it is; neither starts the file manager', () => {
+  const state = {};
+  let copy = null;
+  const reveal = appPart('revealStore', { state, fs: { statSync: () => undefined }, schedulePaint() {}, revealStoreFolder: require('../dist/shared-trace').revealStoreFolder,
+    core: { storeDir: () => '/fixture/store', spawnTool: () => assert.fail('file manager started'), sessionReplica: () => copy } });
+  reveal('fixture-session');
+  assert.equal(state.status, 'tracelet folder does not exist: /fixture/store');
+  copy = { machine: 'build-box' };
+  reveal('fixture-session');
+  assert.equal(state.status, 'this is build-box\'s session: its tracelet is on build-box, and this machine holds the copy oak sync fetched');
+});
+
+test('the dashboard and the docs pane reveal a store folder through one function, not copies of it', () => {
+  for (const file of ['app.ts', 'docs-controller.ts']) {
+    const source = fs.readFileSync(path.join(__dirname, '../src', file), 'utf8');
+    assert.match(source, /import \{[^}]*\brevealStoreFolder\b[^}]*\} from '\.\/shared-trace'/, file);
+    assert.doesNotMatch(source, /spawnTool\(cmd, \[dir\]/, `${file} starts no file manager for a store folder itself`);
+  }
+});
+
+test('Review blocks decisions on a received replica envelope', () => {
+  const state = { session: 'synthetic-id', views: { changemap: { source: { kind: 'replica', machine: 'archive-box' } } } };
+  const bindings = { state, reviewMachine: () => undefined, schedulePaint() {}, core: { sessionReplica: () => null },
+    replicaMachine: tui.replicaMachine };
+  const ready = appPart('reviewReady', { ...bindings, refuseReplica: appPart('refuseReplica', bindings) });
+  assert.equal(ready(), false);
+  assert.equal(state.status, 'Read-only copy from archive-box');
+});
+
+test('palette conversation search queries saved machines and keeps their ownership', async () => {
+  const state = { observatory: { machines: [{ label: 'build-box', local: false }] } };
+  const bindings = { state, backend: {}, AbortController, paletteSearchCancel: undefined, closeOverlay() {}, schedulePaint() {}, renderSearchResults() {},
+    searchConversations: async (q, machine) => {
+      assert.equal(q, 'quokka');
+      machines.push(machine);
+      return { hits: machine ? [{ session: 'remote-fixture', snippet: 'quokka' }] : [] };
+    } };
+  const machines = [];
+  bindings.conversationMachines = appPart('conversationMachines', bindings);
+  const out = {};
+  appPart('runConversationSearch', bindings, out)('quokka');
+  await tick();
+  assert.deepEqual(machines, ['', 'build-box']);
+  assert.equal(out.context.searchHits[0].machine, 'build-box');
+});
+
 test('picker search: one search per machine at a time, a newer query waiting; an answer for older text never shows; the limit cut is noted', async () => {
   const runs = [];
   const backend = { run: (args, machine, opts) => new Promise((resolve) => runs.push({ args, machine, opts, resolve })) };
   const pickerText = new Map();
   const state = { confirm: null, observatory: { machines: [{ label: 'workstation', local: true }, { label: 'build-box', local: false }] } };
   const shared = { backend, pickerText, state, pickerOpen: false, renderSessionPicker() {}, AbortController, PICKER_SEARCH_TIMEOUT_MS: 30000, PICKER_SEARCH_LIMIT: 200 };
+  shared.searchConversations = appPart('searchConversations', shared);
+  shared.conversationMachines = appPart('conversationMachines', shared);
   const runOut = {};
   const runPickerSearch = appPart('runPickerSearch', { ...shared, pickerFilter: 'ab' }, runOut);
   const search = appPart('searchPickerText', { ...shared, runPickerSearch });
@@ -1232,6 +1375,8 @@ test('picker search: closing the picker clears the typing timer, stops every run
   const pickerText = new Map();
   const shared = { backend, pickerText, state: { confirm: null, observatory: { machines: [{ label: 'build-box', local: false }] } }, pickerOpen: false,
     renderSessionPicker() {}, AbortController, PICKER_SEARCH_TIMEOUT_MS: 30000, PICKER_SEARCH_LIMIT: 200, pickerFilter: 'abc' };
+  shared.searchConversations = appPart('searchConversations', shared);
+  shared.conversationMachines = appPart('conversationMachines', shared);
   const search = appPart('searchPickerText', { ...shared, runPickerSearch: appPart('runPickerSearch', shared) });
   search('ab');
   search('abc'); // waits behind `ab`
@@ -1251,7 +1396,7 @@ test('picker search: closing the picker clears the typing timer, stops every run
   assert.equal(runs.length, 2, '…and the text waiting behind it never runs, beside a reopened picker\'s own search');
   // Every dismissal goes through closeOverlay, and it stops them.
   let cancelled = 0;
-  const close = appPart('closeOverlay', { rowMenu: null, jumpRows: null, state: { overlay: { title: 'sessions' }, confirm: null }, pickerFilter: '', helpFilter: null,
+  const close = appPart('closeOverlay', { rowMenu: null, jumpRows: null, paletteSearchCancel: undefined, tracelet: null, state: { overlay: { title: 'sessions' }, confirm: null }, pickerFilter: '', helpFilter: null,
     pickerOpen: true, schedulePaint() {}, cancelPickerSearch() { cancelled++; } });
   assert.equal(close(), true);
   assert.equal(cancelled, 1);
@@ -1275,7 +1420,7 @@ test("picker search: a hit's excerpt is one line with no ESC, BEL or C1 control 
 
 test('app: choosing what Review shows closes the launch rule; so does a key, paste or click on Review, but not a passing pointer', () => {
   const out = {};
-  const target = appPart('targetReview', { tabs: [{ id: 'review' }], state: { observatory: { machines: [] } }, sessionMachines: new Map(), adoptOpen: true }, out);
+  const target = appPart('targetReview', { tabs: [{ id: 'review' }], state: { observatory: { machines: [] } }, sessionMachines: new Map(), adoptOpen: true, tabKeySeq: 0 }, out);
   assert.equal(target('s'), 0);
   assert.equal(out.context.adoptOpen, false);
   const picked = {};
@@ -1287,7 +1432,7 @@ test('app: choosing what Review shows closes the launch rule; so does a key, pas
   const tabKeyOf = appPart('tabKeyOf', { TAB_KEYS: require('../dist').TAB_KEYS });
   const settle = (tab, ev) => {
     const o = {};
-    const onEvent = appPart('onEvent', { tabs: [{ id: tab }], active: 0, adoptOpen: true, tabKeyOf,
+    const onEvent = appPart('onEvent', { tabs: [{ id: tab }], active: 0, adoptOpen: true, tabKeySeq: 0, tabKeyOf,
       layout: () => ({}), hitTest: (_lay, _col, row) => (row === 0 ? { t: 'tabbar' } : { t: 'body' }) }, o);
     try { onEvent(ev); } catch { /* the rest of the dispatcher is not bound here: the gate at its top ran */ }
     return o.context.adoptOpen;
@@ -1367,8 +1512,8 @@ test('app: choosing what Review shows closes the launch rule; so does a key, pas
     fs.mkdirSync(projects, { recursive: true });
     fs.writeFileSync(path.join(projects, `${SESSION}.jsonl`), JSON.stringify({ type: 'user', sessionId: SESSION, cwd: work,
       timestamp: new Date().toISOString(), message: { role: 'user', content: 'fix it' } }) + '\n');
-    fs.mkdirSync(path.join(home, '.claude/claude-observatory'), { recursive: true });
-    fs.writeFileSync(path.join(home, '.claude/claude-observatory/prefs.json'), JSON.stringify({ editor }));
+    fs.mkdirSync(path.join(home, '.claude/oak'), { recursive: true });
+    fs.writeFileSync(path.join(home, '.claude/oak/prefs.json'), JSON.stringify({ editor }));
     const env = { PATH: bin + path.delimiter + process.env.PATH, TERM: 'xterm-256color', HOME: home, USERPROFILE: home,
       CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex'), XDG_CONFIG_HOME: path.join(home, '.config'),
       TMPDIR: process.env.TMPDIR ?? os.tmpdir(), HERDR_SOCKET_PATH: path.join(dir, 'no.sock'), OAK_NO_SERVER: '1', OAK_NO_BACKGROUND: '1',
@@ -1537,7 +1682,7 @@ exec "${process.execPath}" "${CLI}" "$@"
         for (const until = Date.now() + 10000; Date.now() < until && !/^back from nvim/.test(status());) await new Promise((resolve) => setTimeout(resolve, 50));
         await press(...DIFF, 'W');
       }, (fx) => {
-        fs.writeFileSync(path.join(fx.home, '.claude/claude-observatory/prefs.json'), JSON.stringify({ editor: 'nvim', guiEditor: 'cursor' }));
+        fs.writeFileSync(path.join(fx.home, '.claude/oak/prefs.json'), JSON.stringify({ editor: 'nvim', guiEditor: 'cursor' }));
         fx.env.DISPLAY = ':synthetic';
       });
       assert.deepEqual(r.editor, [['remote nvim', r.fx.file], ['cursor', '--remote', 'ssh-remote+' + TARGET, '--goto', `${r.fx.file}:2`]]);
@@ -1568,7 +1713,7 @@ exec "${process.execPath}" "${CLI}" "$@"
   describe('a failed decision on a saved machine, in a real PTY', { skip }, () => {
     it('names the failure over the answer that started it, and a re-read does not wipe it', async () => {
       // The remote store refuses writes: keep cannot record the decision.
-      const store = (fx) => path.join(fx.remote, '.claude/claude-observatory', SESSION);
+      const store = (fx) => path.join(fx.remote, '.claude/oak', SESSION);
       const lock = (fx, mode) => { for (const f of fs.readdirSync(store(fx))) if (!fs.statSync(path.join(store(fx), f)).isDirectory()) fs.chmodSync(path.join(store(fx), f), mode & 0o666); fs.chmodSync(store(fx), mode); };
       await drive('nvim', [], async ({ press, status }) => {
         await press(K.down, 'a');
@@ -1649,7 +1794,7 @@ exec "${process.execPath}" "${CLI}" "$@"
       await drive('nvim', [], async ({ lines }) => {
         assert.doesNotMatch(lines().join('\n'), /ZOOM/, lines().join('\n'));
         assert.match(lines().join('\n'), /F5 Traces/);
-      }, (fx) => fs.writeFileSync(path.join(fx.home, '.claude/claude-observatory/prefs.json'), JSON.stringify({ editor: 'nvim', layout: {
+      }, (fx) => fs.writeFileSync(path.join(fx.home, '.claude/oak/prefs.json'), JSON.stringify({ editor: 'nvim', layout: {
         version: require(path.join(REPO, 'packages/core/dist')).LAYOUT_VERSION, active: 'review',
         tabs: { review: { minimized: ['claude', 'dashboards'], zoom: 'detail', focus: 'detail', sizes: {} } } } })));
     });

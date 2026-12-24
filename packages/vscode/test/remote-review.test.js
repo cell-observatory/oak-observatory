@@ -12,7 +12,7 @@ for (const n of ast.statements) {
   if (n.name) declarations.set(n.name.getText(ast), n.getText(ast));
   if (ts.isVariableStatement(n)) for (const d of n.declarationList.declarations) declarations.set(d.name.getText(ast), 'const ' + d.getText(ast) + ';');
 }
-const names = ['remoteReviewReads', 'remoteReviewListeners', 'readRemoteReview', 'selectRemoteReviewFile', 'remoteDecision', 'ReviewViewProvider', 'FileHistoryProvider'];
+const names = ['remoteReviewReads', 'remoteReviewListeners', 'readRemoteReview', 'selectRemoteReviewFile', 'remoteDecision', 'copyLabelledViews', 'fetchedCopy', 'copyNote', 'refuseOnCopy', 'ReviewViewProvider', 'FileHistoryProvider'];
 function harness() {
   const calls = [], posts = [], commands = [], notices = [];
   let fail = false, machine = 'lab-a', pending = [];

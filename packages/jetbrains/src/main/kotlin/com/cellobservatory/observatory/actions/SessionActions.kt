@@ -1,6 +1,5 @@
 package com.cellobservatory.observatory.actions
 
-import com.cellobservatory.observatory.core.ObservatoryCli
 import com.cellobservatory.observatory.services.ObservatoryService
 import com.cellobservatory.observatory.ui.ReviewOps
 import com.cellobservatory.observatory.ui.inline.InlineOverlay
@@ -15,7 +14,7 @@ import com.intellij.openapi.ui.Messages
 
 /**
  * Session-level utility actions, registered in plugin.xml so the panel-only commands (Setup Check,
- * Export, Switch Session, Clean Store, Accept/Reject All, Clear Resolved, Spotlight, Search, Install
+ * Export, Switch Session, Show Tracelet, Clean Tracelets, Accept/Reject All, Clear Resolved, Spotlight, Search, Install
  * Hooks) are reachable from Find Action and can be keybound — parity with VS Code, where the same
  * commands live in the palette. Each reuses the SAME shared handler the tree toolbars call (ReviewOps
  * / the service), so behavior never forks.
@@ -35,6 +34,11 @@ abstract class SessionAction : AnAction(), DumbAware {
     override fun update(e: AnActionEvent) { e.presentation.isEnabled = e.project != null }
 }
 
+/** A session action that decides the session: disabled on a copy oak sync fetched, saying why (ReviewOps.presentDecision). */
+abstract class SessionDecisionAction : SessionAction() {
+    override fun update(e: AnActionEvent) = ReviewOps.presentDecision(e, e.project != null, templatePresentation.description)
+}
+
 /** Run `doctor` and open the setup diagnostics (hooks, PATH, config, session, status line) in a tab. */
 class SetupCheckAction : SessionAction() {
     override fun actionPerformed(e: AnActionEvent) {
@@ -46,11 +50,31 @@ class SetupCheckAction : SessionAction() {
 class ExportReviewSummaryAction : SessionAction() {
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project ?: return
-        val s = sessionOrNotify(project) ?: return
-        ReviewOps.openMarkdown(
-            project, "claude-review-summary",
-            "Could not generate a review summary (is the oak CLI installed?)",
-        ) { ObservatoryCli.summaryMarkdown(s, project.basePath) }
+        sessionOrNotify(project) ?: return
+        ReviewOps.exportSummary(project)
+    }
+}
+
+/** Export the full session trace: a preview of what it holds, then a file to save it to (the Overview's Export menu). */
+class ExportTraceAction : SessionAction() {
+    override fun actionPerformed(e: AnActionEvent) {
+        val project = e.project ?: return
+        sessionOrNotify(project) ?: return
+        ReviewOps.exportTrace(project)
+    }
+}
+
+/** Show the reviewed session's tracelet: its activity, edits, logs, file versions and sync state, read-only. */
+class ShowTraceletAction : SessionAction() {
+    override fun actionPerformed(e: AnActionEvent) {
+        ReviewOps.showTracelet(e.project ?: return)
+    }
+}
+
+/** Open a trace file someone exported, read-only (`oak open`). Needs no session. */
+class OpenTraceFileAction : SessionAction() {
+    override fun actionPerformed(e: AnActionEvent) {
+        ReviewOps.openTraceFile(e.project ?: return)
     }
 }
 
@@ -61,8 +85,8 @@ class SwitchSessionAction : SessionAction() {
     }
 }
 
-/** Store maintenance: GC orphaned blobs, or drop the whole session. */
-class CleanStoreAction : SessionAction() {
+/** Tracelet maintenance: GC orphaned blobs, or drop the whole session. */
+class CleanStoreAction : SessionDecisionAction() {
     override fun actionPerformed(e: AnActionEvent) {
         ReviewOps.cleanStore(e.project ?: return)
     }
@@ -76,7 +100,7 @@ class InstallHooksAction : SessionAction() {
 }
 
 /** Accept every pending agent edit in the session. */
-class AcceptAllEditsAction : SessionAction() {
+class AcceptAllEditsAction : SessionDecisionAction() {
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project ?: return
         val s = sessionOrNotify(project) ?: return
@@ -85,7 +109,7 @@ class AcceptAllEditsAction : SessionAction() {
 }
 
 /** Revert every pending agent edit in the session (with the dirty-buffer guard + confirm). */
-class RevertAllEditsAction : SessionAction() {
+class RevertAllEditsAction : SessionDecisionAction() {
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project ?: return
         val s = sessionOrNotify(project) ?: return
@@ -94,7 +118,7 @@ class RevertAllEditsAction : SessionAction() {
 }
 
 /** Re-apply every undone agent edit in the session (the forward mirror of Reject All). */
-class RedoAllEditsAction : SessionAction() {
+class RedoAllEditsAction : SessionDecisionAction() {
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project ?: return
         val s = sessionOrNotify(project) ?: return
@@ -103,7 +127,7 @@ class RedoAllEditsAction : SessionAction() {
 }
 
 /** Clear the resolved (kept/undone) edits from the session log; pending edits are kept. */
-class ClearResolvedEditsAction : SessionAction() {
+class ClearResolvedEditsAction : SessionDecisionAction() {
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project ?: return
         val s = sessionOrNotify(project) ?: return

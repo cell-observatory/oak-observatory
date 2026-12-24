@@ -176,7 +176,7 @@ export function observatoryRoots(opts: { cwd: string; session: string }): WatchR
   // them "degraded: ENOENT" on the status line of every OAK run (docs sweep, 2026-09-23).
   const codex = ['sessions', 'archived_sessions'].filter((name) => fs.existsSync(path.join(codexHome(), name))).map((name): WatchRoot => ({
     dir: path.join(codexHome(), name), kind: 'activity',
-    relevant: (reported) => reported === null || reported.endsWith('.jsonl'),
+    relevant: (reported) => reported === null || reported.endsWith('.jsonl') || reported.endsWith('.jsonl.zst'),
     fanout: (dir) => { const out = [dir]; let level = [dir]; for (let depth = 0; depth < 4; depth++) { level = level.flatMap(listDirs); out.push(...level); } return out; },
   }));
   return [store, activity, ...codex];

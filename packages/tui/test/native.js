@@ -578,8 +578,8 @@ async function bottomRowsApp(t, tab, cols, rows, { session = false, tmux = false
     CLAUDE_CONFIG_DIR: path.join(dir, 'claude'), CODEX_HOME: path.join(dir, 'codex'), OAK_NO_SERVER: '1', CLAUDE_OBSERVATORY_NO_UPDATE_CHECK: '1',
     HERDR_SOCKET_PATH: path.join(dir, 'absent.sock'), PATH: dir + path.delimiter + process.env.PATH };
   for (const k of ['HERDR_PANE_ID', 'HERDR_TAB_ID', 'HERDR_WORKSPACE_ID', 'HERDR_ENV', 'HERDR_BIN_PATH', 'TMUX']) delete env[k];
-  fs.mkdirSync(path.join(env.CLAUDE_CONFIG_DIR, 'claude-observatory'), { recursive: true });
-  fs.writeFileSync(path.join(env.CLAUDE_CONFIG_DIR, 'claude-observatory/agent-setup-suggested'), '1\n');
+  fs.mkdirSync(path.join(env.CLAUDE_CONFIG_DIR, 'oak'), { recursive: true });
+  fs.writeFileSync(path.join(env.CLAUDE_CONFIG_DIR, 'oak/agent-setup-suggested'), '1\n');
   if (tmux) env.TMUX = path.join(dir, 'tmux-socket') + ',1,0';
   const term = new Terminal({ cols, rows, allowProposedApi: true });
   t.after(() => term.dispose());
@@ -733,7 +733,9 @@ test('built CLI: a selection held on the bottom rows copies nothing when they mo
   // The terminal changes size: the selection is dropped at once, and says so.
   assert.deepEqual(await drag(rows - 1, async () => {
     child.resize(cols, rows + 4); term.resize(cols, rows + 4);
-    assert.ok(await until(() => text(rows + 1) === 'nothing copied: the terminal changed size during the selection'.slice(0, cols)), text(rows + 1));
+    // A macOS CI run once found this row blank for the whole wait: the message carries the screen and the app's last output.
+    assert.ok(await until(() => text(rows + 1) === 'nothing copied: the terminal changed size during the selection'.slice(0, cols)),
+      `status row ${JSON.stringify(text(rows + 1))}\n${Array.from({ length: rows + 4 }, (_, i) => `${String(i).padStart(2)}|${text(i)}`).join('\n')}\n${JSON.stringify(app.raw.slice(-600))}`);
     assert.equal(band(rows + 3, 0, 10), '.'.repeat(11), 'no band after the resize');
   }), [], 'nothing is copied');
   // That toast goes by itself.

@@ -1,5 +1,5 @@
 /**
- * Where the local index lives: `claude-observatory-index/index-v<format>-<key>.sqlite` beside the store's config (in
+ * Where the local index lives: `oak-index/index-v<format>-<key>.sqlite` (data-dir.ts) beside the store's config (in
  * the Claude config folder, where a store move is coordinated too), with `<key>` the first 16 hex digits of a sha256 of
  * the store's folder. Never inside the store's own folder, which can move: `oak clean` deletes a store-root folder it
  * does not know, a store moved onto a network share would put SQLite's write-ahead log where it is unsafe, and a move
@@ -13,6 +13,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
 import { claudeConfigDir } from '../paths';
+import { oakFolder, OAK_FOLDERS } from '../data-dir';
 import { rootDir, tryLockFile, lockFileHeld } from '../store';
 import { spawnTool, noBackgroundChildren } from '../spawn';
 import { oakCliEntry } from '../cli-entry';
@@ -21,7 +22,7 @@ import { oakCliEntry } from '../cli-entry';
 export const INDEX_FORMAT = 1;
 
 export function indexDir(): string {
-  return path.join(claudeConfigDir(), 'claude-observatory-index');
+  return oakFolder('index');
 }
 
 /** Whether OAK supports a Node release to run the index, by its version (`v24.1.0` or `24.1.0`; runtime.ts INDEX_NODES):
@@ -135,12 +136,14 @@ export function claimChangedFrom(mark: string): boolean {
 }
 
 /** A build that could not open the index (this Node cannot run it, a newer OAK wrote it, its file is damaged): the next
- *  kick waits KICK_BACKOFF_MS, rather than one doomed process a minute while the hooks fire. */
-export function backOffIndexBuild(): void {
+ *  kick waits KICK_BACKOFF_MS, rather than one doomed process a minute while the hooks fire. The claim names `schema`,
+ *  the schema version this OAK knows (schema.ts SCHEMA_VERSION, passed in so that a kick loads nothing more), for
+ *  liftOlderBackoff. */
+export function backOffIndexBuild(schema: number): void {
   try {
     const claim = kickClaim();
     fs.mkdirSync(indexDir(), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(claim, String(process.pid), { mode: 0o600 });
+    fs.writeFileSync(claim, `${process.pid} backoff schema ${schema}`, { mode: 0o600 });
     const until = new Date(Date.now() + KICK_BACKOFF_MS);
     fs.utimesSync(claim, until, until);
   } catch {
@@ -148,9 +151,36 @@ export function backOffIndexBuild(): void {
   }
 }
 
-/** The store a file of the index belongs to: 16 hex digits of the sha256 of its folder. */
+/** This OAK, which knows schema version `schema`, opened the index itself (useIndex): a backoff an older OAK wrote,
+ *  which names no schema version (before 0.13.0) or an older one, is lifted. That OAK's build could not open a file this
+ *  one had migrated past what it knows (a build still running at the update), which a build of this one opens, and it
+ *  held this one's builds off for an hour, in which the migration's work waits for one. A backoff that this OAK or a
+ *  newer one wrote stands: its build could not open the index for a reason of its own. One stat while there is none. */
+export function liftOlderBackoff(schema: number): void {
+  try {
+    const claim = kickClaim();
+    if (fs.statSync(claim).mtimeMs <= Date.now() + CLAIM_AHEAD_MS) return;
+    // A backoff only: an older OAK's names its pid alone, this one's its schema version. A kick's claim (pid, time,
+    // token) dated ahead by a file server's clock is no backoff, and stays.
+    const text = fs.readFileSync(claim, 'utf8').trim();
+    const named = /^\d+ backoff schema (\d+)$/.exec(text);
+    if (named ? Number(named[1]) >= schema : !/^\d+$/.test(text)) return;
+    // Dated now, not removed: a kick of either version then waits a minute, as after any build started. Removed, an older
+    // OAK's hook started another build at once, which failed and backed off again, for each lift.
+    const now = new Date();
+    fs.utimesSync(claim, now, now);
+  } catch {
+    /* no claim, or none to lift */
+  }
+}
+
+/** The store a file of the index belongs to: 16 hex digits of the sha256 of its folder. The default folder is keyed by the
+ *  name it had before 0.13.0 (data-dir.ts), so its rename keeps the index file, which holds sessions kept after their
+ *  files were removed, and an older OAK still running opens the same one. */
 export function storeKey(root: string = rootDir()): string {
-  return createHash('sha256').update(path.resolve(root)).digest('hex').slice(0, 16);
+  const config = claudeConfigDir();
+  const at = path.resolve(root) === path.resolve(config, OAK_FOLDERS.data.name) ? path.join(config, OAK_FOLDERS.data.legacy) : root;
+  return createHash('sha256').update(path.resolve(at)).digest('hex').slice(0, 16);
 }
 
 export function indexFile(format: number = INDEX_FORMAT, root: string = rootDir()): string {

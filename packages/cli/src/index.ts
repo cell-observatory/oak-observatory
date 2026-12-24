@@ -67,8 +67,18 @@ const c = {
  *  and its writes. Read while a move had renamed the store, before the new location was recorded, a keep found no edit
  *  to keep and an undo said there was none; only the writes waited for the move. */
 function deciding(run: () => void): void {
-  (require('@oak-observatory/core') as typeof import('@oak-observatory/core')).outsideStoreMoves(run);
+  (require('@oak-observatory/core') as typeof import('@oak-observatory/core')).outsideStoreMoves(() => {
+    checkSession(); // it looks at the store too
+    run();
+  });
 }
+
+/** Set by main: refuses a write to another machine's session read from the copy oak sync keeps here
+ *  (refuseReplicaWrite) and a one-shot read of a session this machine holds nothing of (requireSessionHere); a
+ *  decision runs it first inside its guard. */
+let checkSession: () => void = () => {};
+/** The verbs main runs inside `deciding`. */
+const DECIDING_VERBS = new Set(['resolve', 'keep', 'undo', 'oplog', 'assign', 'redo', 'task-keep', 'task-undo', 'task-clear', 'clean', 'ignore']);
 
 function fail(msg: string): never {
   process.stderr.write(c.red('oak: ') + msg + '\n');
@@ -86,6 +96,10 @@ function refuseInsideDesktopApp(verb: string): void {
  *  answers in JSON without `--json` (`chat-context`). */
 let writingJson = false;
 
+/** Set by getSessionId when the session is another machine's, read from the copy oak sync keeps here (core
+ *  sessionReplica): every `--json` view of it carries this as `source`, so no surface shows a copy as this machine's. */
+let replicaSource: { kind: 'replica'; machine: string; host: string } | null = null;
+
 /** Machine-readable output for non-Node front-ends (the JetBrains plugin drives these). A verb that
  *  emits JSON and then sets an exit status sets `process.exitCode` and returns, never `process.exit()`:
  *  exit drops whatever a pipe has not taken yet, which cut the JSON off at the pipe's buffer (8 KB on
@@ -94,7 +108,9 @@ let writingJson = false;
 function emitJson(v: unknown, written?: () => void): void {
   writingJson = true;
   try {
-    process.stdout.write(JSON.stringify(v), written);
+    // Another machine's session, read from the copy oak sync keeps here, says so in every view of it (getSessionId).
+    const out = replicaSource && v && typeof v === 'object' && !Array.isArray(v) && !('source' in v) ? { ...v, source: replicaSource } : v;
+    process.stdout.write(JSON.stringify(out), written);
   } finally {
     writingJson = false;
   }
@@ -144,7 +160,7 @@ function getTuiSessionId(args: string[]): string | { session: string; elsewhere:
     // id with neither — `feed --feed-agent <subagent>` — never reach here (this is the tui path only).
     // With saved machines, the session may run on one of them: the dashboard finds its owner from
     // their catalogs, reviews it there, and fails just as loudly when none lists it.
-    if (id && !core.findTranscript(root, id) && !require('fs').existsSync(core.storeDir(id))) {
+    if (id && !core.findTranscript(root, id) && !require('fs').existsSync(core.storeDir(id)) && !core.sessionReplica(id)) {
       if (savedMachineLabels().length) return { session: id, elsewhere: true };
       fail(`no session "${id}" on this machine — \`oak sessions\` lists the ones it has.`);
     }
@@ -194,7 +210,17 @@ function getSessionId(args: string[]): string {
   if (!core.isSafeSessionId(id)) {
     fail(`invalid session id "${id}" (letters, digits, dot, dash, underscore only).`);
   }
-  return id;
+  // The 8 characters the terminal app and the editors show, or any longer prefix, name the one session here they begin.
+  if (given && !core.sessionHere(id)) {
+    const full = core.sessionIdsWithPrefix(id);
+    if (full.length > 1) fail(`"${id}" begins ${full.length} sessions here — give more of the id:\n${full.map((x) => `  ${x}`).join('\n')}`);
+    if (full.length === 1) id = full[0];
+  }
+  // Another machine's session, with no store folder of it here: read from the one copy oak sync keeps of it.
+  const copies = require('fs').existsSync(core.storeDir(id)) ? [] : core.sessionReplicas(id);
+  if (copies.length > 1) fail(`session ${id} has a copy here from each of ${copies.length} machines (${copies.map((r) => r.machine).join(', ')}): it ran on each of them, so which one is meant is not known here — run the command on that machine (\`--machine <label>\`)`);
+  replicaSource = copies.length ? { kind: 'replica', machine: copies[0].machine, host: copies[0].host } : null;
+  return id as string;
 }
 
 // --- init / uninstall: delegate the settings.json merge to the shared core installer ---
@@ -442,6 +468,8 @@ function cmdUninstall(args: string[]): void {
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
   const project = args.includes('--project');
   const all = args.includes('--all');
+  // `--purge-store`, its name before 0.13.0, is kept as an alias.
+  const purge = args.includes('--purge-tracelets') || args.includes('--purge-store');
   const target = project ? core.projectSettingsPath(process.cwd()) : core.settingsPath();
   const setups = project ? (core.repoRoot(process.cwd()) ? [core.applyAgentSetup(core.agentSetupPlan({ project: process.cwd(), remove: true }))] : []) : core.refreshAgentSetup(process.cwd(), true);
   for (const p of setups) for (const line of new Set(p.items.map((e) => `${e.path}: ${e.state === 'edited' ? 'user-edited; left unchanged' : 'OAK delegation content removed or absent'}`))) process.stdout.write(`${line}\n`);
@@ -489,9 +517,10 @@ function cmdUninstall(args: string[]): void {
     if (unwired) process.stdout.write(c.green('✓ ') + `removed the codex model lines oak init added (${unwired}) from ${core.codexConfigTomlPath()}\n`);
   }
   if (!all) {
-    // `--purge-store` acts only with `--all`: said, never skipped in silence, so a store meant to go is not left unnoticed.
-    if (args.includes('--purge-store'))
-      process.stdout.write(c.yellow('⚠ ') + '`--purge-store` takes effect with `--all`: nothing was purged. Run `oak uninstall --all --purge-store` to delete the stored edits.\n');
+    // `--purge-tracelets` acts only with `--all`: said, never skipped in silence, so tracelets meant to go are not left
+    // unnoticed.
+    if (purge)
+      process.stdout.write(c.yellow('⚠ ') + '`--purge-tracelets` takes effect with `--all`: nothing was purged. Run `oak uninstall --all --purge-tracelets` to delete the tracelets.\n');
     process.stdout.write(
       c.dim('tip: `oak uninstall --all` also reverts the bundled status line + prints full teardown steps.\n')
     );
@@ -527,11 +556,14 @@ function cmdUninstall(args: string[]): void {
     }
   }
   const syncState = core.syncDir();
-  if (args.includes('--purge-store')) {
+  if (purge) {
     // Every session folder, one holding no edit log among them (a session that only asked and read, a Bash snapshot's
     // stub, a demo of the simulator's): the store's own folders (oak sync's state, the record logs) are no session.
     const sessions = core.allStoreSessionIds().map((id) => ({ id }));
     for (const s of sessions) core.removeSession(s.id, { archive: false });
+    // …and every other session's derived caches (of sessions with no store folder, conversation or not), with those kept
+    // by a transcript's path: the usage cursors, the provenance sidecars and Codex's derived transcripts.
+    const read = core.reapSessionCaches({ all: true });
     // Forgotten as a deliberate delete forgets them: their rows and full-text entries in the local index, and in this
     // machine's record log, whose purge oak sync carries to the other machines. Wherever an index file or this machine's
     // record log is left (the index may have been moved aside, as `oak doctor` advises for a damaged one); a machine that
@@ -546,10 +578,12 @@ function cmdUninstall(args: string[]): void {
     } catch {
       /* no sync state */
     }
-    process.stdout.write(c.green('✓ ') + `purged the store (${sessions.length} session(s))\n`);
+    process.stdout.write(c.green('✓ ') + `purged the tracelets (${sessions.length} session(s))` + (read.sessions ? `, and the caches of ${read.sessions} session(s) with no tracelet` : '') + '\n');
   }
   // We can't remove the global CLI or the editor extensions from here — print the exact steps. oak sync's state and the
-  // record logs are no session, so neither `oak clean --all` nor `--purge-store` removes them: name them where they are.
+  // record logs are no session, so neither `oak clean --all` nor `--purge-tracelets` removes them: name them where they
+  // are. Nor the links at OAK's folders' names before 0.13.0 (data-dir.ts), which older OAK versions still read through.
+  const legacy = core.legacyOakPaths();
   const indexFolder = core.indexDir();
   const records = core.recordsRoot();
   const recordHosts = core.recordHosts();
@@ -584,9 +618,12 @@ function cmdUninstall(args: string[]): void {
       c.dim('  • CLI:        ') + 'npm rm -g oak-observatory\n' +
       c.dim('  • VS Code:    ') + 'uninstall the “OAK” extension (Extensions view)\n' +
       c.dim('  • JetBrains:  ') + 'Settings → Plugins → OAK → Uninstall\n' +
-      (args.includes('--purge-store')
+      (purge
         ? ''
-        : c.dim('  • Stored edits: ') + '`oak clean --all`  (or re-run with `--purge-store`)\n') +
+        : c.dim('  • Tracelets: ') + '`oak clean --all`  (or re-run with `--purge-tracelets`)\n') +
+      (legacy.length
+        ? c.dim('  • Old names: ') + `delete ${legacy.join(', ')}  (OAK's folders under their names before 0.13.0: the links left there for an older OAK, or a folder OAK no longer reads)\n`
+        : '') +
       syncStateStep(syncState, (require('fs') as typeof import('fs')).existsSync(core.syncKeyPath())) +
       ((require('fs') as typeof import('fs')).existsSync(indexFolder)
         ? c.dim('  • Local database: ') + `delete ${indexFolder}  (OAK's searchable database of your sessions: it holds your prompts and the answers to them, and sessions kept after their files were removed)\n`
@@ -770,7 +807,7 @@ function cmdStatus(args: string[] = []): void {
   const last = log.length ? core.relTime(core.maxOf(log.map((r) => r.ts))) : 'never';
   process.stdout.write(
     `active session:  ${session}\n` +
-      `store:           ${core.storeDir(session)}\n` +
+      `tracelet:        ${core.storeDir(session)}\n` +
       `last capture:    ${last}\n` +
       `edits:           ${shownLog.length}  ${c.dim(`(${by('pending')} pending · ${by('kept')} kept · ${by('undone')} undone)`)}\n` +
       (log.length > shownLog.length
@@ -869,6 +906,10 @@ async function herdrCheck(fix: boolean): Promise<{ check: Check; report: HerdrRe
       if (!probe.bin) return { check: row('fail', `not installed (OAK pins ${pinned})`, 'oak doctor --fix'), report: null };
       if (!probe.current)
         return { check: row('warn', `${probe.version} at ${probe.bin} is older than the pinned ${pinned}`, 'oak doctor --fix'), report: null };
+      // On Windows herdr on another machine finds herdr.exe only on PATH (or as a running server).
+      const dir = (require('path') as typeof import('path')).dirname(probe.bin);
+      if (process.platform === 'win32' && !core.onWindowsPath(dir) && core.windowsUserPath(dir, false) === 'missing')
+        return { check: row('warn', `${probe.version} at ${probe.bin}, whose folder is not on your PATH: \`herdr\` does not resolve in a shell, and herdr on another machine cannot find it here`, 'oak doctor --fix (adds it to your user PATH)'), report: null };
       return { check: (await protocolRow(probe.bin)) ?? row('ok', `${probe.version} at ${probe.bin}`), report: null };
     }
     const report = await core.ensureHerdr();
@@ -881,7 +922,8 @@ async function herdrCheck(fix: boolean): Promise<{ check: Check; report: HerdrRe
       ` · plugin ${report.pluginLinked ? 'linked' : 'not linked'}` +
       (report.sidebarConfigured ? ' · sidebar widths set in config.toml' : '') +
       (report.themeConfigured ? ' · herdr theme: gruvbox (set)' : '') +
-      (report.serverStarted ? ' · server started' : '');
+      (report.serverStarted ? ' · server started' : '') +
+      (report.pathAdded ? ` · added ${report.pathAdded} to your user PATH (terminals opened from now on find herdr)` : '');
     // Warnings are not cosmetic here: no python3 means herdr's hooks exit silently and no session
     // ever joins its pane, which looks like OAK being broken rather than a missing dependency.
     return { check: (report.bin ? await protocolRow(report.bin) : null) ?? row(report.warnings.length ? 'warn' : 'ok', detail), report };
@@ -1113,8 +1155,16 @@ async function cmdDoctor(args: string[]): Promise<void> {
   if (notifier) checks.push(notifier);
   if (herdr.check.level !== 'fail') checks.push(...herdrIdentityCheck(), herdrLoginScopeCheck());
   checks.push(await core.diagnoseFocusServer(args.includes('--fix')));
-  const tui = require('@oak-observatory/tui') as typeof import('@oak-observatory/tui');
-  checks.push(await tui.diagnoseNativeSpawn(args.includes('--fix'), { bundle: machineBundle() }));
+  // The terminal app is its own bundle (dist/tui.js): one an install left missing or cut short is a row, not a doctor
+  // that prints nothing.
+  let tui: typeof import('@oak-observatory/tui') | null = null;
+  try { tui = require('@oak-observatory/tui') as typeof import('@oak-observatory/tui'); }
+  catch (error) {
+    checks.push({ id: 'native-spawn', label: 'Native terminal PTY spawn', level: 'fail',
+      detail: `the terminal app (dist/tui.js beside the CLI) could not be loaded: ${String((error as Error).message ?? error).split('\n')[0]}`,
+      fix: 'reinstall OAK (`oak update`, or the installer)' });
+  }
+  if (tui) checks.push(await tui.diagnoseNativeSpawn(args.includes('--fix'), { bundle: machineBundle() }));
   if (herdr.check.level !== 'fail') {
     stopDetachedOnSignals();
     checks.push(...await core.diagnoseHerdrForwarding({ binary: core.findHerdrBin() ?? undefined }));
@@ -1231,32 +1281,33 @@ function cmdWarm(args: string[]): void {
 
 
 /**
- * WHERE THE OBSERVATORY KEEPS ITS DATA — show it, or move it.
+ * WHERE OAK KEEPS THE TRACELETS — show the folder, move it, or show one session's tracelet.
  *
  * "Where does this thing put my files" had no answer anywhere in the product. The move is
  * `core.moveStore`, shared with the terminal's options window and both editors, because a setting
  * that changed where NEW data goes while leaving the old data behind would strand a session's
- * history somewhere the product no longer looks.
+ * history somewhere the product no longer looks. `oak store`, its name before 0.13.0, runs this too.
  */
-function cmdStore(args: string[]): void {
+function cmdTracelet(args: string[]): void {
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
-  const path = require('path') as typeof import('path');
   const flagAt = (f: string): string | undefined => {
     const i = args.indexOf(f);
     return i >= 0 ? args[i + 1] : undefined;
   };
+  if (args.some((a) => a === '--session' || a.startsWith('--session='))) return traceletSessionView(args);
   const to = flagAt('--move');
   const toDefault = args.includes('--default');
+  const defaultDir = core.oakFolder('data');
   if (to !== undefined || toDefault) {
-    const target = toDefault ? path.join(core.claudeConfigDir(), 'claude-observatory') : String(to);
+    const target = toDefault ? defaultDir : String(to);
     const parsed = toDefault ? { dir: target } : core.parseStorePath(target);
     if ('error' in parsed) fail(parsed.error);
     else {
       // The move records the new location in prefs.json itself, while captures wait for it.
       const res = core.moveStore(parsed.dir);
       if ('error' in res) fail(res.error);
-      // The store is already there, and could not be put back: said as the bare refusal, it read as "not moved".
-      else if (res.unrecorded) fail(`the store moved to ${res.to}, but prefs.json could not record it, so OAK looks for it where it was: ${res.unrecorded} — once prefs.json parses, ${toDefault ? 'remove its "storeDir"' : `set its "storeDir" to ${parsed.dir}`}`);
+      // The folder is already there, and could not be put back: said as the bare refusal, it read as "not moved".
+      else if (res.unrecorded) fail(`the tracelets folder moved to ${res.to}, but prefs.json could not record it, so OAK looks for it where it was: ${res.unrecorded} — once prefs.json parses, ${toDefault ? 'remove its "traceletsDir" and "storeDir"' : `set its "traceletsDir" and "storeDir" to ${parsed.dir}`}`);
       else {
         process.stdout.write(`${c.green('moved')} ${res.from}\n   →   ${res.to}\n`);
         if (res.left) process.stderr.write(`${c.yellow('note:')} ${res.left}\n`);
@@ -1266,14 +1317,75 @@ function cmdStore(args: string[]): void {
     return;
   }
   const dir = core.rootDir();
-  const moved = Boolean(core.readPrefs().storeDir);
+  const moved = Boolean(core.readPrefs().traceletsDir);
   if (args.includes('--json')) {
-    emitJson({ dir, moved, default: path.join(core.claudeConfigDir(), 'claude-observatory') });
+    emitJson({ dir, moved, default: defaultDir });
     return;
   }
   process.stdout.write(`${dir}${moved ? c.dim('   (moved)') : c.dim('   (default)')}\n`);
-  process.stdout.write(c.dim('  every session\u2019s edits, snapshots and derived caches live here\n'));
-  process.stdout.write(c.dim('  move it with: oak store --move <dir>   (--default puts it back)\n'));
+  process.stdout.write(c.dim('  the tracelets folder: every session\u2019s edits, file versions and derived caches live here\n'));
+  process.stdout.write(c.dim('  move it with: oak tracelet --move <dir>   (--default puts it back)\n'));
+  process.stdout.write(c.dim('  one session\u2019s tracelet: oak tracelet --session <id>\n'));
+}
+
+/** `oak tracelet --session <id> [--section <name>] [--limit <n>] [--json]`: one session's tracelet in sections
+ *  (core.traceletView), each the newest `--limit` entries in time order. */
+function traceletSessionView(args: string[]): void {
+  const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
+  const section = flagValue(args, '--section');
+  if (args.some((a) => a === '--section' || a.startsWith('--section=')) && !section) fail('`--section` requires a section name: ' + core.TRACELET_SECTIONS.join(', '));
+  if (section !== undefined && !(core.TRACELET_SECTIONS as readonly string[]).includes(section)) fail(`no section "${section}" — the sections are ${core.TRACELET_SECTIONS.join(', ')}`);
+  const limitArg = flagValue(args, '--limit');
+  if (limitArg !== undefined && !/^[1-9]\d*$/.test(limitArg)) fail(`--limit takes a whole number of entries, 1 or more (got "${limitArg}")`);
+  const session = getSessionId(args);
+  if (!core.sessionHere(session)) fail(`no session ${session} on this machine: no tracelet, transcript or copy oak sync fetched — check the id (\`oak sessions\` lists them)`);
+  const view = core.traceletView(session, {
+    cwd: flagValue(args, '--root') ?? process.cwd(),
+    ...(section ? { sections: [section as import('@oak-observatory/core').TraceletSection] } : {}),
+    ...(limitArg ? { limit: Number(limitArg) } : {}),
+  });
+  if (args.includes('--json')) {
+    emitJson(view);
+    return;
+  }
+  const t = (ts: number): string => core.relTime(ts);
+  const head = (name: string, list: { total: number; truncated: number; note?: string }): string =>
+    '\n' + c.bold(name) + c.dim(list.truncated ? `   the newest ${list.total - list.truncated} of ${list.total}` : `   ${list.total}`) + (list.note ? c.dim(`   (${list.note})`) : '') + '\n';
+  let out = `${c.bold('tracelet')} ${view.session}\n` + c.dim(`  ${view.dir ?? 'no tracelet folder on this machine'}\n`);
+  const s = view.sections;
+  if (s.activity) {
+    out += head('activity', s.activity);
+    for (const e of s.activity.entries) {
+      const what = e.kind === 'prompt' ? `${e.label} ${e.promptText ?? ''}` : e.kind === 'reasoning' ? `${e.label}: ${e.reasoning ?? ''}` : `${e.label}${e.target ? ' ' + e.target : ''}${e.ok === false ? c.red(' (failed)') : ''}`;
+      out += `  ${c.dim(t(e.ts))}  ${c.cyan(e.kind.padEnd(9))} ${what}\n`;
+    }
+  }
+  if (s.edits) {
+    out += head('edits', s.edits);
+    for (const e of s.edits.entries) {
+      const st = e.status === 'pending' ? c.yellow(e.status.padEnd(7)) : e.status === 'undone' ? c.red(e.status.padEnd(7)) : c.green(e.status.padEnd(7));
+      out += `  ${c.dim(t(e.ts))}  #${String(e.id).padEnd(5)} ${e.tool.padEnd(12)} ${st} ${e.file}\n`;
+    }
+  }
+  if (s.logs) {
+    out += head('logs', s.logs);
+    for (const e of s.logs.entries) out += `  ${c.dim(t(e.ts))}  ${c.dim(e.source.padEnd(20))} ${e.text}\n`;
+  }
+  if (s.versions) {
+    out += head('versions', s.versions);
+    for (const v of s.versions.entries) {
+      const size = v.size === null ? c.red('missing') : core.compactBytes(v.size);
+      out += `  ${c.dim(t(v.ts))}  ${core.graphemeHead(v.hash, 12)}  ${size.padEnd(8)} ${v.file}${v.staging ? c.dim('  (staging)') : v.edit !== null ? c.dim(`  (edit #${v.edit})`) : ''}\n`;
+    }
+  }
+  if (s.sync) {
+    const y = s.sync;
+    out += '\n' + c.bold('sync') + '\n';
+    out += `  ${y.copy ? `a copy oak sync fetched from ${y.copy.machine}` : 'this machine\u2019s own'}\n`;
+    out += `  generation   ${y.generation ?? '—'}${y.generation ? c.dim(y.generationMarked ? '   (written down)' : '   (not written down by oak sync yet)') : ''}\n`;
+    out += `  last synced  ${y.lastSyncMs ? t(y.lastSyncMs) : 'never'}\n`;
+  }
+  process.stdout.write(out);
 }
 
 /** SSH options every remote step of `machine add`, `--machine` and `update` shares: never prompt (a
@@ -1294,6 +1406,47 @@ function sshMux(target: string): string[] {
   opts = core.sshMuxOptions(core.spawnToolSync('ssh', ['-G', target], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'], direct: true, env: core.machineSshEnv() }));
   sshMuxAsked.set(target, opts);
   return opts;
+}
+
+/** ssh's own words for a connection it never made, through a jump host or not, a login it was refused, or one the server
+ *  ended: the command did not run in a login shell there, so a probe would not either. */
+const SSH_NEVER_RAN = /^(?:ssh: |kex_exchange_identification: |Host key verification failed\.|Connection (?:closed|reset) by |Connection timed out|Connection to \S+ (?:port \d+ timed out|closed by remote host)|channel \d+: open failed|stdio forwarding failed|Received disconnect from |Disconnected from |\S*:? ?Permission denied)/m;
+
+/** Per ssh target, whether the Windows probe found Windows there, asked at most once per process. */
+const windowsProbed = new Map<string, Promise<boolean>>();
+/** After OAK's POSIX command to the saved machine at `target` ended with `code` and without its receipt: is the machine
+ *  a Windows host, whose cmd.exe login refuses that command with exit 255 and PowerShell's with 1? Asked of a machine
+ *  with no record (saved before OAK recorded platforms, or with herdr alone), once ssh reached it, by the PowerShell
+ *  probe (core machine-shell.ts), whose answer is positive evidence or none. Windows is recorded, and the caller runs
+ *  its command again through the bootstrap. */
+function foundWindows(target: string, stderr: string, code: number | null): Promise<boolean> {
+  const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
+  if ((code !== 255 && code !== 1) || core.machinePlatform(target) === 'windows' || SSH_NEVER_RAN.test(stderr)) return Promise.resolve(false);
+  let asked = windowsProbed.get(target);
+  if (!asked) {
+    asked = new Promise<boolean>((resolve) => {
+      let child: ReturnType<typeof core.spawnTool>;
+      try {
+        child = core.spawnTool('ssh', ['-T', '-n', ...SSH_OPTS, '-o', 'ControlMaster=no', target, core.windowsProbeCommand()], { stdio: ['ignore', 'pipe', 'ignore'], direct: true, windowsHide: true, env: core.machineSshEnv() });
+      } catch {
+        resolve(false);
+        return;
+      }
+      let out = '';
+      child.stdout?.setEncoding('utf8');
+      child.stdout?.on('data', (d: string) => { out += d; });
+      const timer = setTimeout(() => { child.kill(); resolve(false); }, 30_000);
+      child.on('error', () => { clearTimeout(timer); resolve(false); });
+      child.on('close', () => {
+        clearTimeout(timer);
+        const found = core.parseWindowsProbe(out) !== null;
+        if (found) core.recordMachinePlatform(target, 'windows');
+        resolve(found);
+      });
+    });
+    windowsProbed.set(target, asked);
+  }
+  return asked;
 }
 
 /** Why ssh, or scp, which runs it, failed, in its own words: the last two lines of its stderr that can say
@@ -1361,11 +1514,38 @@ function stopDetachedOnSignals(): void {
  *  for a session whose store and files live there, `search`, with which the terminal app's session picker
  *  matches what was said in that machine's conversations, and `__tab-sync`, with which the terminal app has a
  *  saved machine name its own session's herdr tab. `prompt` and `agent start` are deliberately absent:
- *  their `--machine` is herdr's (deliver to, or start in, that machine's pane) and keeps that meaning. */
-const MACHINE_VERBS = new Set(['processes', 'fleet', 'views', 'review', 'list', 'sessions', 'prompts', 'conversation', 'feed', 'multitask', 'subagents', 'diff', 'keep', 'undo', 'redo', 'resolve', 'clean', 'task-keep', 'task-undo', 'task-clear', 'chat-context', 'comment', 'quote', 'ignore', 'search', '__tab-sync', 'editor-review', 'locate', 'install-extensions']);
+ *  their `--machine` is herdr's (deliver to, or start in, that machine's pane) and keeps that meaning.
+ *  The second line: every other read of one session's store or transcript (its export, summary, actions, raw
+ *  blobs, observations, metrics, timeline, egress, risk, tree, change map, siblings and stats, its usage, and its
+ *  journal), and `assign`, a decision as `keep` is. */
+const MACHINE_VERBS = new Set(['processes', 'fleet', 'views', 'review', 'list', 'sessions', 'prompts', 'conversation', 'feed', 'multitask', 'subagents', 'diff', 'keep', 'undo', 'redo', 'resolve', 'clean', 'task-keep', 'task-undo', 'task-clear', 'chat-context', 'comment', 'quote', 'ignore', 'search', '__tab-sync', 'editor-review', 'locate', 'install-extensions',
+  'export', 'summary', 'actions', 'trace', 'blob', 'insights', 'observe', 'observations', 'metrics', 'timeline', 'egress', 'risk', 'footprint', 'capabilities', 'tree', 'changemap', 'siblings', 'agents', 'stats', 'usage', 'oplog', 'assign']);
+/** The verbs that read `--machine` themselves, with a meaning of their own: herdr's machine (`prompt`, `agent`), the
+ *  machine to attach to, sync with or ask the database about (`attach`, `sync`, `query`, `finding list`), and another
+ *  machine's raised hand (`notify --host`). Every other verb given `--machine` is refused (main): it would answer from
+ *  this machine as if from that one. Not forwarded either: `analyze`, `recap` and `suggest` run this machine's Claude
+ *  Code, `tasklog` reads this workspace, `machine` and `update` manage the machines saved here (update reaches every
+ *  one of them), and the rest manage this machine's install, store and terminal app. */
+const OWN_MACHINE_VERBS = new Set(['prompt', 'agent', 'attach', 'sync', 'query', 'notify']);
+
+/** Whether `oak <cmd> …rest` names a saved machine it neither runs on (MACHINE_VERBS) nor reads itself. */
+function machineRefused(cmd: string, rest: string[]): boolean {
+  // An unknown verb is answered as unknown, and an internal one (`__…`, none of them in KNOWN_VERBS) is left alone.
+  if (!KNOWN_VERBS.has(cmd) || MACHINE_VERBS.has(cmd) || OWN_MACHINE_VERBS.has(cmd) || (cmd === 'finding' && rest[0] === 'list')) return false;
+  return rest.some((a) => a === '--machine' || a.startsWith('--machine='));
+}
 /** End to end, for one command on a saved machine. A cold review read there takes seconds;
  *  connection setup allows 8 s; OAK_MACHINE_TIMEOUT_MS can extend this command deadline. */
 const MACHINE_TIMEOUT_MS = 120_000;
+/** `export` on a saved machine, end to end: it builds the whole trace there (every edit's diff, up to the trace's
+ *  64 MB budget of diff text, and the transcript's actions), then sends it through ssh's stdout. Read-only, so a long
+ *  wait risks nothing, and the time grows with the session and the link: 70 MB takes about a minute at 10 Mbit/s. */
+const EXPORT_TIMEOUT_MS = 600_000;
+/** `agent start` on a saved machine, end to end: longer than the start's own waits there (core startDelegatedAgent:
+ *  its shell 30 s; herdr's start 95 s, then 10 s to find the CLI; the shared Codex server 2 × 10 s and herdr's report
+ *  of its pane 15 s; the composer 120 s; herdr naming the agent 30 s and 1 s; a turn at work 60 s — 381 s), with room for
+ *  ssh, the CLI's own start and herdr's answers. */
+const AGENT_START_TIMEOUT_MS = 600_000;
 
 /**
  * `oak <verb> … --machine <label>` — one session verb, run where the session's store and files are.
@@ -1379,8 +1559,10 @@ const MACHINE_TIMEOUT_MS = 120_000;
  * stdout would corrupt the JSON; each argument is single-quoted for the remote shell, so a comment or
  * a path with spaces arrives as one argument, unexpanded.
  */
-async function forwardToMachine(verb: string, args: string[]): Promise<void> {
+async function forwardToMachine(verb: string, args: string[], out?: string): Promise<void> {
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
+  const fs = require('fs') as typeof import('fs');
+  const path = require('path') as typeof import('path');
   const isMachine = (a: string) => a === '--machine' || a.startsWith('--machine=');
   const at = args.findIndex(isMachine);
   const inline = args[at]?.startsWith('--machine=');
@@ -1410,10 +1592,11 @@ async function forwardToMachine(verb: string, args: string[]): Promise<void> {
     : args.includes('--units') || (verb === 'diff' && args.includes('--json')) || (verb === 'comment' && (args[0] === 'mark-sent' || args.some(a => a.startsWith('--text=')))) ? 1 : 0;
   const marker = 'OAK_EXIT_' + require('crypto').randomBytes(12).toString('hex') + ':';
   const conversationProtocol = verb === 'conversation';
+  const refused = (what: string): string => `oak: update OAK on ${m.label} — this build does not support the requested ${what} protocol`;
   const check = conversationProtocol
-    ? `if [ "$(oak __conversation-protocol 2>/dev/null)" != 1 ]; then printf '%s\n' ${quote('oak: update OAK on ' + m.label + ' — this build does not support the requested conversation protocol')} >&2; exit 78; fi; `
+    ? `if [ "$(oak __conversation-protocol 2>/dev/null)" != 1 ]; then printf '%s\n' ${quote(refused('conversation'))} >&2; exit 78; fi; `
     : reviewLevel
-    ? `level=$(oak __review-protocol --level 2>/dev/null); case "$level" in ''|*[!0-9]*) level=0 ;; esac; if [ "$level" -lt ${reviewLevel} ]; then printf '%s\n' ${quote('oak: update OAK on ' + m.label + ' — this build does not support the requested review protocol')} >&2; exit 78; fi; `
+    ? `level=$(oak __review-protocol --level 2>/dev/null); case "$level" in ''|*[!0-9]*) level=0 ;; esac; if [ "$level" -lt ${reviewLevel} ]; then printf '%s\n' ${quote(refused('review'))} >&2; exit 78; fi; `
     : '';
   // The final, private stderr marker distinguishes the remote program's exit 255 from SSH's 255.
   // It is removed below; the program's stdout, stderr and exit status remain unchanged.
@@ -1424,108 +1607,199 @@ async function forwardToMachine(verb: string, args: string[]): Promise<void> {
   // command the remote prints ("not recorded … --record-only") runs from here. An older build there
   // ignores both.
   const remote = core.remoteShellCommand(`env PATH="${core.MACHINE_PATH}" CLAUDE_OBSERVATORY_NO_UPDATE_CHECK=1 OAK_FORWARDED=1 OAK_FORWARDED_MACHINE=${quote(label)} sh -c ${quote(script)} oak ${argv.map(quote).join(' ')}`);
+  // On a Windows host the same run goes through the Node bootstrap (core machine-shell.ts), its request on stdin's
+  // first line, with the same gate and the same receipt.
+  const request = core.windowsOakRequest({
+    steps: [{ argv }], marker,
+    env: { CLAUDE_OBSERVATORY_NO_UPDATE_CHECK: '1', OAK_FORWARDED: '1', OAK_FORWARDED_MACHINE: label },
+    ...(conversationProtocol ? { need: { argv: ['__conversation-protocol'], min: 1, exact: true, msg: refused('conversation') } }
+      : reviewLevel ? { need: { argv: ['__review-protocol', '--level'], min: reviewLevel, msg: refused('review') } } : {}),
+  });
   const env = core.machineSshEnv();
-  const configured = Number(process.env.OAK_MACHINE_TIMEOUT_MS);
-  const timeout = Number.isInteger(configured) && configured > 0 && configured <= 2147483647
-    ? configured : MACHINE_TIMEOUT_MS;
-  // -T: never a remote terminal, even where ssh_config asks for one (a pty turns \n into \r\n). stdin
-  // is forwarded only to a verb told to read it (`ignore --stdin`): unforwarded, the remote read no
-  // paths, and ssh must not swallow the caller's otherwise. `direct`: ssh is a real executable, and the
-  // Windows shell route would drop the command's double quotes.
-  // To a terminal, the remote's stdout passes through this side's output filter: the remote sees a pipe
-  // and leaves its machine formats unfiltered, and an older build there filters nothing.
-  // `detached` (POSIX; on Windows it would give ssh a console window of its own): ssh runs in a session of
-  // its own, so a terminal's ctrl+c or hangup reaches this process alone, whose handlers below stop ssh and
-  // end by the signal. Once its session is up, ssh catches both and exits 255: signalled too, it could
-  // close first, and the command then named the machine unreachable and exited 255, which a shell loop
-  // around it read as handled, and went on. Out of the terminal's jobs, ssh must not read the terminal
-  // either: ctrl+z stops this process and not ssh, which went on reading what was then typed to the
-  // shell. This process reads stdin and hands it on.
-  const readsStdin = verb === 'locate' || args.includes('--stdin');
-  // windowsHide: false — on Windows ssh shares this command's console: a terminal's, where a jump host's ssh asks its
-  // questions, or the unseen one an editor runs this command in, so it opens no window either way. Hidden, with every
-  // stdio a pipe, it got an unseen console of its own, where a jump host's question waited out the deadline.
-  const child = core.spawnTool('ssh', ['-T', ...SSH_OPTS, ...sshMux(m.target), m.target, remote], { stdio: [readsStdin ? 'pipe' : 'ignore', isTTY() ? 'pipe' : 'inherit', 'pipe'], direct: true, env, detached: process.platform !== 'win32', windowsHide: false });
-  if (readsStdin && child.stdin) {
-    child.stdin.on('error', () => { /* ssh closed first: its close below reports why */ });
-    process.stdin.pipe(child.stdin);
+  const timeout = machineTimeout(verb === 'agent' && args[0] === 'start' ? AGENT_START_TIMEOUT_MS : verb === 'export' ? EXPORT_TIMEOUT_MS : MACHINE_TIMEOUT_MS);
+  // `--out <file>` (taken off the command before it gets here, so the remote writes no file): its stdout goes to a
+  // partial file beside it, which becomes the file only once the remote ends with 0 and its answer is whole, and is
+  // removed on any other end. A file of that name is never left half written.
+  const partialFile = out ? path.join(path.dirname(path.resolve(out)), `.${path.basename(out)}.oak-${process.pid}-${require('crypto').randomBytes(4).toString('hex')}.partial`) : null;
+  let landed = false;
+  const dropPartial = (): void => {
+    if (partialFile && !landed) try { fs.rmSync(partialFile, { force: true }); } catch { /* gone already */ }
+  };
+  let sink: number | null = null;
+  if (partialFile) {
+    try { sink = fs.openSync(partialFile, 'wx'); } catch (e) { fail(`could not write ${relFile(path.resolve(out!))}: ${String((e as Error)?.message || e)}`); }
   }
+  // stdin is forwarded only to a verb told to read it (`ignore --stdin`, `locate`): unforwarded, the remote read no
+  // paths, and ssh must not swallow the caller's otherwise. It is read whole before ssh starts, as every such verb reads
+  // it there before it writes: a run repeated through the bootstrap (a Windows host found by its first failure) sends
+  // it again, after the request line.
+  const readsStdin = verb === 'locate' || args.includes('--stdin');
+  const input = readsStdin ? await new Promise<Buffer>((resolve) => {
+    const chunks: Buffer[] = [];
+    process.stdin.on('data', (d: Buffer) => chunks.push(d));
+    process.stdin.on('end', () => resolve(Buffer.concat(chunks)));
+    process.stdin.on('error', () => resolve(Buffer.concat(chunks)));
+  }) : null;
+  let child: ReturnType<typeof core.spawnTool> | null = null;
   // Told to stop (the terminal app's deadline sends SIGTERM, ctrl+c sends SIGINT), ssh stops with it:
   // otherwise it outlives this process, reparented, until the remote command ends. That command is not
   // stopped: without a terminal, sshd does not signal it, so a search there may still finish there.
   for (const [sig, n] of SSH_STOP_SIGNALS) {
     process.once(sig, () => {
-      child.kill();
+      child?.kill();
+      dropPartial();
       endBySignal(sig, n);
     });
   }
   // So does any other exit (an uncaught exception), unless a handler above has stopped it already.
-  process.once('exit', () => { if (!child.killed) child.kill(); });
-  child.stdout?.setEncoding('utf8');
-  // Whole lines at a time: the filter reads a line on its own, and an escape sequence that one read of
-  // the pipe split in two it took for two broken ones, printing what was left of them (`[31m`).
-  // A line longer than 64 KB goes out without waiting for its end, less a trailing escape sequence
-  // still incomplete: held whole, one without a newline grew until the process ran out of memory.
-  const HOLD_MAX = 64 * 1024;
-  let partial: string[] = [];
-  let held = 0;
-  // A patch printed for a person shows a bidirectional control or zero-width character in the file as the mark that
-  // names it, as `oak diff` does here: the saved machine prints `--patch` into its pipe byte for byte, and the filter
-  // on this terminal would drop them.
-  const write = verb === 'diff' && args.includes('--patch') && isTTY() ? (text: string) => process.stdout.write(core.revealHidden(text, true)) : (text: string) => process.stdout.write(text);
-  child.stdout?.on('data', (d: string) => {
-    const cut = d.lastIndexOf('\n') + 1;
-    if (!cut) {
-      partial.push(d);
-      if ((held += d.length) <= HOLD_MAX) return;
-      const text = partial.join('');
-      // eslint-disable-next-line no-control-regex
-      const open = /\x1b(?:\[[0-9;:?<>!]*|\][^\x07\x1b]*|[PX^_][^\x1b]*|[()])?$/.exec(text);
-      const keep = open && open[0].length < HOLD_MAX ? open.index : text.length;
-      write(text.slice(0, keep));
-      partial = keep < text.length ? [text.slice(keep)] : [];
-      held = text.length - keep;
-      return;
+  process.once('exit', () => { if (child && !child.killed) child.kill(); dropPartial(); });
+  const start = (windows: boolean): void => {
+    // -T: never a remote terminal, even where ssh_config asks for one (a pty turns \n into \r\n). `direct`: ssh is a
+    // real executable, and the Windows shell route would drop the command's double quotes.
+    // To a terminal, the remote's stdout passes through this side's output filter: the remote sees a pipe
+    // and leaves its machine formats unfiltered, and an older build there filters nothing.
+    // `detached` (POSIX; on Windows it would give ssh a console window of its own): ssh runs in a session of
+    // its own, so a terminal's ctrl+c or hangup reaches this process alone, whose handlers above stop ssh and
+    // end by the signal. Once its session is up, ssh catches both and exits 255: signalled too, it could
+    // close first, and the command then named the machine unreachable and exited 255, which a shell loop
+    // around it read as handled, and went on. Out of the terminal's jobs, ssh must not read the terminal
+    // either: ctrl+z stops this process and not ssh, which went on reading what was then typed to the
+    // shell. This process reads stdin and hands it on.
+    // windowsHide: false — on Windows ssh shares this command's console: a terminal's, where a jump host's ssh asks its
+    // questions, or the unseen one an editor runs this command in, so it opens no window either way. Hidden, with every
+    // stdio a pipe, it got an unseen console of its own, where a jump host's question waited out the deadline.
+    const ssh = core.spawnTool('ssh', ['-T', ...SSH_OPTS, ...sshMux(m.target), m.target, windows ? core.windowsOakCommand() : remote], { stdio: [windows || input ? 'pipe' : 'ignore', isTTY() || sink !== null ? 'pipe' : 'inherit', 'pipe'], direct: true, env, detached: process.platform !== 'win32', windowsHide: false });
+    child = ssh;
+    if (ssh.stdin) {
+      ssh.stdin.on('error', () => { /* ssh closed first: its close below reports why */ });
+      if (windows) ssh.stdin.write(request);
+      ssh.stdin.end(input ?? undefined);
     }
-    write(partial.join('') + d.slice(0, cut));
-    partial = cut < d.length ? [d.slice(cut)] : [];
-    held = d.length - cut;
-  });
-  child.stdout?.on('end', () => { if (partial.length) write(partial.join('')); });
-  const errChunks: Buffer[] = [];
-  child.stderr?.on('data', (d: Buffer) => errChunks.push(d));
-  let timedOut = false;
-  let killTimer: ReturnType<typeof setTimeout> | undefined;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    child.kill();
-    killTimer = setTimeout(() => child.kill('SIGKILL'), 1000);
-    killTimer.unref();
-  }, timeout);
-  child.on('error', (e: Error) => {
-    clearTimeout(timer);
-    fail(`could not run ssh: ${e.message}`);
-  });
-  child.on('close', (code: number | null) => {
-    clearTimeout(timer);
-    clearTimeout(killTimer);
-    let err = Buffer.concat(errChunks).toString('utf8');
-    const missing = err.endsWith(`\n${marker}missing\n`);
-    if (missing) err = err.slice(0, -(`\n${marker}missing\n`).length);
-    const receipt = err.match(new RegExp('\\n' + marker + '(\\d+)\\n$'));
-    if (receipt) err = err.slice(0, -receipt[0].length);
-    const reason = sshReason(err);
-    const refuse = (status: number, msg: string): never => {
-      process.stderr.write(c.red('oak: ') + msg + '\n');
-      process.exit(status);
-    };
-    if (timedOut) refuse(124, `${m.label} did not finish within ${timeout / 1000} s (OAK_MACHINE_TIMEOUT_MS); a decision may already have run — refresh before retrying`);
-    // Without the completion receipt, 255 is an SSH failure, not a remote program result.
-    if (code === 255 && !receipt) refuse(255, `${m.label} is not reachable over ssh (${m.target})${reason ? `: ${reason}` : ''}`);
-    if (code === 127 && (missing || (!receipt && /(?:oak: (?:not found|No such file)|(?:env|sh):.*oak.*(?:not found|No such file))/.test(err)))) refuse(127, `OAK is not installed on ${m.label} — run \`oak machine add ${m.label} ${m.target}\` from here`);
-    process.stderr.write(err);
-    process.exit(code ?? 1);
-  });
+    // To `--out`: the bytes as they come, unfiltered, as the verb here writes its file.
+    // A second start (a Windows host found by the first's failure) begins the file again.
+    if (sink !== null) {
+      const fd = sink;
+      let at = 0;
+      fs.ftruncateSync(fd, 0);
+      ssh.stdout?.on('data', (d: Buffer) => { fs.writeSync(fd, d, 0, d.length, at); at += d.length; });
+    } else ssh.stdout?.setEncoding('utf8');
+    // Whole lines at a time: the filter reads a line on its own, and an escape sequence that one read of
+    // the pipe split in two it took for two broken ones, printing what was left of them (`[31m`).
+    // A line longer than 64 KB goes out without waiting for its end, less a trailing escape sequence
+    // still incomplete: held whole, one without a newline grew until the process ran out of memory.
+    const HOLD_MAX = 64 * 1024;
+    let partial: string[] = [];
+    let held = 0;
+    // A patch printed for a person shows a bidirectional control or zero-width character in the file as the mark that
+    // names it, as `oak diff` does here: the saved machine prints `--patch` into its pipe byte for byte, and the filter
+    // on this terminal would drop them.
+    const write = verb === 'diff' && args.includes('--patch') && isTTY() ? (text: string) => process.stdout.write(core.revealHidden(text, true)) : (text: string) => process.stdout.write(text);
+    if (sink === null) ssh.stdout?.on('data', (d: string) => {
+      const cut = d.lastIndexOf('\n') + 1;
+      if (!cut) {
+        partial.push(d);
+        if ((held += d.length) <= HOLD_MAX) return;
+        const text = partial.join('');
+        // eslint-disable-next-line no-control-regex
+        const open = /\x1b(?:\[[0-9;:?<>!]*|\][^\x07\x1b]*|[PX^_][^\x1b]*|[()])?$/.exec(text);
+        const keep = open && open[0].length < HOLD_MAX ? open.index : text.length;
+        write(text.slice(0, keep));
+        partial = keep < text.length ? [text.slice(keep)] : [];
+        held = text.length - keep;
+        return;
+      }
+      write(partial.join('') + d.slice(0, cut));
+      partial = cut < d.length ? [d.slice(cut)] : [];
+      held = d.length - cut;
+    });
+    ssh.stdout?.on('end', () => { if (sink === null && partial.length) write(partial.join('')); });
+    const errChunks: Buffer[] = [];
+    ssh.stderr?.on('data', (d: Buffer) => errChunks.push(d));
+    let timedOut = false;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      ssh.kill();
+      killTimer = setTimeout(() => ssh.kill('SIGKILL'), 1000);
+      killTimer.unref();
+    }, timeout);
+    ssh.on('error', (e: Error) => {
+      clearTimeout(timer);
+      fail(`could not run ssh: ${e.message}`);
+    });
+    ssh.on('close', (code: number | null) => {
+      clearTimeout(timer);
+      clearTimeout(killTimer);
+      let err = Buffer.concat(errChunks).toString('utf8');
+      const missing = err.endsWith(`\n${marker}missing\n`);
+      if (missing) err = err.slice(0, -(`\n${marker}missing\n`).length);
+      const receipt = err.match(new RegExp('\\n' + marker + '(\\d+)\\n$'));
+      if (receipt) err = err.slice(0, -receipt[0].length);
+      const refuse = (status: number, msg: string): never => {
+        process.stderr.write(c.red('oak: ') + msg + '\n');
+        process.exit(status);
+      };
+      if (timedOut) refuse(124, `${m.label} did not finish within ${timeout / 1000} s (OAK_MACHINE_TIMEOUT_MS); a decision may already have run — refresh before retrying`);
+      // The remote's answer, whole, becomes the `--out` file, with the confirmation the verb prints here.
+      const landOut = (): void => {
+        fs.closeSync(sink!);
+        const dest = path.resolve(out!);
+        const body = fs.readFileSync(partialFile!);
+        let wrote = `wrote ${relFile(dest)} (${body.length} bytes)`;
+        if (verb === 'export') {
+          let trace: { edits?: unknown[]; actions?: unknown[] };
+          try { trace = JSON.parse(body.toString('utf8')); } catch { return refuse(1, `${m.label} answered \`oak export\` with ${body.length} bytes that are not a trace; nothing was written to ${relFile(dest)}`); }
+          wrote = `wrote the full session trace to ${relFile(dest)} (${trace.edits?.length ?? 0} edit(s), ${trace.actions?.length ?? 0} action(s))`;
+        }
+        fs.renameSync(partialFile!, dest);
+        landed = true;
+        process.stdout.write(c.green('✓ ') + wrote + '\n');
+      };
+      const finish = (): void => {
+        const reason = sshReason(err);
+        // Without the completion receipt, 255 is an SSH failure, not a remote program result.
+        if (code === 255 && !receipt) refuse(255, `${m.label} is not reachable over ssh (${m.target})${reason ? `: ${reason}` : ''}`);
+        if (code === 127 && (missing || (!receipt && /(?:oak: (?:not found|No such file)|(?:env|sh):.*oak.*(?:not found|No such file))/.test(err)))) refuse(127, `OAK is not installed on ${m.label} — run \`oak machine add ${m.label} ${m.target}\` from here`);
+        process.stderr.write(err);
+        if (sink !== null && code === 0) landOut();
+        process.exit(code ?? 1);
+      };
+      // No receipt from the POSIX command: a Windows host saved before OAK recorded platforms refuses it in its login
+      // shell, and is asked once whether it is one, then asked again through the bootstrap.
+      if (!windows && !receipt && !missing) void foundWindows(m.target, err, code).then((found) => (found ? start(true) : finish()));
+      else finish();
+    });
+  };
+  start(core.machinePlatform(m.target) === 'windows');
+}
+
+/** The verbs that change a session's store, its files or its comments, or write beside its store (`analyze`, `recap`
+ *  and `suggest` keep their results in it): refused for another machine's session read from the copy oak sync keeps
+ *  here, whose paths are that machine's (refuseReplicaWrite). `comment`, `ignore` and `oplog` write only in some forms. */
+const REPLICA_WRITES = new Set(['keep', 'undo', 'redo', 'resolve', 'clean', 'task-keep', 'task-undo', 'task-clear', 'assign', 'analyze', 'recap', 'suggest']);
+
+function refuseReplicaWrite(cmd: string, rest: string[]): void {
+  if (!rest.some((a) => a === '--session' || a.startsWith('--session='))) return;
+  const sub = rest.find((a) => !a.startsWith('--')) ?? 'list';
+  const writes = REPLICA_WRITES.has(cmd) || (cmd === 'comment' && sub !== 'list' && sub !== 'compose')
+    || (cmd === 'ignore' && !rest.includes('--dry-run') && !rest.includes('--stdin') && !rest.some((a) => a === '--check' || a.startsWith('--check=')))
+    || (cmd === 'oplog' && rest.includes('--revert-last'));
+  if (!writes) return;
+  const session = getSessionId(rest);
+  if (replicaSource) fail(`session ${session} is ${replicaSource.machine}'s session, which oak sync fetched here: this machine holds a read-only copy, and its file paths are ${replicaSource.machine}'s — run \`oak ${cmd}\` on ${replicaSource.machine}`);
+}
+
+/** The reads a person or a script runs once, whose empty answer for an id this machine holds nothing of (a mistyped
+ *  id, a prefix of none) read as a real empty session: `export` wrote an empty trace and `summary` reported 0 edits,
+ *  both with exit 0. The views the terminal app and the editors poll keep their empty answer: they ask for a session
+ *  as soon as it is named, before it has written anything (the status line's `usage --session`, a new agent's view). */
+const ONE_SHOT_READS = new Set(['export', 'summary', 'list', 'timeline', 'actions', 'trace', 'metrics', 'insights', 'oplog']);
+
+function requireSessionHere(rest: string[]): void {
+  const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
+  if (!rest.some((a) => a === '--session' || a.startsWith('--session='))) return; // the cwd's own session: as it was
+  const session = getSessionId(rest);
+  if (!core.sessionHere(session)) fail(`no session ${session} on this machine: no tracelet, transcript or copy oak sync fetched — check the id (\`oak sessions\` lists them), or read it where it ran (\`--machine <label>\`)`);
 }
 
 /**
@@ -1540,8 +1814,11 @@ async function forwardToMachine(verb: string, args: string[]): Promise<void> {
  */
 function enterSessionWorkspace(args: string[]): void {
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
-  const id = flagValue(args, '--session');
+  const given = flagValue(args, '--session');
   try {
+    // A prefix (the 8 characters the surfaces show) names its session here, as getSessionId reads it.
+    const full = given && core.isSafeSessionId(given) && !core.sessionHere(given) ? core.sessionIdsWithPrefix(given) : [];
+    const id = full.length === 1 ? full[0] : given;
     const dir = id && core.isSafeSessionId(id) ? core.sessionWorkspace(id) : null;
     if (dir) process.chdir(dir);
   } catch {
@@ -1569,7 +1846,8 @@ async function cmdAttach(args: string[]): Promise<void> {
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
   const bin = core.findHerdrBin();
   if (!bin) fail('herdr is not installed on this machine — run `oak doctor --fix` first');
-  const label = args.find((a) => !a.startsWith('-'));
+  // The machine: `--machine <label>`, or the first word that is not a flag's value.
+  const label = flagValue(args, '--machine') ?? args.find((a, i) => !a.startsWith('-') && args[i - 1] !== '--machine');
   let target: string | undefined;
   let session: string | undefined;
   if (label) {
@@ -1656,20 +1934,38 @@ async function cmdMachine(args: string[]): Promise<void> {
 
   process.stdout.write(c.dim(`probing ${target} …\n`));
   const un = ssh('uname -s; uname -m');
-  if (un.status !== 0) fail(`could not reach ${target}: ${why(un)}`);
-  const [sysname = '', machine = ''] = String(un.stdout).trim().split('\n').map((l) => l.trim());
-  const windows = /^(MINGW|MSYS|CYGWIN)/i.test(sysname);
-  // This one command deliberately travels on the command line: later commands (including herdr's own)
-  // need a login shell that preserves quoting. The install scripts themselves travel on stdin.
-  const quoting = core.spawnToolSync('ssh', ['-T', '-n', ...SSH_OPTS, ...sshMux(target), target,
-    'x="a b"; [ "$x" = "a b" ] && printf \'oak-shell-ok\\n\''],
-    { encoding: 'utf8', timeout: 120000, stdio: ['ignore', 'pipe', 'pipe'], direct: true, env, windowsHide: false });
-  if (quoting.status !== 0 || String(quoting.stdout).trim() !== 'oak-shell-ok') {
-    fail(`the SSH login shell on ${target} does not preserve shell quoting: ${why(quoting)} — Windows OpenSSH using the WSL launcher as its login shell can cause this; connect to the distro's own sshd instead`);
+  const [sysname = '', machine = ''] = un.status === 0 ? String(un.stdout).trim().split('\n').map((l) => l.trim()) : [];
+  // A login that cannot run `sh` (Windows OpenSSH's default, cmd.exe, or PowerShell) is asked as herdr asks it, in
+  // PowerShell (core machine-shell.ts). From here on OAK reaches it through the Node bootstrap, and copies nothing there.
+  let win: import('@oak-observatory/core').WindowsProbe | null = null;
+  if (un.status !== 0 || !sysname) {
+    // ssh's own failure (no connection, no login): the probe would meet it too.
+    if (SSH_NEVER_RAN.test(String(un.stderr ?? ''))) fail(`could not reach ${target}: ${why(un)}`);
+    const asked = core.spawnToolSync('ssh', ['-T', '-n', ...SSH_OPTS, ...sshMux(target), target, core.windowsProbeCommand()],
+      { encoding: 'utf8', timeout: 120000, stdio: ['ignore', 'pipe', 'pipe'], direct: true, env, windowsHide: false });
+    win = core.parseWindowsProbe(String(asked.stdout ?? ''));
+    if (!win) fail(`could not reach ${target}: ${why(un)}`);
+    process.stdout.write(c.dim(`${target} is a Windows host (${win.arch})\n`));
   }
-  const probe = ssh('if [ -f "$HOME/.local/bin/herdr/herdr.exe" ]; then "$HOME/.local/bin/herdr/herdr.exe" --version; elif [ -f "$HOME/.local/bin/herdr" ]; then "$HOME/.local/bin/herdr" --version; elif command -v herdr >/dev/null 2>&1; then herdr --version; fi');
-  if (probe.status !== 0) fail(`could not probe herdr on ${target}: ${why(probe)}`);
-  const already = core.parseHerdrVersion(probe.stdout);
+  if (/^(MINGW|MSYS|CYGWIN)/i.test(sysname)) {
+    fail(`the SSH login shell on ${target} is ${sysname}: herdr does not support a Git Bash, MSYS2 or Cygwin SSH login shell on Windows; use Windows OpenSSH's default shell (cmd.exe) or PowerShell, then re-run \`oak machine add ${label} ${target}\``);
+  }
+  const windows = win !== null;
+  let already: string | null;
+  if (win) already = core.parseHerdrVersion(win.herdr ?? '');
+  else {
+    // This one command deliberately travels on the command line: later commands (including herdr's own)
+    // need a login shell that preserves quoting. The install scripts themselves travel on stdin.
+    const quoting = core.spawnToolSync('ssh', ['-T', '-n', ...SSH_OPTS, ...sshMux(target), target,
+      'x="a b"; [ "$x" = "a b" ] && printf \'oak-shell-ok\\n\''],
+      { encoding: 'utf8', timeout: 120000, stdio: ['ignore', 'pipe', 'pipe'], direct: true, env, windowsHide: false });
+    if (quoting.status !== 0 || String(quoting.stdout).trim() !== 'oak-shell-ok') {
+      fail(`the SSH login shell on ${target} does not preserve shell quoting: ${why(quoting)} — Windows OpenSSH using the WSL launcher as its login shell can cause this; connect to the distro's own sshd instead`);
+    }
+    const probe = ssh('if [ -f "$HOME/.local/bin/herdr" ]; then "$HOME/.local/bin/herdr" --version; elif command -v herdr >/dev/null 2>&1; then herdr --version; fi');
+    if (probe.status !== 0) fail(`could not probe herdr on ${target}: ${why(probe)}`);
+    already = core.parseHerdrVersion(probe.stdout);
+  }
   if (windows) {
     // An older herdr there is refused below (lock.version), with how to install it on Windows.
     const minimum = '0.9.2';
@@ -1744,11 +2040,17 @@ async function cmdMachine(args: string[]): Promise<void> {
   } else if (byLabel || byTarget) {
     process.stdout.write(c.dim(`machine ${label} → ${target} already saved in herdr\n`));
   } else {
+    // herdr looks for herdr.exe on a Windows host on PATH (or as a running server) when it saves the machine, and its ssh
+    // connection keeps the environment it logged in with for ten minutes: after a failed save, the host's PATH fixed, the
+    // next save failed too. So OAK asks for the fix before herdr connects.
+    if (win && !win.herdrOnPath)
+      fail(`herdr on ${target} is not on its PATH, where herdr looks for it when it saves the machine — run \`oak doctor --fix\` on ${target}, which adds herdr's folder to the user PATH, then re-run \`oak machine add ${label} ${target}\``);
     const add = core.spawnToolSync(bin, ['machine', 'add', target, '--label', label], { stdio: 'inherit' });
-    if (add.status !== 0) fail(`\`herdr machine add\` failed (exit ${add.status ?? '?'}) — the remote binary is installed; re-run once the reason above is fixed`);
+    if (add.status !== 0) fail(`\`herdr machine add\` failed (exit ${add.status ?? '?'}) — ${win ? '' : 'the remote binary is installed; '}re-run once the reason above is fixed`);
     process.stdout.write(c.green('✓ ') + `machine ${label} → ${target}\n`);
   }
-  await installOakStack(target, __dirname, windows);
+  core.recordMachinePlatform(target, windows ? 'windows' : 'posix');
+  await installOakStack(target, __dirname, win);
   // A machine is saved now: sync is offered, until it is set up here.
   const st = core.syncStatus();
   if (!st.setUp && !st.backup && !core.keptPrefs().sync?.setupAt) {
@@ -1763,39 +2065,85 @@ async function cmdMachine(args: string[]): Promise<void> {
  * (core INDEX_NODES) is OAK's only extra remote runtime need; without it we WARN and leave herdr working rather than
  * fail the add.
  * `distDir` is this bundle's own directory (`__dirname`), which holds the index.js launcher, cli.js
- * (this CLI), capture.js + the sidecar assets.
+ * (this CLI), tui.js (the terminal app), capture.js, docs-open.js (the session docs opener) + the sidecar assets.
  */
-async function installOakStack(target: string, distDir: string, windows: boolean): Promise<void> {
+async function installOakStack(target: string, distDir: string, win: import('@oak-observatory/core').WindowsProbe | null): Promise<void> {
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
   const path = require('path');
   const env = core.machineSshEnv();
-  const ssh = (script: string) => core.spawnToolSync('ssh', ['-T', ...SSH_OPTS, ...sshMux(target), target, 'sh -s'], { input: script + '\n', encoding: 'utf8', timeout: 120000, direct: true, env, windowsHide: false });
-  const scp = (args: string[]) => core.spawnToolSync('scp', [...SSH_OPTS, ...sshMux(target), ...args], { encoding: 'utf8', timeout: 600000, stdio: ['ignore', 'pipe', 'pipe'], direct: true, env, windowsHide: false });
+  const sshTimeout = 120000, scpTimeout = 600000;
+  const ssh = (script: string) => core.spawnToolSync('ssh', ['-T', ...SSH_OPTS, ...sshMux(target), target, 'sh -s'], { input: script + '\n', encoding: 'utf8', timeout: sshTimeout, direct: true, env, windowsHide: false });
+  const scp = (args: string[]) => core.spawnToolSync('scp', [...SSH_OPTS, ...sshMux(target), ...args], { encoding: 'utf8', timeout: scpTimeout, stdio: ['ignore', 'pipe', 'pipe'], direct: true, env, windowsHide: false });
   const why = (r: { stderr?: string | Buffer; status: number | null }): string =>
     sshReason(String(r.stderr ?? '')) || `exit ${r.status ?? '?'}`;
+  const deadline = (r: ReturnType<typeof ssh>, timeout: number): string | null =>
+    (r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' ? `timed out after ${timeout / 1000} s` : null;
+  const sshFailure = (r: ReturnType<typeof ssh>, step: string, message: string): string => {
+    const timeout = deadline(r, sshTimeout);
+    return timeout ? `${timeout} ${step} on ${target}` : `${message}: ${why(r)}`;
+  };
+  const copyFailure = (r: ReturnType<typeof scp>, file: string): string => {
+    const timeout = deadline(r, scpTimeout);
+    return timeout ? `${timeout} copying ${file} to ${target}` : `could not copy ${file} to ${target}: ${why(r)}`;
+  };
+  const hooksComplete = (version: string, claude: ReturnType<typeof ssh>, codex: ReturnType<typeof ssh>, marker?: string): boolean => {
+    let complete = true;
+    for (const [flag, result] of [['--no-codex', claude], ['--codex', codex]] as const) {
+      const timeout = deadline(result, sshTimeout);
+      if (result.status === 0 && !timeout) continue;
+      complete = false;
+      const stderr = String(result.stderr ?? '').trimEnd();
+      const receipt = marker ? stderr.lastIndexOf(`\n${marker}`) : -1;
+      const last = (receipt === -1 ? stderr : stderr.slice(0, receipt)).trimEnd().split('\n').at(-1)?.trim();
+      const reason = timeout ?? `exit ${result.status ?? '?'}${last ? `: ${last}` : ''}`;
+      process.stderr.write(`oak: OAK runs on ${target} (${version}), but capture hook setup did not complete (oak init ${flag}): ${reason}\n`);
+    }
+    return complete;
+  };
+
+  if (win) {
+    // A Windows host: the OAK installed there (install.ps1 or npm), found and run by the Node bootstrap. Nothing is
+    // copied, and no shell startup file is edited.
+    if (!core.nodeRunsIndex(win.node ?? '')) {
+      process.stdout.write(c.yellow('! ') + `oak not installed on ${target}: needs ${core.INDEX_NODES} on its SSH login PATH (found ${win.node ?? 'none'}). herdr is set up; install that Node there and re-run \`oak machine add <label> ${target}\` to enable review + capture.\n`);
+      return;
+    }
+    const marker = 'OAK_EXIT_' + require('crypto').randomBytes(12).toString('hex') + ':';
+    const oak = (argv: string[]) => core.spawnToolSync('ssh', ['-T', ...SSH_OPTS, ...sshMux(target), target, core.windowsOakCommand()],
+      { input: core.windowsOakRequest({ steps: [{ argv }], marker, env: { CLAUDE_OBSERVATORY_NO_UPDATE_CHECK: '1' } }), encoding: 'utf8', timeout: sshTimeout, direct: true, env, windowsHide: false });
+    process.stdout.write(c.dim(`installing oak + capture hooks on ${target} …\n`));
+    const claude = oak(['init', '--no-codex']);
+    if (String(claude.stderr ?? '').endsWith(`\n${marker}missing\n`)) {
+      process.stdout.write(c.yellow('! ') + `oak not installed on ${target}: install OAK there with install.ps1 (in PowerShell: irm https://raw.githubusercontent.com/cell-observatory/oak-observatory/main/install.ps1 | iex), then re-run \`oak machine add <label> ${target}\`. herdr is set up.\n`);
+      return;
+    }
+    const codex = oak(['init', '--codex']);
+    const v = oak(['--version']);
+    const version = /^oak \S+/.exec(String(v.stdout ?? '').trim())?.[0];
+    const versionTimeout = deadline(v, sshTimeout);
+    if (versionTimeout) fail(`${versionTimeout} checking the oak version on ${target}`);
+    if (v.status !== 0 || !version) fail(`oak on ${target} did not run: ${core.failureLine(String(v.stderr ?? '').replace(new RegExp(`\\n${marker}\\d+\\n$`), '')) || why(v)}`);
+    if (hooksComplete(version, claude, codex, marker)) process.stdout.write(c.green('\u2713 ') + `oak on ${target} (${version}) + capture hooks\n`);
+    return;
+  }
 
   const nodeV = ssh(`PATH="${core.MACHINE_PATH}"; command -v node >/dev/null 2>&1 && node --version || true`);
-  if (nodeV.status !== 0) fail(`could not probe Node on ${target}: ${why(nodeV)}`);
+  if (nodeV.status !== 0) fail(sshFailure(nodeV, 'probing Node', `could not probe Node on ${target}`));
   if (!core.nodeRunsIndex(/v\d+\.\d+\.\d+/.exec(String(nodeV.stdout || ''))?.[0] ?? '')) {
     process.stdout.write(c.yellow('! ') + `oak not installed on ${target}: needs ${core.INDEX_NODES} (found ${String(nodeV.stdout).trim() || 'none'}). herdr is set up; install that Node there and re-run \`oak machine add <label> ${target}\` to enable review + capture.\n`);
     return;
   }
-  // npm's executable or link to a checkout is left alone. On Windows every OAK must be installed there:
-  // the POSIX launcher and standalone bundle below are not a native Windows installation.
+  // npm's executable or link to a checkout is left alone.
   const found = ssh(`PATH="${core.MACHINE_PATH}"; o=$(command -v oak 2>/dev/null) || exit 0; ` +
-    (windows ? '' : `[ "$o" = "$HOME/.local/bin/oak" ] && [ ! -L "$o" ] && grep -q '/.local/lib/oak/index.js' "$o" 2>/dev/null && exit 0; `) + `printf '%s\\n' "$o"`);
-  if (found.status !== 0) fail(`could not find oak on ${target}: ${why(found)}`);
+    `[ "$o" = "$HOME/.local/bin/oak" ] && [ ! -L "$o" ] && grep -q '/.local/lib/oak/index.js' "$o" 2>/dev/null && exit 0; printf '%s\\n' "$o"`);
+  if (found.status !== 0) fail(sshFailure(found, 'looking for oak', `could not find oak on ${target}`));
   const other = String(found.stdout ?? '').trim();
-  if (windows && !other) {
-    process.stdout.write(c.yellow('! ') + `oak not installed on ${target}: install OAK on Windows and put oak on the SSH login shell's PATH, then re-run \`oak machine add <label> ${target}\`. herdr is set up.\n`);
-    return;
-  }
   process.stdout.write(c.dim(`installing oak + capture hooks on ${target} …\n`));
-  const initScript = `PATH="${core.MACHINE_PATH}"; export PATH; oak init --no-codex </dev/null >/dev/null 2>&1 || true; oak init --codex </dev/null >/dev/null 2>&1 || true; v=$(oak --version </dev/null) || exit $?; case "$v" in oak\\ ?*) printf '%s\\n' "$v" ;; *) echo 'oak returned no version' >&2; exit 1 ;; esac`;
-  let init: ReturnType<typeof ssh>;
+  const versionScript = `PATH="${core.MACHINE_PATH}"; export PATH; v=$(oak --version </dev/null) || exit $?; case "$v" in oak\\ ?*) printf '%s\\n' "$v" ;; *) echo 'oak returned no version' >&2; exit 1 ;; esac`;
+  let installed: ReturnType<typeof ssh>;
   if (other) {
     process.stdout.write(c.dim(`${target} already runs oak from ${other}, which \`oak machine add\` did not put there: left as it is\n`));
-    init = ssh(initScript);
+    installed = ssh(versionScript);
   } else {
     // Copy into a directory owned by this run. A failed copy must neither leave a partial install nor
     // remove an older working one. The final script keeps backups until the new launcher runs.
@@ -1803,21 +2151,22 @@ async function installOakStack(target: string, distDir: string, windows: boolean
     const stage = `.local/lib/oak.oak-${id}`;
     const clean = () => {
       const r = ssh(`d="$HOME/${stage}"; rm -rf "\${d:?}"`);
-      if (r.status !== 0) process.stderr.write(`oak: could not remove ~/${stage} on ${target}: ${why(r)}\n`);
+      if (r.status !== 0) process.stderr.write(`oak: ${sshFailure(r, `removing ~/${stage}`, `could not remove ~/${stage} on ${target}`)}\n`);
     };
     const mk = ssh(`mkdir -p "$HOME/${stage}/herdr-plugin" "$HOME/.local/bin"`);
-    if (mk.status !== 0) { clean(); fail(`could not create ~/.local on ${target}: ${why(mk)}`); }
-    for (const f of ['cli.js', 'capture.js', 'THIRD_PARTY_NOTICES.md', 'index.js']) {
+    if (mk.status !== 0) { clean(); fail(sshFailure(mk, 'creating ~/.local', `could not create ~/.local on ${target}`)); }
+    // webp_dec.wasm: the docs pane's WebP decoder, read from beside the bundle.
+    for (const f of ['cli.js', 'tui.js', 'capture.js', 'docs-open.js', 'webp_dec.wasm', 'THIRD_PARTY_NOTICES.md', 'index.js']) {
       const cp = scp([path.join(distDir, f), `${target}:${stage}/${f}`]);
-      if (cp.status !== 0) { clean(); fail(`could not copy oak/${f} to ${target}: ${why(cp)}`); }
+      if (cp.status !== 0) { clean(); fail(copyFailure(cp, `oak/${f}`)); }
     }
     // A machine provisioned this way keeps its manifest beside index.js, instead of one directory up.
     const manifest = [path.join(distDir, '..', 'package.json'), path.join(distDir, 'package.json')].find((p) => require('fs').existsSync(p));
     const cpManifest = scp([manifest ?? path.join(distDir, 'package.json'), `${target}:${stage}/package.json`]);
-    if (cpManifest.status !== 0) { clean(); fail(`could not copy package.json to ${target}: ${why(cpManifest)}`); }
+    if (cpManifest.status !== 0) { clean(); fail(copyFailure(cpManifest, 'package.json')); }
     const cpPlugin = scp(['-r', path.join(distDir, 'herdr-plugin') + '/.', `${target}:${stage}/herdr-plugin/`]);
-    if (cpPlugin.status !== 0) { clean(); fail(`could not copy the herdr plugin to ${target}: ${why(cpPlugin)}`); }
-    init = ssh(`set -e
+    if (cpPlugin.status !== 0) { clean(); fail(copyFailure(cpPlugin, 'the herdr plugin')); }
+    installed = ssh(`set -e
 stage="$HOME/${stage}"
 d="$HOME/.local/lib/oak"
 f="$HOME/.local/bin/oak"
@@ -1846,18 +2195,22 @@ if [ -e "$d" ] || [ -L "$d" ]; then mv "$d" "$backup"; fi
 mv "$stage" "$d"; landed=1
 if [ -e "$f" ] || [ -L "$f" ]; then mv "$f" "$old"; fi
 mv "$new" "$f"; launched=1
-${initScript}
+${versionScript}
 `);
-    if (init.status !== 0) { clean(); fail(`could not install the oak launcher on ${target}: ${why(init)}`); }
+    if (installed.status !== 0) { clean(); fail(sshFailure(installed, 'installing the oak launcher', `could not install the oak launcher on ${target}`)); }
   }
-  if (init.status !== 0 || !/oak\s+\S+/.test(String(init.stdout || ''))) fail(`installed oak on ${target}, but it did not run: ${why(init)}`);
-  if (!windows) {
-    // Literal HOME/PATH are evaluated when a login or interactive shell starts, not during this install.
-    ssh('for rc in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zprofile"; do touch "$rc"; grep -q "oak: user-local bin on PATH" "$rc" || printf \'\\n# oak: user-local bin on PATH\\nexport PATH="$HOME/.local/bin:$PATH"\\n\' >> "$rc"; done');
-  }
+  if (installed.status !== 0 || !/oak\s+\S+/.test(String(installed.stdout || ''))) fail(sshFailure(installed, 'checking the oak version', `installed oak on ${target}, but it did not run`));
+  const version = String(installed.stdout).trim();
+  const hook = (flag: string) => ssh(`PATH="${core.MACHINE_PATH}"; export PATH; oak init ${flag} </dev/null >/dev/null`);
+  const claude = hook('--no-codex'), codex = hook('--codex');
+  // Literal HOME/PATH are evaluated when a login or interactive shell starts, not during this install.
+  const rc = ssh('for rc in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zprofile"; do touch "$rc"; grep -q "oak: user-local bin on PATH" "$rc" || printf \'\\n# oak: user-local bin on PATH\\nexport PATH="$HOME/.local/bin:$PATH"\\n\' >> "$rc"; done');
+  const rcTimeout = deadline(rc, sshTimeout);
+  if (rcTimeout) process.stderr.write(`oak: ${rcTimeout} updating shell startup files on ${target}\n`);
+  if (!hooksComplete(version, claude, codex)) return;
   process.stdout.write(c.green('\u2713 ') + (other
-    ? `oak on ${target} (${String(init.stdout).trim()}) + capture hooks\n`
-    : `oak installed on ${target} (${String(init.stdout).trim()}) + capture hooks; ~/.local/bin on PATH\n`));
+    ? `oak on ${target} (${version}) + capture hooks\n`
+    : `oak installed on ${target} (${version}) + capture hooks${rcTimeout ? '' : '; ~/.local/bin on PATH'}\n`));
 }
 
 
@@ -2483,7 +2836,7 @@ async function cmdAgentTell(args: string[]): Promise<void> {
   if (!ids.length) return fail('agent tell needs <id…> <text> or <id…> --file <path>');
   core.validateDelegatedMessage(text);
   const os = require('os') as typeof import('os');
-  const from = process.env.OAK_DELEGATED ?? process.env.CODEX_THREAD_ID ?? process.env.CLAUDE_OBSERVATORY_SESSION ?? `${os.userInfo().username}@${os.hostname()}`;
+  const from = runningFor() ?? `${os.userInfo().username}@${os.hostname()}`;
   const groups = new Map<string, import('@oak-observatory/core').DelegatedAgent[]>();
   for (const id of ids) {
     const rec = core.readDelegated(id);
@@ -2552,8 +2905,9 @@ async function cmdAgentQueue(kind: 'claude' | 'codex', args: string[]): Promise<
     kind, brief, cwd, name: flagValue(args, '--name'), title: flagValue(args, '--title'), out: flagValue(args, '--out'), report: flagValue(args, '--report'),
     agentType: pick('--agent', d.agentType), permissionMode: pick('--permission-mode', d.permissionMode), model: pick('--model', d.model),
     effort: pick('--effort', d.effort), sandbox: pick('--sandbox', d.sandbox), args: d.args, workspace: flagValue(args, '--workspace'),
-    parent: flagValue(args, '--parent') ?? process.env.OAK_DELEGATED ?? process.env.CODEX_THREAD_ID ?? process.env.CLAUDE_OBSERVATORY_SESSION ?? null,
+    parent: flagValue(args, '--parent') ?? runningFor() ?? null,
   }, after, args.includes('--after-any'), machine);
+  if (rec.permissionModeReplaced) process.stderr.write(c.dim(`${core.claudeModeNote(rec.id, rec.permissionModeReplaced)}\n`));
   try {
     // The same detached CLI machinery as OAK's refresh jobs; this requested job exits after one launch or cancellation.
     const entry = require('@oak-observatory/core/dist/cli-entry').oakCliEntry();
@@ -2590,11 +2944,25 @@ async function cmdAgentAfter(id: string): Promise<void> {
       if (decision.ready) {
         if (rec.machine) {
           const o = rec.launch;
-          const argv = ['start', '--kind', rec.kind, '--brief', rec.brief, '--cwd', rec.cwd, '--name', rec.id, '--out', rec.out, '--report', rec.report, '--json'];
+          // Its id there: this row's, unless that machine has an agent by it (it refuses a taken id), then the first free one.
+          const taken = await agentIdsOn(rec.machine);
+          let idThere = rec.id;
+          for (let n = 2; taken.has(idThere); n++) idThere = `${rec.id}-${n}`;
+          const argv = ['start', '--kind', rec.kind, '--brief', rec.brief, '--cwd', rec.cwd, '--name', idThere, '--out', rec.out, '--report', rec.report, '--json'];
           for (const [flag, value] of [['--title', o.title], ['--agent', o.agentType], ['--permission-mode', o.permissionMode], ['--model', o.model], ['--effort', o.effort], ['--sandbox', o.sandbox], ['--workspace', o.workspace], ['--parent', o.parent]]) {
             if (value) argv.push(flag!, value);
           }
+          const askedAt = Date.now();
           const r = await agentOnMachine(rec.machine, argv);
+          // ssh stopped at the deadline: the start there goes on, and may start the agent. Its row stays, starting,
+          // unconfirmed, under the id it was told to use there, until the list reads it from there.
+          if (r.code === 124) {
+            const latest = core.readDelegated(id);
+            if (!latest || latest.closedMs != null) return;
+            delete latest.launch;
+            core.writeDelegated(Object.assign(latest, { state: 'starting', since: askedAt, startedMs: askedAt, remoteId: idThere, unansweredMs: Date.now(), error: unconfirmedStart(rec.machine) }));
+            return;
+          }
           if (r.code !== 0) throw new Error(r.stderr.trim() || `start on ${rec.machine} failed`);
           const there = JSON.parse(r.stdout);
           if (!core.isDelegatedId(there?.id)) throw new Error(`start on ${rec.machine} returned no agent`);
@@ -2636,6 +3004,10 @@ async function cmdAgentStartBrief(kind: 'claude' | 'codex', args: string[]): Pro
   if (!fs.existsSync(brief)) return fail(`agent start: no brief at ${brief}`);
   const cwd = flagValue(args, '--cwd') ?? process.cwd();
   if (!fs.existsSync(cwd)) return fail(`agent start: no folder ${cwd} to work in`);
+  // Started from another machine, whose row already names the agent by this id (`agent start --machine`): an id taken
+  // here is refused, not renamed, so that row never reads another agent.
+  const name = flagValue(args, '--name');
+  if (name && process.env.OAK_FORWARDED === '1' && core.delegatedIdFor(name) !== name) return fail(`agent start: the id ${name} is taken on this machine`);
   const d = core.delegatedDefaults(kind, cwd);
   const worktree = args.some(a => a === '--worktree' || a.startsWith('--worktree=')) ? flagValue(args, '--worktree') ?? true : undefined;
   const writableRoots = [...(d.writableRoots ?? [])];
@@ -2648,7 +3020,7 @@ async function cmdAgentStartBrief(kind: 'claude' | 'codex', args: string[]): Pro
   }
   const pick = (flag: string, fallback?: string): string | null => flagValue(args, flag) ?? fallback ?? null;
   // The agent or session this one is started from: a delegated agent's own shell names it, as Codex names its thread.
-  const parent = flagValue(args, '--parent') ?? process.env.OAK_DELEGATED ?? process.env.CODEX_THREAD_ID ?? process.env.CLAUDE_OBSERVATORY_SESSION ?? null;
+  const parent = flagValue(args, '--parent') ?? runningFor() ?? null;
   stopDetachedOnSignals();
   let rec: import('@oak-observatory/core').DelegatedAgent;
   try {
@@ -2664,8 +3036,8 @@ async function cmdAgentStartBrief(kind: 'claude' | 'codex', args: string[]): Pro
   if (args.includes('--json')) emitJson(rec);
   else {
     process.stdout.write(`Started ${rec.id} (${kind}) in herdr tab "${rec.id}: ${rec.title}", pane ${rec.pane}. Its report: ${rec.report}\n`);
-    // Still at its folder-trust prompt, which OAK never answers: the reason says the brief follows the user's answer.
-    if (rec.state === 'blocked') process.stdout.write(c.yellow(`${rec.error}\n`));
+    // Still starting: the reason says when the brief follows.
+    if (rec.error) process.stdout.write(c.yellow(`${rec.error}\n`));
   }
 }
 
@@ -2690,20 +3062,51 @@ function agentOnMachine(label: string, argv: string[], input?: string): Promise<
  *  machine, which list, wait and close read and act on there. */
 async function cmdAgentStartRemote(label: string, args: string[]): Promise<void> {
   const core = require('@oak-observatory/core') as Core;
-  const parent = flagValue(args, '--parent') ?? process.env.OAK_DELEGATED ?? process.env.CODEX_THREAD_ID ?? process.env.CLAUDE_OBSERVATORY_SESSION ?? null;
-  const isMachine = (a: string, i: number) => a === '--machine' || a.startsWith('--machine=') || (i > 0 && args[i - 1] === '--machine');
-  const argv = args.filter((a, i) => !isMachine(a, i) && a !== '--json' && a !== '--parent' && !(i > 0 && args[i - 1] === '--parent'));
-  const r = await agentOnMachine(label, [...argv, ...(parent ? ['--parent', parent] : []), '--json']);
-  let there: import('@oak-observatory/core').DelegatedAgent;
-  try { there = JSON.parse(r.stdout); } catch { return fail(r.stderr.trim() || `agent start on ${label} answered nothing (exit ${r.code})`); }
-  if (r.code !== 0 || !core.isDelegatedId(there?.id)) return fail(r.stderr.trim() || `agent start on ${label} failed (exit ${r.code})`);
-  const rec: import('@oak-observatory/core').DelegatedAgent = { ...there, id: core.delegatedIdFor(there.id), remoteId: there.id, machine: label, pid: null, herdrName: null, parent: parent ?? there.parent };
-  core.writeDelegated(rec);
-  if (args.includes('--json')) emitJson(rec);
+  const parent = flagValue(args, '--parent') ?? runningFor() ?? null;
+  const kind = flagValue(args, '--kind') as 'claude' | 'codex', brief = flagValue(args, '--brief')!, cwd = flagValue(args, '--cwd') ?? '.', name = flagValue(args, '--name');
+  // A retry of a start whose answer never came (or has not come yet): that start may have gone on there, and this one
+  // would start the agent twice. That machine is asked first; one it never recorded, its start over, ends gone, and this
+  // one goes ahead. Another --name is another agent.
+  const earlier = core.listDelegatedRecords().filter((r) => r.machine === label && (awaitingRemote(r) || (r.unansweredMs != null && !core.isTerminalDelegated(r.state)))
+    && r.kind === kind && r.brief === brief && r.cwd === cwd && (name === undefined || r.id === name));
+  if (earlier.length) {
+    await refreshRemoteDelegated(earlier);
+    const left = earlier.find((r) => !core.isTerminalDelegated(r.state));
+    if (left) return fail(`${left.id} was started on ${label} from this brief already${awaitingRemote(left) ? ', and that machine has not confirmed it yet' : ''}: \`oak agent list\` follows it (another --name starts another agent)`);
+  }
+  // Recorded first, under the id it is told to use there: one free here and there (that machine refuses an id it has).
+  const pick = (flag: string): string | null => flagValue(args, flag) ?? null;
+  const rec = core.reserveDelegatedAgent({ kind, brief, cwd, name, title: flagValue(args, '--title'), out: flagValue(args, '--out'), report: flagValue(args, '--report'),
+    agentType: pick('--agent'), permissionMode: pick('--permission-mode'), model: pick('--model'), effort: pick('--effort'), sandbox: pick('--sandbox'), workspace: pick('--workspace'), parent }, label,
+    await agentIdsOn(label));
+  const valued = new Set(['--machine', '--parent', '--name']);
+  const argv = args.filter((a, i) => a !== '--json' && !valued.has(a.split('=')[0]) && !(i > 0 && valued.has(args[i - 1]) && !a.startsWith('--')));
+  const r = await agentOnMachine(label, [...argv, '--name', rec.id, ...(parent ? ['--parent', parent] : []), '--json']);
+  let there: import('@oak-observatory/core').DelegatedAgent | undefined;
+  try { there = JSON.parse(r.stdout); } catch { /* no answer */ }
+  if (r.code !== 0 || !there || !core.isDelegatedId(there.id)) {
+    // ssh stopped at the deadline: the start there goes on, and may start the agent. Its row stays, starting, unconfirmed.
+    if (r.code === 124) {
+      Object.assign(rec, { unansweredMs: Date.now(), error: unconfirmedStart(label) });
+      core.writeDelegated(rec);
+      if (args.includes('--json')) emitJson(rec);
+      process.stderr.write(c.red('oak: ') + `${rec.id}: ${rec.error}\n`);
+      process.exitCode = 124;
+      return;
+    }
+    // That machine answered, and started nothing: nothing stays here either.
+    try { (require('fs') as typeof import('fs')).unlinkSync(require('path').join(core.delegatedDir(), `${rec.id}.json`)); } catch { /* gone already */ }
+    return fail(r.stderr.trim() || (there ? `agent start on ${label} failed (exit ${r.code})` : `agent start on ${label} answered nothing (exit ${r.code})`));
+  }
+  const row: import('@oak-observatory/core').DelegatedAgent = { ...there, id: rec.id, remoteId: there.id, machine: label, pid: null, herdrName: null, parent: parent ?? there.parent };
+  core.writeDelegated(row);
+  // What the start there said on its stderr (a mode it replaced, a folder it trusted), as a start here says it.
+  if (r.stderr.trim()) process.stderr.write(r.stderr.endsWith('\n') ? r.stderr : `${r.stderr}\n`);
+  if (args.includes('--json')) emitJson(row);
   else {
-    process.stdout.write(`Started ${rec.id} (${rec.kind}) on ${label} in herdr tab "${there.id}: ${rec.title}", pane ${rec.pane}. Its report there: ${rec.report}\n`);
-    // Still at its folder-trust prompt there: the brief goes over there once the user answers it.
-    if (there.state === 'blocked') process.stdout.write(c.yellow(`On ${label}: ${there.error}\n`));
+    process.stdout.write(`Started ${row.id} (${row.kind}) on ${label} in herdr tab "${there.id}: ${row.title}", pane ${row.pane}. Its report there: ${row.report}\n`);
+    // Still starting there: the reason says when the brief goes over there.
+    if (there.error) process.stdout.write(c.yellow(`On ${label}: ${there.error}\n`));
   }
 }
 
@@ -2711,6 +3114,23 @@ async function cmdAgentStartRemote(label: string, args: string[]): Promise<void>
  *  REMOTE_READ_MS. */
 const remoteReads = new Map<string, number>();
 const REMOTE_READ_MS = 3000;
+
+/** The ids of every agent `label` has, closed ones included (its `oak agent list --all`): none when it does not answer. */
+async function agentIdsOn(label: string): Promise<Set<string>> {
+  const r = await agentOnMachine(label, ['list', '--all', '--json']);
+  try { return new Set(r.code === 0 ? (JSON.parse(r.stdout).agents as { id: string }[]).map((a) => a.id) : []); } catch { return new Set(); }
+}
+
+/** An agent started from here on a saved machine whose start there has not answered yet, and whose row there has not
+ *  been read (no pane, no remote read). */
+function awaitingRemote(r: import('@oak-observatory/core').DelegatedAgent): boolean {
+  return !!r.machine && !r.launch && !r.pane && !r.remote && !(require('@oak-observatory/core') as Core).isTerminalDelegated(r.state);
+}
+
+/** The reason of a row whose start on `label` was stopped at its deadline (exit 124), while it went on there. */
+function unconfirmedStart(label: string): string {
+  return `Its start on ${label} did not answer within ${Math.round(machineTimeout(AGENT_START_TIMEOUT_MS) / 1000)} s (OAK_MACHINE_TIMEOUT_MS), so it is not confirmed: it may still be starting there. \`oak agent list\` reads it from ${label}; do not start it again.`;
+}
 
 /** Read the agents started from here on saved machines where they run: from this machine's index when oak sync keeps
  *  that machine current (core indexedMachineDelegated), else from its `oak agent list --json` over ssh. A machine that
@@ -2726,7 +3146,10 @@ async function refreshRemoteDelegated(records: import('@oak-observatory/core').D
   }
   const indexed = core.refreshRemoteFromIndex(records, now);
   for (const [label, recs] of byMachine) {
-    if (indexed.has(label) || now - (remoteReads.get(label) ?? 0) < REMOTE_READ_MS) continue;
+    // A start there that never answered, past its deadline, has ended there: asked over ssh, where its row would be by now
+    // (the synced records may not have it yet).
+    const overdue = recs.filter((r) => awaitingRemote(r) && now - r.startedMs >= machineTimeout(AGENT_START_TIMEOUT_MS));
+    if ((indexed.has(label) && !overdue.length) || now - (remoteReads.get(label) ?? 0) < REMOTE_READ_MS) continue;
     remoteReads.set(label, now);
     let agents: import('@oak-observatory/core').DelegatedRow[] | null = null;
     const r = await agentOnMachine(label, ['list', '--all', '--json']);
@@ -2740,6 +3163,11 @@ async function refreshRemoteDelegated(records: import('@oak-observatory/core').D
     for (const rec of recs) {
       const there = byId.get(rec.remoteId ?? rec.id);
       if (there) core.applyRemoteDelegated(rec, there, 'ssh', now);
+      // It never recorded one: its start failed there before it made the tab, or never ran.
+      else if (overdue.includes(rec)) {
+        Object.assign(rec, { state: 'gone', since: now, endedMs: now, error: `${label} has no agent ${rec.remoteId ?? rec.id}: its start there did not record one` });
+        core.writeDelegated(rec);
+      }
     }
   }
 }
@@ -2749,14 +3177,29 @@ function agentIds(args: string[]): string[] {
   return args.filter((a, i) => !a.startsWith('--') && !(i > 0 && FLAGS_WITH_VALUES.has(args[i - 1])));
 }
 
+/** The agent or session this process runs for: its OAK agent, as its shell names it (delegatedFromEnv), else its Codex
+ *  thread, else its Claude session. */
+function runningFor(): string | undefined {
+  return (require('@oak-observatory/core') as Core).delegatedFromEnv() ?? process.env.CODEX_THREAD_ID ?? process.env.CLAUDE_OBSERVATORY_SESSION;
+}
+
 /** The delegated agents refreshed now, with what herdr's snapshots show of their panes. */
 async function delegatedNow(all: boolean): Promise<import('@oak-observatory/core').DelegatedRow[]> {
   const core = require('@oak-observatory/core') as Core;
   const records = core.listDelegatedRecords();
   await refreshRemoteDelegated(records);
   const herdr = await core.delegatedPanes(records);
-  return core.listDelegated({ herdr, all, records, refreshRemote: false });
+  return core.listDelegated({ herdr, all, records, refreshRemote: false, codex: await codexStatusNow(records) });
 }
+
+/** The shared Codex server's state of its loaded threads, asked only while a Codex agent OAK started here is live: the
+ *  agents' refresh is synchronous and cannot ask it itself. */
+async function codexStatusNow(records = (require('@oak-observatory/core') as Core).listDelegatedRecords()): Promise<Map<string, import('@oak-observatory/core').CodexThreadStatus> | undefined> {
+  const core = require('@oak-observatory/core') as Core;
+  return records.some((r) => r.kind === 'codex' && r.session && !r.machine && !core.isTerminalDelegated(r.state)) ? core.codexThreadStatuses() : undefined;
+}
+/** Read before a synchronous `multitask` runs (its own command, or a batch of views). */
+let multitaskCodex: Map<string, import('@oak-observatory/core').CodexThreadStatus> | undefined;
 
 function delegatedLine(r: import('@oak-observatory/core').DelegatedRow, now: number): string {
   const core = require('@oak-observatory/core') as Core;
@@ -2839,6 +3282,13 @@ async function cmdAgentClose(args: string[]): Promise<void> {
   const closed: import('@oak-observatory/core').DelegatedAgent[] = [];
   for (const id of ids) {
     const rec = core.readDelegated(id);
+    // A start there that never recorded an agent (agent list found none) has no tab to close: closed here.
+    if (rec?.machine && !rec.launch && !rec.pane && !rec.remote && core.isTerminalDelegated(rec.state)) {
+      rec.closedMs = Date.now();
+      core.writeDelegated(rec);
+      closed.push(rec);
+      continue;
+    }
     if (rec?.machine && !rec.launch) {
       // Closed where it runs, by that machine's OAK; the row here follows what it says.
       const r = await agentOnMachine(rec.machine, ['close', rec.remoteId ?? rec.id, '--json', ...(args.includes('--remove-worktree') ? ['--remove-worktree'] : [])]);
@@ -2874,7 +3324,7 @@ async function cmdQuote(args: string[]): Promise<void> {
 async function cmdComment(args: string[]): Promise<void> {
   const core = require('@oak-observatory/core') as Core;
   const sub = args.find((a) => !a.startsWith('--')) ?? 'list';
-  const session = flagValue(args, '--session');
+  const session = flagValue(args, '--session') !== undefined ? getSessionId(args) : undefined;
   const json = args.includes('--json');
   const cwd = flagValue(args, '--cwd') ?? process.cwd();
   if (!session) return fail('comment needs --session <id>');
@@ -3881,7 +4331,7 @@ function printFeed(res: import('@oak-observatory/core').FeedResult, kind: string
   if (res.note && (heading || res.endedTs)) process.stdout.write(c.dim(`${res.note}\n`));
   if (heading) process.stdout.write('\n');
   if (heading && res.truncated) process.stdout.write(c.dim(`… ${res.truncated} earlier entr${res.truncated === 1 ? 'y' : 'ies'} not shown\n`));
-  const { wrapVisible, stripSgr } = require('@oak-observatory/tui') as typeof import('@oak-observatory/tui');
+  const { wrapVisible, stripSgr } = require('@oak-observatory/tui/dist/textwidth') as typeof import('@oak-observatory/tui/dist/textwidth');
   for (const e of res.entries) {
     if (e.kind === 'output') {
       process.stdout.write(`${e.label}\n`);
@@ -4387,7 +4837,7 @@ function cmdMultitask(args: string[]): void {
     worktrees: [...wtBy.values()],
     // The agents OAK started from a brief, with their state and their workers (core delegated.ts): every surface's Workers
     // lists them beside the sessions above.
-    delegated: core.listDelegated(),
+    delegated: core.listDelegated({ codex: multitaskCodex }),
     findings: core.findingsBoard(),
     // Workflow runs (one level above subagents) for the ACTIVE session — aggregated in core, rendered thin.
     workflows: core.parseWorkflows(cwd, session),
@@ -4723,6 +5173,10 @@ function cmdDiff(args: string[]): void {
   // hand-typed member id keeps meaning the single record it names.
   const rec = core.reviewEdits(session).find((r) => r.id === id) ?? core.findRecord(session, id);
   if (!rec) fail(`no edit #${id} in session ${session}`);
+  // Another machine's copy keeps its edit log always and their content only while fetched: without it, the patch
+  // would read as the whole file added or removed.
+  if (replicaSource && (!core.hasBlob(session, rec.beforeBlob) || !core.hasBlob(session, rec.afterBlob)))
+    fail(`the content of edit #${id} is not on this machine: the copy of ${replicaSource.machine}'s session here holds its edit log only (never fetched, or evicted since) — run \`oak sync fetch ${session}\` to bring it here`);
   if (args.includes('--json')) {
     const text = (sha: string | null): string => sha ? core.readBlob(session, sha).toString('utf8') : '';
     return emitJson({ session, id, file: rec.file, patch: core.coloredDiff(session, rec as EditRecord, false),
@@ -5494,7 +5948,7 @@ function cmdClean(args: string[]): void {
     const id = args[di + 1];
     if (!id) fail('`--drop <session-id>` requires a session id');
     if (!core.isSafeSessionId(id)) fail(`invalid session id "${id}" — refusing to delete.`);
-    if (core.isReservedStoreDir(id)) fail(`"${id}" is no session but a folder the store keeps for itself — refusing to delete.`);
+    if (core.isReservedStoreDir(id)) fail(`"${id}" is no session but a folder OAK keeps for itself in the tracelets folder — refusing to delete.`);
     // Dropped is not forgotten: the local index keeps the session, archived as cleaned (`oak sessions --delete` forgets).
     archiveFirst([id], { archive: true });
     core.removeSession(id);
@@ -5637,7 +6091,13 @@ function cmdClean(args: string[]): void {
   let maps = 0;
   let cursors = 0;
   let indexFiles = 0;
+  let gone = 0;
   if (!only) {
+    // The derived caches of the sessions gone from this machine (no store folder, and no transcript or rollout left: Claude
+    // Code's retention or Codex removed it). First, so the sweeps below do not visit what goes.
+    const reaped = core.reapSessionCaches();
+    gone = reaped.sessions;
+    bytes += reaped.bytes;
     const normalized = core.pruneCodexDerivedCache();
     bytes += normalized.bytes;
     // The Stats caches of an earlier version (`stats-cache.json` and the like), which nothing in this build reads.
@@ -5698,7 +6158,7 @@ function cmdClean(args: string[]): void {
     if (core.pruneEmptySession(id)) pruned++;
   }
   if (json) {
-    emitJson({ removed, bytes, pruned, staleMaps: maps, cursors, indexFiles });
+    emitJson({ removed, bytes, pruned, staleMaps: maps, cursors, indexFiles, goneSessions: gone });
     return;
   }
   process.stdout.write(
@@ -5706,6 +6166,7 @@ function cmdClean(args: string[]): void {
       `garbage-collected ${removed} orphaned blob(s), freed ${fmtBytes(bytes)}` +
       (maps ? `, dropped ${maps} superseded cache file(s)` : '') +
       (cursors ? `, reaped ${cursors} orphaned usage cursor(s)` : '') +
+      (gone ? `, removed the caches of ${gone} session(s) gone from this machine` : '') +
       (indexFiles ? `, removed ${indexFiles} superseded database file(s)` : '') +
       (pruned ? `, pruned ${pruned} empty stub session(s)` : '') +
       '\n'
@@ -5760,31 +6221,51 @@ function cmdStats(args: string[]): void {
  *  subagents, egress, outside-workspace writes, observations, token usage, and the change-map
  *  summary) as ONE JSON document. Core composes it (`buildSessionTrace`), so the CLI and both
  *  editors export the identical thing. `--out <file>` writes it; otherwise it prints to stdout. */
-function cmdExport(args: string[]): void {
+async function cmdExport(args: string[]): Promise<void> {
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
-  const fs = require('fs');
-  const path = require('path');
+  const { formatSecretFlag } = require('./open') as typeof import('./open');
+  const fs = require('fs') as typeof import('fs');
+  const path = require('path') as typeof import('path');
   const session = getSessionId(args);
-  const ri = args.indexOf('--root');
   const root = flagValue(args, '--root');
-  if (ri >= 0 && !root) fail('`export --root <path>` requires a value');
-  const oi = args.indexOf('--out');
+  if (args.includes('--root') && !root) fail('`export --root <path>` requires a value');
   const out = flagValue(args, '--out');
-  if (oi >= 0 && !out) fail('`export --out <file>` requires a value');
-  const trace = core.buildSessionTrace(process.cwd(), session, { root: root ?? process.cwd(), toolVersion: version() });
-  const body = JSON.stringify(trace, null, 2) + '\n';
+  if (args.includes('--out') && !out) fail('`export --out <file>` requires a value');
+  const trace = core.buildSessionTrace(process.cwd(), session, { root, toolVersion: version() });
+  if (args.includes('--preview')) {
+    // One definition, shared with VS Code's export of a session here, so both previews say the same.
+    const preview = core.tracePreview(trace);
+    const { counts, sizeBytes, errors, secrets } = preview;
+    if (args.includes('--json')) emitJson(preview);
+    else {
+      process.stdout.write(`Trace preview · ${sizeBytes} bytes\n`);
+      for (const [name, count] of Object.entries(counts))
+        process.stdout.write(`  ${name}  ${count ?? 'unavailable'}\n`);
+      for (const error of errors) process.stdout.write(`  Trace warning · ${error}\n`);
+      for (const flag of secrets) process.stdout.write(`  Likely secret · ${formatSecretFlag(flag)}\n`);
+    }
+    return;
+  }
   if (out) {
-    fs.writeFileSync(out, body);
+    const fd = fs.openSync(out, 'w');
+    try {
+      for (const chunk of core.traceJsonChunks(trace)) fs.writeFileSync(fd, chunk);
+    } finally {
+      fs.closeSync(fd);
+    }
     process.stdout.write(
       c.green('✓ ') +
         `wrote the full session trace to ${relFile(path.resolve(out))} ` +
         `(${trace.edits.length} edit(s), ${trace.actions?.length ?? 0} action(s))\n`
     );
   } else {
-    process.stdout.write(body);
+    const { once } = require('node:events') as typeof import('node:events');
+    for (const chunk of core.traceJsonChunks(trace)) {
+      if (!process.stdout.write(chunk)) await once(process.stdout, 'drain');
+    }
   }
-  if (trace.errors.length)
-    process.stderr.write(c.yellow('⚠ ') + `sections that failed to build: ${trace.errors.join(', ')}\n`);
+  for (const error of trace.errors) process.stderr.write(c.yellow('⚠ ') + `trace: ${error}\n`);
+  for (const flag of trace.secrets) process.stderr.write(c.yellow('⚠ ') + `likely secret: ${formatSecretFlag(flag)}\n`);
 }
 
 function cmdSummary(args: string[]): void {
@@ -5816,7 +6297,7 @@ function cmdSummary(args: string[]): void {
     process.stdout.write('\n' + c.dim('reverted: ') + s.reverted.map((r) => '#' + r.id).join(' ') + '\n');
   }
   process.stdout.write(c.dim('\nexport:  oak summary --markdown > review.md\n'));
-  process.stdout.write(c.dim('         oak export --out trace.json   (the full session trace)\n'));
+  process.stdout.write(c.dim('         oak export --preview         (check the session trace before saving)\n'));
 }
 
 // --- machine-readable commands for non-Node front-ends (JetBrains plugin, scripts) ---
@@ -6196,6 +6677,7 @@ async function buildViews(names: string[], viewArgs: string[]): Promise<Record<s
     try { fleet = await workerFleetValue(viewArgs); }
     catch (e) { fleetError = String((e as Error)?.message || e); }
   }
+  if (names.includes('multitask')) multitaskCodex = await codexStatusNow();
   const core = require('@oak-observatory/core') as Core;
   return core.withDerivedInventory(() => {
     const out: Record<string, unknown> = {};
@@ -6218,6 +6700,7 @@ async function buildViews(names: string[], viewArgs: string[]): Promise<Record<s
         throw new Error(`view ${name} exited ${code ?? 0}`);
       }) as (code?: number) => never;
       try {
+        replicaSource = null; // each view says it is a copy only when it read one (getSessionId)
         runView(name, viewArgs);
         out[name] = buf ? JSON.parse(buf) : null;
         if (out[name] === null) problems[name] = 'produced no output';
@@ -6282,6 +6765,21 @@ function serveViews(): void {
  *  make two calls. */
 function runView(name: string, args: string[]): void {
   switch (name) {
+    case 'docs-list': {
+      const core = require('@oak-observatory/core') as Core;
+      const session = getSessionId(args);
+      const listed = core.listSessionDocs(session, { catchUp: true, budgetMs: 1500 });
+      let store = null;
+      try { store = core.sessionHere(session) ? { copy: core.sessionReplica(session)?.machine ?? null } : null; } catch { /* unreadable */ }
+      let transcripts = null;
+      try { transcripts = core.listSessionTranscripts(session, { agent: (listed.ok ? listed.agent : null) ?? flagValue(args, '--agent') ?? '',
+        cwd: (listed.ok ? listed.cwd : null) ?? flagValue(args, '--root') ?? null }); } catch { /* keep the last reading */ }
+      return emitJson({ session, listed, store, transcripts });
+    }
+    case 'docs-summary': {
+      const core = require('@oak-observatory/core') as Core;
+      return emitJson(core.docsSessionSummary(flagValue(args, '--root') ?? process.cwd(), getSessionId(args)));
+    }
     case 'integrity':
       return cmdIntegrity(args);
     case 'changemap':
@@ -6469,7 +6967,7 @@ function kickAccountPull(): void {
 
 /** What the `sync` verbs (sync.ts) share with the rest of the CLI: its ssh options and wording, and its output. */
 function syncDeps(): SyncCliDeps {
-  return { sshOpts: SSH_OPTS, sshReason, stopSignals: SSH_STOP_SIGNALS, endBySignal, fail, emitJson, c };
+  return { sshOpts: SSH_OPTS, sshReason, stopSignals: SSH_STOP_SIGNALS, endBySignal, foundWindows, fail, emitJson, c };
 }
 
 /** The saved machines' ssh a `usage --pull-machines` has running (sshUsageBrief). */
@@ -6513,21 +7011,40 @@ function sshUsageBrief(m: { target: string }, how: import('@oak-observatory/core
   const quote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
   const verb = how.verb === 'records' ? `__usage-records --json${how.since ? ` --since ${quote(how.since)}` : ''}` : '__usage-brief --json';
   const remote = core.remoteShellCommand(`env PATH="${core.MACHINE_PATH}" CLAUDE_OBSERVATORY_NO_UPDATE_CHECK=1 oak ${verb}`);
-  return new Promise((resolve) => {
+  const argv = how.verb === 'records' ? ['__usage-records', '--json', ...(how.since ? ['--since', how.since] : [])] : ['__usage-brief', '--json'];
+  // A failure from a machine with no record may be a Windows host's login refusing the POSIX command: asked once
+  // (foundWindows), and then asked again through the bootstrap.
+  const windows = core.machinePlatform(m.target) === 'windows';
+  return askUsage(m, argv, remote, windows).then(({ answer, stderr, code }) =>
+    !windows && typeof answer === 'object' && answer && (answer.status === 'unreachable' || answer.status === 'failed')
+      ? foundWindows(m.target, stderr, code).then((found) => (found ? askUsage(m, argv, remote, true).then((r) => r.answer) : answer))
+      : answer);
+}
+
+/** sshUsageBrief's one ssh: what it judged, and the stderr it judged by. */
+function askUsage(m: { target: string }, argv: string[], remote: string, windows: boolean): Promise<{ answer: import('@oak-observatory/core').MachineUsageAnswer; stderr: string; code: number | null }> {
+  const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
+  return new Promise((done) => {
+    let err = Buffer.alloc(0);
+    let code: number | null = null;
+    const resolve = (answer: import('@oak-observatory/core').MachineUsageAnswer): void => done({ answer, stderr: err.toString('utf8'), code });
     let child: ReturnType<typeof core.spawnTool>;
     try {
       // windowsHide: the refresh runs detached, with no console, where on Windows an ssh started without it would open one.
-      child = core.spawnTool('ssh', ['-T', ...SSH_OPTS, '-o', 'ControlMaster=no', m.target, remote], { stdio: ['ignore', 'pipe', 'pipe'], direct: true, windowsHide: true, env: core.machineSshEnv() });
+      child = core.spawnTool('ssh', ['-T', ...SSH_OPTS, '-o', 'ControlMaster=no', m.target, windows ? core.windowsOakCommand() : remote], { stdio: [windows ? 'pipe' : 'ignore', 'pipe', 'pipe'], direct: true, windowsHide: true, env: core.machineSshEnv() });
     } catch (e) {
       resolve({ status: 'unreachable', detail: `ssh could not start: ${String((e as Error)?.message || e)}` });
       return;
     }
+    if (windows) {
+      child.stdin?.on('error', () => { /* ssh closed first: its exit says why */ });
+      child.stdin?.end(core.windowsOakRequest({ steps: [{ argv }], env: { CLAUDE_OBSERVATORY_NO_UPDATE_CHECK: '1' } }));
+    }
     usageSsh.add(child);
     const out: Buffer[] = [];
     let size = 0;
-    let err = Buffer.alloc(0);
     // A brief is under 1 KB; a page of usage records at most a few MB.
-    const room = how.verb === 'records' ? 64 * 1024 * 1024 : 65536;
+    const room = argv[0] === '__usage-records' ? 64 * 1024 * 1024 : 65536;
     child.stdout?.on('data', (d: Buffer) => { if ((size += d.length) <= room) out.push(d); });
     child.stderr?.on('data', (d: Buffer) => { err = Buffer.concat([err, d]); if (err.length > 16384) err = err.subarray(err.length - 16384); });
     let settled = false;
@@ -6544,7 +7061,8 @@ function sshUsageBrief(m: { target: string }, how: import('@oak-observatory/core
     };
     // What ssh's exit status and stderr say: 255 is ssh's own failure, 127 an `oak` the remote shell could not
     // find, and every release names a verb it does not know on stderr as it refuses it.
-    const judge = (code: number | null): import('@oak-observatory/core').MachineUsageAnswer => {
+    const judge = (status: number | null): import('@oak-observatory/core').MachineUsageAnswer => {
+      code = status;
       const stderr = err.toString('utf8');
       if (code === 0) return Buffer.concat(out).toString('utf8');
       if (code === 255) return { status: 'unreachable', detail: sshReason(stderr) };
@@ -6992,16 +7510,25 @@ const JB_PLUGIN_REPO_URL = `https://github.com/${RELEASE_REPO}/releases/latest/d
 
 type ReleaseAsset = { name: string; browser_download_url: string; digest?: string };
 
+/** A GitHub token from the environment, GH_TOKEN then GITHUB_TOKEN as gh reads them, for release-feed requests only:
+ *  without one GitHub allows 60 calls an hour per IP address, which machines sharing one address use up together.
+ *  Never sent anywhere but the feed, so an asset download that redirects to a CDN carries none. */
+function releaseFeedToken(url: string): string | null {
+  const token = (process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '').trim();
+  return token && url.startsWith(`${RELEASES_API}/`) ? token : null;
+}
+
 /** GET a URL following redirects, resolving to the response body. Rejects on non-200. */
 function httpGet(url: string, redirects = 5): Promise<Buffer> {
   // Protocol-aware: production traffic is https (github.com + its CDN), while the update/channel
   // integration test serves a LOCAL http mock of the releases API — the one way the real download →
   // verify → install path gets exercised end-to-end without touching the network.
   const https = url.startsWith('http://') ? require('http') : require('https');
+  const token = releaseFeedToken(url);
   return new Promise((resolve, reject) => {
     const req = https.get(
       url,
-      { headers: { 'User-Agent': 'oak-observatory', Accept: 'application/vnd.github+json' } },
+      { headers: { 'User-Agent': 'oak-observatory', Accept: 'application/vnd.github+json', ...(token ? { Authorization: `Bearer ${token}` } : {}) } },
       (res: any) => {
         const { statusCode, headers } = res;
         if (statusCode >= 300 && statusCode < 400 && headers.location && redirects > 0) {
@@ -7011,7 +7538,11 @@ function httpGet(url: string, redirects = 5): Promise<Buffer> {
         }
         if (statusCode !== 200) {
           res.resume();
-          reject(new Error(`HTTP ${statusCode} for ${url}`));
+          const feed = url.startsWith(`${RELEASES_API}/`);
+          const why = feed && token && statusCode === 401 ? ' (GitHub refused the token in GH_TOKEN or GITHUB_TOKEN)'
+            : feed && !token && (statusCode === 403 || statusCode === 429) ? ' (GitHub allows 60 calls an hour per IP address without a token; set GH_TOKEN or GITHUB_TOKEN to use your own allowance)'
+            : '';
+          reject(new Error(`HTTP ${statusCode} for ${url}${why}`));
           return;
         }
         const chunks: Buffer[] = [];
@@ -7845,6 +8376,58 @@ function extractZip(zip: string, destDir: string): boolean {
 
 const JB_VERSION_JAR = /^oak-observatory-jetbrains-(\d+\.\d+\.\d+(?:[-.+][0-9A-Za-z.-]+)?)\.jar$/;
 
+/** A zip's entries, from its central directory: name, method (0 stored, 8 deflated), compressed size and where each starts.
+ *  Null for a file that is not a zip OAK can read (no end record in its last 64 KiB, or zip64). */
+function zipEntries(file: string): { name: string; method: number; size: number; at: number; buf: Buffer }[] | null {
+  try {
+    const buf: Buffer = require('fs').readFileSync(file);
+    let end = -1;
+    for (let i = buf.length - 22; i >= Math.max(0, buf.length - 22 - 0xffff); i--) if (buf.readUInt32LE(i) === 0x06054b50) { end = i; break; }
+    if (end < 0) return null;
+    const count = buf.readUInt16LE(end + 10);
+    let at = buf.readUInt32LE(end + 16);
+    const out = [];
+    for (let n = 0; n < count; n++) {
+      if (buf.readUInt32LE(at) !== 0x02014b50) return null;
+      const nameLen = buf.readUInt16LE(at + 28), extra = buf.readUInt16LE(at + 30), comment = buf.readUInt16LE(at + 32);
+      out.push({ name: buf.toString('utf8', at + 46, at + 46 + nameLen), method: buf.readUInt16LE(at + 10), size: buf.readUInt32LE(at + 20), at: buf.readUInt32LE(at + 42), buf });
+      at += 46 + nameLen + extra + comment;
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+/** The version a local artifact holds, read from the file rather than taken from the CLI: a .vsix's
+ *  `extension/package.json`, or a plugin zip's `lib/oak-observatory-jetbrains-<version>.jar`. Null when it cannot be read. */
+function artifactVersion(file: string, kind: 'vsix' | 'jetbrains'): string | null {
+  const entries = zipEntries(file);
+  if (!entries) return null;
+  if (kind === 'jetbrains') {
+    for (const e of entries) {
+      const m = /(?:^|\/)lib\/([^/]+)$/.exec(e.name);
+      const v = m && !m[1].includes('searchableOptions') ? JB_VERSION_JAR.exec(m[1]) : null;
+      if (v) return v[1];
+    }
+    return null;
+  }
+  const e = entries.find((x) => x.name === 'extension/package.json');
+  if (!e || (e.method !== 0 && e.method !== 8)) return null;
+  try {
+    const { buf } = e;
+    if (buf.readUInt32LE(e.at) !== 0x04034b50) return null;
+    const start = e.at + 30 + buf.readUInt16LE(e.at + 26) + buf.readUInt16LE(e.at + 28);
+    // The central directory's size: a zip written with data descriptors leaves the local header's at 0.
+    const data = buf.subarray(start, start + e.size);
+    const text = (e.method === 8 ? require('zlib').inflateRawSync(data) : data).toString('utf8');
+    const v = JSON.parse(text)?.version;
+    return typeof v === 'string' && /^\d+\.\d+\.\d+/.test(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The installed JetBrains plugin version, read from its own jar (`lib/oak-observatory-jetbrains-
  *  <version>.jar`, laid down by every install method — `install-jetbrains.sh`, the IDE's "Install Plugin
  *  from Disk", and `update`), falling back to the `.observatory-version` sentinel that `update` also
@@ -7911,7 +8494,7 @@ function zipToolReady(): boolean {
 }
 
 /** Stage outside the IDE's plugins directory on the same volume, then publish by rename. */
-function installWindowsJetbrainsZip(dir: string, zip: string, version: string, jarVersion: string | null = version): void {
+function installWindowsJetbrainsZip(dir: string, zip: string, version: string, jarVersion: string | null = version): string {
   const fs = require('fs') as typeof import('fs');
   const path = require('path') as typeof import('path');
   const stage = fs.mkdtempSync(path.join(path.dirname(dir), '.oak-plugin-'));
@@ -7922,11 +8505,12 @@ function installWindowsJetbrainsZip(dir: string, zip: string, version: string, j
     if (!extractZip(zip, stage)) throw new Error('extract failed');
     const jars = fs.readdirSync(path.join(stagedPlugin, 'lib'), { withFileTypes: true })
       .filter((entry) => !entry.name.includes('searchableOptions') && JB_VERSION_JAR.test(entry.name));
-    // A local artifact (--jetbrains-zip) installs at the CLI's own version whatever its jar's (jarVersion null): it still
+    // A local artifact (--jetbrains-zip, jarVersion null) may hold any version's jar, and is stamped with it: it still
     // holds exactly one plugin jar.
     if (jars.length !== 1 || !jars[0].isFile() || (jarVersion !== null && jars[0].name !== `${JB_PLUGIN_DIRNAME}-${jarVersion}.jar`))
       throw new Error(`archive did not contain exactly ${jarVersion === null ? 'one plugin jar' : `the expected plugin jar for ${jarVersion}`}`);
-    fs.writeFileSync(path.join(stagedPlugin, JB_VERSION_SENTINEL), version);
+    const stamp = jarVersion === null ? JB_VERSION_JAR.exec(jars[0].name)![1] : version;
+    fs.writeFileSync(path.join(stagedPlugin, JB_VERSION_SENTINEL), stamp);
     for (const name of [JB_PLUGIN_DIRNAME, JB_PLUGIN_DIRNAME_OLD]) {
       const live = path.join(dir, name);
       if (!fs.existsSync(live)) continue;
@@ -7935,6 +8519,7 @@ function installWindowsJetbrainsZip(dir: string, zip: string, version: string, j
       moved.push([live, backup]);
     }
     fs.renameSync(stagedPlugin, path.join(dir, JB_PLUGIN_DIRNAME));
+    return stamp;
   } catch (e) {
     for (const [live, backup] of moved.reverse()) {
       try { fs.renameSync(backup, live); }
@@ -7959,14 +8544,17 @@ function applyJetbrainsZip(dirs: string[], zipPath: string, version: string, ret
   for (const d of dirs) {
     const pluginDir = path.join(d, JB_PLUGIN_DIRNAME);
     try {
-      if (process.platform === 'win32') installWindowsJetbrainsZip(d, zipPath, version, jarVersion);
+      let stamp = version;
+      if (process.platform === 'win32') stamp = installWindowsJetbrainsZip(d, zipPath, version, jarVersion);
       else {
         fs.rmSync(pluginDir, { recursive: true, force: true }); // drop files gone from the new build
         fs.rmSync(path.join(d, JB_PLUGIN_DIRNAME_OLD), { recursive: true, force: true }); // remove the pre-rename plugin so a migrated IDE has one, not two
         if (!extractZip(zipPath, d)) throw new Error('extract failed');
-        fs.writeFileSync(path.join(pluginDir, JB_VERSION_SENTINEL), version);
+        // A local artifact (jarVersion null) is at its own jar's version, which need not be the CLI's.
+        if (jarVersion === null) stamp = jbInstalledVersion(pluginDir) ?? version;
+        fs.writeFileSync(path.join(pluginDir, JB_VERSION_SENTINEL), stamp);
       }
-      process.stdout.write(c.green('✓ ') + `JetBrains plugin → ${version} (${d})\n`);
+      process.stdout.write(c.green('✓ ') + `JetBrains plugin → ${stamp} (${d})\n`);
       installed.push(d);
     } catch (e: any) {
       process.stdout.write(c.yellow(`  ⚠ could not install the JetBrains plugin into ${d}: ${e?.message || e}${process.platform === 'win32' ? ' — ' + retry : ''}\n`));
@@ -8051,8 +8639,12 @@ async function cmdInstallExtensions(args: string[]): Promise<void> {
   const doVscode = only === 'vscode' || (only === 'both' && (!local || vsixArg !== null));
   const doJetbrains = only === 'jetbrains' || (only === 'both' && (!local || zipArg !== null));
 
+  // A local artifact installs its own version, which need not be the CLI's: say that one, never the CLI's.
+  const vsixVersion = vsixArg !== null && doVscode ? artifactVersion(vsixArg, 'vsix') : null;
+  const zipVersion = zipArg !== null && doJetbrains ? artifactVersion(zipArg, 'jetbrains') : null;
+  const localVersions = [...new Set([vsixVersion, zipVersion].filter((v): v is string => v !== null))];
   // Resolve the release only when we actually need to download something.
-  let latest: string | null = local ? version() : null;
+  let latest: string | null = local ? (localVersions.length === 1 ? localVersions[0] : null) ?? version() : null;
   let assets: ReleaseAsset[] = [];
   if (!local) {
     // `--check` is a DETECTION report, and the thing it reports (which editors are here) needs no
@@ -8077,15 +8669,19 @@ async function cmdInstallExtensions(args: string[]): Promise<void> {
     // --check honours the scope flags too, or `--check --vscode-only` would report a surface the real
     // run is about to skip — the kind of mismatch an installer script would then act on.
     const payload = {
-      version: latest,
+      version: local ? (localVersions.length === 1 ? localVersions[0] : null) : latest,
+      ...(local ? { artifacts: { vsix: vsixArg !== null && doVscode ? vsixVersion : undefined, jetbrains: zipArg !== null && doJetbrains ? zipVersion : undefined } } : {}),
       channel,
       vscode: only === 'jetbrains' ? [] : editors.map((e) => ({ label: e.label, present: true, cli: e.cli, installed: e.version, actionable: e.cli !== null })),
       jetbrains: only === 'vscode' ? [] : jbDirs.map((d) => ({ dir: d, installed: jbInstalledVersion(path.join(d, JB_PLUGIN_DIRNAME)), actionable: true })),
     };
     if (asJson) return emitJson(payload);
-    process.stdout.write(
-      `channel: ${CHANNEL_LABEL[channel]}   installing: ${latest ?? '(release feed unavailable)'}\n`
-    );
+    const fromFile = (file: string, v: string | null) => `${v ?? 'version unknown'} from ${path.basename(file)}`;
+    const installing = local
+      ? [vsixArg !== null && doVscode ? `VS Code ${fromFile(vsixArg, vsixVersion)}` : '', zipArg !== null && doJetbrains ? `JetBrains ${fromFile(zipArg, zipVersion)}` : '']
+          .filter(Boolean).join(' · ') || 'nothing (no artifact for the families in scope)'
+      : latest ?? '(release feed unavailable)';
+    process.stdout.write(`channel: ${CHANNEL_LABEL[channel]}   installing: ${installing}\n`);
     if (only !== 'jetbrains' && !editors.length) process.stdout.write(c.dim('VS Code family: no editor detected\n'));
     for (const e of only === 'jetbrains' ? [] : editors)
       process.stdout.write(
@@ -8143,7 +8739,8 @@ async function cmdInstallExtensions(args: string[]): Promise<void> {
       );
       blocked++;
     }
-    detected += editors.length;
+    // Windows' own editor inside WSL is not one OAK can install into: alone, it leaves this family undetected.
+    detected += editors.filter((e) => !e.interop).length;
     // Guard on whether an editor EXISTS, not on whether there is work: everything-already-current is
     // the common case on a re-run (which is how the docs say to update), and it was reporting
     // "no editor detected" — while the truthful line was reachable only on runs that also failed.
@@ -8158,7 +8755,7 @@ async function cmdInstallExtensions(args: string[]): Promise<void> {
         if (!vsix) fail(`release v${target} has no .vsix asset to install.`);
         src = await downloadAsset(vsix!);
       }
-      const n = applyVsix(actionable, src, target).length;
+      const n = applyVsix(actionable, src, vsixArg !== null ? vsixVersion ?? path.basename(vsixArg) : target).length;
       did += n;
       blocked += actionable.length - n;
     }
@@ -8197,7 +8794,8 @@ async function cmdInstallExtensions(args: string[]): Promise<void> {
     process.exitCode = 1;
     return;
   }
-  if (local) {
+  // A family left out by --vscode-only or --jetbrains-only is not skipped for want of an artifact.
+  if (local && only === 'both') {
     if (!doVscode && editors.length)
       process.stdout.write(c.dim(`VS Code family: skipped — no --vsix given (${editors.length} editor(s) detected).\n`));
     if (!doJetbrains && jbDirs.length)
@@ -8259,6 +8857,10 @@ async function ensureHerdrPin(): Promise<Pick<UpdateComponent, 'state' | 'detail
     if (report.themeConfigured) {
       process.stdout.write(c.green('✓ ') + `herdr theme: gruvbox (set)\n`);
       did.push('theme set');
+    }
+    if (report.pathAdded) {
+      process.stdout.write(c.green('✓ ') + `added ${report.pathAdded} to your user PATH: terminals opened from now on, and herdr on other machines, find herdr\n`);
+      did.push('its folder added to your user PATH');
     }
     for (const w of report.warnings) process.stdout.write(c.yellow('⚠ ') + w + '\n');
     const integrations = Object.entries(report.integrations ?? {});
@@ -8328,14 +8930,28 @@ function stopWithUpdate(child: ReturnType<typeof import('@oak-observatory/core')
   });
 }
 
-/** Run `oak <body>` on a saved machine, the way forwardToMachine reaches it: herdr's ssh target, the
+type MachineUpdateRun = { state: 'ran' | 'no-oak' | 'old-oak' | 'linked' | 'provisioned' | 'unreachable' | 'timeout'; code: number | null; stdout: string; stderr: string; linked?: string };
+/** Run `oak` on a saved machine, the way forwardToMachine reaches it: herdr's ssh target, the
  *  shared MACHINE_PATH and ssh environment, never an interactive shell. Before the body runs, the
  *  remote is asked whether OAK is there and whether it speaks `update --here`, and a private stderr
  *  receipt separates its exit status from ssh's own 255. An OAK there from before level 2 installs the
  *  release with npm whatever it runs from: beside the copy `oak machine add` pushed, where nothing runs it,
- *  or over a CLI linked to a checkout. It is not run there at all. Never rejects. */
-function sshUpdate(m: import('@oak-observatory/core').HerdrMachine, body: string, timeoutMs: number):
-  Promise<{ state: 'ran' | 'no-oak' | 'old-oak' | 'linked' | 'provisioned' | 'unreachable' | 'timeout'; code: number | null; stdout: string; stderr: string; linked?: string }> {
+ *  or over a CLI linked to a checkout. It is not run there at all. Never rejects.
+ *  `body` is that run in sh, and `steps` the same as `oak` argv lists: one (the plan), or two (the update, its output
+ *  to stderr, then the plan it leaves), whose status is the first's. On a Windows host (core machine-shell.ts) they run through the Node bootstrap, with the same gate
+ *  and receipt; a machine with no record whose POSIX command failed without a receipt is asked once whether it is one
+ *  (foundWindows), then asked again that way. */
+function sshUpdate(m: import('@oak-observatory/core').HerdrMachine, run: { body: string; steps: string[][] }, timeoutMs: number): Promise<MachineUpdateRun> {
+  const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
+  const windows = core.machinePlatform(m.target) === 'windows';
+  return askUpdate(m, run, timeoutMs, windows).then((r) =>
+    !windows && r.receipt === false
+      ? foundWindows(m.target, r.stderr, r.code).then((found) => (found ? askUpdate(m, run, timeoutMs, true) : r))
+      : r);
+}
+
+function askUpdate(m: import('@oak-observatory/core').HerdrMachine, { body, steps }: { body: string; steps: string[][] }, timeoutMs: number, windows: boolean):
+  Promise<MachineUpdateRun & { receipt?: boolean }> {
   const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
   const quote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
   const marker = 'OAK_EXIT_' + require('crypto').randomBytes(12).toString('hex') + ':';
@@ -8355,10 +8971,14 @@ function sshUpdate(m: import('@oak-observatory/core').HerdrMachine, body: string
     try {
       // In a session of its own (POSIX), as forwardToMachine's: a terminal's ctrl+c or hangup reaches this
       // process alone, whose handlers stop every ssh and end by the signal (stopWithUpdate).
-      child = core.spawnTool('ssh', ['-T', ...SSH_OPTS, ...sshMux(m.target), m.target, remote], { stdio: ['ignore', 'pipe', 'pipe'], direct: true, env: core.machineSshEnv(), detached: process.platform !== 'win32', windowsHide: false });
+      child = core.spawnTool('ssh', ['-T', ...SSH_OPTS, ...sshMux(m.target), m.target, windows ? core.windowsOakCommand() : remote], { stdio: [windows ? 'pipe' : 'ignore', 'pipe', 'pipe'], direct: true, env: core.machineSshEnv(), detached: process.platform !== 'win32', windowsHide: false });
     } catch (e) {
       resolve({ state: 'unreachable', code: null, stdout: '', stderr: String((e as Error)?.message || e) });
       return;
+    }
+    if (windows) {
+      child.stdin?.on('error', () => { /* ssh closed first: its close reports why */ });
+      child.stdin?.end(core.windowsOakRequest({ steps: steps.map((argv, i) => ({ argv, ...(i === 0 && steps.length > 1 ? { toStderr: true } : {}) })), marker, update: true, env: { CLAUDE_OBSERVATORY_NO_UPDATE_CHECK: '1' } }));
     }
     stopWithUpdate(child);
     const out: Buffer[] = [];
@@ -8392,8 +9012,8 @@ function sshUpdate(m: import('@oak-observatory/core').HerdrMachine, body: string
       if (tail?.[1] === 'bundle') return resolve({ state: 'provisioned', code, stdout, stderr });
       if (tail?.[1].startsWith('linked ')) return resolve({ state: 'linked', code, stdout, stderr, linked: tail[1].slice('linked '.length) });
       // Without the receipt, 255 is ssh failing to connect, not the remote program's answer.
-      if (!tail && code === 255) return resolve({ state: 'unreachable', code, stdout, stderr });
-      resolve({ state: 'ran', code, stdout, stderr });
+      if (!tail && code === 255) return resolve({ state: 'unreachable', code, stdout, stderr, receipt: false });
+      resolve({ state: 'ran', code, stdout, stderr, receipt: !!tail });
     };
     child.on('error', (e: Error) => done(null, e));
     child.on('close', (code: number | null) => done(code));
@@ -8418,7 +9038,7 @@ function machineRow(m: import('@oak-observatory/core').HerdrMachine, r: Awaited<
   const row = (state: MachineState, detail: string, plan?: any): MachineUpdate => ({ label: m.label, target: m.target, state, detail, ...(plan ? { plan } : {}) });
   const reason = sshReason(r.stderr);
   switch (r.state) {
-    case 'no-oak': return row('no-oak', `OAK is not installed there — on Windows, install OAK there and put oak on the SSH login shell's PATH. On Unix, run \`oak machine add ${m.label} ${m.target}\``);
+    case 'no-oak': return row('no-oak', `OAK is not installed there — on Windows, install OAK there with install.ps1. On Unix, run \`oak machine add ${m.label} ${m.target}\``);
     case 'old-oak': return row('old-oak', `its OAK predates \`oak update --here\` — run \`oak update\` there once`);
     case 'linked': return row('linked', `its CLI is ${linkedText(r.linked ?? '')}; its OAK there predates leaving such a CLI alone, so nothing ran there`);
     case 'provisioned': return row('provisioned', `its OAK is a copy \`oak machine add\` pushed, from a release whose \`oak update\` installs a CLI that nothing there runs, so nothing ran there; \`oak machine add ${m.label} ${m.target}\` updates it`);
@@ -8470,12 +9090,12 @@ async function planMachines(passArgs: string[]): Promise<{ machines: import('@oa
   }
   const timeout = machineTimeout(MACHINE_PLAN_TIMEOUT_MS);
   const quote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
-  const body = `oak update --here --json ${passArgs.map(quote).join(' ')}`;
+  const run = { body: `oak update --here --json ${passArgs.map(quote).join(' ')}`, steps: [['update', '--here', '--json', ...passArgs]] };
   const asked = new Map<string, ReturnType<typeof sshUpdate>>();
   const rows = await Promise.all(machines.map(async (m) => {
     if (!m.enabled) return { label: m.label, target: m.target, state: 'disabled' as const, detail: 'disabled in herdr — skipped' };
     if (!m.target || m.target.startsWith('-')) return { label: m.label, target: m.target, state: 'failed' as const, detail: 'invalid ssh target' };
-    if (!asked.has(m.target)) asked.set(m.target, sshUpdate(m, body, timeout));
+    if (!asked.has(m.target)) asked.set(m.target, sshUpdate(m, run, timeout));
     return machineRow(m, await asked.get(m.target)!, false, timeout);
   }));
   return { machines, rows };
@@ -8495,13 +9115,14 @@ async function applyMachines(machines: import('@oak-observatory/core').HerdrMach
   const quote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
   const a = passArgs.map(quote).join(' ');
   // The read afterwards takes the channel alone: under `--force` every surface reads as work left.
-  const read = passArgs.filter((x) => x !== '--force').map(quote).join(' ');
-  const body = `oak update --here ${a} >&2; s=$?; oak update --here --json ${read}; (exit "$s")`;
+  const read = passArgs.filter((x) => x !== '--force');
+  const run = { body: `oak update --here ${a} >&2; s=$?; oak update --here --json ${read.map(quote).join(' ')}; (exit "$s")`,
+    steps: [['update', '--here', ...passArgs], ['update', '--here', '--json', ...read]] };
   const ran = new Map<string, ReturnType<typeof sshUpdate>>();
   return Promise.all(planned.map(async (row) => {
     const m = machines.find((x) => x.label === row.label && x.target === row.target);
     if (!m || !(row.state === 'update' || (force && row.state === 'current'))) return row;
-    if (!ran.has(m.target)) ran.set(m.target, sshUpdate(m, body, timeout));
+    if (!ran.has(m.target)) ran.set(m.target, sshUpdate(m, run, timeout));
     return machineRow(m, await ran.get(m.target)!, true, timeout);
   }));
 }
@@ -8876,11 +9497,11 @@ function usage(): void {
       `  statusline [--force] install/refresh the bundled claude-statusline (usage bars; needs bash+jq,\n` +
       `                       on Windows Git Bash); refuses to replace another tool's statusLine\n` +
       `                       unless --force\n` +
-      `  uninstall [--project] [--all] [--purge-store]\n` +
+      `  uninstall [--project] [--all] [--purge-tracelets]\n` +
       `                       remove the capture hooks from every install-ledger location (--project =\n` +
       `                       only this repo's file; --all also reverts the bundled status line, a\n` +
       `                       setup for the user that --project leaves, + prints teardown steps;\n` +
-      `                       --all --purge-store also deletes the stored edits and forgets their\n` +
+      `                       --all --purge-tracelets also deletes the tracelets and forgets their\n` +
       `                       sessions in the local database and the record log)\n` +
       `  status               show hooks + hook-path health + session + edit counts\n` +
       `  integrity [--session <id>] [--json]  inspect capture gaps and unsafe history; read-only\n` +
@@ -8938,7 +9559,7 @@ function usage(): void {
       `                       may be running (no session active in two hours, as its records and that run's view\n` +
       `                       of its files say; no hand raised in the last day still up) (fromIndex, syncedAt,\n` +
       `                       publishedAt), else over SSH;\n` +
-      `                       delete hides a session and purges stored edits (pending ones only with --force,\n` +
+      `                       delete hides a session and purges its tracelet (pending edits only with --force,\n` +
       `                       or with --force-pending <n> while no more than n are pending); --seen-through\n` +
       `                       <edit> also refuses while an edit newer than that id is pending;\n` +
       `                       undelete restores visibility; a backup folder can restore its saved edits on the next sync\n` +
@@ -8953,6 +9574,23 @@ function usage(): void {
       `                       default is a draft; --send explicitly submits it through herdr (75: kept as a draft)\n` +
       `  focus --session <id> --tab observatory|review|herdr  select a conversation in an attached OAK TUI\n` +
       `                       --pane <id> resolves a live herdr pane to its session\n` +
+      `  docs --session <id> [--json]  the files a session wrote, read or cited on this machine\n` +
+      `                       including Markdown discovered within each shell command’s time window\n` +
+      `                       (--pane <id> names the session by its herdr pane); the session docs pane in\n` +
+      `                       herdr shows them beside the agent. --json also lists its subagents (Claude Code and\n` +
+      `                       Codex), each with its status, and a Codex session's saved side chats; the pane lists\n` +
+      `                       them below the files and opens each one's transcript in a tab. The pane draws\n` +
+      `                       markdown as Codex's sidebar does (tables, task lists, footnotes, math, Mermaid)\n` +
+      `                       and PNG, JPEG, GIF and WebP images; a click opens a local file link in it.\n` +
+      `                       Its Tracelet row opens the session's tracelet as oak tracelet shows it, read again\n` +
+      `                       every 2 s; there t opens its trace as oak open --session shows it (r builds it again,\n` +
+      `                       v raw JSON, x export, o tracelet folder); a listed .json trace file renders alike\n` +
+      `                       The Observatory's Docs view follows the pinned session with the same tabs;\n` +
+      `                       there V shows raw JSON. Session, Pending edits, Usage and Agents summarize\n` +
+      `                       the session; Git workspaces add Changes, Commits & edits, Worktrees, CI and PRs.\n` +
+      `                       Drag to select and copy text, or use Shift+arrows and Ctrl+C.\n` +
+      `                       docs auto-open on|off controls automatic opening\n` +
+      `  docs open <path>[:L[-M]]  open a file beside the current agent from inside its herdr pane\n` +
       `  server start|stop|status [--json]  local focus endpoint; herdr owns terminals and agents\n` +
       `  inbox [--json]       every session waiting on you, most urgent first — permission prompts, questions\n` +
       `                       (with their options), input waits, then finished turns; --next [--after <id>]\n` +
@@ -8994,14 +9632,18 @@ function usage(): void {
       `              [--agent <type>] [--permission-mode <mode>] [--model <m>] [--effort <e>] [--sandbox <s>] [--machine <label>] [--worktree [<base>]] [--writable-root <dir> …]\n` +
       `                       start an agent from a brief in its own herdr tab, labelled from the brief's # Title, here or on a\n` +
       `                       saved machine (its paths are that machine's); defaults from prefs.json "agents"; the report it is\n` +
-      `                       told to write is <out>/report.md (out: <id>-out beside the tree)\n` +
+      `                       told to write is <out>/report.md (out: <id>-out beside the tree). It never waits on a person: its\n` +
+      `                       folder is trusted in its CLI's config first; Claude Code starts in auto mode, whatever mode is asked\n` +
+      `                       (dontAsk where auto mode is unavailable), Codex with approval never; a prompt that still shows\n` +
+      `                       ends the start with exit 1\n` +
       `  agent start … --after <id…> [--after-any]  record as queued; start after every dependency is done (after-any accepts gone)\n` +
       `  agent tell <id…> <text> [--file <path>] [--json]  send follow-up scope to each running agent, on its machine\n` +
       `  agent list [--all] [--json]  every agent started from a brief: OAK's own state (queued, starting, working, waiting, blocked,\n` +
       `                       errored, done, gone) and since when, kind, model and effort, machine, tab, tokens and cost, workers\n` +
       `  agent wait <id…> [--until done|blocked|any] [--timeout <s>] [--json]  return once reached (done: every agent done or\n` +
       `                       gone, exit 1 if one is gone; blocked: one blocked or errored; any: one no longer working); 124 at the timeout\n` +
-      `  agent close <id…> [--remove-worktree] [--json]  close each agent's herdr tab, on its machine; its row stays (agent list --all)\n` +
+      `  agent close <id…> [--remove-worktree] [--json]  close each agent's herdr tab, on its machine; its row stays (agent list --all);\n` +
+      `                       a Codex agent's commands still running are stopped\n` +
       `  finding add "<text>" [--path <file>…] [--repo] [--session <id>]  post an untrusted fact\n` +
       `  finding list [--repo [<key>]] [--path <file>] [--session <id>] [--machine <id>] [--all] [--json]\n` +
       `  finding resolve <id> [--session <id>]  retire a finding through the record log\n` +
@@ -9009,7 +9651,7 @@ function usage(): void {
       `  machine add <label> <ssh-target> | machine list [--json]\n` +
       `                       the machines herdr runs agents on: add installs the version pinned in herdr.lock\n` +
       `                       over ssh (checksum-verified) and saves it non-interactively; a newer local herdr is left alone.\n` +
-      `                       Windows SSH shells (Git Bash, MSYS2, Cygwin) need herdr and oak installed there first.\n` +
+      `                       A Windows host (cmd.exe or PowerShell login) needs Node, herdr and oak installed there first.\n` +
       `                       list is herdr's own machine list\n` +
       `  sync now [--machine <label>]… [--json] [--quiet]\n` +
       `                       pull from each enabled saved machine what this machine keeps: memory, plans, skills,\n` +
@@ -9057,14 +9699,20 @@ function usage(): void {
       `  <verb> … --machine <label>\n` +
       `                       fleet, views, review, list, sessions, prompts, conversation, feed, processes, multitask, subagents, diff,\n` +
       `                       keep, undo, redo, resolve, clean, task-keep, task-undo, task-clear, chat-context, comment, quote, ignore, search,\n` +
+      `                       export, summary, actions, trace, blob, insights, observe, observations, metrics, timeline, egress, risk,\n` +
+      `                       footprint, capabilities, tree, changemap, siblings, agents, stats, usage, oplog, assign,\n` +
       `                       editor-review, locate and install-extensions run on that saved\n` +
-      `                       machine over ssh.\n` +
+      `                       machine over ssh. \`export --out <file>\` writes the file here, only once that\n` +
+      `                       machine's export succeeded; that machine writes none. Any other verb given\n` +
+      `                       --machine exits 2 (prompt, agent, attach, sync, query, finding list, notify,\n` +
+      `                       machine and update read the flag themselves).\n` +
       `                       Its own oak answers (from ~/.local/bin, /opt/homebrew/bin or\n` +
       `                       /usr/local/bin), in the session's own workspace there, with output and exit\n` +
       `                       status passed back unchanged (output is filtered when printed to a terminal).\n` +
       `                       Review (its session picker lists every saved machine's sessions; --session\n` +
       `                       and --once too) and Observatory read sessions on their owning machine.\n` +
-      `                       OAK_MACHINE_TIMEOUT_MS overrides the 120-second command deadline; unit and\n` +
+      `                       OAK_MACHINE_TIMEOUT_MS overrides the 120-second command deadline (600 seconds\n` +
+      `                       for export); unit and\n` +
       `                       mark-sent operations, ignore --dry-run and conversations require a compatible\n` +
       `                       remote build.\n` +
       `  list [filters]       list edits (grouped by file); filters: --pending|--kept|--undone, --file <substr>\n` +
@@ -9143,12 +9791,17 @@ function usage(): void {
       `                       the guided tour: what to look at, panel by panel. --essentials is the\n` +
       `                       short track through the same script; --remainder is its exact complement\n` +
       `  demo --touch [--json]  keep a running demo inside the fleet's active window (mtime only)\n` +
-      `  demo --clean [--json]  remove every trace (both sessions, stores, demo folder, scratch dir)\n` +
+      `  demo --clean [--json]  remove every trace (both sessions, tracelets, demo folder, scratch dir)\n` +
       `  demo --status [--json] whether a demo is recorded for this folder\n` +
       `  resolve [--session <id>]  accept every pending edit in a session, then clear its records; --json\n` +
       `  warm [--root <d>]    pre-build recent sessions so switching to one is instant (--since <dur>); --json\n` +
-      `  store [--move <dir> | --default] [--json]\n` +
-      `                       show or move the observatory store; --default returns it to its default location\n` +
+      `  tracelet [--move <dir> | --default] [--json]\n` +
+      `                       show or move the tracelets folder, where each session's tracelet (its edit\n` +
+      `                       log, file versions, OAK's logs of it and sync state) is kept; --default\n` +
+      `                       returns it to its default location\n` +
+      `  tracelet --session <id> [--section <name>] [--limit <n>] [--json]\n` +
+      `                       one session's tracelet in sections: activity, edits, logs, versions, sync;\n` +
+      `                       each lists its newest <n> entries (default 200) in time order\n` +
       `  clean [opts]         GC orphaned blobs (--session <id> scopes; --json for structured output);\n` +
       `                       --drop <id> | --older-than <Nd> | --all | --resolved [--under <path> | --ids <a,b,c>]\n` +
       `                       --completed [--stale <Nd>] [--dry-run]  drop FINISHED sessions (nothing\n` +
@@ -9157,8 +9810,13 @@ function usage(): void {
       `                       --phantoms [--session <id>]  remove Windows path-case phantom pairs (#43)\n` +
       `  stats [--json]       usage stats (edits/tokens/messages/thinking/output) by session & window\n` +
       `  summary [--markdown] per-session review recap (kept/reverted per file); --markdown to export\n` +
-      `  export [--out <f>]   the FULL session trace as JSON — every edit with its diff, skips, prompts,\n` +
-      `                       actions, tasks, subagents, egress, outside writes, observations, usage\n` +
+      `  export [--out <f>]   the session trace as JSON (up to 64 MiB), with likely secrets flagged.\n` +
+      `                       --preview [--json] shows counts, size, omissions and secret flags without saving\n` +
+      `  open <file> [--json] read a saved trace\n` +
+      `                       --edit N shows its diff, --prompts and --actions list those sections\n` +
+      `  open --session <id> [--json]  the same read-only view of a session's trace, built live from its tracelet\n` +
+      `                       here (--json source.kind "session-store"); --raw, with a file or --session, prints the\n` +
+      `                       trace document itself, its text cleaned of terminal controls\n` +
       `  insights [--json]    Observations view: recap + per-edit reasoning/flags/file-memory + next steps\n` +
       `  ignore [--json]      what .observatoryignore is hiding in this session, and which files set it\n` +
       `  ignore --dry-run [--json]   how many recorded edits the ignore sweep would drop, dropping none\n` +
@@ -9167,17 +9825,19 @@ function usage(): void {
       `                       when that is what decided). Takes git check-ignore's flags and its exit\n` +
       `                       codes: 0 when a path is ignored, 1 when none are; -v prints git's\n` +
       `                       <source>:<line>:<pattern><TAB><path> machine format\n` +
-      `  tui [--session <id>] [--root <d>] [--tick <s>] [--once] [--no-color] [--no-mouse]\n` +
+      `  tui [--open <file> | --session <id>] [--root <d>] [--tick <s>] [--once] [--no-color] [--no-mouse]\n` +
       `       [--cols N] [--rows N]\n` +
       `                       herdr · Observatory · Review; --tab herdr|observatory|review selects a tab\n` +
       `                       Observatory: arrows preview (Review follows), Enter pins, c replies,\n` +
       `                       t focuses herdr, R resolves and X stops (both ask first), B includes\n` +
-      `                       archived sessions.\n` +
+      `                       archived sessions; T opens the tracelet and y copies the session id or path.\n` +
       `                       Review: a keep, u undo, U redo, A keep all, D undo all.\n` +
       `                       : opens the palette: every command, and find anything.\n` +
-      `                       Tab / shift+Tab switch OAK tabs. herdr's tab bar starts agents; on the\n` +
+      `                       F1/F2/F3 select herdr/Observatory/Review. From herdr, F2 and F3 follow its\n` +
+      `                       focused session, unless herdr binds the key. Tab / shift+Tab switch OAK tabs.\n` +
+      `                       herdr's tab bar starts agents; on the\n` +
       `                       herdr tab, herdr's prefix (ctrl+b unless its config sets another) then m\n` +
-      `                       returns to OAK and M pins herdr's focused session in the Observatory.\n` +
+      `                       returns to OAK, M pins herdr's focused session in Observatory, and V opens Review.\n` +
       `                       Ctrl+q twice quits OAK on every tab (repeat within two seconds); when\n` +
       `                       herdr's prefix is ctrl+q, the herdr tab passes it to herdr and OAK quits\n` +
       `                       from its own tabs.\n` +
@@ -9228,7 +9888,10 @@ function usage(): void {
       `  analyze <id>         deep-analyze one edit    [--json --fresh --claude-bin <path>]\n` +
       `  recap                one-line session recap   [--json --fresh --claude-bin <path>]\n` +
       `  suggest              next-steps + suggestions [--json --fresh --claude-bin <path>]\n\n` +
-      `  --session <id>       target a specific session instead of the newest\n` +
+      `  --session <id>       target a specific session instead of the newest; a prefix of 8 or more characters\n` +
+      `                       (the one the terminal app and the editors show) names the one session it begins.\n` +
+      `                       A session \`oak sync fetch\` brought here is read from its copy, read-only: its\n` +
+      `                       --json views add source: { kind: "replica", machine, host }, and decisions refuse it\n` +
       `  version [--check] [--json] [--compare <version>]\n` +
       `                       print the installed version (--json adds the channel); --check (or --latest)\n` +
       `                       also shows the newest release of BOTH channels (--json feeds the editors' chip);\n` +
@@ -9388,13 +10051,13 @@ function sayKeptPrefsAtExit(cmd: string): void {
  *  to tell a swallowed command apart from a flag's argument at the front door. Derived from
  *  the same switch that runs them, so the two cannot drift. */
 const KNOWN_VERBS = new Set([
-  'actions', 'agent', 'agents', 'analyze', 'assign', 'attach', 'blob', 'capabilities', 'capture', 'changemap', 'chat-context', 'clean', 'comment', 'conversation', 'quote', 'demo', 'diff', 'doctor', 'editor-review', 'egress', 'export', 'feed', 'fleet', 'footprint', 'focus', 'help', 'ignore', 'inbox', 'init', 'integrity', 'insights', 'install-extensions', 'keep', 'list', 'locate', 'machine', 'metrics', 'models', 'multitask', 'notify', 'observations', 'observe', 'oplog', 'processes', 'prompt', 'prompts', 'query', 'recap', 'review', 'store', 'redo', 'resolve', 'risk', 'search', 'server', 'sessions', 'siblings', 'stats', 'status', 'statusline', 'subagents', 'sync', 'tui', 'suggest', 'summary', 'task-clear', 'task-keep', 'task-undo', 'tasklog', 'timeline', 'titles', 'trace', 'tree', 'undo', 'uninstall', 'update', 'usage', 'version', 'views', 'warm',
+  'actions', 'agent', 'agents', 'analyze', 'assign', 'attach', 'blob', 'capabilities', 'capture', 'changemap', 'chat-context', 'clean', 'comment', 'conversation', 'quote', 'demo', 'diff', 'docs', 'doctor', 'editor-review', 'egress', 'export', 'feed', 'finding', 'fleet', 'footprint', 'focus', 'help', 'ignore', 'inbox', 'init', 'integrity', 'insights', 'install-extensions', 'keep', 'list', 'locate', 'machine', 'metrics', 'models', 'multitask', 'notify', 'observations', 'observe', 'open', 'oplog', 'processes', 'prompt', 'prompts', 'query', 'recap', 'review', 'store', 'redo', 'resolve', 'risk', 'search', 'server', 'sessions', 'siblings', 'stats', 'status', 'statusline', 'subagents', 'sync', 'tui', 'suggest', 'summary', 'task-clear', 'task-keep', 'task-undo', 'tasklog', 'timeline', 'titles', 'trace', 'tracelet', 'tree', 'undo', 'uninstall', 'update', 'usage', 'version', 'views', 'warm',
 ]);
 // NOTE: this is the SECOND list of value-taking flags in this file (see `VALUE_FLAGS` above). They
 // serve different parsers — that one strips flag/value pairs, this one decides whether a bare token
 // is a verb — and a flag missing from EITHER fails in its own way. `--tab review` needs both: the
 // first so the pair is consumed, this one so `review` is not mistaken for the review command.
-const FLAGS_WITH_VALUES = new Set(['--offset', '--preview-lines', '--files', '--root', '--session', '--tick', '--cols', '--rows', '--out', '--under', '--ids', '--file', '--since', '--stale', '--drop', '--older-than', '--check', '--views', '--channel', '--prompt', '--agent', '--cwd', '--resume', '--tab', '--delete', '--undelete', '--after', '--kind', '--ts', '--title', '--message', '--interval', '--query', '--days', '--limit', '--text', '--edit', '--line', '--id', '--machine', '--comment-ids', '--pane', '--brief', '--name', '--report', '--model', '--effort', '--sandbox', '--permission-mode', '--until', '--timeout', '--workspace', '--parent', '--writable-root', '--worktree']);
+const FLAGS_WITH_VALUES = new Set(['--offset', '--preview-lines', '--files', '--root', '--session', '--tick', '--cols', '--rows', '--out', '--under', '--ids', '--file', '--since', '--stale', '--drop', '--older-than', '--check', '--views', '--channel', '--prompt', '--agent', '--cwd', '--resume', '--tab', '--delete', '--undelete', '--after', '--kind', '--ts', '--title', '--message', '--interval', '--query', '--days', '--limit', '--text', '--edit', '--line', '--id', '--machine', '--comment-ids', '--pane', '--brief', '--name', '--report', '--model', '--effort', '--sandbox', '--permission-mode', '--until', '--timeout', '--workspace', '--parent', '--writable-root', '--worktree', '--section']);
 
 /** Set while the terminal app runs interactive: a write that fails on its closed terminal (EIO) ends it as a hangup. */
 let terminalApp = false;
@@ -9421,6 +10084,47 @@ function main(): void {
   const argv = process.argv.slice(2);
   const cmd = argv[0];
   const rest = argv.slice(1);
+  // Opening a shared file needs no session resolution, store, or update hooks.
+  if (cmd === 'open') {
+    if (rest.includes('--help') || rest.includes('-h')) usage();
+    else {
+      try {
+        // `--session <id>`: the session's trace built live from its store here, as `oak export` builds it.
+        require('./open').cmdOpen(rest, emitJson, (given: string) => {
+          const core = require('@oak-observatory/core') as typeof import('@oak-observatory/core');
+          requireSessionHere(['--session', given]);
+          const session = getSessionId(['--session', given]);
+          const copy = replicaSource;
+          return { trace: core.buildSessionTrace(process.cwd(), session, { toolVersion: version() }),
+            store: copy ? core.sessionReplica(session)?.dir ?? core.storeDir(session) : core.storeDir(session),
+            replica: copy ? { machine: copy.machine, host: copy.host } : null };
+        });
+      } catch (e) {
+        fail(require('./open').cleanTraceText(String((e as Error).message)));
+      }
+    }
+    return;
+  }
+  if (cmd === 'tui' && rest.length === 1 && rest[0] === '--open-selected-trace') {
+    void (async () => {
+      const ctx = JSON.parse(process.env.HERDR_PLUGIN_CONTEXT_JSON || '{}');
+      const target = ctx.focused_pane_id || process.env.HERDR_PANE_ID;
+      const selected = typeof ctx.selected_text === 'string' ? ctx.selected_text.trim() : '';
+      if (!target || !selected || /[\x00-\x1f\x7f]/.test(selected)) fail('select one trace file path in herdr copy mode');
+      const { herdrRequest } = require('@oak-observatory/core/dist/herdr') as typeof import('@oak-observatory/core/dist/herdr');
+      const { pane } = await herdrRequest('pane.get', { pane_id: target }, { timeoutMs: 3000 });
+      const file = require('node:path').resolve(pane.cwd || process.cwd(), selected);
+      await herdrRequest('plugin.pane.open', { plugin_id: 'oak.observatory', entrypoint: 'trace',
+        placement: 'split', direction: 'right', target_pane_id: target, focus: true, env: { OAK_TRACE_FILE: file } }, { timeoutMs: 3000 });
+    })().catch(error => fail(String((error as Error).message)));
+    return;
+  }
+  if (cmd === 'tui' && !rest.includes('--help') && !rest.includes('-h') &&
+      !machineRefused(cmd, rest) && rest.some(arg => arg === '--open' || arg.startsWith('--open='))) {
+    terminalApp = interactiveApp(rest);
+    require('@oak-observatory/tui').runTui(require('@oak-observatory/core'), rest, getTuiSessionId);
+    return;
+  }
   if (cmd === 'agent' && rest[0] === 'tell') {
     void cmdAgentTell(rest.slice(1)).catch(e => fail(String(e?.message || e)));
     return;
@@ -9471,7 +10175,9 @@ function main(): void {
     require('@oak-observatory/tui').runTui(require('@oak-observatory/core'), argv, getTuiSessionId);
     return;
   }
-  if (!RAW_OUTPUT_VERBS.has(cmd) || (cmd === 'views' && isTTY())) {
+  // The session docs pane is a terminal app of its own, which cleans every file line it draws (tui docs-pane.ts).
+  const docsPane = cmd === 'docs' && rest[0] === '__pane';
+  if (!docsPane && (!RAW_OUTPUT_VERBS.has(cmd) || (cmd === 'views' && isTTY()))) {
     // `--json`, a patch and git's NUL-separated check-ignore format are for programs, byte for byte —
     // but printed to a terminal they are read by a person, and filtered like any other output.
     const exact = !isTTY() && (rest.includes('--json') || (cmd === 'diff' && rest.includes('--patch')) || (cmd === 'ignore' && rest.includes('-z')));
@@ -9511,11 +10217,36 @@ function main(): void {
     }
     if (cmd === 'processes' && flagValue(rest, '--follow')) { followMachineWorker(rest, flagValue(rest, '--follow')); return; }
     if (cmd === 'feed' && rest.includes('--follow')) { followMachineWorker(rest); return; }
+    // `--out <file>` is written here, from what the verb prints there: that machine writes no file.
+    const outAt = rest.findIndex((a) => a === '--out' || a.startsWith('--out='));
+    if (outAt >= 0) {
+      const out = flagValue(rest, '--out');
+      if (!out) fail(`\`${cmd} --out <file>\` requires a value`);
+      const there = rest.filter((a, i) => i !== outAt && !(rest[outAt] === '--out' && i === outAt + 1));
+      void forwardToMachine(cmd, there, out).catch((e) => fail(String(e?.message || e)));
+      return;
+    }
     void forwardToMachine(cmd, rest).catch((e) => fail(String(e?.message || e)));
     return;
   }
+  // Any other verb answers from this machine alone, so given `--machine` (JetBrains adds it to every call that names a
+  // session while a saved machine is selected) it is refused, not answered from here as if from there. The verbs that
+  // read the flag themselves keep it (OWN_MACHINE_VERBS), as do internal verbs.
+  if (machineRefused(cmd, rest)) {
+    const why = cmd === 'update' ? 'it updates this machine and then every saved machine — leave out --machine'
+      : cmd === 'machine' ? 'it manages the machines saved here — leave out --machine'
+      : 'it answers from this machine only — run it on that machine, or leave out --machine';
+    process.stderr.write(c.red('oak: ') + `\`oak ${cmd}\` does not run on a saved machine: ${why}\n`);
+    process.exit(2);
+  }
   // …and arriving there, it runs where its session ran.
   if (process.env.OAK_FORWARDED === '1' && MACHINE_VERBS.has(cmd)) enterSessionWorkspace(rest);
+  // A decision checks inside its guard, since it registers before it first looks at the store; every other verb here.
+  checkSession = () => {
+    refuseReplicaWrite(cmd, rest);
+    if (ONE_SHOT_READS.has(cmd)) requireSessionHere(rest);
+  };
+  if (!DECIDING_VERBS.has(cmd)) checkSession();
   maybeCheckForUpdate(cmd, rest); // register a once-a-day "update available" nudge (never blocks)
   sayKeptPrefsAtExit(cmd);
   // A throw from a SYNC command should surface as `oak: <msg>`, not a raw Node stack.
@@ -9617,7 +10348,7 @@ function main(): void {
           let res = core.buildIndex();
           for (let pass = 0; pass < 4; pass++) {
             if ('ok' in res) {
-              core.backOffIndexBuild();
+              core.backOffIndexBuild(core.SCHEMA_VERSION);
               return;
             }
             const due = res.handsDueAt;
@@ -9646,8 +10377,9 @@ function main(): void {
       // the one-shot forms finish on their own.
       void cmdNotify(rest).catch(fail);
       break;
-    case 'store':
-      cmdStore(rest);
+    case 'tracelet':
+    case 'store': // its name before 0.13.0, kept as an alias that `oak help` no longer lists
+      cmdTracelet(rest);
       break;
     // Deliberately NOT a `views` member: it WRITES caches, and that batch is read-only by contract.
     case 'resolve':
@@ -9708,7 +10440,7 @@ function main(): void {
       cmdWorkerFleet(rest).catch((e) => fail(String(e.message || e)));
       break;
     case 'multitask':
-      cmdMultitask(rest);
+      codexStatusNow().then((codex) => { multitaskCodex = codex; cmdMultitask(rest); }).catch((e) => fail(String(e.message || e)));
       break;
     case 'tasklog':
       cmdTaskLog(rest);
@@ -9781,7 +10513,7 @@ function main(): void {
       cmdSummary(rest);
       break;
     case 'export':
-      cmdExport(rest);
+      void cmdExport(rest).catch((e: Error) => fail(String(e?.message || e)));
       break;
     case 'blob':
       cmdBlob(rest);
@@ -9872,6 +10604,10 @@ function main(): void {
     case '__tab-sync':
       // Internal, hidden: started detached by the capture hooks and the status line (core kickTabSync).
       cmdTabSync(rest);
+      break;
+    case 'docs':
+      // The session docs pane beside an agent's herdr pane (docs.ts); `__open` and `__pane` are the plugin's.
+      require('./docs').cmdDocs(rest, { fail, json: (v: unknown) => emitJson(v), flag: flagValue }).catch((e: Error) => fail(String(e?.message || e)));
       break;
     case 'suggest':
       cmdSuggest(rest).catch((e) => fail(String(e?.message || e)));

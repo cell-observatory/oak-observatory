@@ -2,12 +2,12 @@
 
 <h2>Feed</h2>
 <p>The <a href="feed.html">Feed</a> tab is the selected conversation as it happened: your prompts on grey bands, the agent's replies as prose, its thinking folded until you open it, every tool call with the diff it produced, and the permissions it asked for — read from the native transcript and followed as it grows. Picking a worker, a workflow run, a task or a background shell in the Overview points the same tab at that thing's own activity; when the source finishes, the same view becomes its audit log. Scrolling back holds that position and offers a <kbd>↓ newest</kbd> control — shown only while the view is away from the tail — to return to it. New Session starts an agent through herdr. Review comments and quotes prepare a draft; an explicit Send submits it to a matching live pane.</p>
-<figure><img src="media/feed.png" loading="lazy" alt="The Feed tab showing a demo prompt on a grey band, the agent’s reply, a folded thought, a shell call and an edit with its diff as background bands"><figcaption>The Feed tab: the prompt, the agent's words, and what it did — one surface.</figcaption></figure>
+<figure><img src="media/feed.png" loading="lazy" alt="The Timeline as it first opens: the Feed column showing a demo prompt on a grey band, the agent’s reply, a folded thought, a shell call and an edit with its diff as background bands; the Prompts column beside it; Observations and Actions folded to rails"><figcaption>The Timeline as it first opens. Feed, on the left: the prompt, the agent's words, and what it did — one surface. Prompts is beside it, and Observations and Actions are folded to rails.</figcaption></figure>
 
 <h2>Prompts</h2>
 <p><a href="prompts.html">Prompts</a> is one row per thing you asked, in order, each printed whole with its edits, files, tokens, and duration. Selecting a prompt scopes the Overview beside it — the fleet, the tasks, and the whole change map narrow to the work that prompt caused.</p>
 
-<figure><img src="media/prompts.png" loading="lazy" alt="The Prompts tab: one row per prompt with its response"><figcaption>Prompts — the session as the conversation you had.</figcaption></figure>
+<figure><img src="media/prompts.png" loading="lazy" alt="The Timeline with a prompt selected: the Prompts column, right of the Feed, has one row per prompt, the selected one with its response"><figcaption>Prompts, right of the Feed — the session as the conversation you had.</figcaption></figure>
 
 <h2>Observations</h2>
 <p><a href="observations.html">Observations</a> pairs each edit with the reasoning the agent recorded near it, flags notable content (debug statements, possible secrets, large deletions), and names what shaped the session in its Context section — each entry labeled by whether the transcript proves it or the file is merely present.</p>
@@ -24,8 +24,8 @@
 
 <div class="callout tip">
   <span class="ico">💡</span>
-  <div class="ct"><span class="ctitle">Grouped, when you want it</span>
-  <p>The Timeline can show all four of Feed, Prompts, Observations and Actions side by side, and carries its own session selector above the tabs so moving between two live conversations is one click.</p></div>
+  <div class="ct"><span class="ctitle">Grouped by default</span>
+  <p>The Timeline starts with Feed and Prompts side by side, Feed widest, and Observations and Actions folded to rails. Click a rail to expand it, or use <strong>Group tabs</strong> to show individual tabs. Its session selector sits above the tabs. Your saved widths and folds stay in place.</p></div>
 </div>
 
 <h2>Remote tasks, search, navigation and replies</h2>
@@ -42,5 +42,5 @@
 
 <h2>Open workspace window</h2>
 <p>In Observatory’s Sessions list or a session picker, choose <strong>Open workspace window</strong> (the window button in VS Code/Cursor; right-click the row in JetBrains). The session’s folder opens in its own editor window. Saved machines use Remote-SSH in VS Code/Cursor or Gateway in JetBrains, with SSH instructions if Gateway cannot open. A missing folder or a session with no workspace is refused. One action opens one workspace.</p>
-<p>The window pins the session and opens its pending changes in the stacked editor, ten per page. With nothing pending, OAK says so and opens no empty tab. It reveals Review, File History and the Observatory Timeline, and focuses the Overview with Sessions, Workers, Processes, Tasks and Workflows side by side and the change map beside them. Your saved view placements stay in place. A terminal named <strong>OAK</strong> runs <code>oak</code>; an existing OAK terminal is reused. JetBrains needs its Terminal plugin for that terminal. An already-open workspace receives the same request without restarting the editor; a request is used once and expires after ten minutes.</p>
+<p>The window pins the session and opens its pending changes in the stacked editor, ten per page. With nothing pending, OAK says so and opens no empty tab. It reveals Review and the Observatory Timeline, and focuses the Overview with Sessions, Workers and Processes side by side, Tasks and Workflows folded to rails, and the change map beside them. Your saved view placements stay in place. It opens no terminal. An already-open workspace receives the same request without restarting the editor; a request is used once and expires after ten minutes.</p>
 <p>Use one window per machine and workspace instead of combining mounted folders in a multi-root workspace. OAK, git and file watching then run on the machine that owns the files, and a stalled extension host affects only that window.</p>

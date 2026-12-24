@@ -29,7 +29,8 @@ class FeedPanelTest : ObservatoryPlatformTestCase() {
         val payload = cfg.resolve("reply")
         val note = "Worker ended at 2026-10-01T10:05:00.123Z (completed)."
         Files.writeString(payload, """{"workerLogVersion":1,"ref":{"kind":"agent","id":"w1"},"title":"Remote worker","entries":[],"mode":"audit","note":"$note"}""")
-        Files.writeString(binary, "#!/bin/sh\nprintf '%s\\n' \"\$@\" > '$args'\ncat '$payload'\n")
+        // Only the feed call's argv: the IDE's own refresh runs this binary too (it is the IDE-wide setting).
+        Files.writeString(binary, "#!/bin/sh\n[ \"\$1\" = feed ] && printf '%s\\n' \"\$@\" > '$args'\ncat '$payload'\n")
         binary.toFile().setExecutable(true)
         settings.observatoryBin = binary.toString()
         try {

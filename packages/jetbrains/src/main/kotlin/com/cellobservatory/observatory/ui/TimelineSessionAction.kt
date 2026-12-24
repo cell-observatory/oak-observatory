@@ -103,7 +103,7 @@ class TimelineSessionAction(private val project: Project) : AnAction(), DumbAwar
                 (if (r.agent.isNotBlank() && r.agent != "claude") " · [${r.agent}]" else "") +
                 " · ${r.model.ifBlank { "model unknown" }}" +
                 " · ${r.workspace.ifBlank { "Unknown workspace" }} · ${r.edits} edit${if (r.edits == 1) "" else "s"} · ${fmtTok(r.tokens)} tok · ${fmtDur(r.durationMs)}" +
-                // What this session COSTS to keep on disk: the same store size the TUI's
+                // What this session COSTS to keep on disk: the same tracelet size the TUI's
                 // session blobs show. Omitted when zero — a conversation that captured nothing, or a CLI
                 // too old to report it, so the chip never draws a misleading "0B".
                 (if (r.storeBytes > 0) " · ${compactBytes(r.storeBytes)}" else "") +
@@ -114,9 +114,11 @@ class TimelineSessionAction(private val project: Project) : AnAction(), DumbAwar
         }
         labelToId[ALL_SESSIONS] = null
         if (rows.isNotEmpty()) labelToId[ReviewOps.DELETE_SESSION] = null
-        // THIS session's OWN store folder on disk, revealed in the OS file manager. A plain-string
+        // The reviewed session's tracelet, when it is one of this machine's listed sessions.
+        if (current != null && rows.any { it.id == current }) labelToId[TRACELET] = null
+        // THIS session's OWN tracelet folder on disk, revealed in the OS file manager. A plain-string
         // chooser cannot make the per-row size a click target, so the reviewed session's folder gets this
-        // row instead — shown only when we know its path (a listed session that has a store).
+        // row instead — shown only when we know its path (a listed session that has a tracelet folder).
         val reviewedStore = current?.let { c -> rows.firstOrNull { it.id == c }?.storePath }?.takeIf { it.isNotBlank() }
         if (reviewedStore != null) labelToId[STORE_FOLDER] = null
         // …and where the data itself lives. "Where does this thing keep my files" had no answer in
@@ -134,6 +136,7 @@ class TimelineSessionAction(private val project: Project) : AnAction(), DumbAwar
                 val indexed = synced[chosen]
                 if (saved != null) ReviewOps.applyRemoteSessionChoice(project, saved.first, saved.second.id)
                 else if (indexed != null) ReviewOps.openSyncedSession(project, indexed.first, indexed.second)
+                else if (chosen == TRACELET) ReviewOps.showTracelet(project, current)
                 else if (chosen == STORE_FOLDER) ReviewOps.revealStoreFolder(project, reviewedStore)
                 else if (chosen == STORE) ReviewOps.storeLocation(project, anchor)
                 else if (chosen == ALL_SESSIONS) ReviewOps.chooseSession(project, anchor)
@@ -149,7 +152,8 @@ class TimelineSessionAction(private val project: Project) : AnAction(), DumbAwar
         /** The fall-through row. `null` in the map would mean "auto-resolve" to applySessionChoice, so this
          *  row is matched by label and handed to the full chooser instead. */
         const val ALL_SESSIONS = "All sessions…"
-        const val STORE_FOLDER = "📂  Open this session's store folder"
-        const val STORE = "🗄  Store location…"
+        const val TRACELET = "🧾  Show this session's tracelet"
+        const val STORE_FOLDER = "📂  Open this session's tracelet folder"
+        const val STORE = "🗄  Tracelets folder…"
     }
 }

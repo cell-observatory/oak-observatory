@@ -14,6 +14,7 @@ require('./stacked-scale.test');
 require('./workspace-window.test');
 require('./workspace-review.test');
 require('./remote-parity.test');
+require('./column-layout.test');
 
 // Fixtures below own their temporary HOMEs. An inherited custom config root would send the
 // extension and its real CLI children to a different store/registry than the seeded fixtures.
@@ -156,6 +157,8 @@ test('extension: three views, click commands, inline annotations, chat, status s
   let quickPick = null; // what showQuickPick should return (the tour's track chooser)
   const openDialogAsks = []; // every native open-dialog ask (the Feed tab's + button)
   let openDialogAnswer; // what the dialog returns — set per test leg
+  let saveDialogAnswer; // what the save dialog returns (the trace export) — undefined cancels it
+  let saveDialogAsks = 0; // every native save-dialog ask (the guided tour must never open one)
   // createQuickPick (the session switch pickers): a test sets this to `(items) => item | undefined` to
   // choose what the picker accepts on show(); null hides it. Reset to null after each use.
   let createQuickPickChoose = null;
@@ -281,9 +284,9 @@ test('extension: three views, click commands, inline annotations, chat, status s
       createTextEditorDecorationType: () => ({ id: ++decoCounter, dispose() {} }),
       registerFileDecorationProvider: (p) => { decoProvider = p; return { dispose() {} }; },
       registerWebviewViewProvider: (id, p) => { webviewProviders[id] = p; return { dispose() {} }; },
-      createWebviewPanel: (id, title) => {
+      createWebviewPanel: (id, title, show) => {
         const panel = {
-          id, title, disposed: false, revealed: 0,
+          id, title, show, disposed: false, revealed: 0,
           webview: { options: {}, html: '', posts: [], postMessage(m) { this.posts.push(m); return Promise.resolve(true); }, onDidReceiveMessage(cb) { panel.recv = cb; } },
           reveal() { panel.revealed++; },
           onDidDispose(cb) { panel.onDispose = cb; },
@@ -314,6 +317,8 @@ test('extension: three views, click commands, inline annotations, chat, status s
       // one workspace file so the round-trip back to an @mention is testable.
       // A function answer runs while the dialog is open (a setting another surface makes meanwhile), then answers.
       showOpenDialog: (opts) => { openDialogAsks.push(opts || {}); return Promise.resolve(typeof openDialogAnswer === 'function' ? openDialogAnswer() : openDialogAnswer); },
+      // The trace export's save dialog: a test sets the Uri it answers.
+      showSaveDialog: () => { saveDialogAsks++; return Promise.resolve(saveDialogAnswer); },
       // `quickPick` is the index chosen, or a function of the items and options that answers (a multi-select's array).
       showQuickPick: (items, opts) => Promise.resolve(quickPick === null ? undefined : typeof quickPick === 'function' ? quickPick(items, opts) : items[quickPick]),
       // The session switch pickers use createQuickPick (for per-row buttons — the store-folder reveal).
@@ -452,6 +457,10 @@ test('extension: three views, click commands, inline annotations, chat, status s
       ['claudeObservatory.reviewList', 'claudeObservatory.fileHistory'],
       'the Traces sidebar is exactly Review (first — the ONE review surface) and File History');
     assert.equal(sidebar[0].type, 'webview', 'Review is a webview — an actionable list, not a tree');
+    // The default layout: File History folded under Review, Stats folded under the Overview, the rest open.
+    assert.deepEqual([...sidebar, ...dock, ...timeline].map((v) => [v.id, v.visibility ?? 'visible']), [
+      ['claudeObservatory.reviewList', 'visible'], ['claudeObservatory.fileHistory', 'collapsed'],
+      ['claudeObservatory.changemap', 'visible'], ['claudeObservatory.stats', 'collapsed'], ['claudeObservatory.timeline', 'visible']]);
     // Per-diff actions inside the "Open all in editor" rows ride as COMMENT-THREAD review bars on
     // the after documents (DiffBars) — the multi-diff row-toolbar menu is proposed API stable
     // builds ignore, and code lenses hid inside the hidden-unchanged folds. The bar's buttons are
@@ -516,6 +525,22 @@ test('extension: three views, click commands, inline annotations, chat, status s
     assert.deepEqual(ctxMenu.map((m) => m.command), ['claudeObservatory.addReviewComment'], 'the reply button is addReviewComment, scoped to the review controller');
     for (const { command } of pkg.contributes.commands)
       assert.equal(typeof commands[command], 'function', `${command} is contributed and must be registered`);
+    // The Review view's ⋯ menu has the trace commands JetBrains' TraceMenu has (plugin.xml mirrors it).
+    const reviewMenu = (pkg.contributes.menus['view/title'] || []).filter((m) => m.when?.startsWith('view == claudeObservatory.reviewList') && m.group === '1_export').map((m) => m.command.replace('claudeObservatory.', ''));
+    for (const name of ['exportTrace', 'showTracelet', 'openTraceFile']) assert.ok(reviewMenu.includes(name), `${name} in the Review view menu: ${reviewMenu}`);
+    for (const [name, title, old] of [
+      ['cleanTracelets', 'Clean tracelets…', 'cleanStore'],
+      ['traceletsLocation', 'Tracelets folder: show or move where OAK keeps its data', 'storeLocation'],
+      ['showTracelet', 'Show Tracelet'], ['exportTrace', 'Export Trace…'],
+    ]) {
+      const id = 'claudeObservatory.' + name;
+      assert.equal(pkg.contributes.commands.find(c => c.command === id)?.title, title);
+      if (old) {
+        const alias = 'claudeObservatory.' + old;
+        assert.equal(commands[alias], commands[id], alias + ' keeps the same handler');
+        assert.ok(!JSON.stringify(pkg.contributes).includes(alias), alias + ' is hidden');
+      }
+    }
     // #6/#7: quoting the agent's last reply drafts a `> ` block into the composer (never auto-sent).
     assert.match(extSrc, /core\.quoteAgentOutput\(session\)[\s\S]{0,700}?deliverChatPrompt/, 'quoteLastReply drafts the quoted reply into the Feed tab');
     assert.ok((pkg.contributes.menus.commandPalette || []).some((m) => m.command === 'claudeObservatory.addReviewComment' && m.when === 'false'),
@@ -716,7 +741,7 @@ test('extension: three views, click commands, inline annotations, chat, status s
       // inline toolbar (the compact search field + anchored dropdowns), so the title bar carries only
       // the step / bulk / utility commands.
       for (const c of ['reviewPrev', 'reviewNext', 'keepAll', 'undoAll', 'redoAll',
-        'clearResolved', 'switchSession', 'refresh', 'toggleInline', 'cleanStore', 'exportSummary',
+        'clearResolved', 'switchSession', 'refresh', 'toggleInline', 'cleanTracelets', 'exportSummary',
         'exportTrace', 'doctor']) {
         assert.ok(titleFor(c), `${c} is on the Review view's title bar`);
       }
@@ -1327,8 +1352,10 @@ test('extension: three views, click commands, inline annotations, chat, status s
         assert.match(src, /m\.type === 'deleteSession' && typeof m\.id === 'string' && m\.id\)[\s\S]{0,420}confirmAndDeleteSession\(id\)/,
           'the Timeline host handler deletes through the shared body');
         // Surface C — BOTH command-palette QuickPicks (switchSession + switchActiveSession).
-        assert.equal((src.match(/buttons: r\.storeBytes \? \[workspaceWindowBtn, revealStoreBtn, deleteSessionBtn\] : \[workspaceWindowBtn, deleteSessionBtn\]/g) || []).length, 2,
-          'both session QuickPicks give every row the delete button');
+        assert.equal((src.match(/buttons: sessionRowButtons\(r\.storeBytes\)/g) || []).length, 2,
+          'both session QuickPicks build their rows\u2019 buttons in one place');
+        assert.match(src, /return \[workspaceWindowBtn, copyIdBtn, traceletBtn, \.\.\.\(storeBytes \? \[copyStoreBtn, revealStoreBtn\] : \[\]\), deleteSessionBtn\];/,
+          '…which gives every row of this machine’s the delete button');
         assert.equal((src.match(/e\.button !== deleteSessionBtn\) \{ revealStoreFolder\(it\.id\); return; \}[\s\S]{0,200}confirmAndDeleteSession\(it\.id\)[\s\S]{0,140}qp\.items = qp\.items\.filter/g) || []).length, 2,
           'both QuickPicks confirm+delete on the trash button and drop the row from the live list');
       }
@@ -2146,23 +2173,35 @@ test('extension: three views, click commands, inline annotations, chat, status s
       commands[cmd] = real;
       assert.equal(seen, 1, `the Overview nav-bar "${msg}" control routes to ${cmd}`);
     }
-    // Export: the QuickPick menu routes to both documents, and exportTrace opens the FULL session
-    // trace as a JSON document (core.buildSessionTrace — same shape the CLI `export` verb emits).
+    // Export: the QuickPick menu routes to both exports, and exportTrace previews the FULL session trace (counts, size,
+    // likely secrets) and saves it where the reader picks: the document the CLI `export` verb writes, never an untitled tab.
     assert.ok(typeof commands['claudeObservatory.exportTrace'] === 'function', 'exportTrace registered');
-    quickPick = 1; // the menu's second row: "Full session trace"
+    quickPick = 1; // the menu's second row: "Export Trace"
     let traced = 0;
     const realTrace = commands['claudeObservatory.exportTrace'];
     commands['claudeObservatory.exportTrace'] = () => { traced++; };
     await commands['claudeObservatory.exportMenu']();
     commands['claudeObservatory.exportTrace'] = realTrace;
-    assert.equal(traced, 1, 'the Export menu routes "Full session trace" to exportTrace');
+    assert.equal(traced, 1, 'the Export menu routes "Export Trace" to exportTrace');
     quickPick = null;
-    await commands['claudeObservatory.exportTrace']();
-    assert.ok(opened && opened.uri && typeof opened.uri.content === 'string', 'exportTrace opened a document');
-    assert.ok(
-      opened.uri.language === 'json' && opened.uri.content.includes('"edits"') && opened.uri.content.includes('"exportedAt"'),
-      'the document is the session-trace JSON'
-    );
+    {
+      const tracePath = path.join(home, 'exported-trace.json');
+      const before = opened;
+      let previewRows = [];
+      createQuickPickChoose = (items) => { previewRows = items; return items.find((i) => i.act === 'save'); };
+      saveDialogAnswer = Uri.file(tracePath);
+      try {
+        await commands['claudeObservatory.exportTrace']();
+      } finally {
+        createQuickPickChoose = null;
+        saveDialogAnswer = undefined;
+      }
+      assert.ok(previewRows.some((i) => i.label === 'edits' && i.description === String(core.readLog(S).length)), 'the preview counts the session’s edits');
+      const saved = JSON.parse(fs.readFileSync(tracePath, 'utf8'));
+      assert.ok(saved.format === 'oak-trace' && Array.isArray(saved.edits) && saved.exportedAt, 'the saved file is the session-trace JSON');
+      assert.equal(opened, before, 'no untitled document is opened');
+      fs.rmSync(tracePath);
+    }
 
     // The version chip (0.9.0): pinned at the controls row's right edge; its menu routes channel
     // switches to the switchChannel command (with the channel argument intact).
@@ -2262,7 +2301,8 @@ test('extension: three views, click commands, inline annotations, chat, status s
       };
       // The Workers lane paints independently of the review payload. Finished children stay hidden
       // under Active only, then fold into one clickable count when the filter is off.
-      const workersView = runOverview(null);
+      // The tabbed runs below say so in their state: a first open groups the lists (checked further down).
+      const workersView = runOverview({ groupedNav: false });
       assert.equal(workersView.posts.filter(m => m.type === 'workersVisible').at(-1).visible, false, 'Sessions is initially the only visible tab');
       workersView.post({ type: 'tour', tab: 'fleet', anchor: 'nav-tabs' });
       assert.equal(workersView.posts.filter(m => m.type === 'workersVisible').at(-1).visible, true);
@@ -2290,7 +2330,7 @@ test('extension: three views, click commands, inline annotations, chat, status s
       workersView.post({ type: 'workers', workers: [{ key: 'test-lab:delegated:tri1', session: '', title: 'Triage the widgets', machine: 'test-lab', kind: 'codex', state: 'blocked',
         phase: 'awaiting-input', lastActiveMs: Date.now(), subagents: [], error: 'Waiting for you: answer Codex\'s folder-trust prompt in herdr tab "tri1: Triage the widgets". OAK never answers it.' }] });
       assert.match(workerHtml(), /Triage the widgets.*>blocked<.*Waiting for you: answer Codex's folder-trust prompt in herdr tab &quot;tri1: Triage the widgets&quot;\. OAK never answers it\./s);
-      const solo = runOverview(null);
+      const solo = runOverview({ groupedNav: false });
       const elFor = solo.elFor;
       solo.post({ type: 'version', v: { current: '9.9.9', channel: 'stable', stableLatest: '9.9.10', devLatest: '9.10.0-dev.3', updateAvailable: true } });
       assert.match(elFor('ov-version').innerHTML, /9\.9\.9/, 'the chip RENDERS the version the host delivered');
@@ -2535,6 +2575,47 @@ esac\nexit 0\n`, { mode: 0o755 });
         }
       }
 
+      // ---- 0.13.0 review: the release list is read with the GitHub token the CLI sends -----------------
+      {
+        const https = require('https');
+        const realGet = https.get, saved = { GH_TOKEN: process.env.GH_TOKEN, GITHUB_TOKEN: process.env.GITHUB_TOKEN };
+        const seen = [];
+        let status = 403;
+        https.get = (url, opts, cb) => {
+          seen.push({ host: new URL(String(url)).host, auth: opts?.headers?.Authorization ?? null });
+          const req = new (require('events'))(); req.setTimeout = () => req; req.destroy = () => {};
+          process.nextTick(() => { const res = new (require('stream').PassThrough)(); res.statusCode = status; res.headers = {}; cb(res); res.end(''); });
+          return req;
+        };
+        // Update now's own leg reads the feed (the CLI's legs run the fake CLI): its skipped line carries the reason.
+        const check = async () => {
+          const before = [warnMessages.length, infoMessages.length];
+          await commands['claudeObservatory.updateNow']();
+          return [...warnMessages.slice(before[0]), ...infoMessages.slice(before[1])].join('\n');
+        };
+        const realBin = process.env.CLAUDE_OBSERVATORY_BIN;
+        process.env.CLAUDE_OBSERVATORY_BIN = path.join(os.tmpdir(), 'oak-no-such-cli');
+        try {
+          delete process.env.GH_TOKEN; delete process.env.GITHUB_TOKEN;
+          let said = await check();
+          assert.equal(seen.at(-1)?.host, 'api.github.com', `the check read the feed: ${JSON.stringify(seen)}`);
+          assert.equal(seen.at(-1).auth, null, 'no token, no header');
+          assert.match(said, /github api 403 \(GitHub allows 60 calls an hour per IP address without a token; set GH_TOKEN or GITHUB_TOKEN/, said);
+          process.env.GITHUB_TOKEN = 'synthetic-token';
+          said = await check();
+          assert.equal(seen.at(-1).auth, 'Bearer synthetic-token', 'the token goes with the feed request');
+          assert.doesNotMatch(said, /60 calls an hour/, said);
+          // A token GitHub refuses: said, so a stale token is not taken for an outage.
+          status = 401;
+          said = await check();
+          assert.match(said, /github api 401 \(GitHub refused the token in GH_TOKEN or GITHUB_TOKEN\)/, said);
+        } finally {
+          https.get = realGet;
+          process.env.CLAUDE_OBSERVATORY_BIN = realBin;
+          for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+        }
+      }
+
       // ---- 0.10.0: the grouped left nav, EXECUTED both ways -----------------------------------------
       // Five tabs or two group tabs of side-by-side columns, decided by one persisted value. Asserted by
       // running the shipped script rather than by reading its source: the hazard here is a column whose
@@ -2620,14 +2701,14 @@ esac\nexit 0\n`, { mode: 0o755 });
       for (const attr of ['data-sess-switch', 'data-conversation', 'data-sess-del'])
         assert.match(workspaceHtml, new RegExp(attr+'="other-local"'), 'row actions survive grouping');
       assert.match(elFor('ov-navtabs').innerHTML, /3\/4/);
-      const allSessions = runOverview({ activeOnly: false });
+      const allSessions = runOverview({ activeOnly: false, groupedNav: false });
       allSessions.post({ type: 'sessions', sessions: workspacePayload });
       assert.match(allSessions.elFor('ov-sessions').innerHTML, /data-sess-switch="quiet-local"/);
       assert.doesNotMatch(allSessions.elFor('ov-sessions').innerHTML, /hidden by Active only/);
       // Every saved machine's sessions after this machine's, each under its label with when it was read, or why it could
       // not be; the list asks for them as it draws, and a row reviews (or resolves) that session there.
       {
-        const ov = runOverview({ activeOnly: false });
+        const ov = runOverview({ activeOnly: false, groupedNav: false });
         ov.post({ type: 'sessions', sessions: workspacePayload });
         assert.ok(ov.posts.some((m) => m.type === 'wantSaved'), 'asked for as the list draws');
         const now = Date.now(), hms = (t) => new Date(t).toTimeString().slice(0, 8);
@@ -2702,6 +2783,17 @@ esac\nexit 0\n`, { mode: 0o755 });
         solo.post({ type: 'sessions', sessions: { active: S, sessions: [
           { id: S, workspace: '~/projects/app', title: 'the seeded session', lastActiveMs: Date.now(), current: true, edits: 2, storeBytes: core.storeBytes(S), storePath: storeDir },
         ] } });
+        solo.posts.length = 0;
+        solo.fire(sessHost.querySelector('[data-tracelet]'), 'click');
+        solo.fire(elFor('ov-tracelet'), 'click');
+        assert.deepEqual(solo.posts, [{ type: 'showTracelet', id: S }, { type: 'showTracelet' }]);
+        for (const msg of solo.posts) {
+          cmMsgHandler(msg);
+          const panel = webviewPanels.pop();
+          assert.equal(panel.id, 'claudeObservatory.tracelet');
+          assert.ok(panel.title.includes(S.slice(0, 8)));
+          panel.dispose();
+        }
         const sizes = sessHost.querySelectorAll('[data-store]');
         assert.equal(sizes.length, 1, 'the row renders its store size as a click target');
         solo.posts.length = 0;
@@ -2742,14 +2834,14 @@ esac\nexit 0\n`, { mode: 0o755 });
         openExternalCalls.length = 0;
         cmMsgHandler({ type: 'openStore', id: 'nostore01' });
         assert.equal(openExternalCalls.length, 0, 'a session with no store folder opens nothing');
-        assert.match(warnMessages.slice(warnedBefore).join('\n'), /nostore0 has no store folder yet/, '…and says so');
+        assert.match(warnMessages.slice(warnedBefore).join('\n'), /nostore0 has no tracelet folder yet/, '…and says so');
         assert.doesNotThrow(() => cmMsgHandler({ type: 'openStore', id: '../escape' }), 'an id that is not a session cannot throw out of the handler');
         assert.equal(openExternalCalls.length, 0, '…nor open anything');
         openExternalAnswer = false;
         try {
           cmMsgHandler({ type: 'openStore', id: S });
           await new Promise((r) => setImmediate(r));
-          assert.match(warnMessages.slice(warnedBefore).join('\n'), /could not open the store folder/, 'an open the platform refused is reported');
+          assert.match(warnMessages.slice(warnedBefore).join('\n'), /could not open the tracelet folder/, 'an open the platform refused is reported');
         } finally {
           openExternalAnswer = true;
         }
@@ -2812,14 +2904,20 @@ esac\nexit 0\n`, { mode: 0o755 });
       assert.ok(cmView.webview.html.includes('id="ov-group-all"'), 'the page ships the one-group container the script renders into');
       assert.ok(!cmView.webview.html.includes('id="ov-group-sf"') && !cmView.webview.html.includes('id="ov-group-wtp"'),
         'and the two-group era containers are gone');
-      const visibilityGroup = runOverview({ groupedNav: true });
+      // A first open groups the lists, Tasks and Workflows folded to rails.
+      const firstOpen = runOverview(null);
+      firstOpen.post(ovPayload(null));
+      const firstCols = firstOpen.elFor('ov-group-all').innerHTML;
+      for (const k of ['tasks', 'workflows']) assert.match(firstCols, new RegExp(`class="ov-groupcol rail" id="ov-gc-${k}"`), `${k} starts folded`);
+      for (const k of ['sessions', 'fleet', 'processes']) assert.ok(firstCols.includes(`id="ov-g-${k}"`), `${k} starts open`);
+      const visibilityGroup = runOverview({ groupedNav: true, colC: {} });
       visibilityGroup.post({ type: 'overview', mt: { agents: [] } });
       assert.equal(visibilityGroup.posts.filter(m => m.type === 'workersVisible').at(-1).visible, true, 'a grouped Workers column is visible');
       visibilityGroup.fire(visibilityGroup.elFor('ov-cc-fleet'), 'click');
       assert.equal(visibilityGroup.posts.filter(m => m.type === 'workersVisible').at(-1).visible, false, 'a folded Workers column stops requesting Workers');
       visibilityGroup.fire(visibilityGroup.elFor('ov-cc-fleet'), 'click');
       assert.equal(visibilityGroup.posts.filter(m => m.type === 'workersVisible').at(-1).visible, true);
-      const grouped = runOverview({ groupedNav: true });
+      const grouped = runOverview({ groupedNav: true, colC: {} });
       // pr:null on the FIRST payload — an older CLI, or the answer not back yet. The Processes column must
       // still be there (a tab that vanishes when the CLI cannot answer hides the failure), badge blank.
       grouped.post(ovPayload(null));
@@ -3210,7 +3308,7 @@ esac\nexit 0\n`, { mode: 0o755 });
 
     // The status bar's 60-second usage poll claims the Remote Control titles refresh, in-host like the
     // account pull (the claim marker is the evidence; with no login in this HOME the refresh reads nothing).
-    assert.ok(fs.existsSync(path.join(home, '.claude', 'claude-observatory', 'remote-cache', 'session-titles.json.kick')),
+    assert.ok(fs.existsSync(path.join(home, '.claude', 'oak', 'remote-cache', 'session-titles.json.kick')),
       'the status-bar poll claims a Remote Control titles refresh');
 
     // --- the usage readout: wk · mo, the PER-MODEL weekly cap in the tooltip only -------------------
@@ -3285,7 +3383,7 @@ esac\nexit 0\n`, { mode: 0o755 });
       {
         const d = new Date(), start = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
         const rolloutFile = path.join(home, '.codex', 'sessions', 'rollout-month-rollover.jsonl');
-        const budget = path.join(home, '.claude', 'claude-observatory', 'gpt-week-budget.json');
+        const budget = path.join(home, '.claude', 'oak', 'gpt-week-budget.json');
         const writeRollout = (weekPct) => fs.writeFileSync(rolloutFile, [
           { type: 'session_meta', payload: { id: 'month-rollover', cwd: path.join(home, 'elsewhere'), model_provider: 'openai' } },
           { type: 'turn_context', payload: { model: 'gpt-5.2' } },
@@ -3326,7 +3424,7 @@ esac\nexit 0\n`, { mode: 0o755 });
       // prices (~): 8M input tokens of gpt-5.2 at $1.75/M.
       {
         const rolloutFile = path.join(home, '.codex', 'sessions', 'rollout-month-usd.jsonl');
-        const budget = path.join(home, '.claude', 'claude-observatory', 'gpt-week-budget.json');
+        const budget = path.join(home, '.claude', 'oak', 'gpt-week-budget.json');
         const gptSlots = () => statusBarItems
           .filter((i) => i.command === 'claudeObservatory.stats.focus' && i.priority < 4.6 && i.priority > 4.3)
           .sort((a, b) => b.priority - a.priority);
@@ -3385,7 +3483,7 @@ esac\nexit 0\n`, { mode: 0o755 });
       // window's. A GPT plan with no 5-hour window has no 5h row.
       {
         const rolloutFile = path.join(home, '.codex', 'sessions', 'rollout-ended-5h.jsonl');
-        const budget = path.join(home, '.claude', 'claude-observatory', 'gpt-week-budget.json');
+        const budget = path.join(home, '.claude', 'oak', 'gpt-week-budget.json');
         const writeRollout = (primary) => fs.writeFileSync(rolloutFile, [
           { type: 'session_meta', payload: { id: 'ended-5h', cwd: path.join(home, 'elsewhere'), model_provider: 'openai' } },
           { type: 'turn_context', payload: { model: 'gpt-5.2' } },
@@ -3470,7 +3568,7 @@ esac\nexit 0\n`, { mode: 0o755 });
       // ago (the cache `oak usage --pull-machines` writes): the bar shows that reading, and nothing names the machine
       // (the shares are the account's).
       {
-        const store = path.join(home, '.claude', 'claude-observatory', 'remote-cache', 'machine-usage.json');
+        const store = path.join(home, '.claude', 'oak', 'remote-cache', 'machine-usage.json');
         const account = path.join(home, '.claude.json');
         const tag = require('crypto').scryptSync('acct-1', 'oak-claude-account', 6).toString('hex');
         const old = sec - 10 * 86400;
@@ -3561,7 +3659,7 @@ esac\nexit 0\n`, { mode: 0o755 });
           const spawnOf = childProcess.spawn;
           const spawned = [];
           childProcess.spawn = function (file, args, opts) { spawned.push({ file, args, opts }); return spawnOf.apply(this, arguments); };
-          const prefs = path.join(home, '.claude', 'claude-observatory', 'prefs.json');
+          const prefs = path.join(home, '.claude', 'oak', 'prefs.json');
           const settle = async (file) => { for (let i = 0; i < 100 && !fs.existsSync(file); i++) await new Promise((r) => setTimeout(r, 50)); };
           try {
             await commands['claudeObservatory.usageRefresh']();
@@ -4017,7 +4115,8 @@ esac\nexit 0\n`, { mode: 0o755 });
     assert.equal(webviewPanels.length, 1, 'the tour opened as a webview panel, not a sidebar view');
     const tourView = webviewPanels[0];
     assert.match(tourView.title, /guided tour/i);
-    const live = () => webviewPanels[webviewPanels.length - 1];
+    // The newest TOUR panel: the trace stops open webview panels of their own beside it.
+    const live = () => webviewPanels.filter((p) => p.id === 'claudeObservatory.tour').at(-1);
     // The tour panel got a step, and it is core's first step rather than one invented here.
     const stepMsgs = tourView.webview.posts.filter((m) => m.type === 'step');
     assert.ok(stepMsgs.length >= 1, 'the tour opened on a step');
@@ -4200,6 +4299,60 @@ esac\nexit 0\n`, { mode: 0o755 });
       assert.equal(posted.i, i, `step ${i} (${tour[i].id}) posts its own index`);
       assert.equal(posted.step.id, tour[i].id, `step ${i} posts core's step, unchanged`);
     }
+    // The trace stops (0.13.0): each opens or writes through the feature's own handler, for the demo session only, with no
+    // native dialog and no clipboard write, and what it opens closes when the tour moves on.
+    const stepState = () => live().webview.posts.filter((m) => m.type === 'step').pop().actionState;
+    const tourDemo = core.demoSessionsFor({ cwd: ws })[0];
+    const clipBefore = clipboardText, saveAsksBefore = saveDialogAsks, openAsksBefore = openDialogAsks.length;
+    const at = (id) => tour.findIndex((x) => x.id === id);
+    let opened0 = webviewPanels.length;
+    await commands['claudeObservatory.tourGoto'](at('tracelet'));
+    const traceletView = webviewPanels.slice(opened0).find((p) => p.id === 'claudeObservatory.tracelet');
+    assert.ok(traceletView, 'the tracelet step opens Show Tracelet');
+    assert.equal(traceletView.title, `Tracelet · ${tourDemo.slice(0, 8)}`, "on the demo session's tracelet");
+    assert.deepEqual(traceletView.show, { viewColumn: vscode.ViewColumn.One, preserveFocus: true }, 'beside the tour, leaving focus where the step put it');
+    assert.equal(stepState(), 'satisfied', 'and says it did');
+    await commands['claudeObservatory.tourGoto'](at('session-copy'));
+    assert.ok(traceletView.disposed, 'moving on closes the tracelet the tour opened');
+    const tracePath = core.demoTracePath(tourDemo);
+    assert.ok(tracePath, "the demo has a scratch folder for the tour's trace");
+    fs.rmSync(tracePath, { force: true }); // the walk above already passed the export step once
+    const infoBeforeExport = infoMessages.length;
+    await commands['claudeObservatory.tourGoto'](at('export-trace'));
+    assert.equal(stepState(), 'satisfied', 'the export step saved a trace');
+    const saved = JSON.parse(fs.readFileSync(tracePath, 'utf8'));
+    assert.equal(saved.format, 'oak-trace', 'Export Trace’s document');
+    assert.equal(saved.session?.id ?? saved.summary?.session ?? tourDemo, tourDemo);
+    assert.ok(JSON.stringify(saved).includes(tourDemo), "of the demo session");
+    assert.ok(infoMessages.slice(infoBeforeExport).some((m) => m.includes(tracePath)), 'and says where it saved it');
+    opened0 = webviewPanels.length;
+    await commands['claudeObservatory.tourGoto'](at('open-trace'));
+    const traceView = webviewPanels.slice(opened0).find((p) => p.id === 'claudeObservatory.traceFile');
+    assert.ok(traceView, 'the open step shows the saved trace in the read-only trace view');
+    assert.match(traceView.webview.html, /Read from a file/, 'as Open Trace File… shows a file');
+    assert.ok(traceView.webview.html.includes(path.basename(tracePath)), 'the file the export step saved');
+    assert.equal(stepState(), 'satisfied');
+    await commands['claudeObservatory.tourGoto'](at('open-trace') + 1);
+    assert.ok(traceView.disposed, 'moving on closes it');
+    assert.equal(saveDialogAsks, saveAsksBefore, 'no save dialog was asked for');
+    assert.equal(openDialogAsks.length, openAsksBefore, 'no file chooser either');
+    assert.equal(clipboardText, clipBefore, 'and nothing was copied');
+    // With no saved trace, the open step says it did nothing rather than claiming it opened one.
+    fs.rmSync(tracePath);
+    opened0 = webviewPanels.length;
+    await commands['claudeObservatory.tourGoto'](at('open-trace'));
+    assert.equal(stepState(), 'vacated', 'nothing saved, nothing opened');
+    assert.ok(!webviewPanels.slice(opened0).some((p) => p.id === 'claudeObservatory.traceFile'));
+    await commands['claudeObservatory.tourGoto'](at('export-trace'));
+    assert.ok(fs.existsSync(tracePath), 'saved again, for Exit Demo to remove below');
+    // Moving on while the open step still waits on the CLI: the next step stays shown, and the late view is closed.
+    opened0 = webviewPanels.length;
+    const slow = commands['claudeObservatory.tourGoto'](at('open-trace'));
+    await commands['claudeObservatory.tourGoto'](at('open-trace') + 1);
+    await slow;
+    assert.equal(live().webview.posts.filter((m) => m.type === 'step').pop().i, at('open-trace') + 1, 'the step the reader moved to stays shown');
+    assert.ok(webviewPanels.slice(opened0).filter((p) => p.id === 'claudeObservatory.traceFile').every((p) => p.disposed), 'and the view that opened late is closed');
+
     // Past the end finishes the tour rather than throwing or wrapping.
     await commands['claudeObservatory.tourGoto'](tour.length - 1);
     const lastPanel = live();
@@ -4211,7 +4364,7 @@ esac\nexit 0\n`, { mode: 0o755 });
     await commands['claudeObservatory.tourClosed']();
     assert.equal(showAlls().at(-1)?.on, false, 'and gives the filter back when the tour ends');
 
-    // Finishing the SHORT track offers the other 28 rather than just closing — the only place a reader
+    // Finishing the SHORT track offers the other 32 rather than just closing — the only place a reader
     // who picked Essentials is told the rest exists.
     quickPick = 0; // "Essentials"
     await commands['claudeObservatory.startTour']();
@@ -4242,6 +4395,7 @@ esac\nexit 0\n`, { mode: 0o755 });
     assert.ok(openTabs.includes(otherTab), 'and leaves the user’s own files open');
     assert.equal(core.listSessions().filter((s) => core.isDemoSession(s.id)).length, 0, 'exitDemo removed the demo session(s)');
     assert.ok(!fs.existsSync(path.join(ws, 'observatory-demo')), 'and the demo workspace folder');
+    assert.ok(!fs.existsSync(tracePath), 'and the trace the tour saved in its scratch folder');
     assert.deepEqual(configWrites.slice(cfgBeforeExit).filter(([k]) => k === 'session'), [], 'exitDemo writes no config either');
     progressCancelled = false;
 
@@ -4942,7 +5096,7 @@ esac\nexit 0\n`, { mode: 0o755 });
       assert.equal(migrated.saved.at(-1).tab, 'feed', 'a persisted Agent/Conversation pick lands on the Feed');
       assert.ok(!('agent' in migrated.saved.at(-1).colC) && !('conversation' in migrated.saved.at(-1).colC), 'new state drops the retired column ids');
       assert.ok(!migrated.saved.at(-1).colC.feed, '…without transferring their fold to the Feed column');
-      const solo = runTimeline(null);
+      const solo = runTimeline({ groupedTabs: false });
       const el = solo.el;
       const posted = solo.posted;
       const listener = (m) => solo.post(m.data);
@@ -5126,7 +5280,7 @@ esac\nexit 0\n`, { mode: 0o755 });
       assert.match(el('tl-prompts').innerHTML, /the transcript is gone; these asks and answers are what the local database kept of it/, '…under the note that says where it came from');
 
       // ---- grouped mode: four columns, resizable and foldable --------------------------------------
-      const grouped = runTimeline({ groupedTabs: true });
+      const grouped = runTimeline({ groupedTabs: true, colC: {}, colW: [1, 1, 1, 1] });
       const gEl = grouped.el;
       assert.equal(gEl('tl-group').style.display, 'flex', 'grouped: the one pane is on screen');
       assert.equal((gEl('tl-tabs').innerHTML.match(/class="tl-tab/g) || []).length, 1, 'and the strip carries a single tab');
@@ -5227,7 +5381,7 @@ esac\nexit 0\n`, { mode: 0o755 });
       assert.match(reload.el('tl-group').innerHTML, /class="tl-groupcol rail" id="tl-gc-actions"/, 'a reload restores the folded column');
       assert.equal(reload.el('tl-gc-prompts').style['--tl-cw'], '1.4', '…and the widths that went with it');
       // The persisted TAB is restored too.
-      const onActions = runTimeline({ tab: 'actions' });
+      const onActions = runTimeline({ tab: 'actions', groupedTabs: false });
       assert.equal(onActions.el('tl-pane-actions').style.display, 'flex', 'a reload comes back on the tab it left on');
     }
 
@@ -5834,7 +5988,7 @@ else if (all.includes('--machine lab-a')) {
     // below it, the session under review wherever it ran, and one the index does not hold yet, do.
     {
       const settleUp = async (cond) => { for (let i = 0; i < 300 && !cond(); i++) await new Promise((r) => setTimeout(r, 10)); };
-      const codex = fsWatchers.find((w) => String(w.pattern) === '{sessions,archived_sessions}/**/*.jsonl' && !w.disposed);
+      const codex = fsWatchers.find((w) => String(w.pattern) === '{sessions,archived_sessions}/**/*.{jsonl,jsonl.zst}' && !w.disposed);
       assert.ok(codex && codex.change.length, 'control: the Codex watcher is registered');
       const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-ext-other-'));
       tmpDirs.push(elsewhere);
@@ -5968,7 +6122,7 @@ else if (all.includes('--machine lab-a')) {
       let pressedRow = null;
       createQuickPickButton = (items) => {
         pressedRow = items.find((i) => i.id === S) || null;
-        return pressedRow && { item: pressedRow, button: pressedRow.buttons.find(b => /Reveal.*store/.test(b.tooltip)) };
+        return pressedRow && { item: pressedRow, button: pressedRow.buttons.find(b => /Reveal.*tracelet/.test(b.tooltip)) };
       };
       createQuickPickChoose = () => undefined; // then dismiss the picker
       openExternalCalls.length = 0;
@@ -5978,8 +6132,75 @@ else if (all.includes('--machine lab-a')) {
         createQuickPickButton = null;
         createQuickPickChoose = null;
       }
-      assert.ok(pressedRow && pressedRow.buttons.some(b => /Reveal.*store/.test(b.tooltip)), 'control: the seeded session’s row carries the store button');
+      assert.ok(pressedRow.buttons.some(b => b.tooltip === 'Show Tracelet'));
+      assert.ok(pressedRow && pressedRow.buttons.some(b => /Reveal.*tracelet/.test(b.tooltip)), 'control: the seeded session’s row carries the store button');
       assert.deepEqual(openExternalCalls.map((u) => u.path), [core.storeDir(S)], 'the picker’s folder button opens that row’s store folder');
+    }
+    // The two copy buttons, EXECUTED on the same row in both pickers: the full id (the row shows 8 characters of it), and
+    // the store folder's path. A row with no store here (a saved machine's, another machine's, a fetched copy) has neither
+    // store button, and still copies its id.
+    for (const picker of ['switchSession', 'switchActiveSession']) {
+      for (const [tip, want] of [[/full id/, () => S], [/path of this session’s tracelet/, () => core.storeDir(S)]]) {
+        let pressedRow = null;
+        createQuickPickButton = (items) => {
+          pressedRow = items.find((i) => i.id === S) || null;
+          return pressedRow && { item: pressedRow, button: pressedRow.buttons.find((b) => tip.test(b.tooltip)) };
+        };
+        createQuickPickChoose = () => undefined;
+        clipboardText = '';
+        // The Timeline picker lists only sessions written in the last minute (or the one under review), and this test
+        // can run for longer than that on a loaded runner: the seeded session is written to just now, then put back.
+        const tx = path.join(proj, S + '.jsonl'), was = fs.statSync(tx);
+        if (picker === 'switchActiveSession') { const now = new Date(); fs.utimesSync(tx, now, now); }
+        try {
+          await commands[`claudeObservatory.${picker}`]();
+        } finally {
+          createQuickPickButton = null;
+          createQuickPickChoose = null;
+          fs.utimesSync(tx, was.atime, was.mtime);
+        }
+        assert.ok(pressedRow && pressedRow.buttons.some((b) => tip.test(b.tooltip)), `control: ${picker}’s row carries the ${tip} button`);
+        assert.equal(clipboardText, want(), `${picker}: the ${tip} button copies it whole`);
+      }
+    }
+
+    // A copy oak sync fetched (sync/replicas/<machine id>/<session>): it reads as any session does, every view says whose it
+    // is, its decision buttons go, and a decision that would run in this process refuses it by name. Undo there rewrote the
+    // file at the other machine's path on THIS machine, and then failed to record it.
+    {
+      const RID = 'fetched-copy-0001', HOST = 'abcdefabcdef';
+      const RF = path.join(ws, 'copy-target.txt');
+      core.ensureStore(RID);
+      const before = core.writeBlob(RID, Buffer.from('before\n')), afterB = core.writeBlob(RID, Buffer.from('after\n'));
+      core.appendLog(RID, { id: 1, ts: 1000, tool: 'Edit', file: RF, beforeBlob: before, afterBlob: afterB, status: 'pending' });
+      const replica = path.join(core.rootDir(), 'sync', 'replicas', HOST, RID);
+      fs.mkdirSync(path.dirname(replica), { recursive: true });
+      fs.renameSync(core.storeDir(RID), replica);
+      fs.writeFileSync(RF, 'after\n');
+      try {
+        assert.ok(core.sessionReplica(RID), 'control: the session reads from its copy');
+        await commands['claudeObservatory.pinSession'](RID);
+        assert.equal(contextKeys['claudeObservatory.copy'], true, 'the when-clauses learn it is a copy');
+        assert.match(String(rvView.description), new RegExp(`copy from ${HOST} · read-only`), 'the Review view says whose copy it is');
+        const decisions = ['keepAll', 'undoAll', 'redoAll'];
+        for (const verb of decisions) {
+          warnMessages.length = 0;
+          await commands[`claudeObservatory.${verb}`]();
+          assert.ok(warnMessages.some((m) => /read-only copy/.test(m) && m.includes(HOST)), `${verb} refuses the copy by name: ${warnMessages}`);
+        }
+        assert.equal(fs.readFileSync(RF, 'utf8'), 'after\n', 'nothing on this machine was rewritten');
+        assert.ok(!fs.existsSync(core.storeDir(RID)), 'and no store of its own was made beside the copy');
+        assert.equal(core.readLog(RID).find((r) => r.id === 1)?.status, 'pending', 'its record is as fetched');
+        const pkgMenus = pkg.contributes.menus;
+        for (const [menu, cmd] of [['view/title', 'keepAll'], ['view/title', 'undoAll'], ['editor/title', 'navUndo'], ['view/item/context', 'undo'], ['comments/commentThread/title', 'peekUndo']])
+          assert.ok(pkgMenus[menu].filter((m) => m.command === `claudeObservatory.${cmd}`).every((m) => /!claudeObservatory\.copy/.test(m.when)), `${menu} hides ${cmd} on a copy`);
+      } finally {
+        await commands['claudeObservatory.pinSession'](S);
+        fs.rmSync(path.join(core.rootDir(), 'sync'), { recursive: true, force: true });
+        fs.rmSync(RF, { force: true });
+      }
+      assert.equal(contextKeys['claudeObservatory.copy'], false, 'back on this machine’s session, the buttons return');
+      assert.ok(!rvView.description, '…and the label goes');
     }
 
     // The Prompt AXIS moves BOTH surfaces. Left to the end of the run deliberately: it opens files and
@@ -6307,7 +6528,7 @@ else if (all.includes('--machine lab-a')) {
         const warned = warnMessages.length;
         await commands['claudeObservatory.storeLocation']();
         assert.equal(core.readPrefs().storeDir, undefined, 'moved back');
-        assert.deepEqual(warnMessages.slice(warned), [`OAK: store moved to ${def} — 1 edit could not wait for the move and was not captured; it is recorded as a capture gap in its session`]);
+        assert.deepEqual(warnMessages.slice(warned), [`OAK: tracelets folder moved to ${def} — 1 edit could not wait for the move and was not captured; it is recorded as a capture gap in its session`]);
         assert.ok(core.readSkips(S).some((k) => k.file === '/w/m.ts'), 'and the gap is in its session');
         // A move prefs.json cannot record, and that cannot be undone, says so: here the default folder cannot come back
         // with the new location in it, nor the store go back to it.
@@ -6327,7 +6548,7 @@ else if (all.includes('--machine lab-a')) {
             fs.renameSync = rename;
             vscode.window.showErrorMessage = err;
           }
-          assert.deepEqual(said, [`OAK: the store moved to ${dest}, but prefs.json could not record it, so OAK looks for it where it was — EBUSY: resource busy or locked`]);
+          assert.deepEqual(said, [`OAK: the tracelets folder moved to ${dest}, but prefs.json could not record it, so OAK looks for it where it was — EBUSY: resource busy or locked`]);
           // Put back as the message says: record where it is, then move it home.
           fs.mkdirSync(path.dirname(prefsFile), { recursive: true });
           fs.writeFileSync(prefsFile, JSON.stringify({ storeDir: dest, billDay: 12 }));

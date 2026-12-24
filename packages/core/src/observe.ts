@@ -9,11 +9,11 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { lineParts, tokenizeLines } from './line-diff';
-import { EditRecord, EditStatus, readLog, blobText as storeBlobText, logPath, maxOf, listSessions, SessionInfo, allStoreSessionIds, rootDir, isSafeSessionId, hasInflightCapture, hasBlob, storeBytes, storeDir, hiddenSessions, hideSession, removeSession, withFileMutation, FileBusyError, outsideStoreMoves, isReservedStoreDir, storeIndexHooks, earlierGenerationOf } from './store';
+import { EditRecord, EditStatus, readLog, blobText as storeBlobText, logPath, maxOf, listSessions, SessionInfo, allStoreSessionIds, rootDir, isSafeSessionId, hasInflightCapture, hasBlob, storeBytes, storeDir, hiddenSessions, hideSession, removeSession, withFileMutation, FileBusyError, outsideStoreMoves, isReservedStoreDir, storeIndexHooks, earlierGenerationOf, sessionReplicas } from './store';
 import { lineDelta, plainTitle } from './format';
 import { spawnToolSync } from './spawn';
 import { graphemeHead } from './graphemes';
-import { contentGet, contentNote, flushPairDeltas, pairDelta, pairKeyOf, derivedInventory } from './derived';
+import { contentGet, contentNote, flushPairDeltas, pairDelta, pairKeyOf, derivedInventory, STORE_VERSION } from './derived';
 import { projectDir, resolveSessionId, listWorkspaces, claudeSessionTranscript, isBridgePointer, isMirroredTranscript, workspaceLabel, SESSION_BUSY_MS } from './session';
 import { readAttention, readTabLink, captureMutex } from './capture';
 import { claudeConfigDir, canonPath } from './paths';
@@ -28,13 +28,14 @@ import { activeWorkers, ActiveWorker } from './subagents';
 // load. `test/core.test.js` requires each module first in a child process to keep that true.
 import { sessionUsage, sessionVitals } from './metrics';
 import { captureEventsPath, readCaptureEvents } from './capture-events';
-import { findCodexRollout, readCodexAgentMeta, readCodexRollout, codexSessionTitle, codexTurnOpen, codexTitleInputs } from './codex';
+import { findCodexRollout, readCodexAgentMeta, readCodexRollout, codexSessionTitle, codexTurnOpen, codexTitleInputs, codexRolloutSessionIds, codexHome } from './codex';
 import { codexSessionSources, type CodexSessionSource } from './codex';
-import { codexTranscriptFile, codexPromptText, isCodexTranscriptFile, codexDerivedTurnOpen } from './codex-events';
+import { codexTranscriptFile, codexPromptText, isCodexTranscriptFile, codexDerivedTurnOpen, pruneCodexDerivedCache } from './codex-events';
+import { openRollout, type RolloutReader } from './rollout-file';
 import { remoteSessionTitle } from './remote-titles';
 import { pidAlive } from './daemon';
 import { claudeRanHere, oakSyncOrigin } from './ran-here';
-import { readManifest, type SyncManifest } from './sync-state';
+import { readManifest, manifestKey, syncDir, type SyncManifest } from './sync-state';
 
 /** Locate the Claude Code transcript jsonl for a session, walking up from cwd (like resolveSessionId). */
 export function findTranscript(cwd: string, sessionId: string): string | null {
@@ -47,9 +48,70 @@ function findTranscriptInInventory(cwd: string, sessionId: string): string | nul
     const p = path.join(projectDir(dir), `${sessionId}.jsonl`);
     if (fs.existsSync(p) && !isMirroredTranscript(p, false).mirrored && !isBridgePointer(p)) return claudeSessionTranscript(sessionId);
     const parent = path.dirname(dir);
-    if (parent === dir) { const source = findCodexRollout(sessionId); return source && !isMirroredTranscript(source).mirrored ? codexTranscriptFile(source) : null; }
+    if (parent === dir) {
+      const source = findCodexRollout(sessionId);
+      if (source && (!isMirroredTranscript(source).mirrored || fetchedHere('rollouts', codexHome(), source))) return codexTranscriptFile(source);
+      return fetchedTranscript(sessionId);
+    }
     dir = parent;
   }
+}
+
+/** Whether this machine holds anything of session `id`: its store folder, a copy oak sync keeps of another machine's
+ *  session, a Claude Code transcript (a copy included) or a Codex rollout. */
+export function sessionHere(id: string): boolean {
+  if (!isSafeSessionId(id)) return false;
+  return fs.existsSync(storeDir(id)) || sessionReplicas(id).length > 0 || !!claudeSessionTranscript(id, true) || !!findCodexRollout(id);
+}
+
+/** The ids of the sessions this machine holds anything of (sessionHere) that begin with `prefix`: at least 8 characters,
+ *  the prefix the terminal app and the editors show. An earlier generation of a session (`<id>_earlier-<gen>`) is not
+ *  one: its own id, given whole, still names it. */
+export function sessionIdsWithPrefix(prefix: string): string[] {
+  if (prefix.length < 8 || !isSafeSessionId(prefix)) return [];
+  const out = new Set<string>();
+  const take = (id: string): void => {
+    if (id.startsWith(prefix) && !id.includes('_earlier-') && isSafeSessionId(id)) out.add(id);
+  };
+  const names = (dir: string): string[] => {
+    try {
+      return fs.readdirSync(dir);
+    } catch {
+      return [];
+    }
+  };
+  allStoreSessionIds().forEach(take);
+  const replicas = path.join(rootDir(), 'sync', 'replicas');
+  for (const host of names(replicas)) if (/^[0-9a-f]{12}$/.test(host)) names(path.join(replicas, host)).forEach(take);
+  const projects = path.join(claudeConfigDir(), 'projects');
+  for (const slug of names(projects)) for (const n of names(path.join(projects, slug))) if (n.endsWith('.jsonl')) take(n.slice(0, -'.jsonl'.length));
+  codexRolloutSessionIds().forEach(take);
+  return [...out].sort();
+}
+
+/** Whether `file` is a copy `oak sync fetch` brought here (`cached` in sync's manifest), in the family rooted at `root`. */
+function fetchedHere(family: string, root: string, file: string): boolean {
+  const rel = path.relative(root, file);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;
+  return fetchedManifest().get(manifestKey(family, rel.split(path.sep).join('/')))?.cached === true;
+}
+
+/** oak sync's manifest, read again only when it changes: a transcript lookup that finds none here reads it. */
+function fetchedManifest(): SyncManifest {
+  return cachedByFiles('syncManifest', [path.join(syncDir(), 'manifest.jsonl')], readManifest);
+}
+
+/** The transcript `oak sync fetch` brought here for this session: another machine's, filed under that machine's paths,
+ *  which the walk above passes over as a mirror. Fetched on purpose, it is read as the session's own. */
+function fetchedTranscript(sessionId: string): string | null {
+  for (const e of fetchedManifest().values()) {
+    if (!e.cached || e.family !== 'transcripts') continue;
+    const parts = e.name.split('/');
+    if (parts.length !== 2 || parts[1] !== `${sessionId}.jsonl`) continue;
+    const file = path.join(claudeConfigDir(), 'projects', ...parts);
+    if (fs.existsSync(file)) return file;
+  }
+  return null;
 }
 
 /**
@@ -404,17 +466,17 @@ const TURN_OF = {
  */
 export function lastTurnMs(file: string, agent: keyof typeof TURN_OF): number | null {
   return cachedByFiles(`last-turn-${agent}`, [file], (): number | null => {
-    let fd: number;
-    try { fd = fs.openSync(file, 'r'); } catch { return null; }
+    let r: RolloutReader;
+    try { r = openRollout(file); } catch { return null; } // a compressed Codex rollout reads decompressed
     try {
-      const size = fs.fstatSync(fd).size;
+      const size = r.size;
       let end = size;
       // The start of the line cut at `end`, read in earlier steps, in file order: it runs on to a line break.
       let pieces: Buffer[] = [];
       while (end > 0 && size - end < TURN_TAIL_LIMIT) {
         const start = Math.max(0, end - TURN_TAIL_CHUNK);
         const chunk = Buffer.alloc(end - start);
-        fs.readSync(fd, chunk, 0, chunk.length, start);
+        r.read(chunk, start);
         // The first line of the step may begin before `start`: only what follows its line break is whole.
         const cut = start > 0 ? chunk.indexOf(0x0a) : -1;
         if (start > 0 && cut === -1) { pieces.unshift(chunk); end = start; continue; }
@@ -434,7 +496,7 @@ export function lastTurnMs(file: string, agent: keyof typeof TURN_OF): number | 
     } catch {
       return null;
     } finally {
-      fs.closeSync(fd);
+      r.close();
     }
   });
 }
@@ -1347,11 +1409,12 @@ export interface SessionCounts {
   lastEdit: number;
 }
 
+// 9: line counts and units past the diff's bound keep the lines both sides share (line-diff.ts);
 // 7: added `lastEdit`, the newest record id the counts saw; 6: chains that cancel out are not counted
 // (a file created then deleted is not an edit to review); 5: counts are over DISPLAY units (same-code
 // collapsed), matching the change map; 4: line deltas moved to the per-blob-pair cache (deltaCache);
 // 2: added `files`.
-const COUNTS_SIDECAR_VERSION = 8;
+const COUNTS_SIDECAR_VERSION = 9;
 
 /**
  * A session's captured-edit counts, cached in the same sidecar the title uses and keyed to the LOG's
@@ -1505,7 +1568,7 @@ const DELETE_WAIT_MS = 500;
  */
 export function deleteSession(sessionId: string, opts: { confirmedPending?: number; seenThrough?: number } = {}): void {
   // A folder the store keeps for itself (oak sync's) is no session: hiding it would send its delete to every machine.
-  if (isReservedStoreDir(sessionId)) throw new Error(`${sessionId} is no session but a folder OAK's store keeps for itself, so it was not deleted`);
+  if (isReservedStoreDir(sessionId)) throw new Error(`${sessionId} is no session but a folder OAK keeps for itself in the tracelets folder, so it was not deleted`);
   const confirmed = typeof opts.confirmedPending === 'number' && opts.confirmedPending >= 0 ? opts.confirmedPending : 0;
   const seenThrough = typeof opts.seenThrough === 'number' && Number.isFinite(opts.seenThrough) ? opts.seenThrough : Infinity;
   try {
@@ -1541,8 +1604,103 @@ function deleteSessionLocked(sessionId: string, confirmed: number, seenThrough: 
   try { storeIndexHooks()?.forget(sessionId); } catch { /* the next catch-up purges it */ }
 }
 
-/** Bump when the stored shape changes. */
-const DELTA_CACHE_VERSION = 1;
+/**
+ * The sessions with a conversation on this machine, in every form OAK reads one: a Claude Code transcript in any project
+ * folder (the session's own, a copy oak sync landed or fetched, a mirrored copy, a bridge pointer), the session's folder
+ * of subagent and workflow transcripts (their caches are the session's), and a Codex rollout under `sessions` or
+ * `archived_sessions`, plain or compressed. Directories are read, and no file but the head of a rollout whose name does
+ * not carry its id.
+ */
+export function sessionIdsWithConversation(): Set<string> {
+  const out = codexRolloutSessionIds();
+  for (const w of listWorkspaces()) {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(w.dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries) {
+      const id = e.name.endsWith('.jsonl') ? e.name.slice(0, -'.jsonl'.length) : e.isDirectory() || e.isSymbolicLink() ? e.name : '';
+      if (isSafeSessionId(id)) out.add(id);
+    }
+  }
+  return out;
+}
+
+/**
+ * Remove the derived caches of the sessions gone from this machine (`oak clean`): of each session with neither a folder in
+ * the store nor a conversation here (sessionIdsWithConversation), as Claude Code's retention leaves one when it deletes a
+ * transcript, or Codex when its rollout goes. `all` (`oak uninstall --all --purge-store`): of every session with no folder
+ * in the store, conversation or not, and the caches every session's transcript has by its path: the usage cursors, the
+ * provenance sidecars and Codex's derived transcripts (each one no parser holds). A session with a folder in the store
+ * keeps them: removeSession takes them with it.
+ *
+ * A session's derived caches are its folder among them (`changemap-cache/<id>/`: the search index, the change map's
+ * payloads, the transcript facts, the asks scan, every other file there) and its sidecar (`session-meta/<id>.json`), the
+ * same that removeSession removes, one rule for all of them. A `comments.json` there, where versions before 0.11.0 kept a
+ * session's review comments, stays: a person wrote it, and oak sync puts it back. The caches are listed before the
+ * conversations are looked for, so a session that begins meanwhile is not taken for a gone one. Never on the read path.
+ */
+export function reapSessionCaches(opts: { all?: boolean } = {}): { sessions: number; removed: number; bytes: number } {
+  const out = { sessions: 0, removed: 0, bytes: 0 };
+  const root = rootDir();
+  const ids = new Set<string>();
+  try {
+    for (const e of fs.readdirSync(path.join(root, 'changemap-cache'), { withFileTypes: true })) if (e.isDirectory() && isSafeSessionId(e.name)) ids.add(e.name);
+  } catch {
+    /* no cache folders */
+  }
+  try {
+    for (const n of fs.readdirSync(path.join(root, 'session-meta'))) if (n.endsWith('.json') && isSafeSessionId(n.slice(0, -'.json'.length))) ids.add(n.slice(0, -'.json'.length));
+  } catch {
+    /* no sidecars */
+  }
+  const take = (p: string): void => {
+    try {
+      const st = fs.lstatSync(p);
+      fs.rmSync(p, { recursive: true, force: true });
+      out.removed++;
+      out.bytes += st.isDirectory() ? 0 : st.size;
+    } catch {
+      /* gone already */
+    }
+  };
+  if (opts.all) {
+    for (const dir of [path.join(root, 'usage-cursors'), path.join(root, 'session-meta', 'provenance')]) {
+      try {
+        for (const n of fs.readdirSync(dir)) take(path.join(dir, n));
+      } catch {
+        /* none */
+      }
+    }
+    const codex = pruneCodexDerivedCache(0, -Infinity);
+    out.removed += codex.removed;
+    out.bytes += codex.bytes;
+  }
+  if (!ids.size) return out;
+  const here = opts.all ? new Set<string>() : sessionIdsWithConversation();
+  for (const id of ids) {
+    if (here.has(id) || isReservedStoreDir(id) || fs.existsSync(storeDir(id))) continue;
+    const before = out.removed;
+    const dir = path.join(root, 'changemap-cache', id);
+    let names: string[] = [];
+    try {
+      names = fs.readdirSync(dir);
+    } catch {
+      /* a sidecar alone */
+    }
+    for (const n of names) if (n !== 'comments.json') take(path.join(dir, n));
+    try {
+      fs.rmdirSync(dir); // only when empty: a kept comments.json keeps its folder
+    } catch {
+      /* kept, or none */
+    }
+    take(path.join(root, 'session-meta', `${id}.json`));
+    if (out.removed > before) out.sessions++;
+  }
+  return out;
+}
 
 /**
  * A session's line deltas, cached per BLOB PAIR on disk.
@@ -1563,7 +1721,7 @@ function deltaCache(sessionId: string): { get(r: EditRecord): { added: number; r
   if (file) {
     try {
       const j = JSON.parse(fs.readFileSync(file, 'utf8')) as { version?: number; pairs?: Record<string, [number, number]> };
-      if (j && j.version === DELTA_CACHE_VERSION && j.pairs) for (const [k, v] of Object.entries(j.pairs)) map.set(k, v);
+      if (j && j.version === STORE_VERSION.deltas && j.pairs) for (const [k, v] of Object.entries(j.pairs)) map.set(k, v);
     } catch {
       /* absent or unreadable — recompute */
     }

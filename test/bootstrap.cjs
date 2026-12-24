@@ -38,7 +38,7 @@ for (const key of ['HERDR_PANE_ID', 'HERDR_TAB_ID', 'HERDR_WORKSPACE_ID', 'HERDR
 
 // The store and herdr's socket are ISOLATED for the whole run. Tests that spread the real core
 // (the observatory runtime's fakeRuntime) reached the real store: one gate run wrote fixture
-// machines into ~/.claude/claude-observatory/herdr-tabs.json and wiped OAK's tab ownership on
+// machines into ~/.claude/claude-observatory/herdr-tabs.json (oak/ since 0.13.0) and wiped OAK's tab ownership on
 // this machine, after which no live tab was ever renamed again. And the
 // live herdr PTY probe attached a client to a person's running session on every `npm test`. A test
 // that wants the real server opts in with OAK_LIVE_HERDR=1; everything else talks to a socket that
@@ -47,6 +47,9 @@ process.env.CLAUDE_CONFIG_DIR = path.join(temporaryRoot, 'claude');
 fs.mkdirSync(process.env.CLAUDE_CONFIG_DIR, { recursive: true });
 // Codex's home too: an Observatory test read the developer's real rollouts through the real reader.
 process.env.CODEX_HOME = path.join(temporaryRoot, 'codex');
+// And no Codex binary of the developer's: a Codex agent's start asks `codex app-server daemon version` for the shared
+// server (core codex-server.ts). A test that wants one points CODEX_PATH at its fake.
+if (!process.env.CODEX_PATH) process.env.CODEX_PATH = path.join(temporaryRoot, 'no-codex');
 // herdr's config dir decides its default socket, so a test that drops HERDR_SOCKET_PATH still lands in
 // the private root, never on the live server under the real ~/.config.
 if (process.env.OAK_LIVE_HERDR !== '1') {
@@ -99,7 +102,10 @@ function storeUnderRealHome() {
   if (leaked(config)) return leaked(config);
   let chosen;
   try {
-    chosen = JSON.parse(fs.readFileSync(path.join(config, 'claude-observatory', 'prefs.json'), 'utf8').replace(/^﻿/, '')).storeDir;
+    // OAK's folder: oak/, or claude-observatory/, its name before 0.13.0, until OAK renames it (core data-dir.ts). Its
+    // `storeDir` is the location (core prefs.ts writes it beside `traceletsDir`, and reads it where the two disagree).
+    const dir = ['oak', 'claude-observatory'].map((n) => path.join(config, n)).find((d) => fs.existsSync(d)) ?? path.join(config, 'oak');
+    chosen = JSON.parse(fs.readFileSync(path.join(dir, 'prefs.json'), 'utf8').replace(/^﻿/, '')).storeDir;
   } catch {
     return null; // no preferences: the store is in the config folder
   }

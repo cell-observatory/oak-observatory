@@ -16,7 +16,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import { EditRecord, EditStatus, OperationEntry, StoreBusyError, findRecord, isUnderPath, readBlob, readLog, readLogRaw, setStatusMany, statusesBeforeUndone } from './store';
-import { withFileMutation } from './store';
+import { refuseCopyWrite, withFileMutation } from './store';
 import { uncertainCreation } from './integrity';
 import { canonPath } from './paths';
 import { groupMembers } from './groups';
@@ -130,7 +130,7 @@ export function undoEdit(sessionId: string, id: number): UndoResult {
  * one batch at the end instead of invalidating the readLog memo once per record.
  */
 function undoRecord(sessionId: string, rec: EditRecord, memberIds: number[], defer = false): UndoResult {
-  try { return withFileMutation(rec.file, () => undoRecordUnlocked(sessionId, rec, memberIds, defer)); }
+  try { refuseCopyWrite(sessionId); return withFileMutation(rec.file, () => undoRecordUnlocked(sessionId, rec, memberIds, defer)); }
   catch (e) { return failedResult(sessionId, e, `reverted ${rec.file}`); }
 }
 
@@ -361,7 +361,7 @@ function phantomRefusal(id: number, twinId: number): UndoResult {
 export function restoreFile(sessionId: string, id: number): UndoResult {
   const rec = findRecord(sessionId, id);
   if (!rec) return { ok: false, status: 'error', message: `no edit #${id}` };
-  try { return withFileMutation(rec.file, () => restoreFileUnlocked(sessionId, id)); }
+  try { refuseCopyWrite(sessionId); return withFileMutation(rec.file, () => restoreFileUnlocked(sessionId, id)); }
   catch (e) { return failedResult(sessionId, e, `restored ${rec.file}`); }
 }
 
@@ -505,8 +505,8 @@ function recordAfterDisk(sessionId: string, parts: StatusPart[]): void {
       else restoreStatuses(sessionId, p.ids, RECORD_BUDGET_MS);
     } catch (e) {
       const reason = e instanceof StoreBusyError
-        ? `the store stayed busy for ${RECORD_BUDGET_MS / 1000} s`
-        : `the store could not be written (${String((e as Error).message)})`;
+        ? `the tracelet stayed busy for ${RECORD_BUDGET_MS / 1000} s`
+        : `the tracelet could not be written (${String((e as Error).message)})`;
       throw new UnrecordedError(todo.slice(i), reason);
     }
   }
@@ -539,7 +539,7 @@ export function recordOnly(sessionId: string, ids: number[], verb: 'undo' | 'red
  *  members returning to 'pending' in ONE append. Same synthetic-rec contract, same conflict contract
  *  (disk untouched, no status write), same `defer` contract for scoped callers. */
 function redoRecord(sessionId: string, rec: EditRecord, memberIds: number[], defer = false): UndoResult {
-  try { return withFileMutation(rec.file, () => redoRecordUnlocked(sessionId, rec, memberIds, defer)); }
+  try { refuseCopyWrite(sessionId); return withFileMutation(rec.file, () => redoRecordUnlocked(sessionId, rec, memberIds, defer)); }
   catch (e) { return failedResult(sessionId, e, `re-applied ${rec.file}`); }
 }
 
@@ -849,7 +849,7 @@ export function redoGroup(sessionId: string, id: number): GroupResult {
 export function reapplyFile(sessionId: string, id: number): UndoResult {
   const rec = findRecord(sessionId, id);
   if (!rec) return { ok: false, status: 'error', message: `no edit #${id}` };
-  try { return withFileMutation(rec.file, () => reapplyFileUnlocked(sessionId, id)); }
+  try { refuseCopyWrite(sessionId); return withFileMutation(rec.file, () => reapplyFileUnlocked(sessionId, id)); }
   catch (e) { return failedResult(sessionId, e, `re-applied ${rec.file}`); }
 }
 

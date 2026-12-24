@@ -13,6 +13,7 @@ import { herdrSnapshot, herdrRequest } from './herdr';
 import { herdrTabTitle } from './herdr-tabs';
 import type { SessionSnapshot, PaneInfo, AgentInfo } from './herdr-api';
 import { spawnToolSync } from './spawn';
+import { codexThreadStatuses, type CodexThreadStatus } from './codex-server';
 import { FLEET_FOLD_MS } from './fleet';
 
 export type WorkerSubagent = Omit<ReturnType<typeof subagentDigests>[number], 'phase'> & { phase: string; state: DelegatedState; lastActiveMs: number; kind: DelegatedKind; machine: string };
@@ -94,6 +95,8 @@ export interface WorkerReadOptions {
   snapshot?: SessionSnapshot | null;
   allRecent?: boolean;
   native?: ReturnType<typeof claudeNativeStatus>;
+  /** The shared Codex server's state of its loaded threads; read here when absent and a Codex session is known. */
+  codex?: Map<string, CodexThreadStatus>;
   alive?: (session: string, kind: DelegatedKind, cwd: string) => boolean | null;
 }
 
@@ -117,7 +120,8 @@ export async function readWorkerFleet(cwd: string, reviewing: string | null, opt
   }
   const alive = opts.alive ?? processEvidence(newest);
   const native = opts.native ?? (meta.sessions.some(r => r.agent === 'claude') ? claudeNativeStatus() : new Map());
-  const delegated = listDelegated({ all: true, refreshRemote: false, native: () => native, herdr: new Map([['local', paneEvidence(snapshot)]]) }).filter(d => !d.machine || d.launch);
+  const codex = opts.codex ?? (meta.sessions.some(r => r.agent.startsWith('codex')) ? await codexThreadStatuses() : new Map<string, CodexThreadStatus>());
+  const delegated = listDelegated({ all: true, refreshRemote: false, native: () => native, codex, herdr: new Map([['local', paneEvidence(snapshot)]]) }).filter(d => !d.machine || d.launch);
   const records = new Map(delegated.filter(d => d.session).map(d => [d.session!, d]));
   const panes = new Map<string, PaneInfo | AgentInfo>();
   for (const p of [...(snapshot?.panes ?? []), ...(snapshot?.agents ?? [])]) {
@@ -133,7 +137,7 @@ export async function readWorkerFleet(cwd: string, reviewing: string | null, opt
   }
   const workers: WorkerRow[] = await Promise.all([...ids].map(async id => {
     const session = id.startsWith('pane:') ? '' : id;
-    // A pane with no session yet is its live record's, which may be waiting on the user (a folder-trust prompt).
+    // A pane with no session yet is its live record's, which may still be starting.
     const row = byId.get(id), source = found.get(id), pane = panes.get(id),
       rec = records.get(id) ?? (pane && !session ? delegated.find(d => !d.session && d.pane === pane.pane_id && !['done', 'gone'].includes(d.state)) : undefined);
     const kind: DelegatedKind = (pane?.agent || pane?.agent_session?.agent || rec?.kind || row?.agent || '').startsWith('codex') ? 'codex' : 'claude';
@@ -149,13 +153,16 @@ export async function readWorkerFleet(cwd: string, reviewing: string | null, opt
         lives = agentPid(info.process_info, kind) !== null || (info.process_info.foreground_processes ?? []).some(p => [p.name, p.argv0, ...(p.argv ?? [])].some(w => w && [kind, `${kind}.js`].includes(path.basename(w))));
       } catch { /* Keep the process inventory's evidence when the pane cannot answer. */ }
     }
-    const status = native.get(id);
-    if (status?.pid != null) lives = agentAlive(status.pid, kind);
+    // A thread the shared Codex server has loaded is open in a Codex window or on the phone, which no process here shows.
+    const server = kind === 'codex' && session ? codex.get(session) : undefined;
+    const status = native.get(id) ?? (server ? { status: server.status, pid: null } : undefined);
+    if (server) lives = true;
+    else if (status?.pid != null) lives = agentAlive(status.pid, kind);
     else if (status && lives !== false) lives = true;
     const turn = open !== null ? (open ? 'open' : 'ended') : pd ? (['working', 'awaiting-input', 'awaiting-permission'].includes(pd.phase) ? 'open' : 'ended') : null;
     const result = rec ? { state: rec.state, since: rec.since, error: rec.error } : deriveDelegatedState({ state: 'starting', startedMs: 0, since: 0 }, {
-      session, report: null, alive: lives, native: native.get(id)?.status ?? null,
-      hand: row?.attention ?? null, turn, lastActiveMs, turnError: file ? turnError(file, kind) : null,
+      session, report: null, alive: lives, native: status?.status ?? null,
+      hand: server ? (server.hand ? { kind: server.hand, ts: row?.attention?.ts ?? now } : null) : row?.attention ?? null, turn, lastActiveMs, turnError: file ? turnError(file, kind) : null,
     }, now);
     // An unfinished transcript alone cannot vouch for a process. Cleanly ended conversations stay ended.
     if (result.state === 'working' && lives !== true) result.state = 'gone';

@@ -121,8 +121,13 @@ private abstract class FloatingBarAction(text: String, description: String, icon
     override fun getActionUpdateThread() = ActionUpdateThread.BGT
 
     override fun update(e: AnActionEvent) {
-        e.presentation.isEnabledAndVisible = barContext(e)?.let { applies(it) } ?: false
+        val applies = barContext(e)?.let { applies(it) } ?: false
+        e.presentation.isEnabledAndVisible = applies
+        if (decides && applies) ReviewOps.presentDecision(e, true, templatePresentation.description)
     }
+
+    /** A verb that decides the session: disabled on a fetched copy, saying why (ReviewOps.presentDecision). */
+    open val decides: Boolean = false
 
     override fun actionPerformed(e: AnActionEvent) {
         barContext(e)?.let { run(it) }
@@ -135,6 +140,7 @@ private abstract class FloatingBarAction(text: String, description: String, icon
 }
 
 private class FloatingKeep : FloatingBarAction("Keep", "Keep this edit — the one the counter names", NavTint.KEEP) {
+    override val decides = true
     override fun applies(c: BarContext) = c.current != null
     override fun run(c: BarContext) {
         c.current?.let { ReviewOps.keep(c.project, c.session, it.id) }
@@ -142,6 +148,7 @@ private class FloatingKeep : FloatingBarAction("Keep", "Keep this edit — the o
 }
 
 private class FloatingUndo : FloatingBarAction("Undo", "Undo this edit — the one the counter names", NavTint.UNDO) {
+    override val decides = true
     override fun applies(c: BarContext) = c.current != null
     override fun run(c: BarContext) {
         c.current?.let { ReviewOps.undoOrRedo(c.project, c.session, it, redo = false) }
@@ -317,11 +324,13 @@ private class FloatingViewDiff : FloatingBarAction(
 /** These two act on THIS FILE only — the bar is per-file, so a session-wide verb here would be a trap. */
 private class FloatingAcceptFile :
     FloatingBarAction("Accept File", "Accept every pending edit in this file", NavTint.ACCEPT_FILE) {
+    override val decides = true
     override fun run(c: BarContext) = ReviewOps.keepAll(c.project, c.session, c.allInFile(), c.fileName)
 }
 
 private class FloatingRejectFile :
     FloatingBarAction("Reject File", "Reject (revert) every pending edit in this file", NavTint.REJECT) {
+    override val decides = true
     override fun run(c: BarContext) = ReviewOps.undoAll(c.project, c.session, c.allInFile(), c.fileName, c.path)
 }
 
@@ -364,6 +373,7 @@ private class FloatingSpotlight : ToggleAction(
  */
 private class FloatingClearResolved :
     FloatingBarAction("Clear Resolved", "Clear this session's resolved edits (keeps every file as it is)", NavTint.CLEAR) {
+    override val decides = true
     override fun run(c: BarContext) {
         val resolved = ObservatoryService.getInstance(c.project).reviewRecords().count { !it.pending }
         if (resolved > 0) ReviewOps.clearResolved(c.project, c.session, resolved)

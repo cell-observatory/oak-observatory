@@ -35,7 +35,7 @@ import {
 
 /** The keys of prefs.json the terminal app sets: its layout, and what this window edits (the sort key steps one of
  *  them). It saves only these, over the file as it is then, so a key set elsewhere while it runs (`oak usage
- *  --bill-day`, `oak titles`, a hand edit) stays as set. Two of them are set elsewhere too: `storeDir` by `oak store
+ *  --bill-day`, `oak titles`, a hand edit) stays as set. Two of them are set elsewhere too: `storeDir` by `oak tracelet
  *  --move` and the editors, and `sort` by VS Code; the app saves those only when it changes them itself. */
 export const APP_PREF_KEYS = ['layout', 'editor', 'guiEditor', 'color', 'glyphs', 'mouse', 'refreshSeconds', 'startFocus', 'sort', 'syntax',
   'theme', 'notify', 'keys', 'blockedKeys', 'storeDir'] as const satisfies readonly (keyof Prefs)[];
@@ -149,7 +149,7 @@ export function optionRows(p: Prefs, env: OptionEnv = {}): OptionRow[] {
       ? ([{
           kind: 'text',
           id: 'storeDir',
-          label: 'Store',
+          label: 'Tracelets folder',
           value: p.storeDir ? 'moved' : 'default',
           // The path rides its OWN line, full width and always on: the value column is 28 cells and a
           // path fitted into 28 cells is a path that does not exist.
@@ -226,7 +226,7 @@ export function optionRows(p: Prefs, env: OptionEnv = {}): OptionRow[] {
       id: 'refreshSeconds',
       label: 'Refresh every',
       value: `${p.refreshSeconds ?? 3}s`,
-      help: 'How often the dashboard re-reads the store. Each refresh spawns a child process.',
+      help: 'How often the dashboard re-reads the tracelets. Each refresh spawns a child process.',
     },
     {
       kind: 'choice',
@@ -418,7 +418,7 @@ export function setOption(p: Prefs, id: string, value: string): Prefs {
     // Space, the digits, `:` and the marks are the frame's own, and the Observatory's letters would give
     // one key two meanings across the tabs: refused, with the reason, rather than saved and never fired.
     if (RESERVED_KEYS.has(value)) {
-      return { ...p, __reject: `${value === ' ' ? 'space' : value} is kept for the frame itself (space, the digits, : ' \` and the Observatory's c d f t v B H J K L R X | -) — choose another key` };
+      return { ...p, __reject: `${value === ' ' ? 'space' : value} is kept for the frame itself (space, the digits, : ' \` and the Observatory's c d f t v B H J K L R T X | -) — choose another key` };
     }
     if (value === fallback) delete next.keys![action];
     else next.keys![action] = value;

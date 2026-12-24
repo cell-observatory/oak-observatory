@@ -130,7 +130,20 @@ export function herdrRequest<M extends Method>(method: M, params: Params<M>, opt
   return new Promise((resolve, reject) => {
     const id = randomUUID();
     const timeoutMs = requestTimeout(method, params, opts);
+    let frame: Buffer;
+    try { frame = Buffer.from(JSON.stringify({ id, method, params }) + '\n'); }
+    catch (error) { reject(new HerdrError('invalid_request', String(error))); return; }
     const socket = net.createConnection(herdrConnectPath(opts.socketPath ? { ...opts.env, HERDR_SOCKET_PATH: opts.socketPath } : opts.env));
+    // The request is sent the moment the socket exists, before anything else runs. herdr 0.9.5 reads a new connection
+    // once as it accepts it and, when the request is not there yet, again only about 100 ms later (measured 2026-12-09):
+    // a request written on 'connect', or by socket.write, which libuv sends on its next turn, waited that long in a third
+    // to half of calls, and in every call a cold process made. A Unix socket is connected once createConnection
+    // returns, so its descriptor takes the request now; a named pipe has none here, and the rest of a short write goes
+    // the usual way.
+    let sent = 0;
+    const fd = (socket as unknown as { _handle?: { fd?: number } })._handle?.fd;
+    if (typeof fd === 'number' && fd >= 0) { try { sent = fs.writeSync(fd, frame); } catch { sent = 0; } }
+    if (sent < frame.length) socket.write(frame.subarray(sent));
     let settled = false, sentAt = 0;
     const finish = (error?: HerdrError, value?: unknown) => {
       if (settled) return;
@@ -157,11 +170,7 @@ export function herdrRequest<M extends Method>(method: M, params: Params<M>, opt
       }
       finish(undefined, frame.result);
     }, finish);
-    socket.once('connect', () => {
-      sentAt = Date.now();
-      try { socket.write(JSON.stringify({ id, method, params }) + '\n'); }
-      catch (error) { finish(new HerdrError('invalid_request', String(error))); }
-    });
+    socket.once('connect', () => { sentAt = Date.now(); });
   });
 }
 
@@ -306,7 +315,7 @@ function writeSshShim(dir: string): string | undefined {
       try { fs.renameSync(tmp, file); } catch (error) { fs.rmSync(tmp, { force: true }); throw error; }
     }
   } catch (error) { return `${file} could not be written (${(error as Error).message})`; }
-  try { fs.accessSync(file, fs.constants.X_OK); } catch { return `${file} cannot be run there; the store may be on a noexec mount`; }
+  try { fs.accessSync(file, fs.constants.X_OK); } catch { return `${file} cannot be run there; the tracelets folder may be on a noexec mount`; }
   return undefined;
 }
 
@@ -354,7 +363,7 @@ async function machineSsh(label: string, env: NodeJS.ProcessEnv, opts: HerdrOnMa
   const extra = known && Date.now() - known.at < SSH_DECIDED_MS ? known.extra : await lookUpSsh(label, real, env, opts, key);
   // A store path with the PATH separator in it cannot be one entry of PATH.
   const problem = !extra.length ? undefined
-    : dir.includes(path.delimiter) ? `the store's path has a "${path.delimiter}" in it, which PATH cannot hold (${dir})` : writeSshShim(dir);
+    : dir.includes(path.delimiter) ? `the tracelets folder's path has a "${path.delimiter}" in it, which PATH cannot hold (${dir})` : writeSshShim(dir);
   if (problem) sshShimProblems.set(label, problem); else sshShimProblems.delete(label);
   if (!extra.length || problem) return env;
   return { ...env, PATH: `${dir}${path.delimiter}${env.PATH}`, OAK_REAL_SSH: real, OAK_SSH_EXTRA: extra.join(' ') };

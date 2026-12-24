@@ -7,6 +7,7 @@ import com.cellobservatory.observatory.services.ObservatoryService
 import com.intellij.icons.AllIcons
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.DefaultActionGroup
@@ -105,8 +106,8 @@ class FileHistoryPanel(private val project: Project) : SimpleToolWindowPanel(tru
 
     private fun buildToolbar(): JComponent {
         val group = DefaultActionGroup(
-            action("Accept All Edits in File", NavTint.ACCEPT_FILE) { acceptFile() },
-            action("Reject All Edits in File", NavTint.REJECT) { revertFile() },
+            action("Accept All Edits in File", NavTint.ACCEPT_FILE, decides = true) { acceptFile() },
+            action("Reject All Edits in File", NavTint.REJECT, decides = true) { revertFile() },
             // Directional icons so prev/next read at a glance without hovering (they shared one Diff icon).
             action("Diff Previous Revision", AllIcons.Actions.Back) { stepRevision(-1) },
             action("Diff Next Revision", AllIcons.Actions.Forward) { stepRevision(1) },
@@ -124,13 +125,13 @@ class FileHistoryPanel(private val project: Project) : SimpleToolWindowPanel(tru
         action("Show Diff", AllIcons.Actions.Diff) {
             selectedEdit()?.let { rec -> withSession { s -> Diffs.show(project, s, rec) } }
         },
-        action("Keep", NavTint.KEEP) {
+        action("Keep", NavTint.KEEP, decides = true) {
             selectedEdit()?.takeIf { it.pending }?.let { rec -> withSession { s -> ReviewOps.keep(project, s, rec.id) } }
         },
-        action("Undo", NavTint.UNDO) {
+        action("Undo", NavTint.UNDO, decides = true) {
             selectedEdit()?.takeIf { !it.undone }?.let { rec -> withSession { s -> ReviewOps.undoOrRedo(project, s, rec, redo = false) } }
         },
-        action("Redo", NavTint.REDO) {
+        action("Redo", NavTint.REDO, decides = true) {
             selectedEdit()?.takeIf { it.undone }?.let { rec -> withSession { s -> ReviewOps.undoOrRedo(project, s, rec, redo = true) } }
         },
         action("Chat About Edit", NavTint.CHAT) {
@@ -182,8 +183,11 @@ class FileHistoryPanel(private val project: Project) : SimpleToolWindowPanel(tru
         block(s)
     }
 
-    private fun action(text: String, icon: Icon, run: () -> Unit): AnAction =
+    /** [decides]: a verb that decides the session, disabled on a fetched copy (ReviewOps.presentDecision). */
+    private fun action(text: String, icon: Icon, decides: Boolean = false, run: () -> Unit): AnAction =
         object : AnAction(text, null, icon), DumbAware {
+            override fun getActionUpdateThread() = ActionUpdateThread.BGT
+            override fun update(e: AnActionEvent) { if (decides) ReviewOps.presentDecision(e, true, null, project) }
             override fun actionPerformed(e: AnActionEvent) = run()
         }
 

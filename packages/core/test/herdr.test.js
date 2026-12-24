@@ -164,6 +164,30 @@ test('herdr: an answer that arrives while this process is busy is an answer, not
   assert.equal((await before).type, 'pong');
 });
 
+test('herdr: the request is on the socket before this process turns its event loop (herdr reads a new connection once, then 100 ms later)', { skip: process.platform === 'win32' && 'a named pipe has no descriptor to write: the usual write' }, async t => {
+  // herdr 0.9.5 reads a new connection as it accepts it and, finding nothing, only about 100 ms later: a request sent on the
+  // next loop turn cost a focus hook 100 ms (2026-12-09). The server here, on its own thread, notes when the request
+  // arrived after the connection; this thread is busy right after the call, so a write left for the loop arrives late.
+  const { Worker } = require('node:worker_threads');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-herdr-early-'));
+  const socketPath = path.join(dir, 'herdr.sock');
+  const worker = new Worker(`const net = require('node:net'); const { parentPort } = require('node:worker_threads');
+    net.createServer(c => { const at = Date.now(); let b = ''; c.on('data', d => { const gap = Date.now() - at; b += d; if (!b.includes('\\n')) return;
+      parentPort.postMessage({ gap }); const { id } = JSON.parse(b); c.end(JSON.stringify({ id, result: { type: 'pong', version: '0.9.5' } }) + '\\n'); }); })
+      .listen(${JSON.stringify(socketPath)}, () => parentPort.postMessage('ready'));`, { eval: true });
+  t.after(async () => { await worker.terminate(); fs.rmSync(dir, { recursive: true, force: true }); });
+  await once(worker, 'message');
+  const busy = ms => { const end = Date.now() + ms; while (Date.now() < end); };
+  for (let i = 0; i < 3; i++) {
+    const arrived = once(worker, 'message');
+    const answer = core.herdrRequest('ping', {}, { socketPath, timeoutMs: 3000 });
+    busy(300);
+    assert.equal((await answer).type, 'pong');
+    const [{ gap }] = await arrived;
+    assert.ok(gap < 150, `the request reached the server ${gap} ms after it connected; written on the next loop turn it waits out the busy 300 ms`);
+  }
+});
+
 test('herdr: in-memory subscription verifies acknowledgement, reconnect, backoff and cancellation', async t => {
   let mode = 'stream';
   const event = { event: 'pane.agent_status_changed', data: { pane_id: 'w1:p1', agent_status: 'idle' } };
@@ -634,8 +658,8 @@ echo '{"ok":true}'
   const colon = path.join(box.dir, 'co:lon');
   const unheld = await withStore(colon);
   assert.deepEqual(ranShared(), Array(2).fill(`ran ${herdrs} me@shared /bin/sh -s`), 'herdr\'s ssh ran without it, in the command and in the doctor\'s');
-  assert.deepEqual([unheld.level, fs.existsSync(path.join(colon, 'claude-observatory', 'herdr-ssh'))], ['warn', false]);
-  assert.match(unheld.detail, /the store's path has a ":" in it, which PATH cannot hold/);
+  assert.deepEqual([unheld.level, fs.existsSync(path.join(colon, 'oak', 'herdr-ssh'))], ['warn', false]);
+  assert.match(unheld.detail, /the tracelets folder's path has a ":" in it, which PATH cannot hold/);
   const noexec = ['/run/lock', '/dev/shm'].map((parent) => {
     let probe;
     try { probe = fs.mkdtempSync(path.join(parent, 'oak-noexec-')); } catch { return undefined; }
@@ -647,10 +671,10 @@ echo '{"ok":true}'
     const unrun = await withStore(path.join(noexec, 'claude'));
     assert.deepEqual(ranShared(), Array(2).fill(`ran ${herdrs} me@shared /bin/sh -s`));
     assert.equal(unrun.level, 'warn');
-    assert.match(unrun.detail, /herdr-ssh\/ssh cannot be run there; the store may be on a noexec mount\. OAK stops a herdr command/);
+    assert.match(unrun.detail, /herdr-ssh\/ssh cannot be run there; the tracelets folder may be on a noexec mount\. OAK stops a herdr command/);
   });
   // Processes that write it at once, each into its store (box's), each run with it, and leave it whole.
-  const theirs = path.join(box.env.CLAUDE_CONFIG_DIR, 'claude-observatory', 'herdr-ssh');
+  const theirs = path.join(box.env.CLAUDE_CONFIG_DIR, 'oak', 'herdr-ssh');
   assert.equal(fs.existsSync(theirs), false);
   const script = `require(${JSON.stringify(path.join(__dirname, '../dist/herdr.js'))}).herdrOnMachine('shared', ['pane', 'list'], ${JSON.stringify({ binary: opts.binary })}).then((v) => process.stdout.write(JSON.stringify(v)))`;
   fs.rmSync(log, { force: true });

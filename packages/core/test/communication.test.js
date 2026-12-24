@@ -129,7 +129,7 @@ test('migration: version 7 becomes the current version (worktree state, then fin
     db.exec("PRAGMA user_version = 7; INSERT INTO machines (machine_id, label) VALUES ('synthetic', 'before');");
     migrate(db);
     assert.equal(db.prepare('PRAGMA user_version').get().user_version, MIGRATIONS.length);
-    assert.equal(MIGRATIONS.length, 13);
+    assert.equal(MIGRATIONS.length, 15);
     assert.equal(db.prepare('SELECT label FROM machines').get().label, 'before');
     assert.ok(db.prepare("SELECT 1 FROM pragma_table_info('delegated') WHERE name = 'worktree_json'").get(), 'version 8 adds worktree state');
     assert.equal(db.prepare('SELECT count(*) AS n FROM findings').get().n, 0);
@@ -148,7 +148,8 @@ test('heads-up: remote evidence expires even after a new catch-up; resolved loca
   core.writeAttention('peer', { kind: 'idle-done', message: '', ts: now });
   core.buildIndex();
   const heads = require('../dist/edit-heads-up');
-  assert.match(heads.editHeadsUp('editor', main, [payload.tool_input.file_path], now + 100), /remote-peer/);
+  // Read after the build: the board is dated when it is published, and a read dated before it is refused as from the future.
+  assert.match(heads.editHeadsUp('editor', main, [payload.tool_input.file_path], Date.now()), /remote-peer/);
   fs.unlinkSync(path.join(core.storeDir('editor'), '.heads-up.json'));
   const opened = core.openIndex();
   assert.equal(opened.ok, true);

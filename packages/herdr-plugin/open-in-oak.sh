@@ -8,38 +8,8 @@ fail() {
     exit 1
 }
 
-[ -n "${HOME:-}" ] || fail 'HOME is not set; cannot locate OAK'
-PATH=${PATH:-/usr/bin:/bin:/usr/sbin:/sbin}
-for dir in \
-    "${HOME}/.local/bin" /opt/homebrew/bin /opt/homebrew/sbin /usr/local/bin \
-    "${HOME}/.local/node/bin" "${VOLTA_HOME:-${HOME}/.volta}/bin" \
-    "${NVM_BIN:-}" "${NVM_DIR:-${HOME}/.nvm}/current/bin" \
-    "${FNM_MULTISHELL_PATH:+${FNM_MULTISHELL_PATH}/bin}" \
-    "${FNM_DIR:-${XDG_DATA_HOME:-${HOME}/.local/share}/fnm}/aliases/default/bin" \
-    "${HOME}/Library/Application Support/fnm/aliases/default/bin" \
-    "${HOME}/.fnm/aliases/default/bin"; do
-    [ -z "$dir" ] || PATH="$PATH:$dir"
-done
-# Version-manager installs need their versioned bin directories when no shell
-# initialization has selected a version. Preserve an already selected PATH first.
-for dir in \
-    "${NVM_DIR:-${HOME}/.nvm}"/versions/node/*/bin \
-    "${FNM_DIR:-${XDG_DATA_HOME:-${HOME}/.local/share}/fnm}"/node-versions/*/installation/bin \
-    "${HOME}/Library/Application Support/fnm"/node-versions/*/installation/bin \
-    "${HOME}/.fnm"/node-versions/*/installation/bin; do
-    [ ! -d "$dir" ] || PATH="$PATH:$dir"
-done
-export PATH
-
-if [ -n "${OAK_BIN:-}" ]; then
-    oak=$(command -v "$OAK_BIN") || fail 'OAK_BIN does not name an executable'
-elif command -v oak >/dev/null 2>&1; then
-    oak=$(command -v oak)
-elif command -v claude-observatory >/dev/null 2>&1; then
-    oak=$(command -v claude-observatory)
-else
-    fail 'neither oak nor claude-observatory was found on the augmented PATH'
-fi
+case $0 in */*) plugin_dir=${0%/*} ;; *) plugin_dir=. ;; esac
+. "$plugin_dir/oak-path.sh"
 
 # Python is already required by herdr's POSIX agent hooks. Parse JSON properly,
 # without requiring node (or treating selected text as a session identifier).

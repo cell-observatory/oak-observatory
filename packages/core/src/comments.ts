@@ -18,7 +18,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { isSafeSessionId, logPath, rootDir, storeDir, findRecord, blobText, outsideStoreMoves, withSessionLock, type EditRecord } from './store';
+import { isSafeSessionId, logPath, rootDir, storeDir, findRecord, blobText, outsideStoreMoves, withSessionLock, sessionReplica, type EditRecord } from './store';
 import { reviewEdits } from './groups';
 import { pairKeyOf } from './derived';
 import { relPath } from './format';
@@ -86,6 +86,9 @@ function commentFile(at: string): ReviewComment[] | null {
 export function readComments(session: string): ReviewComment[] {
   const file = commentsPath(session);
   if (!file) return [];
+  // Another machine's session read from the copy oak sync keeps here: its comments as that machine wrote them.
+  const copy = sessionReplica(session);
+  if (copy) return commentFile(path.join(copy.dir, 'comments.json')) ?? [];
   const own = commentFile(file);
   const older = commentFile(legacyCommentsPath(session));
   if (!own) return older ?? [];
@@ -100,7 +103,7 @@ function writeComments(session: string, comments: ReviewComment[]): void {
   const file = commentsPath(session);
   // A DROPPED SESSION IS NEVER RESURRECTED (mirrors derived.ts): `clean --drop` removes the store and
   // its caches together; a write that followed would recreate the directory behind it.
-  if (!file || !fs.existsSync(logPath(session))) throw new Error(`session ${session} has no store, so its review comments were not saved`);
+  if (!file || !fs.existsSync(logPath(session))) throw new Error(`session ${session} has no tracelet, so its review comments were not saved`);
   const tmp = `${file}.${process.pid}.tmp`;
   try {
     fs.writeFileSync(tmp, JSON.stringify({ version: COMMENTS_VERSION, comments } satisfies CommentStore), { mode: 0o600 });
@@ -194,7 +197,7 @@ function addCommentUnguarded(session: string, opts: { unit: number; line?: numbe
     writeComments(session, all);
     return true;
   });
-  if (!saved) throw new Error(`session ${session} has no store, so the comment was not saved`);
+  if (!saved) throw new Error(`session ${session} has no tracelet, so the comment was not saved`);
   return c;
 }
 

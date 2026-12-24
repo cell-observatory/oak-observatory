@@ -23,6 +23,10 @@ export * from './statusline';
 export * from './syntax';
 export * from './options';
 export * from './frame';
+export * from './editor';
+export * from './docs-pane';
+export * from './docs-transcript';
+export * from './tracelet-view';
 export { runTui, helpLines, COMMANDS } from './app';
 export { createBackend } from './backend';
 export * from './server';
@@ -30,3 +34,5 @@ export * from './server';
 export * from './observatory';
 export * from './observatory-rows';
 export * from './observatory-runtime';
+
+export * from './observatory-docs';

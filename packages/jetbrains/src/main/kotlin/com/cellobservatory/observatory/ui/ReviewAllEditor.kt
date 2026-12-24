@@ -163,6 +163,9 @@ class ReviewAllEditor(private val project: Project, private val file: ReviewAllV
     private fun fillActs(row: ActsRow, status: String) {
         val rec = row.rec
         fun t(full: String, glyph: String) = if (compactActs) glyph else full
+        // On a fetched copy every verb here is disabled, its tooltip saying why (ReviewOps.copyReason).
+        val copy = if (file.machine == null) ReviewOps.copyReason(project, file.session) else null
+        fun JButton.decides() = apply { if (copy != null) { isEnabled = false; toolTipText = copy } }
         row.panel.removeAll()
         when (status) {
             "kept" -> {
@@ -173,7 +176,7 @@ class ReviewAllEditor(private val project: Project, private val file: ReviewAllV
                 row.panel.add(JButton(t("↺ Revert", "↺")).apply {
                     toolTipText = "Revert kept #${rec.id} — its change comes off disk"
                     addActionListener { decide(rec, "undo") }
-                })
+                }.decides())
             }
             "undone" -> {
                 row.panel.add(JBLabel(t("✗ reverted", "✗")).apply {
@@ -183,17 +186,17 @@ class ReviewAllEditor(private val project: Project, private val file: ReviewAllV
                 row.panel.add(JButton(t("↻ Redo", "↻")).apply {
                     toolTipText = "Re-apply reverted #${rec.id}"
                     addActionListener { decide(rec, "redo") }
-                })
+                }.decides())
             }
             else -> {
                 row.panel.add(JButton(t("✓ Keep", "✓")).apply {
                     toolTipText = "Keep #${rec.id}"
                     addActionListener { decide(rec, "keep") }
-                })
+                }.decides())
                 row.panel.add(JButton(t("✗ Undo", "✗")).apply {
                     toolTipText = "Surgically revert #${rec.id}"
                     addActionListener { decide(rec, "undo") }
-                })
+                }.decides())
             }
         }
         // No per-row Chat button (it sized differently and crowded the row);
@@ -303,11 +306,19 @@ class ReviewAllEditor(private val project: Project, private val file: ReviewAllV
     private data class PreviewLine(val kind: Char, val before: String, val after: String)
     private data class PageBlock(val spec: ReviewAllSpec, val before: String?, val after: String?, val local: String? = null, val lines: List<PreviewLine>? = null)
 
-    /** Compare off the EDT and retain only a bounded hunk preview for large reviews. */
+    /** Compare off the EDT and retain only a bounded hunk preview for large reviews. A block too large to compare
+     *  here, by size or because the platform's comparison gives up on it, previews as one line that points to its
+     *  full diff, so the rest of its page still loads. */
     private fun previewLines(before: String, after: String): List<PreviewLine> {
+        val tooLarge = listOf(PreviewLine('@', "This block is too large to preview here; open its full diff from Review", ""))
+        if (before.length + after.length > DiffPreviews.MAX_COMPARE_CHARS) return tooLarge
         val left = before.split('\n'); val right = after.split('\n')
-        val fragments = com.intellij.diff.comparison.ComparisonManager.getInstance().compareLines(before, after,
-            com.intellij.diff.comparison.ComparisonPolicy.DEFAULT, com.intellij.openapi.progress.EmptyProgressIndicator())
+        val fragments = try {
+            com.intellij.diff.comparison.ComparisonManager.getInstance().compareLines(before, after,
+                com.intellij.diff.comparison.ComparisonPolicy.DEFAULT, com.intellij.openapi.progress.EmptyProgressIndicator())
+        } catch (_: com.intellij.diff.comparison.DiffTooBigException) {
+            return tooLarge
+        }
         val rows = mutableListOf<PreviewLine>()
         var count = 0
         fun add(kind: Char, a: String, b: String) { count++; if (rows.size < 100) rows.add(PreviewLine(kind, a, b)) }
@@ -486,8 +497,11 @@ class ReviewAllEditor(private val project: Project, private val file: ReviewAllV
 
     // DumbAware: reviewing does not touch indexes, and an action greyed out during indexing beside a
     // button that still works is the kind of inconsistency that reads as a bug.
-    private fun act(text: String, icon: javax.swing.Icon, run: () -> Unit): AnAction =
+    private fun act(text: String, icon: javax.swing.Icon, decides: Boolean = false, run: () -> Unit): AnAction =
         object : AnAction(text, null, icon), DumbAware {
+            override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.BGT
+            // [decides]: a verb that decides this tab's session, disabled on a fetched copy (ReviewOps.presentDecision).
+            override fun update(e: AnActionEvent) { if (decides && file.machine == null) ReviewOps.presentDecision(e, true, null, project, file.session) }
             override fun actionPerformed(e: AnActionEvent) = run()
         }
 
@@ -544,8 +558,8 @@ class ReviewAllEditor(private val project: Project, private val file: ReviewAllV
             putUserData(
                 DiffUserDataKeys.CONTEXT_ACTIONS,
                 listOf(
-                    act("Keep #${rec.id}", NavTint.KEEP) { decide(rec, "keep") },
-                    act("Undo #${rec.id}", NavTint.UNDO) { decide(rec, "undo") },
+                    act("Keep #${rec.id}", NavTint.KEEP, decides = true) { decide(rec, "keep") },
+                    act("Undo #${rec.id}", NavTint.UNDO, decides = true) { decide(rec, "undo") },
                     *if (file.machine == null) arrayOf(act("Chat About #${rec.id}", NavTint.CHAT) { ReviewOps.chatAbout(project, file.session, rec.id) }) else emptyArray(),
                 ),
             )

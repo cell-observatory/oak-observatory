@@ -3,8 +3,8 @@
 Per-edit **Keep / Undo** for [Claude Code](https://claude.com/claude-code) and Codex on established and
 mission-critical codebases, in PyCharm, IntelliJ, WebStorm, GoLand, and every other JetBrains IDE
 (platform-only APIs — no language plugin required).
-The same store, engine, and review model as the CLI and the VS Code extension: all three front-ends
-stay in sync because they read and write the same `~/.claude/claude-observatory` store.
+The same tracelets, engine, and review model as the CLI and the VS Code extension: all three front-ends
+stay in sync because they read and write the same tracelets folder, `~/.claude/oak`.
 
 ![OAK in PyCharm](../../docs/media/pyc-layout.png)
 
@@ -14,7 +14,7 @@ JetBrains-specific.
 ## Requirements
 
 - A JetBrains IDE **2025.2+**
-- The `oak` CLI on this machine (the plugin drives it for every store mutation —
+- The `oak` CLI on this machine (the plugin drives it for every tracelet change —
   undo/redo correctness lives there, deliberately). Install it via the [one-command bootstrap](https://github.com/cell-observatory/oak-observatory#install), or from a release tarball: `npm i -g --allow-scripts=node-pty ./oak-observatory-<ver>.tgz`, then `oak doctor --fix`
 - Capture hooks installed: `oak init --with-statusline` (with Claude Code closed;
   `--with-statusline` also enables the 5h/week Usage bars)
@@ -77,10 +77,10 @@ minutes until a read succeeds. The full channel story: [Releases & channels](htt
 ## Remote development (Gateway / Toolbox over SSH)
 
 The plugin runs **on the host** — platform-only APIs, no JCEF — which is exactly where `~/.claude`,
-the store, and Claude Code live; the tool windows and status bar are remoted to the JetBrains
+the tracelets folder, and Claude Code live; the tool windows and status bar are remoted to the JetBrains
 Client. Install it on the host with the script above (in the remote terminal), and install the
 CLI + hooks + status line on the remote too. One caveat: the backend isn't a login shell, so
-`CLAUDE_CONFIG_DIR`/PATH exports in shell profiles don't reach it — if the CLI or store isn't
+`CLAUDE_CONFIG_DIR`/PATH exports in shell profiles don't reach it — if the CLI or tracelets folder isn't
 found, set both explicitly in **Settings → Tools → OAK**. Full walkthrough:
 [main README → Remote development](../../README.md#remote-development-ssh--devcontainers).
 
@@ -95,6 +95,7 @@ found, set both explicitly in **Settings → Tools → OAK**. Full walkthrough:
 | **Floating review bar** — a true overlay on the platform's own `editorFloatingToolbarProvider` layer, over any editor whose file still has unreviewed edits: **Keep · Undo · Chat · View diff · ‹ `Diff n/m` › · Accept File · Reject File · Spotlight · Clear Resolved**. It stays up while the file has pending edits rather than hiding on pointer-exit, and it is the **default** in-editor surface since 0.10.0 — `editorReviewSurface` chooses it, the notification banner it replaced, both, or neither | every main editor |
 | **Inline menu** — `✦ #N  +A −R  ·  edit n/m in file  ·  file i/k  view changes` (opens the edit's inline diff) then `✓ Keep · ✗ Undo · ❝ Chat · ⧉ View diff` on the lens above each pending edit; a **✨ gutter star** (click to open the diff), a subtle green/red line tint, removed lines drawn as italic **ghost text**, a **Claude-coral error-stripe** marker | every editor |
 | **Click → inline diff** — the edit's before ⟷ after opens **unified**, with Claude's reasoning in the title and `Keep · Undo · Chat` on the diff toolbar; **Spotlight** dims the unedited lines (the floating review bar, the status-bar nav bar, the Overview toolbar — and the editor banner when `editorReviewSurface` enables it) | every editor |
+| **Show Tracelet** — a session's tracelet, read-only, in five tabs: **Activity · Edits · Logs · File versions · Sync**, each with the newest entries in time order and a count of the older ones left out. It reads `oak tracelet --session <id> --json` again every 3 seconds while it is open, names the machine of a copy `oak sync fetch` brought, and offers **Open Trace** (the read-only trace view), **Export Trace…** and **Open Folder** | Tools > OAK and the Traces window's options menu (**OAK: Show Tracelet**), the review toolbar beside **Open Tracelet Folder**, the Timeline's session selector, and a right-click on a session in the Overview's Sessions tab or the session chooser |
 | **🔬 scoreboard** — pending count, accept rate, oldest pending; click = review next | status bar |
 | **OAK sync** — once sync is in use on this machine (a run set it up, a backup is chosen, or a conflict is open; otherwise nothing shows): the last run's time, or the open conflicts, or a failure, with the last run a machine a line in the CLI's words and the backup with its key's fingerprint in its tooltip. A click (or **OAK: Sync…**) opens its menu: **Sync Now** (a cancellable progress bar, then what the run pulled, the conflicts it left, each machine that failed and its warnings), each open conflict, **Set Up Sync…** or **Change the Backup…** (nowhere else, a saved machine, or a folder; for a folder holding a backup this machine has no key for, the key copied from a saved machine or pasted), **Machines and Projects…** (an unticked one is `oak sync exclude`d), **This Machine Is a Reinstall…** when a run refused the backup folder's record, and **The Last Run** as `oak sync status` prints it. The Overview's **Sessions** tab lists the open conflicts above the workspaces: a click offers **Open Both Copies** (the other machine's beside yours, in a diff) and **Delete <machine>'s Copy (Yours Stands)** (`oak sync resolve`) | status bar · Overview |
 | **Keyboard loop** — `⌥⌘X` (`Ctrl+Alt+X` on Windows/Linux), then a letter, the terminal app's where it has one: `n` review next · `p` previous · `a` keep at cursor · `u` undo at cursor · `⇧a` / `⇧d` keep / undo all edits in the file · `[` / `]` step file revisions in a diff · `c` add a review comment · `h` jump to the next session waiting on you on this machine (the Sessions tab lists the other machines' too) | global |
@@ -134,8 +135,8 @@ Three more arrived in 0.10.0:
   It crosses into another file when that is where the next edit is. Bulk operations, task operations
   and redo never move you, and neither does a resolve that did not happen (a refusal, an unsaved
   buffer, a cancelled conflict). Turning it off also stops the floating review bar from following.
-- **Group all tabs side by side (Sessions · Workers · Processes · Tasks · Workflows)** — off by
-  default; it trades change-map width for seeing all five of the Overview's nav tabs at once. The
+- **Group all tabs side by side (Sessions · Workers · Processes · Tasks · Workflows)** — on by
+  default, with Tasks and Workflows folded to rails; off gives the change map the width back. The
   Timeline's own four-column mode is a separate toggle, **Group Tabs**, beside that window's tab strip.
 
 **Sync across machines (oak sync)**, on the same page, shows sync's state from `oak sync status` (the backup, the last
@@ -181,7 +182,7 @@ estimates count each message of the account once, across this machine and every 
 local database holds, and the tooltip and the Stats panel say when they include the account's usage on other machines. To read it, OAK runs
 `oak __usage-records --json` on each enabled saved machine over SSH, in the background, at most every five
 minutes while the plugin runs (not on a machine whose record log `oak sync` keeps current here);
-`"machineUsage": false` in `~/.claude/claude-observatory/prefs.json` turns that off. `oak server` is only the local TUI focus endpoint.
+`"machineUsage": false` in `~/.claude/oak/prefs.json` turns that off. `oak server` is only the local TUI focus endpoint.
 
 The Timeline’s **Feed** tab reads prompts, replies, reasoning, tool calls and captured
 edits from the selected native transcript.
@@ -208,7 +209,7 @@ The Review keyboard loop opens remote display units through the same mount-first
 
 Use **Open workspace window** on a session in Observatory’s Sessions list or a session picker (right-click its row) to open that workspace locally or on its saved machine. Missing folders and sessions with no workspace are refused; JetBrains uses Gateway or shows SSH connection instructions.
 
-The window pins the session and opens its pending changes stacked (ten per page), or says nothing is pending without opening an empty tab. Review, File History, Timeline and the Overview are revealed in their saved locations; the Overview shows Sessions, Workers, Processes, Tasks and Workflows side by side with the change map. One terminal named **OAK** runs `oak`; an existing OAK terminal is reused. JetBrains requires its Terminal plugin for the terminal. Already-open windows pick up the request too. Each request is consumed once and expires after ten minutes.
+The window pins the session and opens its pending changes stacked (ten per page), or says nothing is pending without opening an empty tab. Review, Timeline and the Overview are revealed in their saved locations; the Overview shows Sessions, Workers and Processes side by side, Tasks and Workflows folded to rails, with the change map. No terminal is opened. Already-open windows pick up the request too. Each request is consumed once and expires after ten minutes.
 
 
 Prefer one editor window per machine and workspace over a multi-root workspace of mounted folders. OAK, git and file watching then run on the owning machine, and a slow network share or stalled extension host does not hold up every workspace.

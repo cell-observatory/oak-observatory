@@ -5,15 +5,18 @@ import { storeDir } from './store';
 import type { HerdrOptions, HerdrTransport } from './herdr';
 import { spawnTool, spawnToolSync, noBackgroundChildren } from './spawn';
 import { oakCliEntry } from './cli-entry';
+import { isDocFile } from './doc-file';
 import { herdrPaneContextSync, herdrCheckMs } from './herdr-context';
 
-export interface HerdrPaneLink { paneId: string; socketPath?: string; at: number; reported?: boolean; sessionStartSource?: string }
+/** `remote`: recorded by OAK for a Codex session it resumed through the shared Codex server, whose hooks run outside the
+ *  pane (codex-server.ts recordCodexRemotePane). */
+export interface HerdrPaneLink { paneId: string; socketPath?: string; at: number; reported?: boolean; sessionStartSource?: string; remote?: boolean }
 
 export function readHerdrPaneLink(session: string): HerdrPaneLink | null {
   try {
     const value = JSON.parse(fs.readFileSync(path.join(storeDir(session), 'herdr.json'), 'utf8'));
     return typeof value.paneId === 'string' && value.paneId && typeof value.at === 'number'
-      ? { paneId: value.paneId, at: value.at, ...(typeof value.socketPath === 'string' ? { socketPath: value.socketPath } : {}), ...(value.reported === true ? { reported: true } : {}), ...(typeof value.sessionStartSource === 'string' ? { sessionStartSource: value.sessionStartSource } : {}) }
+      ? { paneId: value.paneId, at: value.at, ...(typeof value.socketPath === 'string' ? { socketPath: value.socketPath } : {}), ...(value.reported === true ? { reported: true } : {}), ...(typeof value.sessionStartSource === 'string' ? { sessionStartSource: value.sessionStartSource } : {}), ...(value.remote === true ? { remote: true } : {}) }
       : null;
   } catch { return null; }
 }
@@ -56,10 +59,11 @@ export const TAB_SYNC_KICK_MS = 5000;
  * session's title while the terminal app is closed (herdr-tabs.ts `syncSessionTab`). The capture hooks
  * call it at turn boundaries. Only inside herdr, at most once per TAB_SYNC_KICK_MS per session, and only
  * through the oak CLI entry the running bundle registered (cli-entry.ts): a process with none starts
- * nothing. After the bounded pane check, the sync is detached and silent: the child's stdio is ignored.
+ * nothing. After the bounded pane check, the sync is detached and silent: the child's stdio is ignored. A session
+ * resumed through the shared Codex server runs its hooks outside its pane: the link OAK recorded for it stands in.
  */
 export function kickTabSync(session: string, cli: string | undefined = oakCliEntry()): void {
-  if (!cli || noBackgroundChildren() || !herdrPaneContextSync().nested) return;
+  if (!cli || noBackgroundChildren() || !(herdrPaneContextSync().nested || readHerdrPaneLink(session)?.remote)) return;
   try {
     const marker = path.join(storeDir(session), 'herdr-tab.kick');
     // Within the window on either side of now: a file time can read a fraction of a millisecond past
@@ -71,6 +75,34 @@ export function kickTabSync(session: string, cli: string | undefined = oakCliEnt
     child.on('error', () => { /* the tab keeps its name until the next boundary */ });
     child.unref();
   } catch { /* A tab name is a convenience: it must never fail capture. */ }
+}
+
+/**
+ * On a session's first markdown write in a herdr pane, start `oak docs __open --reason capture` detached, so the session
+ * docs pane opens beside the agent pane while the person is watching it. The opener decides as it does on focus
+ * (session-docs.ts `runDocsOpener`: auto-open on, the pane focused, wide enough, no docs pane open, not closed by hand).
+ * Once per session: a marker in its store, created exclusively, so two hooks at once start one opener. Any other write
+ * costs one extension check. Linux and macOS only, like the docs pane itself.
+ */
+export function kickDocsOpen(session: string, file: string, cli: string | undefined = oakCliEntry()): void {
+  if (!isDocFile(file)) return;
+  // A session resumed through the shared Codex server writes from the server, outside its pane: the link OAK recorded
+  // for it names the pane, and the herdr socket the pane is on. A pane the server inherited from where it was started
+  // (HERDR_PANE_ID names a pane this process is not in) is not this session's.
+  const own = process.env.HERDR_PANE_ID && !herdrPaneContextSync().stale ? process.env.HERDR_PANE_ID : undefined;
+  const link = own ? null : readHerdrPaneLink(session);
+  const pane = own || (link?.remote ? link.paneId : undefined);
+  if (!pane || !cli || process.platform === 'win32' || noBackgroundChildren()) return;
+  try {
+    fs.mkdirSync(storeDir(session), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(storeDir(session), 'docs-first-md'), '', { mode: 0o600, flag: 'wx' });
+  } catch { return; /* opened for this session before, or no store for it */ }
+  try {
+    const child = spawnTool(process.execPath, [cli, 'docs', '__open', '--reason', 'capture', '--pane', pane, '--session', session, '--file', file],
+      { detached: true, stdio: 'ignore', windowsHide: true, ...(link?.socketPath ? { env: { ...process.env, HERDR_SOCKET_PATH: link.socketPath } } : {}) });
+    child.on('error', () => { /* the focus hook opens it next time */ });
+    child.unref();
+  } catch { /* A docs pane is a convenience: it must never fail capture. */ }
 }
 
 /** The capture CLI calls process.exit(0) immediately, so an unawaited socket promise is lost.

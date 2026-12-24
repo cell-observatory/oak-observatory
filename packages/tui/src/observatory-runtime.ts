@@ -134,7 +134,7 @@ export function createObservatory(core: Core, state: DashState, opts: {
         let sessions: unknown;
         const started = Date.now();
         try { sessions = reader.sessions ? await reader.sessions(session, root) : core.sessionMeta(root, session); }
-        catch (error) { opts.status(`session store: ${errorText(error)}`); break; }
+        catch (error) { opts.status(`session tracelets: ${errorText(error)}`); break; }
         if (closed || (state.session !== session && opts.catalogFresh?.())) break;
         sessionsRead(sessions, started);
         opts.catalog?.(sessions);
@@ -684,6 +684,17 @@ export function createObservatory(core: Core, state: DashState, opts: {
             void refreshLocal();
           } catch (error) { if (!forgetMissingPane('local', pane.pane_id, error)) reportFailed(key, error, 'herdr identity'); }
         }
+        // A Codex pane whose session herdr does not know: one on the shared server that OAK did not start or resume runs
+        // its hooks in the server. OAK finds it from the pane's process and tells herdr (linkCodexPane). Asked again only
+        // later either way: a session found shows in herdr's next read, which runs this again before it does.
+        for (const pane of local?.panes ?? []) {
+          if (pane.agent !== 'codex' || pane.agent_session) continue;
+          const key = `codex-pane:${pane.pane_id}`;
+          if (!reportDue(key)) continue;
+          const found = await core.linkCodexPane(pane.pane_id, options).catch(() => null);
+          reportFailed(key, null);
+          if (found) void refreshLocal();
+        }
         for (const session of observatorySessions(state)) {
           if (!session.paneId) continue;
           const pending = Number(session.meta.pending) || 0;
@@ -1047,7 +1058,7 @@ export function createObservatory(core: Core, state: DashState, opts: {
       if (!opts.catalogFresh?.()) void refreshSessions();
       void publishStore(); tail(); refreshWorkers(); changed();
     },
-    onDegrade: (_dir, why) => opts.status(`Observatory store watcher: ${why}`),
+    onDegrade: (_dir, why) => opts.status(`Observatory tracelet watcher: ${why}`),
   });
   const timers: NodeJS.Timeout[] = [];
   if (opts.timers !== false) {

@@ -12,7 +12,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { herdrConfigDir } from './herdr-install';
+import { HERDR_DOCS_ACTION, herdrConfigDir } from './herdr-install';
 import { compareVersions } from './semver';
 // smol-toml publishes a CJS runtime alongside ESM declarations (codex.ts reads it the same way).
 const { parse: parseToml } = require('smol-toml') as { parse(text: string): Record<string, unknown> };
@@ -29,7 +29,7 @@ export interface HerdrKey {
   hyper?: boolean;
 }
 
-/** herdr 0.9.1's prefix-mode defaults (`herdr --default-config`), as the key after the prefix. */
+/** herdr 0.9.1's prefix-mode defaults (`herdr --default-config`), as the key after the prefix; 0.9.5's are the same. */
 export const HERDR_DEFAULT_PREFIX_BINDINGS: Readonly<Record<string, string>> = {
   help: '?', settings: 's', detach: 'q', reload_config: 'R', open_notification_target: 'o', workspace_picker: 'w',
   goto: 'g', new_workspace: 'N', new_worktree: 'G', rename_workspace: 'W', close_workspace: 'D', new_tab: 'c',
@@ -194,6 +194,11 @@ export interface HerdrPrefix {
   /** OAK's tab keys that herdr's config binds on their own, and to what (its prefix among them): on the herdr tab
    *  herdr keeps them. */
   tabTaken: Partial<Record<OakTabKey, string>>;
+  /** Every key herdr binds after the prefix, and to what (an action, or 'a custom command'). */
+  bound: Record<string, string>;
+  /** How OAK's session docs action is pressed, for the hints: `keys` as the help names it (`ctrl+b f`), and the key
+   *  after the prefix (`f`) when it is bound there; null when herdr's config does not bind the action. */
+  docs: { keys: string; afterPrefix: string | null } | null;
 }
 
 /** Read herdr's prefix and its prefix bindings from config.toml text (defaults where the text is silent), as the herdr
@@ -292,10 +297,23 @@ export function herdrPrefixFrom(toml: string, version?: string): HerdrPrefix {
     const after = /^prefix\+(.+)$/.exec(detachSpec.trim())?.[1], first = everywhere[0] ?? prefixes[0];
     detach = after !== undefined ? `${first ? herdrKeyLabel(first) : label} ${specLabel(after)}` : specLabel(detachSpec);
   }
-  return { prefix: everywhere[0] ?? null, prefixes, label, detach, oak: OAK_PREFIX_KEYS.filter((k) => !taken[k]), taken, tabTaken };
+  // OAK's docs action, bound as a custom command (`oak init` adds `prefix+f`): the first of its keys herdr takes.
+  let docs: HerdrPrefix['docs'] = null;
+  for (const command of commands) {
+    const c = command as { key?: unknown; type?: unknown; command?: unknown } | null;
+    if (c?.type !== 'plugin_action' || c.command !== HERDR_DOCS_ACTION) continue;
+    const spec = specs(c.key).find(takes);
+    if (spec === undefined) continue;
+    const after = /^prefix\+(.+)$/.exec(spec.trim())?.[1], first = everywhere[0] ?? prefixes[0];
+    docs = after !== undefined
+      ? { keys: `${first ? herdrKeyLabel(first) : label} ${specLabel(after)}`, afterPrefix: specLabel(after) }
+      : { keys: specLabel(spec), afterPrefix: null };
+    break;
+  }
+  return { prefix: everywhere[0] ?? null, prefixes, label, detach, oak: OAK_PREFIX_KEYS.filter((k) => !taken[k]), taken, tabTaken, bound: Object.fromEntries(bound), docs };
 }
 
-let cached: { file: string; mtimeMs: number; version?: string; value: HerdrPrefix } | null = null;
+let cached: { file: string; mtimeMs: number; version?: string; platform: NodeJS.Platform; value: HerdrPrefix } | null = null;
 
 /** herdr's config file: `$HERDR_CONFIG_PATH`, else herdr's own config dir. */
 export function herdrConfigFile(env: NodeJS.ProcessEnv = process.env): string {
@@ -303,15 +321,16 @@ export function herdrConfigFile(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 /** The reader's herdr prefix as the herdr client of `version` reads it, re-read only when the file changes (one stat
- *  per call). */
-export function herdrPrefix(env: NodeJS.ProcessEnv = process.env, version?: string): HerdrPrefix {
+ *  per call). On Windows there is no docs key: herdr loads no docs action of OAK's plugin there. */
+export function herdrPrefix(env: NodeJS.ProcessEnv = process.env, version?: string, platform: NodeJS.Platform = process.platform): HerdrPrefix {
   const file = herdrConfigFile(env);
   let mtimeMs = -1;
   try { mtimeMs = fs.statSync(file).mtimeMs; } catch { /* no config: herdr's defaults */ }
-  if (cached && cached.file === file && cached.mtimeMs === mtimeMs && cached.version === version) return cached.value;
+  if (cached && cached.file === file && cached.mtimeMs === mtimeMs && cached.version === version && cached.platform === platform) return cached.value;
   let text = '';
   if (mtimeMs >= 0) { try { text = fs.readFileSync(file, 'utf8'); } catch { /* unreadable: defaults */ } }
-  const value = herdrPrefixFrom(text, version);
-  cached = { file, mtimeMs, version, value };
+  const read = herdrPrefixFrom(text, version);
+  const value = platform === 'win32' ? { ...read, docs: null } : read;
+  cached = { file, mtimeMs, version, platform, value };
   return value;
 }

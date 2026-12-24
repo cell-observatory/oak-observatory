@@ -1,6 +1,6 @@
 {
   "name": "@oak-observatory/tui",
-  "version": "0.12.1",
+  "version": "0.13.0",
   "private": true,
   "description": "The terminal app — the observatory's third front end, beside the VS Code and JetBrains extensions.",
   "main": "dist/index.js",
@@ -9,9 +9,12 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@oak-observatory/core": "0.12.1",
+    "@jsquash/webp": "^1.5.0",
+    "@oak-observatory/core": "0.13.0",
     "@xterm/headless": "^6.0.0",
-    "diff": "^9.0.0"
+    "diff": "^9.0.0",
+    "markdown-it": "^15.0.3",
+    "markdown-it-footnote": "^4.0.0"
   },
   "license": "Apache-2.0"
 }

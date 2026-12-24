@@ -38,6 +38,7 @@ import {
 import { announceDelayMs } from '../notify';
 import { codexHome, codexSessionSources, codexRolloutHead, codexTurnOpen, codexUsage, type CodexRolloutHead } from '../codex';
 import { codexDerivedTurnOpen, codexUnsettledReads, codexUsageDeltas } from '../codex-events';
+import { isCompressedRollout, preferPlainRollouts, plainRolloutPath, compressedRolloutSize } from '../rollout-file';
 import { foldSearchDocs, type SearchDoc } from '../search';
 import { PromptReader, PromptReaderState } from '../asks';
 import { sessionPrompts, promptId } from '../prompts';
@@ -54,7 +55,7 @@ import { fileProjectIdentity, readMountTable, type SyncShare } from '../sync-ide
 import { publishPendingPaths } from './pending-paths';
 import { readManifest, readTombstones, readSeen, manifestKey, syncDir, keptPrefs, syncLockHeld, SYNC_RUN_STALE_MS, type SyncManifestEntry } from '../sync-state';
 import { readCleanupPeriodDays, CLAUDE_DEFAULT_RETENTION_DAYS } from '../sync';
-import { write, tryLease, renewLease, releaseLease, leaseHolder, dataVersion, getMeta, setMeta, forgetInLog, forgetElsewhere, ofSessions, leaseWanted, wantLease, unwantLease, checkLease, LeaseLostError, LEASE_MS } from './db';
+import { write, tryLease, renewLease, releaseLease, leaseHolder, dataVersion, getMeta, setMeta, forgetInLog, forgetElsewhere, ofSessions, leaseWanted, wantLease, unwantLease, checkLease, LeaseLostError, LEASE_MS, LEASE_HUNG_MS, LEASE_HOLDER } from './db';
 import { SESSION_TABLES, INGEST_VERSION, WORKERS_NONE } from './schema';
 import { upsertSql, fitRow } from './rows';
 import { RecordWriter, recordRow, segments, recordHosts, readRecordLog, logPlan, dropCovered, unreadBytes, logBytes, writeBase, recordColumns, wholeBase, baseHeader, completeSegments, RECORD_TABLES, RECORD_FORMAT, USAGE_RECORD_TABLES, DEMO_SESSION, DEMO_GLOB, type LogState } from './records';
@@ -124,8 +125,9 @@ interface SessionSources {
 
 const STORE_FILES = ['log.jsonl', 'capture-events.jsonl', 'agent.json', 'attention.json', 'attention-log.jsonl', 'blobs', 'staging', 'capture-skips'] as const;
 
-/** A rollout's session id from its name (`rollout-<time>-<uuid>.jsonl`), as Codex names every rollout. */
-const ROLLOUT_ID = /^rollout-.+-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
+/** A rollout's session id from its name (`rollout-<time>-<uuid>.jsonl`, or `.jsonl.zst` compressed), as Codex names every
+ *  rollout. */
+const ROLLOUT_ID = /^rollout-.+-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl(?:\.zst)?$/i;
 
 /** Everything a catch-up compares, from listings and stats alone. */
 interface Discovery {
@@ -212,10 +214,11 @@ function discover(db: DatabaseSync, only?: Set<string>): Discovery {
       }
     }
   }
-  const rollouts: { file: string; st: fs.Stats }[] = [];
-  const isJsonl = (n: string): boolean => n.endsWith('.jsonl');
-  walkFiles(path.join(codexHome(), 'sessions'), 5, isJsonl, rollouts);
-  walkFiles(path.join(codexHome(), 'archived_sessions'), 5, isJsonl, rollouts);
+  let rollouts: { file: string; st: fs.Stats }[] = [];
+  const isRollout = (n: string): boolean => n.endsWith('.jsonl') || isCompressedRollout(n);
+  walkFiles(path.join(codexHome(), 'sessions'), 5, isRollout, rollouts);
+  walkFiles(path.join(codexHome(), 'archived_sessions'), 5, isRollout, rollouts);
+  rollouts = preferPlainRollouts(rollouts, (r) => r.file); // Codex reads the plain one of a rollout that is both
   rollouts.sort((a, b) => b.st.mtimeMs - a.st.mtimeMs);
   const place = (): void => {
     for (const r of rollouts) {
@@ -659,8 +662,13 @@ function originOf(r: Run, f: SessionListingFacts | null): string | null {
   // A resumed copy can now have a local cwd. A write since sync's recorded snapshot belongs here.
   const entry = file ? manifestEntry(r, file) : null;
   const st = file && entry?.sha256 ? stat(file) : null;
-  if (st && entry && (entry.size !== st.size || entry.mtime !== Math.floor(st.mtimeMs))) return null;
+  if (st && entry && (entry.size !== syncedSize(file!, st) || entry.mtime !== Math.floor(st.mtimeMs))) return null;
   return file ? fileOrigin(r, file) : null;
+}
+
+/** A file's size as oak sync records it: a rollout Codex compressed here, the size of its content (sync.ts lists it so). */
+function syncedSize(file: string, st: fs.Stats): number | null {
+  return isCompressedRollout(file) ? compressedRolloutSize(file) : st.size;
 }
 
 /** The machine a session here is a copy of: every transcript and rollout of it is as oak sync landed it from another
@@ -671,7 +679,7 @@ function copyOrigin(r: Run, s: SessionSources): string | null {
   if (s.store) return null;
   const from = [...s.transcripts.map((x) => ({ file: x.t.file, st: x.st })), ...s.rollouts].map(({ file, st }) => {
     const e = manifestEntry(r, file);
-    return e?.origin && e.origin !== r.me && e.sha256 && e.size === st.size && e.mtime === Math.floor(st.mtimeMs) ? e.origin : null;
+    return e?.origin && e.origin !== r.me && e.sha256 && e.mtime === Math.floor(st.mtimeMs) && e.size === syncedSize(file, st) ? e.origin : null;
   });
   return from.length && from.every(Boolean) ? from[0] : null;
 }
@@ -690,7 +698,8 @@ function capturedHere(r: Run, id: string, machine: string): boolean {
     .get({ '?1': machine, '?2': id }) !== undefined; // Node 22.16 binds numbered parameters by name
 }
 
-/** oak sync's manifest entry of a transcript or rollout here, if it has one. */
+/** oak sync's manifest entry of a transcript or rollout here, if it has one: a rollout Codex compressed, under the plain
+ *  name sync keeps it by. */
 function manifestEntry(r: Run, file: string): SyncManifestEntry | null {
   r.manifest ??= readManifest();
   const claudeRoot = path.join(claudeConfigDir(), 'projects');
@@ -700,7 +709,7 @@ function manifestEntry(r: Run, file: string): SyncManifestEntry | null {
   };
   const asTranscript = rel(claudeRoot);
   const asRollout = rel(codexHome());
-  return (asTranscript && r.manifest.get(manifestKey('transcripts', asTranscript))) || (asRollout && r.manifest.get(manifestKey('rollouts', asRollout))) || null;
+  return (asTranscript && r.manifest.get(manifestKey('transcripts', asTranscript))) || (asRollout && r.manifest.get(manifestKey('rollouts', plainRolloutPath(asRollout)))) || null;
 }
 
 function factsTitleOf(f: SessionListingFacts): string | null {
@@ -709,28 +718,46 @@ function factsTitleOf(f: SessionListingFacts): string | null {
   return p ? normalizeSessionTitle(preferredSessionTitle({ customTitle: p.rename, bridgeSessionId: p.bridge, title: p.aiTitle, firstUserPrompt: p.prompt }) ?? '') : null;
 }
 
+/** A session's transcripts and rollouts as stat finds them now, just before its facts are read (writeSession). One gone
+ *  since discovery leaves the session to the next catch-up, which looks for its files again. */
+function snapshot(s: SessionSources): SessionSources {
+  const now = (file: string): fs.Stats => {
+    const st = stat(file);
+    if (!st) throw new Error('Session transcript changed while reading its listing');
+    return st;
+  };
+  return {
+    ...s,
+    transcripts: s.transcripts.map((x) => {
+      const st = now(x.t.file);
+      return { t: { ...x.t, mtimeMs: st.mtimeMs }, st };
+    }),
+    rollouts: s.rollouts.map((x) => ({ file: x.file, st: now(x.file) })),
+  };
+}
+
 function writeSession(r: Run, s: SessionSources, codexIndex: string, filedUnder: string | null): { machine: string; facts: SessionListingFacts | null; copy?: true } {
+  // The facts are recorded as of the stat taken just before they are read, never one taken after: they hold every line
+  // the files held then. A writer that appends while they are read (an agent at work in a large session, every few
+  // seconds) adds lines they may or may not hold; the files then no longer match the stamp, so the session stays due and
+  // the next catch-up reads it again. Not a failure: the session is in the index as of this snapshot.
+  const at = snapshot(s);
   const unsettled = codexUnsettledReads;
   const sources = codexSessionSources({
-    rollouts: () => s.rollouts.map((x) => ({ file: x.file, mtimeMs: x.st.mtimeMs })),
+    rollouts: () => at.rollouts.map((x) => ({ file: x.file, mtimeMs: x.st.mtimeMs })),
     head: codexRolloutHead,
     mirrored: (file) => isMirroredTranscript(file).mirrored,
   });
-  const disc = discoverListing(s.transcripts.map((x) => x.t), sources);
+  const disc = discoverListing(at.transcripts.map((x) => x.t), sources);
   const f = listingFacts(s.id, disc, os.homedir());
   if (codexUnsettledReads !== unsettled) throw new Error('Codex transcript conversion is still in progress');
-  // A writer may have appended after discovery, or while these facts were read. Keep the session due, for Claude
-  // transcripts too, rather than certify a mixture of reads as the snapshot discovery stamped.
-  if (s.transcripts.some((x) => stampOf(stat(x.t.file)) !== stampOf(x.st)) || s.rollouts.some((x) => stampOf(stat(x.file)) !== stampOf(x.st))) {
-    throw new Error('Session transcript changed while reading its listing');
-  }
   // A copy oak sync pulled here from a machine that names its directory differently, which the listing leaves out: that
   // machine's session, which its records describe. Nothing of it is filed here (keepCopy), so nothing of it is published
   // as this machine's own. Never one this machine's capture recorded (a copy resumed here): oak sync records a file as it
   // last left it, a tail the other machine wrote included, so its manifest cannot tell such a session from a copy.
   const from = !f && (filedUnder === null || r.pub.owns(filedUnder)) && !capturedHere(r, s.id, filedUnder ?? r.me) ? copyOrigin(r, s) : null;
   if (from) return { machine: from, facts: null, copy: true };
-  const stamp = factsStamp(s, codexIndex, f?.titleInputs);
+  const stamp = factsStamp(at, codexIndex, f?.titleInputs);
   // Filed once, under the machine its conversation came from (oak sync's manifest says which), and kept there: every
   // row of a session shares its key, so a session is never filed twice.
   const origin = filedUnder === null ? originOf(r, f) : filedUnder === r.me ? null : filedUnder;
@@ -1074,19 +1101,23 @@ function ingestWork(r: Run, machine: string, id: string, f: SessionListingFacts)
   } catch (e) {
     r.problems.push(`actions of ${id}: ${String((e as Error)?.message || e)}`);
   }
-  // All three read before the first write: the write lock is not held while the files are parsed.
+  // All three read before the first write: the write lock is not held while the files are parsed. The lease is renewed
+  // after each: a parse of a large transcript can outlast it on a slow machine.
+  keepLease(r);
   let subs: ReturnType<typeof parseSubagents> = [];
   try {
     subs = parseSubagents(home, id);
   } catch (e) {
     r.problems.push(`workers of ${id}: ${String((e as Error)?.message || e)}`);
   }
+  keepLease(r);
   let runs: ReturnType<typeof parseWorkflows> = [];
   try {
     runs = parseWorkflows(home, id);
   } catch (e) {
     r.problems.push(`workflow runs of ${id}: ${String((e as Error)?.message || e)}`);
   }
+  keepLease(r);
   const fileOf = (a: (typeof actions)[number]): string | null =>
     (a.category === 'edit' || a.category === 'read') && path.isAbsolute(a.target) ? a.target : null;
   syncRows(r, 'actions', ['machine_id', 'session_id', 'seq'], ACTION_COLS, machine, id, actions.map((a, seq): Row => {
@@ -1159,10 +1190,10 @@ function editRow(machine: string, id: string, rec: EditRecord, root: { key: stri
  * kept and marked cleared, never deleted: the index keeps what a session did after the session is cleaned up.
  */
 function writeEdits(r: Run, machine: string, id: string, records: EditRecord[] | null, root: { key: string | null; root: string | null }): void {
-  const have = new Map<number, { json: string; cleared: number | null; uid: string | null; ts: number; file: string }>();
+  const have = new Map<number, { json: string; cleared: number | null; uid: string | null; ts: number; file: string; synced: number | null }>();
   let lowest = 0;
-  for (const row of r.db.prepare('SELECT id, uid, ts, file, record, cleared_ms FROM edits WHERE machine_id = ? AND session_id = ?').all(machine, id) as { id: number; uid: string | null; ts: number; file: string; record: string; cleared_ms: number | null }[]) {
-    have.set(row.id, { json: row.record, cleared: row.cleared_ms, uid: row.uid, ts: row.ts, file: row.file });
+  for (const row of r.db.prepare('SELECT id, uid, ts, file, record, cleared_ms, synced_ms FROM edits WHERE machine_id = ? AND session_id = ?').all(machine, id) as { id: number; uid: string | null; ts: number; file: string; record: string; cleared_ms: number | null; synced_ms: number | null }[]) {
+    have.set(row.id, { json: row.record, cleared: row.cleared_ms, uid: row.uid, ts: row.ts, file: row.file, synced: row.synced_ms });
     lowest = Math.min(lowest, row.id);
   }
   const up = r.db.prepare(upsertSql('edits', ['machine_id', 'session_id', 'id'], EDIT_COLS));
@@ -1191,8 +1222,11 @@ function writeEdits(r: Run, machine: string, id: string, records: EditRecord[] |
     if (r.txRows >= TX_ROWS) { commit(r); keepLease(r); begin(r); }
   }
   const clear = r.db.prepare('UPDATE edits SET cleared_ms = ? WHERE machine_id = ? AND session_id = ? AND id = ? AND cleared_ms IS NULL');
+  // Another machine's session whose store here is gone: what that machine's record log brought is that machine's, and
+  // stays as its log says; only what this machine recorded goes with the store.
+  const keepSynced = records === null && machine !== r.me;
   for (const [eid, prev] of have) {
-    if (live.has(eid) || prev.cleared !== null) continue;
+    if (live.has(eid) || prev.cleared !== null || (keepSynced && prev.synced !== null)) continue;
     clear.run(r.now, machine, id, eid);
     pubStored(r, 'edits', machine, { session_id: id, id: eid });
     count(r);
@@ -1294,18 +1328,24 @@ function ingestLog(r: Run, machine: string, id: string, f: SessionListingFacts |
     });
   }
   syncRows(r, 'units', ['machine_id', 'session_id', 'rep_id'], ['machine_id', 'session_id', 'rep_id', 'members', 'file', 'status', 'cancelled', 'added', 'removed'], machine, id, units, true, 'rep_id > 0');
-  const facts = r.db.prepare('INSERT INTO edit_facts (machine_id, before_blob, after_blob, added, removed) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING');
-  const known = r.db.prepare('SELECT 1 FROM edit_facts WHERE machine_id = ? AND before_blob = ? AND after_blob = ?');
+  const FACT_COLS = ['machine_id', 'before_blob', 'after_blob', 'added', 'removed'];
+  const facts = r.db.prepare(upsertSql('edit_facts', FACT_COLS.slice(0, 3), FACT_COLS));
+  const known = r.db.prepare('SELECT added, removed FROM edit_facts WHERE machine_id = ? AND before_blob = ? AND after_blob = ?');
   const blobDir = path.join(storeDir(id), 'blobs');
   // A record with no snapshot named (null, or a field a writer left out) has nothing to look for.
   const has = (sha: string | null | undefined): boolean => sha == null || (typeof sha === 'string' && fs.existsSync(path.join(blobDir, sha)));
   begin(r);
   for (const rec of records) {
     if (rec.binary || !has(rec.beforeBlob) || !has(rec.afterBlob)) continue;
-    if (known.get(machine, rec.beforeBlob ?? '', rec.afterBlob ?? '')) continue;
+    // Compared, not skipped, when the index holds the pair: an earlier OAK may have counted it (schema version 14), or a
+    // new index file read that count back from this machine's log. The counts are kept per pair (derived.ts), so asking
+    // again is a lookup.
     const d = lineDelta(id, rec);
-    facts.run(machine, rec.beforeBlob ?? '', rec.afterBlob ?? '', d.added, d.removed);
-    pubValues(r, 'edit_facts', machine, ['before_blob', 'after_blob', 'added', 'removed'], [rec.beforeBlob ?? '', rec.afterBlob ?? '', d.added, d.removed]);
+    const was = known.get(machine, rec.beforeBlob ?? '', rec.afterBlob ?? '') as { added: number; removed: number } | undefined;
+    if (was?.added === d.added && was.removed === d.removed) continue;
+    const values = [machine, rec.beforeBlob ?? '', rec.afterBlob ?? '', d.added, d.removed];
+    facts.run(...values);
+    pubValues(r, 'edit_facts', machine, FACT_COLS, values);
     count(r);
     if (r.txRows >= TX_ROWS) { commit(r); keepLease(r); begin(r); }
   }
@@ -2608,7 +2648,8 @@ export interface CatchUpOptions {
 }
 
 export interface CatchUpResult {
-  /** Everything on disk is in the index. */
+  /** Everything on disk is in the index: each session as of the snapshot this catch-up read it at (writeSession). A
+   *  session written to since, as one an agent is at work in, is due again, and the next catch-up reads what was added. */
   caughtUp: boolean;
   /** This call held the lease and worked (false: another process is catching up). */
   ran: boolean;
@@ -2619,6 +2660,10 @@ export interface CatchUpResult {
   purged: number;
   /** Transcript bytes the work would have read, when it was left to a background build. */
   deferredBytes?: number;
+  /** Sessions whose tool calls and workers a reader left to a background build (Work.later), which useIndex starts. A
+   *  listing (`workRefreshMs`), which shows none of them, is caught up without them; any other reader counts them in
+   *  `left`. */
+  workLeft?: number;
   /** When a permission prompt this pass left unpublished in its wait becomes due (ingestAttention): a later pass then
    *  publishes it. */
   handsDueAt?: number;
@@ -2638,6 +2683,9 @@ interface Work {
   /** The transcript bytes it will read: what a first build is estimated by. */
   bytes: number;
   stored: { machine: string; inputs: string } | null;
+  /** Its tool calls and workers are due, and left to the background build: they are read from the whole transcript,
+   *  which would take a reader's catch-up past what it reads inline. */
+  later: boolean;
 }
 
 /** The stamp of a session's worker transcripts as activeWorkers lists them (`subagents/agent-*.jsonl`), or `none` when
@@ -2783,13 +2831,20 @@ export function catchUp(db: DatabaseSync, opts: CatchUpOptions = {}): CatchUpRes
   keepOwnFoldersFromOldClean();
   // oak sync's settings, written back to prefs.json where an older OAK dropped them (sync-state.ts keptPrefs).
   if (!opts.only) keptPrefs(true);
+  // How long another live process keeps the lease past its expiry (it is parsing a large transcript, which renews
+  // nothing): from a reader or a background build, until it has renewed nothing for LEASE_HUNG_MS (hung), so that a
+  // reader never ends the pass of a build still at work; from OAK's cleanup, which records what it is about to remove,
+  // not at all, as before. A hung build holds the build lock as well, so no background build starts until it ends: the
+  // readers take its lease over and index what fits their budget, which past a large backlog (READ_INLINE_BYTES unread) is
+  // nothing until that build ends. It writes nothing more if it wakes (checkLease).
+  const lapsed = opts.only ? 0 : LEASE_HUNG_MS;
   // Not while another process catches up: it may be part way through rows it writes in more than one transaction (a
   // base's reset), which a reader must not take for whole.
-  if (!opts.only && !leaseHolder(db)) {
+  if (!opts.only && !leaseHolder(db, Date.now(), lapsed)) {
     try {
       seen = dataVersion(db);
       found = discover(db);
-      if (nothingToDo(db, found, now, opts.workRefreshMs) && dataVersion(db) === seen && !leaseHolder(db)) {
+      if (nothingToDo(db, found, now, opts.workRefreshMs) && dataVersion(db) === seen && !leaseHolder(db, Date.now(), lapsed)) {
         result.caughtUp = true;
         result.ran = true;
         result.ms = Date.now() - t0;
@@ -2799,7 +2854,19 @@ export function catchUp(db: DatabaseSync, opts: CatchUpOptions = {}): CatchUpRes
       found = null; // the catch-up below looks again, and says what went wrong
     }
   }
-  if (!tryLease(db, now)) {
+  // Another live process catches up (a background build): it writes what is left, and this one reads what is there. Asked
+  // before tryLease, whose write lock waits out that process's open transaction only to be refused the lease after it:
+  // a build's records compaction is one transaction of seconds (3.7 s on 521 synthetic sessions).
+  const holder = opts.only ? null : leaseHolder(db, Date.now(), lapsed);
+  if (holder && holder.pid !== process.pid) {
+    result.ms = Date.now() - t0;
+    return result;
+  }
+  // A holder hung past LEASE_HUNG_MS may be stuck inside its write transaction, whose lock it then holds as well: a
+  // reader taking its lease over does not wait that lock out (the busy timeout, 5 s a read), and answers from what is
+  // there.
+  const hung = opts.inlineBytes !== undefined && (leaseHolder(db, Date.now(), Infinity)?.pid ?? process.pid) !== process.pid;
+  if (!tryLease(db, now, LEASE_HOLDER, lapsed, hung ? 0 : undefined)) {
     result.ms = Date.now() - t0;
     return result;
   }
@@ -2903,10 +2970,17 @@ export function catchUp(db: DatabaseSync, opts: CatchUpOptions = {}): CatchUpRes
       statesAt.set(row.source, row.updated_ms);
     }
     const cursorOf = db.prepare('SELECT cursor FROM ingest_state WHERE source = ?');
+    // A session's tool calls and workers, read within `workRefreshMs` when the caller set one, are not read again yet.
+    const readRecently = (machine: string, id: string, revive: boolean): boolean =>
+      opts.workRefreshMs !== undefined && !revive && now - (statesAt.get(`unit:work:${machine}:${id}`) ?? -Infinity) < opts.workRefreshMs;
     const work: Work[] = [];
     let bytes = 0;
     for (const s of d.sessions.values()) {
-      if (deletes.has(s.id)) continue;
+      // Out of the index on purpose: a failure listed for it is behind it, as for a session up to date.
+      if (deletes.has(s.id)) {
+        if (!opts.only || opts.only.has(s.id)) done.add(s.id);
+        continue;
+      }
       if (opts.only && !opts.only.has(s.id)) continue;
       const prev = stored.get(s.id);
       const stamp = factsStamp(s, d.codexIndex, prev?.titleInputs);
@@ -2928,17 +3002,24 @@ export function catchUp(db: DatabaseSync, opts: CatchUpOptions = {}): CatchUpRes
         continue;
       }
       let need = 0;
+      let whole = 0;
       if (transcript) {
         const st = s.transcripts.find((x) => x.t.file === transcript)?.st;
         const done = (cursorOf.get(`prompts:${machine}:${s.id}`) as { cursor: number } | undefined)?.cursor ?? 0;
         need = Math.max(0, (st?.size ?? 0) - done);
+        if ((revive || states.get(`unit:work:${machine}:${s.id}`) !== stamps.work) && !readRecently(machine, s.id, revive)) whole = st?.size ?? 0;
       }
       // The usage of every transcript is read from its own cursor.
       if (states.get(`unit:usage:${machine}:${s.id}`) !== stamps.usage) {
         for (const t of s.transcripts) need += Math.max(0, t.st.size - ((cursorOf.get(`usage:${t.t.file}`) as { cursor: number } | undefined)?.cursor ?? 0));
       }
+      // Its tool calls and workers, when due, are read from the whole transcript (ingestWork), not from a cursor. A reader
+      // leaves that read to the background build where it would take the catch-up past what a reader reads inline: one
+      // that counted only the bytes past the cursors parsed a 420 MB transcript inline, for about 4 s.
+      const later = opts.inlineBytes !== undefined && whole > 0 && bytes + need + whole > opts.inlineBytes;
+      if (!later) need += whole;
       bytes += need;
-      work.push({ s, stamp, facts, revive, bytes: need, stored: prev ? { machine: prev.machine, inputs: prev.inputs } : null });
+      work.push({ s, stamp, facts, revive, bytes: need, stored: prev ? { machine: prev.machine, inputs: prev.inputs } : null, later });
     }
     if (opts.inlineBytes !== undefined && bytes > opts.inlineBytes) {
       result.left = work.length || 1;
@@ -2995,9 +3076,12 @@ export function catchUp(db: DatabaseSync, opts: CatchUpOptions = {}): CatchUpRes
             commit(r);
           }
           // Its tool calls and workers: at most every `workRefreshMs` when the caller set one, else whenever they changed.
-          // Left due, a later catch-up reads them.
-          const readRecently = opts.workRefreshMs !== undefined && !w.revive && now - (statesAt.get(`unit:work:${machine}:${w.s.id}`) ?? -Infinity) < opts.workRefreshMs;
-          if (due('work') && !readRecently) {
+          // Left due, a later catch-up reads them. One left to the background build leaves a reader not caught up, but a
+          // listing, which shows none of them.
+          if (due('work') && w.later) {
+            result.workLeft = (result.workLeft ?? 0) + 1;
+            if (opts.workRefreshMs === undefined) result.left++;
+          } else if (due('work') && !readRecently(machine, w.s.id, w.revive)) {
             ingestWork(r, machine, w.s.id, f);
             commit(r);
             unitOk('work');
@@ -3014,8 +3098,10 @@ export function catchUp(db: DatabaseSync, opts: CatchUpOptions = {}): CatchUpRes
           if (due('waits')) { ingestWaits(r, machine, w.s.id); commit(r); unitOk('waits'); }
           if (due('comments')) { ingestComments(r, machine, w.s.id, !!w.s.files['comments']); commit(r); unitOk('comments'); }
         } else if (due('log')) {
-          // The store went (cleaned): its records stay, marked cleared.
-          ingestLog(r, machine, w.s.id, f);
+          // The store went (cleaned): its records stay, marked cleared. Only a store this machine kept: the edits of a
+          // session filed under another machine that it never kept a store of (oak sync pulled its conversation here)
+          // are that machine's, from its log or its records, and stay as they are.
+          if (machine === r.me || getState(r, `gen:${machine}:${w.s.id}`) !== undefined) ingestLog(r, machine, w.s.id, f);
           commit(r);
           unitOk('log');
         }
@@ -3108,8 +3194,10 @@ export function catchUp(db: DatabaseSync, opts: CatchUpOptions = {}): CatchUpRes
         gone.run(now, why, row.machine_id, row.session_id);
         // Its edits went with its store, and its snapshots: in this machine's record log too, from which the other machines
         // and a new index file here read them (unpublished, they read the edits as pending and the snapshots as held).
-        const cleared = db.prepare('SELECT id FROM edits WHERE machine_id = ? AND session_id = ? AND cleared_ms IS NULL').all(row.machine_id, row.session_id) as { id: number }[];
-        db.prepare('UPDATE edits SET cleared_ms = ? WHERE machine_id = ? AND session_id = ? AND cleared_ms IS NULL').run(now, row.machine_id, row.session_id);
+        // Of another machine's session, only what this machine recorded: what that machine's record log brought stays.
+        const ours = row.machine_id === r.me ? '' : ' AND synced_ms IS NULL';
+        const cleared = db.prepare(`SELECT id FROM edits WHERE machine_id = ? AND session_id = ? AND cleared_ms IS NULL${ours}`).all(row.machine_id, row.session_id) as { id: number }[];
+        db.prepare(`UPDATE edits SET cleared_ms = ? WHERE machine_id = ? AND session_id = ? AND cleared_ms IS NULL${ours}`).run(now, row.machine_id, row.session_id);
         for (const e of cleared) pubStored(r, 'edits', row.machine_id, { session_id: row.session_id, id: e.id });
         const held = db.prepare('SELECT sha FROM blobs WHERE machine_id = ? AND session_id = ? AND present = 1').all(row.machine_id, row.session_id) as { sha: string }[];
         db.prepare('UPDATE blobs SET present = 0 WHERE machine_id = ? AND session_id = ?').run(row.machine_id, row.session_id);
@@ -3424,7 +3512,12 @@ export function catchUpUsage(db: DatabaseSync, opts: { session?: string | null; 
   if (opts.session && deliberateDeletes(hiddenSessions()).has(opts.session)) opts = { ...opts, session: null, transcript: null, rollout: null };
   // Nothing new since the last call, as between two replies, when a status line renders many times: no lease, no write.
   if (usageCurrent(db, opts, stamp, now)) return { ran: true, problems };
-  if (!tryLease(db, now)) return { ran: false, problems };
+  // Another live process catches up: its open transaction is not waited out only to be refused the lease (catchUp). A
+  // reader, it takes the lease from a live process only once that has renewed nothing for LEASE_HUNG_MS (catchUp).
+  if ((leaseHolder(db, Date.now(), LEASE_HUNG_MS)?.pid ?? process.pid) !== process.pid) return { ran: false, problems };
+  // Nor a hung one's write lock (catchUp).
+  const hung = (leaseHolder(db, Date.now(), Infinity)?.pid ?? process.pid) !== process.pid;
+  if (!tryLease(db, now, LEASE_HOLDER, LEASE_HUNG_MS, hung ? 0 : undefined)) return { ran: false, problems };
   const r = newRun(db, { now, deadline: Infinity, problems });
   try {
     r.account = claudeAccountTag();

@@ -114,7 +114,7 @@ ok "clean --session reports GC" "echo \"\$out\" | grep -qi 'garbage-collected'"
 node "$CLI" keep --session "$RS" 1 >/dev/null
 out=$(node "$CLI" clean --resolved --session "$RS" 2>&1)
 ok "clean --resolved clears the kept edit" "echo \"\$out\" | grep -qiE 'cleared 1'"
-STORE="$HOME/.claude/claude-observatory"
+STORE="$HOME/.claude/oak"
 ( cd "$WS" && node "$CLI" changemap --session "$RS" --json >/dev/null 2>&1 )   # warm the derived caches
 ok "the session's map cache exists before the drop" "[ -d \"$STORE/changemap-cache/$RS\" ]"
 node "$CLI" clean --drop "$RS" >/dev/null
@@ -232,7 +232,7 @@ UJ=$(cc undo "$CID" --json); rc=$?
 ok "undo --json non-chained overlap -> status:conflict" "printf '%s' \"\$UJ\" | jq -e '.status == \"conflict\" and .ok == false' >/dev/null"
 ok "undo --json conflict exit code is 1"     "[ $rc -eq 1 ]"
 # blob: raw bytes round-trip through the store
-SHA=$(jq -r 'select(.afterBlob != null) | .afterBlob' "$HOME/.claude/claude-observatory/$SESSION/log.jsonl" | head -1)
+SHA=$(jq -r 'select(.afterBlob != null) | .afterBlob' "$HOME/.claude/oak/$SESSION/log.jsonl" | head -1)
 ok "blob streams raw bytes"                  "[ -n \"\$(cc blob \"$SHA\")\" ]"
 # locate: live-buffer text on stdin -> per-edit current line indices (prior edits were all kept, so re-edit)
 hook PreToolUse Edit "$J"; node "$SETLINE" "$J" 2 "Z"; hook PostToolUse Edit "$J"
@@ -701,14 +701,14 @@ ok "demo files stay on disk after accept (only the STORE clears)"      "[ -f \"\
 # A usage cursor is keyed by TRANSCRIPT PATH, so removeSession (which knows only the id) cannot reach
 # it — deleting a transcript has to drop its cursor explicitly, or every demo run orphans two forever.
 # Count the delta: other e2e sessions hold cursors of their own that must survive.
-DCUR_BEFORE=$(ls -A "$HOME/.claude/claude-observatory/usage-cursors" 2>/dev/null | wc -l | tr -d ' ')
+DCUR_BEFORE=$(ls -A "$HOME/.claude/oak/usage-cursors" 2>/dev/null | wc -l | tr -d ' ')
 DCLEAN=$( ( cd "$DEMOWS" && node "$CLI" demo --clean --json ) )
-DCUR_AFTER=$(ls -A "$HOME/.claude/claude-observatory/usage-cursors" 2>/dev/null | wc -l | tr -d ' ')
+DCUR_AFTER=$(ls -A "$HOME/.claude/oak/usage-cursors" 2>/dev/null | wc -l | tr -d ' ')
 ok "demo --clean reports both sessions, the workspace and the scratch" "printf '%s' \"\$DCLEAN\" | jq -e '(.sessions|length)==2 and (.workspaces|length)==1 and (.scratch|length)==1' >/dev/null"
 ok "demo --clean removes the demo session from sessions"               "( cd \"\$DEMOWS\" && node \"\$CLI\" sessions --json ) | jq -e '[.sessions[] | select(.id==\"'\$DSESS'\")]|length==0' >/dev/null"
-ok "demo --clean removes the SIBLING session too"                      "[ ! -d \"\$HOME/.claude/claude-observatory/\$DSIB\" ]"
+ok "demo --clean removes the SIBLING session too"                      "[ ! -d \"\$HOME/.claude/oak/\$DSIB\" ]"
 ok "demo --clean removes the workspace folder (marker-gated)"          "[ ! -d \"\$DEMOWS/observatory-demo\" ]"
-ok "demo --clean removes the store dir"                                "[ ! -d \"\$HOME/.claude/claude-observatory/\$DSESS\" ]"
+ok "demo --clean removes the store dir"                                "[ ! -d \"\$HOME/.claude/oak/\$DSESS\" ]"
 ok "demo --clean removes the outside-the-workspace scratch dir"        "[ ! -d \"\$DSCRATCH\" ]"
 ok "demo --clean drops both demo usage cursors, keeping the others"    "[ \"\$DCUR_AFTER\" = \"\$((DCUR_BEFORE - 2))\" ]"
 
@@ -890,7 +890,7 @@ ok "…and plain diff still prints the trailer for a human" "cc diff 1 --session
 # an error thrown while drawing frame one — which is how a temporal-dead-zone crash reached a user.
 # Its 60-second usage poll also kicks the Remote Control titles refresh (claimed, then detached). Clear
 # what earlier `usage` calls left so the claim this checks can only be the paint's.
-RT="$HOME/.claude/claude-observatory/remote-cache/session-titles.json"
+RT="$HOME/.claude/oak/remote-cache/session-titles.json"
 rm -f "$RT" "$RT.kick"
 ok "the interactive path boots and paints"       "cd \"$WS\" && OAK_NO_BACKGROUND= node \"$REPO/test/tty-boot.js\" \"$REPO/packages/cli/dist/index.js\""
 ok "…and its first poll claims a Remote Control titles refresh" "[ -f \"$RT.kick\" ]"
@@ -1210,7 +1210,7 @@ ok "ATTACH is refused (exit 2) and writes nothing"          "[ $rc -eq 2 ] && [ 
 ix query sql "VACUUM INTO '$IXW/copy.db'" >/dev/null 2>&1; rc=$?
 ok "VACUUM INTO is refused (exit 2) and writes nothing"     "[ $rc -eq 2 ] && [ ! -e '$IXW/copy.db' ]"
 ok "a read runs"                                            "ix query sql \"SELECT count(*) AS n FROM prompts WHERE session_id LIKE 'ix-%'\" | jq -e '.rows[0].n == 2' >/dev/null"
-ok "the index lives beside the config, 0600"                "f=\$(ls \"$HOME/.claude/claude-observatory-index\"/index-v1-*.sqlite) && [ \"\$(stat -c %a \"\$f\" 2>/dev/null || stat -f %Lp \"\$f\")\" = 600 ]"
+ok "the index lives beside the config, 0600"                "f=\$(ls \"$HOME/.claude/oak-index\"/index-v1-*.sqlite) && [ \"\$(stat -c %a \"\$f\" 2>/dev/null || stat -f %Lp \"\$f\")\" = 600 ]"
 ix clean --drop "$IXS" >/dev/null; rm -f "$IXP/$IXS.jsonl"
 ok "a cleaned session leaves the listing"                   "ix sessions --json | jq -e '[.sessions[].id | select(startswith(\"ix-\"))] == [\"$IXT\"]' >/dev/null"
 ok "…and stays in the index, archived as cleaned"           "ix query sessions --archived | jq -e '[.rows[] | select(.id == \"$IXS\")][0] | .archived == 1 and .archived_reason == \"cleaned\"' >/dev/null"
@@ -1218,20 +1218,20 @@ ok "…its answers searchable only when asked"                "ix query search -
 ix sessions --delete "$IXT" --force >/dev/null
 ok "a deliberate delete forgets the session"                "ix query sessions --all | jq -e '[.rows[].id] | index(\"$IXT\") == null' >/dev/null && ix query search --text notes --all | jq -e '.rowCount == 0' >/dev/null"
 # Shadow mode serves the files' listing and records where the index differs: none here; then a planted difference.
-rm -f "$HOME/.claude/claude-observatory-index/shadow.jsonl"
+rm -f "$HOME/.claude/oak-index/shadow.jsonl"
 { ixl "$IXS-3" 6 "A third session"; ixa "$IXS-3" 7 m3 text text "ok"; } > "$IXP/$IXS-3.jsonl"; mkdir -p "$HOME/.claude/session-env/$IXS-3"
-ok "shadow mode lists the files' answer"                    "[ \"\$( cd \"$IXW\" && OAK_INDEX=shadow node \"$CLI\" sessions --json)\" = \"\$(ixoff sessions --json)\" ] && [ ! -e \"$HOME/.claude/claude-observatory-index/shadow.jsonl\" ]"
-node -e 'const s=require("node:sqlite");const f=require("fs").readdirSync(process.argv[1]).find(n=>/^index-v1-.*\.sqlite$/.test(n));const db=new s.DatabaseSync(process.argv[1]+"/"+f);db.prepare("UPDATE sessions SET facts = json_set(facts, ?, 999999) WHERE session_id = ?").run("$.tokens",process.argv[2]);db.close();' "$HOME/.claude/claude-observatory-index" "$IXS-3"
-ok "…and records a difference it finds"                     "( cd \"$IXW\" && OAK_INDEX=shadow node \"$CLI\" sessions --json >/dev/null ) && grep -q 'tokens' \"$HOME/.claude/claude-observatory-index/shadow.jsonl\""
+ok "shadow mode lists the files' answer"                    "[ \"\$( cd \"$IXW\" && OAK_INDEX=shadow node \"$CLI\" sessions --json)\" = \"\$(ixoff sessions --json)\" ] && [ ! -e \"$HOME/.claude/oak-index/shadow.jsonl\" ]"
+node -e 'const s=require("node:sqlite");const f=require("fs").readdirSync(process.argv[1]).find(n=>/^index-v1-.*\.sqlite$/.test(n));const db=new s.DatabaseSync(process.argv[1]+"/"+f);db.prepare("UPDATE sessions SET facts = json_set(facts, ?, 999999) WHERE session_id = ?").run("$.tokens",process.argv[2]);db.close();' "$HOME/.claude/oak-index" "$IXS-3"
+ok "…and records a difference it finds"                     "( cd \"$IXW\" && OAK_INDEX=shadow node \"$CLI\" sessions --json >/dev/null ) && grep -q 'tokens' \"$HOME/.claude/oak-index/shadow.jsonl\""
 ok "…while it still lists the files' answer"                "[ \"\$( cd \"$IXW\" && OAK_INDEX=shadow node \"$CLI\" sessions --json)\" = \"\$(ixoff sessions --json)\" ]"
-rm -rf "$HOME/.claude/claude-observatory-index"
+rm -rf "$HOME/.claude/oak-index"
 ( cd "$IXW" && OAK_NO_BACKGROUND=1 node "$CLI" __index-build )
-ok "oak __index-build builds the index with no reader waiting"  "f=\$(ls \"$HOME/.claude/claude-observatory-index\"/index-v1-*.sqlite) && node -e 'const s=require(\"node:sqlite\");const db=new s.DatabaseSync(process.argv[1],{readOnly:true});process.exit(db.prepare(\"SELECT count(*) AS n FROM sessions WHERE session_id = ?\").get(process.argv[2]).n === 1 ? 0 : 1)' \"\$f\" \"$IXS-3\" 2>/dev/null"
+ok "oak __index-build builds the index with no reader waiting"  "f=\$(ls \"$HOME/.claude/oak-index\"/index-v1-*.sqlite) && node -e 'const s=require(\"node:sqlite\");const db=new s.DatabaseSync(process.argv[1],{readOnly:true});process.exit(db.prepare(\"SELECT count(*) AS n FROM sessions WHERE session_id = ?\").get(process.argv[2]).n === 1 ? 0 : 1)' \"\$f\" \"$IXS-3\" 2>/dev/null"
 # Usage in the index and the record log (0.11.0): each message once (the cleaned session's kept, the deleted one's gone).
 ok "usage --window: each message once, by session"         "ix usage --window all --by session --json | jq -e '.query == \"usage\" and ([.rows[] | select(.session | startswith(\"ix-\")) | .tokens] | add) == 30' >/dev/null"
 ok "usage --json carries the account's windows"            "ix usage --json | jq -e '.usageTotals | type == \"object\" and has(\"five\") and has(\"week\") and has(\"month\")' >/dev/null"
 ok "__usage-records: this machine's usage, as records"     "ix __usage-records --json | jq -e '.usageRecords == 1 and ([.messages[].message_id] | index(\"m3\")) != null and all(.messages[]; has(\"machine_id\") | not)' >/dev/null"
-ok "the record log is in the store, and never a session"   "ls \"$HOME/.claude/claude-observatory/records\"/*/*.jsonl >/dev/null 2>&1 && ix sessions --json | jq -e '[.sessions[].id] | index(\"records\") == null' >/dev/null"
+ok "the record log is in the store, and never a session"   "ls \"$HOME/.claude/oak/records\"/*/*.jsonl >/dev/null 2>&1 && ix sessions --json | jq -e '[.sessions[].id] | index(\"records\") == null' >/dev/null"
 rm -rf "${IXW:?}"
 
 echo "════════ E2E 35: what the surfaces read from the index — the CLI's answer, the editors' in-process one, and the files' ════════"
@@ -1245,13 +1245,13 @@ printf '%s\n' '{"type":"assistant","isSidechain":true,"message":{"role":"assista
 printf '%s\n' '{"type":"assistant","isSidechain":true,"message":{"role":"assistant","model":"claude-opus-4-8","stop_reason":"end_turn","content":[{"type":"text","text":"Done."}]}}' > "$PP/$PS/subagents/agent-done.jsonl"
 node -e 'const core=require(process.argv[1]),fs=require("fs"),path=require("path");const S=process.argv[3],W=process.argv[2];core.ensureStore(S);core.appendLog(S,{ts:Date.now()-1000,tool:"Edit",file:path.join(W,"a.ts"),beforeBlob:core.writeBlob(S,Buffer.from("a\n")),afterBlob:core.writeBlob(S,Buffer.from("b\n")),status:"pending"});fs.writeFileSync(path.join(core.storeDir(S),"attention.json"),JSON.stringify({kind:"input",message:"Waiting on you",ts:Date.now()-500}));fs.writeFileSync(path.join(core.storeDir(S),"tab.json"),JSON.stringify({tab:"tab-1@42",at:1}));' "$CORE" "$PW" "$PS"
 # A Codex session that ran in the workspace, and another machine's record log as oak sync lands it.
-mkdir -p "$HOME/.codex/sessions/2026/10/31" "$HOME/.claude/claude-observatory/records/$PH"
+mkdir -p "$HOME/.codex/sessions/2026/10/31" "$HOME/.claude/oak/records/$PH"
 printf '%s\n' "{\"timestamp\":\"2026-10-31T10:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"$PC\",\"cwd\":\"$PW\"}}" \
   '{"timestamp":"2026-10-31T10:00:01Z","type":"event_msg","payload":{"type":"user_message","message":"Tidy the notes"}}' > "$HOME/.codex/sessions/2026/10/31/rollout-2026-10-31T10-00-00-$PC.jsonl"
 pat=$(( $(date +%s) * 1000 - 10800000 ))
 printf '%s\n' "{\"t\":\"batch\",\"at\":$pat,\"v\":1,\"label\":\"build-box\",\"platform\":\"linux\"}" \
   "{\"t\":\"sessions\",\"r\":{\"session_id\":\"remote-one\",\"agent\":\"claude\",\"origin\":\"local\",\"review\":0,\"title\":\"Tune the remote parser\",\"workspace\":\"~/remote\",\"last_active_ms\":$pat,\"tokens\":120,\"edits\":2,\"pending\":1,\"files\":1,\"model\":\"Opus 4.8\"}}" \
-  > "$HOME/.claude/claude-observatory/records/$PH/$pat-0badf00d.jsonl"
+  > "$HOME/.claude/oak/records/$PH/$pat-0badf00d.jsonl"
 px(){ ( cd "$PW" && node "$CLI" "$@" ); }
 pxoff(){ ( cd "$PW" && OAK_INDEX=off node "$CLI" "$@" ); }
 pxin(){ ( cd "$PW" && node -e "const core=require(process.argv[1]);process.stdout.write(JSON.stringify($1))" "$CORE" ); }
@@ -1272,7 +1272,7 @@ for spec in "{\"id\":\"$PC\",\"all\":true,\"limit\":10}|--id $PC --all --limit 1
   served="$(printf '{"id":7,"query":"sessions","params":%s}\n' "$params" | px query --serve | jq -c 'del(.id)' | nq)"
   ok "query sessions $flags: the serve answers what the CLI does" "[ -n '$cli' ] && [ '$cli' = '$served' ] && echo '$cli' | jq -e '.freshness.caughtUp and ([.rows[] | select(.id == \"$PC\") | .cwd] == [\"$PW\"])' >/dev/null"
 done
-rm -rf "${PW:?}" "${PP:?}" "$HOME/.claude/claude-observatory/records/$PH" "$HOME/.codex/sessions/2026/10/31/rollout-2026-10-31T10-00-00-$PC.jsonl"
+rm -rf "${PW:?}" "${PP:?}" "$HOME/.claude/oak/records/$PH" "$HOME/.codex/sessions/2026/10/31/rollout-2026-10-31T10-00-00-$PC.jsonl"
 
 echo "════════════════════════════════════════════════════════"
 echo "E2E RESULT: $pass passed, $fail failed"

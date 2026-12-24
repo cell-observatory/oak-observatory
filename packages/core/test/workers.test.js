@@ -34,7 +34,8 @@ function fixture(t) {
   const pane = { pane_id: 'pane-1', tab_id: 'tab-1', workspace_id: 'ws', agent: 'codex', agent_status: 'unknown', cwd: wt,
     agent_session: { value: id, agent: 'codex' } };
   const snapshot = { version: core.HERDR_LOCK.version, protocol: 22, workspaces: [], tabs: [{ tab_id: 'tab-1', label: 'Verify copper widgets' }], panes: [pane], agents: [{ ...pane, name: 'worker-1' }] };
-  const options = { snapshot, native: new Map(), alive: () => true };
+  // No real `claude agents` or shared Codex server is asked.
+  const options = { snapshot, native: new Map(), codex: new Map(), alive: () => true };
   return { home, cwd, wt, id, snapshot, options };
 }
 
@@ -103,6 +104,18 @@ test('tab labels: Workers preserves user names until the tab returns to its defa
     const result = await core.readWorkerFleet(f.cwd, null, f.options);
     assert.equal(result.workers.find(r => r.session === f.id).title, label === '1' ? 'Check synthetic widgets' : label);
   }
+});
+
+test('workers: a Codex thread the shared server has loaded, with no process or pane here (open on the phone), is live in the server\'s state — blocked on an approval or a question, working, waiting; without the server\'s word it is gone', async t => {
+  const f = fixture(t);
+  const bare = { ...f.options, snapshot: { ...f.snapshot, agents: [], panes: [] }, alive: () => false };
+  const row = async (codex) => (await core.readWorkerFleet(f.cwd, null, { ...bare, codex })).workers.find(r => r.session === f.id);
+  assert.equal((await row(new Map()))?.state, 'gone', 'no process, no pane, nothing from the server');
+  const status = (s, hand = null) => new Map([[f.id, { status: s, hand }]]);
+  assert.deepEqual([(await row(status('busy', 'permission')))?.state, (await row(status('busy', 'permission')))?.active], ['blocked', true]);
+  assert.equal((await row(status('busy', 'question')))?.state, 'blocked');
+  assert.equal((await row(status('busy')))?.state, 'working');
+  assert.equal((await row(status('idle')))?.state, 'waiting', 'the turn is over, though the rollout\'s tail shows it open');
 });
 
 test('workers: a killed session with an unfinished tool call is gone', async t => {

@@ -195,7 +195,8 @@ export function promptWindows(cwd: string, sessionId: string): PromptWindow[] {
  *  (2026-09-22) — a projection built before that holds none of them, and its inputs did not move. 4: each ask's tokens
  *  count a message at its largest snapshot (asks.ts), which a projection built before holds short, its inputs unmoved. */
 // Human queued deliveries are asks; replay blobs and meta notes are not.
-export const PROMPTS_CACHE_VERSION = 5;
+// 6: each ask's edits and line counts, past the diff's bound, keep the lines both sides share (line-diff.ts).
+export const PROMPTS_CACHE_VERSION = 6;
 
 export function sessionPrompts(cwd: string, sessionId: string): SessionPrompt[] {
   const transcript = findTranscript(cwd, sessionId);

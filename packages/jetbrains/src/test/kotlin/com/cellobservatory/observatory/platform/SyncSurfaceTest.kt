@@ -130,7 +130,7 @@ class SyncSurfaceTest : ObservatoryPlatformTestCase() {
     /** The set-up notification since [before] notifications. */
     private fun setUpSaid(before: Int): String = seen.drop(before).first { it.content.startsWith("OAK sync is set up") }.content
 
-    private val store get() = File(cfg, "claude-observatory")
+    private val store get() = File(cfg, "oak")
     private val plan get() = File(cfg, "plans/m.md")
     private val copy get() = File(store, "sync/conflicts/build-box/plans/m.md")
 

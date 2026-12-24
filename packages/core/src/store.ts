@@ -1,7 +1,7 @@
 /**
  * Git-free, content-addressed snapshot store for Claude Observatory.
  *
- * Layout:  ~/.claude/claude-observatory/<session_id>/
+ * Layout:  ~/.claude/oak/<session_id>/   (one tracelet per session; the folder was claude-observatory/ before 0.13.0)
  *   log.jsonl            append-only: EditRecord lines + status-op lines (`{op:"status",id,status}`)
  *   blobs/<sha256>       whole-file snapshots, content-addressed (deduped)
  *   staging/<pathHash>   transient "before" snapshot between PreToolUse and PostToolUse
@@ -17,6 +17,7 @@ import { cachedByFiles, readText } from './fscache';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import { claudeConfigDir, canonPath } from './paths';
+import { oakFolder } from './data-dir';
 import { ignoreContextFor, ignoreStamp } from './ignore';
 import { readPrefs, writePrefs, expandHome, prefsPath, isAbsoluteStorePath } from './prefs';
 import { fileDatedAhead, withinLast } from './stamp';
@@ -176,7 +177,7 @@ function prefsStamp(under: string): { under: string; stamp: string; recent: bool
 
 /** A store move holds its lock (a live one: staleLock). */
 function moveUnderWay(under: string): boolean {
-  return staleLock(path.join(under, 'claude-observatory-move', 'lock'), MOVE_LOCK_ABANDONED_MS) === null;
+  return staleLock(path.join(oakFolder('move', under), 'lock'), MOVE_LOCK_ABANDONED_MS) === null;
 }
 
 /** Who is moving the store now (`process <pid>`), or null when no move is under way: what an oak sync run asks once it
@@ -201,11 +202,11 @@ function resolveRoot(under: string): string {
   }
   let chosen = '';
   try {
-    chosen = readPrefs(prefsPath(under)).storeDir ?? '';
+    chosen = readPrefs(prefsPath(under)).traceletsDir ?? '';
   } catch {
     /* an unreadable prefs file means "no preference", never a broken store */
   }
-  const dir = chosen ? expandHome(chosen) : path.join(under, 'claude-observatory');
+  const dir = chosen ? expandHome(chosen) : oakFolder('data', under);
   rootMemo = { under, stamp, dir };
   return dir;
 }
@@ -255,9 +256,9 @@ export function moveStore(to: string): MoveStoreResult {
     fs.mkdirSync(storeMoveDir(), { recursive: true, mode: 0o700 });
     // A crashed move's lock is broken by the session lock's rules, a dead holder's after a few seconds, and any once it
     // has gone a minute without the refresh a running move gives it (MOVE_LOCK_ABANDONED_MS).
-    if (!takeLockFile(lock, token, Date.now() + 250, MOVE_LOCK_ABANDONED_MS)) return { error: `another store move is in progress (${lockHolder(lock)}) — try again once it finishes` };
+    if (!takeLockFile(lock, token, Date.now() + 250, MOVE_LOCK_ABANDONED_MS)) return { error: `another move of the tracelets folder is in progress (${lockHolder(lock)}) — try again once it finishes` };
   } catch (e) {
-    return { error: `cannot take the store move lock ${lock}: ${String((e as Error)?.message || e)}` };
+    return { error: `cannot take the tracelets folder's move lock ${lock}: ${String((e as Error)?.message || e)}` };
   }
   try {
     clearRootMemo(); // a move that finished while this one waited for the lock moved the store too
@@ -267,7 +268,7 @@ export function moveStore(to: string): MoveStoreResult {
     // the move's (sync-engine.ts refuseWhileStoreMoves), so whichever comes second sees the other.
     const sync = require('./sync-state') as typeof import('./sync-state');
     if (sync.syncLockHeld(sync.SYNC_RUN_STALE_MS)) {
-      return { error: 'an oak sync run is writing to the store (`oak sync now`, `oak sync fetch`, or the background run) — try again once it finishes' };
+      return { error: 'an oak sync run is writing to the tracelets folder (`oak sync now`, `oak sync fetch`, or the background run) — try again once it finishes' };
     }
     // oak sync's settings an older OAK dropped from prefs.json are written back first (keptPrefs): the move writes
     // prefs.json where its copy of them is not read, and would leave them dropped for good.
@@ -287,10 +288,10 @@ function moveStoreLocked(to: string, lock: string, token: string): MoveStoreResu
   // Recorded as given (the default location as no setting), and a location prefs.json cannot hold (a relative one: see
   // isAbsoluteStorePath) would be ignored by every reader, which would then look for the store at the default.
   if (!atDefault(dest) && !isAbsoluteStorePath(to)) return { error: `“${to}” is relative — give an absolute path, or ~/somewhere` };
-  if (path.resolve(dest) === path.resolve(from)) return { error: 'the store is already there' };
+  if (path.resolve(dest) === path.resolve(from)) return { error: 'the tracelets folder is already there' };
   // Never move a store INTO itself — `mv a a/b` is a filesystem no-op at best and a loop at worst.
   if (path.resolve(dest).startsWith(path.resolve(from) + path.sep)) {
-    return { error: 'that is inside the current store — pick a directory outside it' };
+    return { error: 'that is inside the current tracelets folder — pick a directory outside it' };
   }
   try {
     // `prefs.json` does not count as store data — see the note below. Ignoring it here is what makes
@@ -298,7 +299,7 @@ function moveStoreLocked(to: string, lock: string, token: string): MoveStoreResu
     // Nor does what OAK rebuilds as it reads (rebuiltAtRoot): written to a location the store had left, by a process that
     // had not followed it yet, it made a later move back there refuse the folder as not empty.
     if (fs.existsSync(dest) && fs.readdirSync(dest).some((f) => !/^prefs\.json(\.tmp-\d+)?$/.test(f) && !rebuiltAtRoot(f))) {
-      return { error: `${dest} is not empty — pick an empty or new directory, so two stores are never merged` };
+      return { error: `${dest} is not empty — pick an empty or new directory, so two tracelets folders are never merged` };
     }
   } catch (e) {
     return { error: `cannot read ${dest}: ${String((e as Error)?.message || e)}` };
@@ -313,7 +314,7 @@ function moveStoreLocked(to: string, lock: string, token: string): MoveStoreResu
   }
   // The captures and decisions already being written finish where the store is; any that start from here wait.
   if (!drainCaptures(from, lock)) {
-    return { error: `edits were still being recorded after ${STORE_MOVE_DRAIN_MS / 1000} s, so the store was not moved — try again` };
+    return { error: `edits were still being recorded after ${STORE_MOVE_DRAIN_MS / 1000} s, so the tracelets folder was not moved — try again` };
   }
   // What a store left there is gone, so the store moves into an empty folder rather than among stale caches.
   try {
@@ -323,11 +324,11 @@ function moveStoreLocked(to: string, lock: string, token: string): MoveStoreResu
   }
   // Held still? Taken meanwhile for a crashed move's, it no longer keeps captures out, and one let in writes where the
   // store is while it moves.
-  if (!holdsLock(lock, token)) return { error: `the store was not moved: ${lockLost()} — try again` };
+  if (!holdsLock(lock, token)) return { error: `the tracelets folder was not moved: ${lockLost()} — try again` };
   /**
    * THE PREFERENCES ARE NOT STORE DATA, but they live in the same directory.
    *
-   * `prefsPath()` is `<claude config>/claude-observatory/prefs.json` and the DEFAULT store root is
+   * `prefsPath()` is `<claude config>/oak/prefs.json` and the DEFAULT store root is
    * that same directory — so moving the store renamed the preferences file away with it, and the
    * `writePrefs` that recorded the new location then wrote a fresh file containing only `storeDir`.
    * Every other setting — keybindings, colours, the configured machines — was silently destroyed by
@@ -339,8 +340,8 @@ function moveStoreLocked(to: string, lock: string, token: string): MoveStoreResu
    */
   const record = (file = prefsFile): void => {
     const prefs = readPrefs(file);
-    if (atDefault(dest)) delete prefs.storeDir;
-    else prefs.storeDir = to;
+    if (atDefault(dest)) delete prefs.traceletsDir;
+    else prefs.traceletsDir = to;
     writePrefs(prefs, file);
   };
   // A move from the default location carries prefs.json, so the folder can come back with it in one step (below).
@@ -357,7 +358,7 @@ function moveStoreLocked(to: string, lock: string, token: string): MoveStoreResu
     // Nothing to move: honour the setting and create the new home. Not an error — a fresh install
     // choosing its location before capturing anything is the easiest case, not a failure. Unless a move that took this
     // one's lock (it was stopped a minute) took the store: recorded, this empty folder would hide where it went.
-    if (!holdsLock(lock, token)) return { error: `the store was not moved: ${lockLost()} — try again` };
+    if (!holdsLock(lock, token)) return { error: `the tracelets folder was not moved: ${lockLost()} — try again` };
     try {
       fs.mkdirSync(dest, { recursive: true });
     } catch (e) {
@@ -366,7 +367,7 @@ function moveStoreLocked(to: string, lock: string, token: string): MoveStoreResu
     try {
       record();
     } catch (e) {
-      return { error: `prefs.json could not record the new location, so the store was left where it was: ${String((e as Error)?.message || e)}` };
+      return { error: `prefs.json could not record the new location, so the tracelets folder was left where it was: ${String((e as Error)?.message || e)}` };
     }
     clearRootMemo();
     return { moved: true, from, to: dest };
@@ -407,7 +408,7 @@ function moveStoreLocked(to: string, lock: string, token: string): MoveStoreResu
       if (!holdsLock(lock, token)) throw new Error(lockLost());
     } catch (e) {
       putBack(from, dest, copied); // a partial copy would make the next try refuse its folder as not empty
-      return { error: `could not move the store: ${String((e as Error)?.message || e)}` };
+      return { error: `could not move the tracelets folder: ${String((e as Error)?.message || e)}` };
     }
   }
   // Renamed with its lock taken meanwhile (stopped a minute since the look above), the move may have taken what a move
@@ -416,7 +417,7 @@ function moveStoreLocked(to: string, lock: string, token: string): MoveStoreResu
   if (!copied && !holdsLock(lock, token)) {
     try {
       fs.renameSync(dest, from);
-      return { error: `the store was not moved: ${lockLost()} — try again` };
+      return { error: `the tracelets folder was not moved: ${lockLost()} — try again` };
     } catch {
       /* made again meanwhile */
     }
@@ -425,7 +426,7 @@ function moveStoreLocked(to: string, lock: string, token: string): MoveStoreResu
   // move held back would write it there again. So the store goes back: the copy is removed, or the rename undone.
   const unrecorded = (e: unknown): MoveStoreResult => {
     const why = String((e as Error)?.message || e);
-    if (putBack(from, dest, copied)) return { error: `prefs.json could not record the new location, so the store was left where it was: ${why}` };
+    if (putBack(from, dest, copied)) return { error: `prefs.json could not record the new location, so the tracelets folder was left where it was: ${why}` };
     clearRootMemo();
     return { moved: true, from, to: dest, unrecorded: why };
   };
@@ -455,7 +456,7 @@ function moveStoreLocked(to: string, lock: string, token: string): MoveStoreResu
     }
     fs.rmSync(path.join(dest, 'prefs.json'), { force: true }); // the copy that travelled with the store
   } else {
-    const had = readPrefs(prefsFile).storeDir;
+    const had = readPrefs(prefsFile).traceletsDir;
     try {
       record();
     } catch (e) {
@@ -467,8 +468,8 @@ function moveStoreLocked(to: string, lock: string, token: string): MoveStoreResu
     if (copied && !holdsLock(lock, token)) {
       try {
         const prefs = readPrefs(prefsFile);
-        if (had === undefined) delete prefs.storeDir;
-        else prefs.storeDir = had;
+        if (had === undefined) delete prefs.traceletsDir;
+        else prefs.traceletsDir = had;
         writePrefs(prefs, prefsFile);
       } catch {
         clearRootMemo();
@@ -476,7 +477,7 @@ function moveStoreLocked(to: string, lock: string, token: string): MoveStoreResu
       }
       putBack(from, dest, copied);
       clearRootMemo();
-      return { error: `could not move the store: ${lockLost()}` };
+      return { error: `could not move the tracelets folder: ${lockLost()}` };
     }
   }
   clearRootMemo();
@@ -548,7 +549,7 @@ function putBack(from: string, dest: string, copied: string[] | null): boolean {
  * it is being written (`writer-<id>`), and a note for each capture that could not wait for a move (`missed-<id>.json`).
  */
 export function storeMoveDir(): string {
-  return path.join(claudeConfigDir(), 'claude-observatory-move');
+  return oakFolder('move');
 }
 const moveLockPath = (): string => path.join(storeMoveDir(), 'lock');
 /** How long a capture waits for a store move to finish before it gives up on its edit (a note the move makes a skip). */
@@ -653,7 +654,7 @@ export function captureOutsideMoves(run: () => void, missed?: { session: string;
  *  where the store was. */
 export class StoreMovingError extends Error {
   constructor(holder: string) {
-    super(`the store is being moved (${holder}) and the move outlasted the ${STORE_MOVE_WAIT_MS / 1000} s this waits for one, so nothing was recorded — try again once it finishes`);
+    super(`the tracelets folder is being moved (${holder}) and the move outlasted the ${STORE_MOVE_WAIT_MS / 1000} s this waits for one, so nothing was recorded — try again once it finishes`);
   }
 }
 
@@ -751,7 +752,7 @@ function storeLockHeld(root: string): boolean {
 function leaveMissedNote(m: { session: string; file: string }): void {
   try {
     const p = path.join(storeMoveDir(), `missed-${crypto.randomUUID()}.json`);
-    const reason = `the store was being moved, and the move outlasted the ${STORE_MOVE_WAIT_MS / 1000} s a capture waits for one — edit not captured`;
+    const reason = `the tracelets folder was being moved, and the move outlasted the ${STORE_MOVE_WAIT_MS / 1000} s a capture waits for one — edit not captured`;
     fs.writeFileSync(`${p}.tmp`, JSON.stringify({ session: m.session, file: m.file, reason, ts: Date.now() }), { mode: 0o600 });
     fs.renameSync(`${p}.tmp`, p);
   } catch {
@@ -901,6 +902,95 @@ export function storeDir(sessionId: string): string {
   return path.join(rootDir(), sessionId);
 }
 
+/** A copy oak sync keeps here of another machine's session (sync-store.ts): its folder, the machine's id (its host tag)
+ *  and the name this machine knows it by (the label its inventory was read under, else the id). */
+export interface SessionReplica {
+  dir: string;
+  host: string;
+  machine: string;
+}
+
+/** Every machine's copy of session `sessionId` that oak sync keeps here (`sync/replicas/<host>/<id>/`), by machine. */
+export function sessionReplicas(sessionId: string): SessionReplica[] {
+  if (!isSafeSessionId(sessionId)) return [];
+  const base = path.join(rootDir(), 'sync', 'replicas');
+  let hosts: string[];
+  try {
+    hosts = fs.readdirSync(base).filter((h) => /^[0-9a-f]{12}$/.test(h)).sort();
+  } catch {
+    return [];
+  }
+  const found = hosts.filter((h) => {
+    try {
+      return fs.statSync(path.join(base, h, sessionId)).isDirectory();
+    } catch {
+      return false;
+    }
+  });
+  if (!found.length) return [];
+  const labels = replicaLabels();
+  return found.map((host) => ({ dir: path.join(base, host, sessionId), host, machine: labels.get(host) ?? host }));
+}
+
+/** Each machine's label, by its id, as oak sync last read its inventory (`sync/index/<host>.json`): read again only when
+ *  that folder changes, since an inventory lists every file of its machine. */
+let labelMemo: { key: string; labels: Map<string, string> } | null = null;
+function replicaLabels(): Map<string, string> {
+  const dir = path.join(rootDir(), 'sync', 'index');
+  let key: string;
+  try {
+    const st = fs.statSync(dir);
+    key = `${dir}:${st.mtimeMs}`;
+  } catch {
+    return new Map(); // no inventory read yet: each machine is named by its id
+  }
+  if (labelMemo?.key === key) return labelMemo.labels;
+  const labels = new Map<string, string>();
+  try {
+    for (const x of (require('./sync-state') as typeof import('./sync-state')).readIndex()) if (x.label) labels.set(x.host, x.label);
+  } catch {
+    /* unreadable: named by id */
+  }
+  labelMemo = { key, labels };
+  return labels;
+}
+
+/**
+ * The copy of another machine's session that READS of `sessionId` take: the one oak sync keeps here, when this machine
+ * has no store folder of the id and exactly one machine's copy is here; null otherwise. Never a place to write: its file
+ * paths are the other machine's, every write goes to storeDir, and a verb that writes refuses a session read from here
+ * (the CLI's refuseReplicaWrite). A capture makes the store folder before anything else, so a session resumed here reads its
+ * own store from its first captured edit on.
+ */
+/** A change to a session this machine holds only a copy of (sessionReplica): the copy oak sync fetched is read-only, and
+ *  its edits name the other machine's paths, so no decision may record into it or write a file it names. */
+export class CopyWriteError extends Error {
+  constructor(sessionId: string, machine: string) {
+    super(`session ${sessionId} is ${machine}'s session, which oak sync fetched here: this machine holds a read-only copy, and its file paths are ${machine}'s — decide it on ${machine}`);
+  }
+}
+
+/** Throws CopyWriteError when `sessionId` is read from another machine's copy. Every decision checks it in core, so a
+ *  front-end that calls core directly (VS Code) is held to it as the CLI is. One stat for a session of this machine. */
+export function refuseCopyWrite(sessionId: string): void {
+  const copy = sessionReplica(sessionId);
+  if (copy) throw new CopyWriteError(sessionId, copy.machine);
+}
+
+export function sessionReplica(sessionId: string): SessionReplica | null {
+  if (!isSafeSessionId(sessionId) || fs.existsSync(storeDir(sessionId))) return null;
+  const all = sessionReplicas(sessionId);
+  return all.length === 1 ? all[0] : null;
+}
+
+/** A file of a session's store as reads find it: its own, else the copy of another machine's (sessionReplica). */
+function readablePath(sessionId: string, rel: string): string {
+  const own = path.join(storeDir(sessionId), rel);
+  if (fs.existsSync(own)) return own;
+  const copy = sessionReplica(sessionId);
+  return copy ? path.join(copy.dir, rel) : own;
+}
+
 function blobsDir(sessionId: string): string {
   return path.join(storeDir(sessionId), 'blobs');
 }
@@ -993,7 +1083,7 @@ export function storeBytes(sessionId: string): number {
 export function hasBlob(sessionId: string, sha: string | null): boolean {
   if (!sha) return true; // no snapshot recorded is a legitimate state, not a missing one
   try {
-    return fs.existsSync(path.join(blobsDir(sessionId), sha));
+    return fs.existsSync(readablePath(sessionId, path.join('blobs', sha)));
   } catch {
     return false;
   }
@@ -1027,7 +1117,7 @@ const APPEND_LOCK_BUDGET_MS = 2000; // bounded wait; never mutate without owners
 const MAINT_LOCK_BUDGET_MS = 5000; // maintenance (clearResolved / gc) can afford to wait longer
 
 export class StoreBusyError extends Error {
-  constructor() { super('Observatory store is busy; operation was not performed'); }
+  constructor() { super('the tracelet is busy; operation was not performed'); }
 }
 
 // Synchronous sleep without a busy-loop: wait on an unshared word that is never notified.
@@ -1305,7 +1395,13 @@ export function writeBlob(sessionId: string, content: Buffer): string {
 }
 
 export function readBlob(sessionId: string, sha: string): Buffer {
-  return fs.readFileSync(path.join(blobsDir(sessionId), sha));
+  try {
+    return fs.readFileSync(path.join(blobsDir(sessionId), sha));
+  } catch (e) {
+    const copy = (e as NodeJS.ErrnoException)?.code === 'ENOENT' ? sessionReplica(sessionId) : null;
+    if (!copy) throw e;
+    return fs.readFileSync(path.join(copy.dir, 'blobs', sha));
+  }
 }
 
 /**
@@ -1317,7 +1413,13 @@ export function readBlob(sessionId: string, sha: string): Buffer {
  * and the undo/capture paths hand theirs straight to writers, so they keep the raw uncached read.
  */
 export function blobText(sessionId: string, sha: string): string {
-  return readText(path.join(blobsDir(sessionId), sha));
+  try {
+    return readText(path.join(blobsDir(sessionId), sha));
+  } catch (e) {
+    const copy = (e as NodeJS.ErrnoException)?.code === 'ENOENT' ? sessionReplica(sessionId) : null;
+    if (!copy) throw e;
+    return readText(path.join(copy.dir, 'blobs', sha));
+  }
 }
 
 // --- staging (transient before-snapshot) ---
@@ -1817,7 +1919,7 @@ export function writeBashStatCache(sessionId: string, cache: BashStatCache): voi
 /** Blob names present right now — one readdir beats a per-cached-file existsSync by ~10x. */
 export function blobPresence(sessionId: string): Set<string> {
   try {
-    return new Set(fs.readdirSync(blobsDir(sessionId)));
+    return new Set(fs.readdirSync(readablePath(sessionId, 'blobs')));
   } catch {
     return new Set();
   }
@@ -1859,7 +1961,7 @@ export interface SkipOp {
  * concurrent caller.
  */
 export function readLog(sessionId: string): EditRecord[] {
-  const p = logPath(sessionId);
+  const p = readablePath(sessionId, 'log.jsonl');
   if (!fs.existsSync(p)) return [];
   // canonPath on the COPY: existing stores written before #43's fix hold drive-letter case twins for
   // one file — normalizing here makes every reader (grouping, counts, trees) see one file without
@@ -1879,7 +1981,7 @@ export function readLogFile(p: string): EditRecord[] {
  *  copies agree by construction, so they cannot discriminate a phantom from a genuine
  *  create→delete→re-create chain on one consistent path. Same memoized parse; fresh shallow copies. */
 export function readLogRaw(sessionId: string): EditRecord[] {
-  const p = logPath(sessionId);
+  const p = readablePath(sessionId, 'log.jsonl');
   if (!fs.existsSync(p)) return [];
   return cachedByFiles('readLog', [p], () => parseLogFile(p)).map((r) => ({ ...r }));
 }
@@ -2120,7 +2222,7 @@ const OP_LABEL: Record<BatchOp['kind'], string> = {
 
 /** The journaled reviewer operations, NEWEST first. An empty store answers an empty list, never an error. */
 export function readOperations(sessionId: string): OperationEntry[] {
-  const p = logPath(sessionId);
+  const p = readablePath(sessionId, 'log.jsonl');
   if (!fs.existsSync(p)) return [];
   const out: OperationEntry[] = [];
   for (const line of fs.readFileSync(p, 'utf8').split('\n')) {
@@ -2154,6 +2256,7 @@ export interface ScopeOp {
 
 /** Append an attribution override for `ids` (raw record ids). `promptId` null clears them. */
 export function appendScopeOverride(sessionId: string, ids: number[], promptId: string | null): void {
+  refuseCopyWrite(sessionId);
   if (!ids.length) return;
   const op: ScopeOp = { op: 'scope', ids, ...(promptId ? { prompt: promptId } : {}), ts: Date.now() };
   withLock(sessionId, APPEND_LOCK_BUDGET_MS, () =>
@@ -2164,9 +2267,9 @@ export function appendScopeOverride(sessionId: string, ids: number[], promptId: 
 /** Raw record id → its overriding prompt id, LAST op wins (a clear removes the entry). Memoized on
  *  the log like every derived fact. */
 export function readScopeOverrides(sessionId: string): Map<number, string> {
-  return cachedByFiles('scopeOverrides', [logPath(sessionId)], () => {
+  const p = readablePath(sessionId, 'log.jsonl');
+  return cachedByFiles('scopeOverrides', [p], () => {
     const out = new Map<number, string>();
-    const p = logPath(sessionId);
     if (!fs.existsSync(p)) return out;
     for (const line of fs.readFileSync(p, 'utf8').split('\n')) {
       const t = line.trim();
@@ -2189,7 +2292,7 @@ export function readScopeOverrides(sessionId: string): Map<number, string> {
 
 /** The 'skip' markers in a session's log (dropped, untracked changes). */
 export function readSkips(sessionId: string): SkipOp[] {
-  const p = logPath(sessionId);
+  const p = readablePath(sessionId, 'log.jsonl');
   const out: SkipOp[] = contentionSkips(sessionId).map(({ op }) => op);
   if (!fs.existsSync(p)) return out;
   for (const line of fs.readFileSync(p, 'utf8').split('\n')) {
@@ -2386,6 +2489,7 @@ export function sidecarMemo<T>(sessionId: string, field: string, stamp: string, 
  * which is what keeps the log from doubling on a second Accept All.
  */
 export function setStatusMany(sessionId: string, ids: Iterable<number>, status: EditStatus, budgetMs = MAINT_LOCK_BUDGET_MS): number[] {
+  refuseCopyWrite(sessionId);
   const want = new Set(ids);
   if (!want.size) return [];
   const changedRecs = readLog(sessionId).filter((r) => want.has(r.id) && r.status !== status);
@@ -2524,6 +2628,7 @@ function gcSessionCore(sessionId: string): { removed: number; bytes: number } {
 
 /** Delete blobs in a session not referenced by any log record (or in-flight capture). Freed count + bytes. */
 export function gcSession(sessionId: string): { removed: number; bytes: number } {
+  refuseCopyWrite(sessionId);
   return withLock(sessionId, MAINT_LOCK_BUDGET_MS, () => gcSessionCore(sessionId));
 }
 
@@ -2776,6 +2881,7 @@ export function countIgnored(sessionId: string): number {
 }
 
 export function dropIgnored(sessionId: string): { dropped: number; files: string[] } {
+  refuseCopyWrite(sessionId);
   // A fully ignored first edit has no store or log to sweep. Do not turn that normal absence
   // into a lock failure and a capture-gap diagnostic for a path the user excluded.
   if (!fs.existsSync(logPath(sessionId))) return { dropped: 0, files: [] };
@@ -2984,15 +3090,15 @@ function removeSessionUnguarded(sessionId: string, evict: boolean): void {
   // Defense in depth: never rm -rf anything that isn't a direct child of the store root, nor one of the folders the
   // store keeps for itself (`oak clean --drop sync` would take oak sync's key and every other machine's copies).
   if (resolved === root || !resolved.startsWith(root + path.sep)) {
-    throw new Error(`refusing to remove ${resolved}: outside the store`);
+    throw new Error(`refusing to remove ${resolved}: outside the tracelets folder`);
   }
-  if (isReservedStoreDir(sessionId)) throw new Error(`refusing to remove ${resolved}: it is no session but a folder the store keeps for itself`);
+  if (isReservedStoreDir(sessionId)) throw new Error(`refusing to remove ${resolved}: it is no session but a folder OAK keeps for itself in the tracelets folder`);
   if (evict && fs.existsSync(dir)) noteStoreEviction(root, sessionId);
   fs.rmSync(dir, { recursive: true, force: true });
   // The derived caches hold the session's own content — its prompt text, its title, its file list — so
   // they go with it. Anything that deletes a session (clean --drop/--all/--older-than, demo --clean,
-  // uninstall --purge-store, both editors' Drop action) comes through here, so this is the one place
-  // that has to remember them.
+  // uninstall --purge-store, both editors' Drop action) comes through here. Those of a session with no
+  // store folder, whose conversation is gone, `oak clean` removes (observe.ts reapSessionCaches): the same two.
   fs.rmSync(path.join(root, 'changemap-cache', sessionId), { recursive: true, force: true });
   fs.rmSync(path.join(root, 'session-meta', `${sessionId}.json`), { force: true });
 }
@@ -3080,6 +3186,7 @@ export function isUnderPath(file: string, scope: string): boolean {
  * or folder); pending edits and resolved edits outside the scope are preserved.
  */
 export function clearResolved(sessionId: string, under?: string): number {
+  refuseCopyWrite(sessionId);
   beforeIndexCleanup(sessionId, false);
   // Whole read→rewrite→rename→GC runs under the lock so a concurrent capture appendLog (which also
   // takes the lock) can't be silently clobbered by the rename.
@@ -3108,6 +3215,7 @@ export function clearResolved(sessionId: string, under?: string): number {
  * Returns the count + the ids actually dropped.
  */
 export function clearResolvedIds(sessionId: string, ids: number[]): { cleared: number; ids: number[] } {
+  refuseCopyWrite(sessionId);
   const want = new Set(ids);
   if (want.size) beforeIndexCleanup(sessionId, false);
   return withLock(sessionId, MAINT_LOCK_BUDGET_MS, () => {

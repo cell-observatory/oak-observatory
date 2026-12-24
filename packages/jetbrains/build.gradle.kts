@@ -4,12 +4,12 @@
 // JetBrains IDE, and on the Gateway/remote-dev backend (where ~/.claude lives).
 plugins {
     id("java")
-    kotlin("jvm") version "2.4.21"
+    kotlin("jvm") version "2.5.0"
     id("org.jetbrains.intellij.platform") version "2.20.1"
 }
 
 group = "com.cell-observatory"
-version = "0.12.1" // keep in lockstep with the monorepo/vscode version (see root package.json)
+version = "0.13.0" // keep in lockstep with the monorepo/vscode version (see root package.json)
 
 repositories {
     mavenCentral()
@@ -22,7 +22,6 @@ dependencies {
         // com.intellij.modules.platform so it loads in PyCharm CE/Pro and every other JetBrains IDE.
         intellijIdeaCommunity("2025.2")
         testFramework(org.jetbrains.intellij.platform.gradle.TestFrameworkType.Platform)
-        bundledPlugin("org.jetbrains.plugins.terminal")
     }
     testImplementation("junit:junit:4.13.2")
 }
@@ -99,4 +98,6 @@ tasks.test {
     listOf("HERDR_PANE_ID", "HERDR_TAB_ID", "HERDR_WORKSPACE_ID", "HERDR_ENV", "DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS").forEach { environment.remove(it) }
     systemProperty("java.util.prefs.userRoot", home.resolve(".java").path)
     systemProperty("java.io.tmpdir", home.resolve("tmp").path)
+    // A failed test's assertion message and stack in the build log: Gradle's default names only the class and line.
+    testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
 }

@@ -1,7 +1,7 @@
 /**
  * The reader's own settings, on disk.
  *
- * One file, `<claude config dir>/claude-observatory/prefs.json`, holding only what a reader has
+ * One file, `<claude config dir>/oak/prefs.json` (data-dir.ts), holding only what a reader has
  * ACTUALLY changed. An absent key means "follow the environment", which is why nothing here writes
  * defaults out: a prefs file full of the values the product would have picked anyway is a file that
  * silently freezes today's defaults into every future version, and the reader never asked for that.
@@ -15,6 +15,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { claudeConfigDir, claudeJsonPath } from './paths';
+import { oakFolder, OAK_FOLDERS } from './data-dir';
 
 export type ColorPref = 'auto' | 'truecolor' | '256' | '16' | 'none';
 export type GlyphPref = 'auto' | 'ascii' | 'safe' | 'block';
@@ -40,7 +41,7 @@ export const REBINDABLE = [
   { action: 'next', label: 'Next edit', fallback: 'n' },
   { action: 'prev', label: 'Previous edit', fallback: 'p' },
   { action: 'editor', label: 'Open in the terminal editor', fallback: 'e' },
-  { action: 'copy', label: 'Copy the path, or the diff', fallback: 'y' },
+  { action: 'copy', label: 'Copy the path, the diff, or the session id', fallback: 'y' },
   { action: 'wrap', label: 'Wrap long diff lines, or scroll them', fallback: 'w' },
   // `s` for sort and `b` for the session picker, which is a SWAP: sort was `S` beside session's `s`.
   // Same objection as `o`-not-`M` below, and worse here, because `a`/`A` and `u`/`U` teach the reader a
@@ -89,7 +90,7 @@ export type Action = (typeof REBINDABLE)[number]['action'];
  */
 export const RESERVED_KEYS: ReadonlySet<string> = new Set([
   ' ', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', ':', "'", '`',
-  'c', 'd', 'f', 't', 'v', 'B', 'H', 'J', 'K', 'L', 'R', 'W', 'X', '|', '-',
+  'c', 'd', 'f', 't', 'v', 'B', 'H', 'J', 'K', 'L', 'R', 'T', 'W', 'X', '|', '-',
 ]);
 
 /** What a session can be waiting on (attention.json's kinds plus the transcript-derived `question`).
@@ -153,6 +154,9 @@ export interface Prefs {
         root?: unknown;
         treeFocus?: string;
         treeZoom?: string | null;
+        /** The one-time Observatory Docs migration has been offered, including after its pane is closed. */
+        docsAdded?: boolean;
+        treeMinimized?: string[];
       }
     >;
   };
@@ -174,9 +178,12 @@ export interface Prefs {
     kinds?: HandKind[];
     cooldownSeconds?: number;
   };
-  /** Where the observatory keeps its store — the log, the blobs and the derived caches. Absolute, or
-   *  `~`-prefixed. Absent means the default beside your Claude config. Changing it MOVES what is
-   *  already there; a setting that silently stranded a session's history would be worse than none. */
+  /** Where OAK keeps the tracelets folder — each session's edit log, file versions and derived caches. Absolute, or
+   *  `~`-prefixed. Absent means the default beside your Claude config. Changing it MOVES what is already there; a
+   *  setting that silently stranded a session's history would be worse than none. Written as both `traceletsDir` and
+   *  `storeDir`, the name OAK before 0.13.0 reads; read as `storeDir` says where the two disagree (parsePrefs). */
+  traceletsDir?: string;
+  /** `traceletsDir` under its name before 0.13.0: read and written with the same value. A caller may set either. */
   storeDir?: string;
   /** Read Remote Control session titles from claude.ai so sessions carry the names the Claude app and
    *  claude.ai show (an automatic network read; see SECURITY.md). Absent means ON; `false` turns it off. */
@@ -184,6 +191,9 @@ export interface Prefs {
   /** Read the Claude account's usage from saved machines over ssh in the background (machine-usage.ts; see
    *  SECURITY.md). Absent means ON; `false` turns it off, and the readouts show this machine's readings only. */
   machineUsage?: boolean;
+  /** Open the session docs pane beside an agent's herdr pane when it takes focus (session-docs.ts). Absent means ON;
+   *  `false` turns the automatic opening off, and herdr's "Show session docs" action still opens it. */
+  docsAutoOpen?: boolean;
   /** oak sync on this machine (sync-engine.ts), each field set by `oak sync …` or by hand. */
   sync?: SyncPrefs;
   /** What `oak agent start --brief` starts each CLI with, unless a flag says otherwise (delegated.ts); set by hand. */
@@ -269,7 +279,16 @@ function parseSyncPrefs(v: unknown): SyncPrefs | undefined {
 }
 
 export function prefsPath(dir = claudeConfigDir()): string {
-  return path.join(dir, 'claude-observatory', 'prefs.json');
+  return path.join(oakFolder('data', dir), 'prefs.json');
+}
+
+/** A repository's own OAK settings: `.claude/oak/prefs.json`, or `.claude/claude-observatory/prefs.json`, its name before
+ *  0.13.0, while only that one is there. Read and written at the same file, so a setting is never lost and two files
+ *  never disagree; nothing in the repository is moved or rewritten on OAK's own. */
+export function projectPrefsPath(root: string): string {
+  const next = path.join(root, '.claude', OAK_FOLDERS.data.name, 'prefs.json');
+  const old = path.join(root, '.claude', OAK_FOLDERS.data.legacy, 'prefs.json');
+  return !fs.existsSync(next) && fs.existsSync(old) ? old : next;
 }
 
 /** The key every prefs.json this build writes carries. An OAK older than 0.11.0 writes back only the settings it knows,
@@ -296,7 +315,7 @@ export function parseStorePath(line: string): { dir: string } | { error: string 
   const v = line.trim();
   if (!v) return { error: 'nothing to set — give an absolute path, or ~/somewhere' };
   if (!isAbsoluteStorePath(v)) {
-    return { error: `“${v}” is relative — the capture hook, the CLI and both editors start in different directories, so a relative store would scatter one session across several` };
+    return { error: `“${v}” is relative — the capture hook, the CLI and both editors start in different directories, so a relative tracelets folder would scatter one session across several` };
   }
   return { dir: v };
 }
@@ -663,9 +682,12 @@ export function parsePrefs(raw: unknown): Prefs {
   // Absolute or `~` only. A RELATIVE store path would resolve against whatever directory the process
   // happens to start in — the capture hook, the CLI and two editors all differ — so one setting would
   // scatter a session's history across several stores and none of them would look wrong.
-  if (typeof d.storeDir === 'string' && d.storeDir.trim() && isAbsoluteStorePath(d.storeDir.trim())) {
-    out.storeDir = d.storeDir.trim();
-  }
+  // `traceletsDir` is the name, and OAK writes `storeDir` beside it with the same value. Where the two disagree, or
+  // `storeDir` is absent, an OAK older than 0.13.0 moved the folder: it rewrites `storeDir` (or removes it, for the
+  // default) and keeps `traceletsDir` as it found it. So the place is what `storeDir` says.
+  const place = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() && isAbsoluteStorePath(v.trim()) ? v.trim() : undefined);
+  const dir = place(d.storeDir);
+  if (dir) out.traceletsDir = out.storeDir = dir;
   if (typeof d.startFocus === 'string' && (START_FOCUS as string[]).includes(d.startFocus)) out.startFocus = d.startFocus as StartFocus;
   { const s = normalizeSort(d.sort); if (s) out.sort = s; }
   // Validated against a list core owns, so this module stays free of the renderer. The tui package
@@ -676,6 +698,7 @@ export function parsePrefs(raw: unknown): Prefs {
   if (typeof d.syntax === 'boolean') out.syntax = d.syntax;
   if (typeof d.remoteTitles === 'boolean') out.remoteTitles = d.remoteTitles;
   if (typeof d.machineUsage === 'boolean') out.machineUsage = d.machineUsage;
+  if (typeof d.docsAutoOpen === 'boolean') out.docsAutoOpen = d.docsAutoOpen;
   const sync = parseSyncPrefs(d.sync);
   if (sync) out.sync = sync;
   const agents = parseAgentPrefs(d.agents);
@@ -708,6 +731,8 @@ export function parsePrefs(raw: unknown): Prefs {
       // The tree's own state. `root` is kept opaque here — its STRUCTURE is validated by the TUI on
       // restore (`parseTree`), which is the layer that knows which views exist in this build.
       if (t.root && typeof t.root === 'object') one.root = t.root;
+      if (t.docsAdded === true) one.docsAdded = true;
+      if (Array.isArray(t.treeMinimized)) one.treeMinimized = t.treeMinimized.filter((x): x is string => typeof x === 'string');
       if (typeof t.treeFocus === 'string') one.treeFocus = t.treeFocus;
       if (typeof t.treeZoom === 'string' || t.treeZoom === null) one.treeZoom = t.treeZoom as string | null;
       if (t.sizes && typeof t.sizes === 'object') {
@@ -877,6 +902,7 @@ function writePrefsLocked(p: Prefs, file: string): void {
   if (p.syntax === false) clean.syntax = false;
   if (p.remoteTitles === false) clean.remoteTitles = false; // on is the default, so only off is stored
   if (p.machineUsage === false) clean.machineUsage = false; // likewise
+  if (p.docsAutoOpen === false) clean.docsAutoOpen = false; // likewise
   const sync = parseSyncPrefs(p.sync);
   if (sync) clean.sync = sync;
   // Notifications: only what differs from the defaults (on · no sound · the three waits · 30s).
@@ -893,7 +919,11 @@ function writePrefsLocked(p: Prefs, file: string): void {
   if (p.layout && (p.layout.active || Object.keys(p.layout.tabs ?? {}).length)) {
     clean.layout = { version: LAYOUT_VERSION, active: p.layout.active, tabs: p.layout.tabs };
   }
-  if (p.storeDir && p.storeDir.trim()) clean.storeDir = p.storeDir.trim();
+  // The tracelets folder's place under both its names, as the caller set it: under either name, `traceletsDir` first.
+  const read = parsePrefs(raw);
+  const placeChanged = p.traceletsDir !== read.traceletsDir || p.storeDir !== read.storeDir;
+  const place = (p.traceletsDir !== read.traceletsDir ? p.traceletsDir : p.storeDir)?.trim();
+  if (place) clean.traceletsDir = clean.storeDir = place;
   // `__reject` is deliberately absent: it is a message about a value that did NOT become a setting.
   const keys: Partial<Record<Action, string>> = {};
   for (const r of REBINDABLE) {
@@ -904,7 +934,6 @@ function writePrefsLocked(p: Prefs, file: string): void {
   }
   // A binding this build cannot read (an action a newer build added, a key it does not take) keeps what the file gives
   // it, unless the caller binds that action.
-  const read = parsePrefs(raw);
   const fileKeys = raw.keys && typeof raw.keys === 'object' && !Array.isArray(raw.keys) ? (raw.keys as Record<string, unknown>) : {};
   for (const [action, key] of Object.entries(fileKeys)) {
     const bound = (by?: Partial<Record<Action, string>>): boolean => by?.[action as Action] !== undefined;
@@ -916,6 +945,8 @@ function writePrefsLocked(p: Prefs, file: string): void {
   const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
   const out: Record<string, unknown> = { [PREFS_FORMAT_KEY]: PREFS_FORMAT, ...clean };
   for (const [k, v] of Object.entries(raw)) {
+    // The place is written above under both names; a `storeDir` no build can read (a relative path) stays as it is.
+    if (k === 'traceletsDir' || (k === 'storeDir' && (place || placeChanged))) continue;
     // `keys` is read into two settings: the live rebinds, and those held on a reserved key.
     const left = k === 'keys' ? same(p.keys, read.keys) && same(p.blockedKeys, read.blockedKeys) : same(p[k as keyof Prefs], read[k as keyof Prefs]);
     if (left) out[k] = v;

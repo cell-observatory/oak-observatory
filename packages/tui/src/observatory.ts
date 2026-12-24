@@ -96,6 +96,8 @@ export interface ObservatoryConversation {
   reply?: { text: string; caret: number; focused: boolean; sending?: boolean; error?: string; commentIds?: string[] };
   /** Prompts stay visible until the transcript contains their next matching occurrence. */
   optimistic?: { event: ConversationEvent; previousMatches: number }[];
+  /** A prompt another agent sent (a subagent's spawn prompt) and that agent's name: its box says "From <name>". */
+  from?: { event: ConversationEvent; name: string };
 }
 export interface ObservatoryState {
   machines: ObservatoryMachine[];
@@ -115,6 +117,24 @@ export interface ObservatorySession extends ObservatorySelection {
   fleet: Record<string, any>;
 }
 
+export function replicaMachine(value: unknown): string | undefined {
+  const source = (value as { source?: { kind?: string; machine?: string } } | null)?.source;
+  if (source?.kind === 'replica') return source.machine;
+  if (value && typeof value === 'object') {
+    for (const view of Object.values(value)) {
+      const source = view?.source;
+      if (source?.kind === 'replica' && typeof source.machine === 'string') return source.machine;
+    }
+  }
+  return undefined;
+}
+
+export function observatoryReplica(state: DashState, selection: ObservatorySelection): string | undefined {
+  const owner = state.observatory?.machines.find(m => m.id === selection.machineId);
+  if (owner && !owner.local) return undefined;
+  return state.localReplica?.(selection.session);
+}
+
 /** Re-resolve the pin against the current snapshot: a saved pane id can have closed or moved. */
 export function observatoryReply(state: DashState, paneId: string) {
   const detail = state.observatory?.details[paneId];
@@ -124,7 +144,7 @@ export function observatoryReply(state: DashState, paneId: string) {
   const machine = state.observatory?.machines.find(m => m.id === session?.machineId);
   // A Codex agent working with a question waiting is still herdr's blocked pane, which refuses a prompt: the reply
   // waits for the answer too, and says why in the words its row uses.
-  const reason = !detail ? 'Pin a session to reply' : selection?.processId ? 'Process output is read-only' : selection?.agentId ? 'Worker log is read-only' : !session?.pane || !machine ? 'No live pane'
+  const reason = !detail ? 'Pin a session to reply' : selection?.processId ? 'Process output is read-only' : selection?.agentId ? 'Worker log is read-only' : (replicaMachine(session?.meta) || (selection && observatoryReplica(state, selection))) ? 'Fetched copy is read-only' : !session?.pane || !machine ? 'No live pane'
     : paneAgentState(session.pane, session.meta, state.now).question ? 'Question waiting · answer in herdr'
     : session.pane.agent_status === 'blocked' ? 'Blocked · answer in herdr'
     : detail.reply?.sending ? 'Sending…' : undefined;

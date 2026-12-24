@@ -5,7 +5,7 @@ import { agentWorktreeSummary, compactTokens, compactDuration, graphemes, relTim
 import { agentBlob, agentTextRows, animGlyph, boxAround, type DashState, type DashRow } from './frame';
 import { agentStateFace, agentStateOf, currentTheme, promptGround, tint, type AgentState, type Glyphs, type ColorDepth, type StateKey } from './glyphs';
 import { displayWidth, fuzzyMatch, sanitizeCell, sliceVisible, stripSgr, wrapVisible } from './textwidth';
-import { hasActiveWorker, observatoryReply, observatorySessions, syncBackupLine, syncInUse, syncLocalText, syncMachineText, type ObservatoryConversation, type ObservatoryMachine, type ObservatorySession } from './observatory';
+import { observatoryReplica, replicaMachine, hasActiveWorker, observatoryReply, observatorySessions, syncBackupLine, syncInUse, syncLocalText, syncMachineText, type ObservatoryConversation, type ObservatoryMachine, type ObservatorySession } from './observatory';
 
 /** Preserve ANSI and all content even when a single colored word exceeds the pane width. */
 function wrapRows(value: string, width: number): string[] {
@@ -292,7 +292,8 @@ function buildMasterRows(state: DashState, cols: number, g: Glyphs, depth: Color
     // drawn (a worker that has finished since, or a closed group, leaves it on the session).
     const ofThis = state.scopeWorker?.session === s.session && (!state.scopeWorker.machineId || state.scopeWorker.machineId === s.machineId);
     const pick = ofThis && group ? pickIn(group) : undefined;
-    add(key, `${indent}${ofThis && !pick ? '>' : ' '} ${s.label}`, { scope: s });
+    const copy = replicaMachine(s.meta) || observatoryReplica(state, s);
+    add(key, `${indent}${ofThis && !pick ? '>' : ' '} ${copy ? `Copy from ${copy} · ` : ''}${s.label}`, { scope: s });
     // The rich stat line the flat sessions list used to carry: a status, the model, the edit count and diffstat, the
     // token total, pending, and when it was last active — each tinted so the row reads at a glance. A
     // LIVE session shows its animated status word; a quiet one shows just a coloured dot, so the list is
@@ -416,7 +417,7 @@ const bodyMemo = new WeakMap<ConversationEvent[], Map<string, { open: ReadonlySe
 /** Draft/caret/focus changes repaint only the reply row, not thousands of transcript rows. */
 function sameBody(a: ObservatoryConversation | undefined, b: ObservatoryConversation | undefined): boolean {
   return a?.processes === b?.processes && a?.processError === b?.processError && a?.feed === b?.feed && a?.events === b?.events && a?.previews === b?.previews && a?.optimistic === b?.optimistic
-    && a?.selection === b?.selection && a?.cursor === b?.cursor && a?.loadedAt === b?.loadedAt;
+    && a?.selection === b?.selection && a?.cursor === b?.cursor && a?.loadedAt === b?.loadedAt && a?.from === b?.from;
 }
 
 /** Fixed one-line input. A horizontal caret window retains the entire editable draft. */
@@ -437,6 +438,10 @@ export function observatoryReplyRow(state: DashState, paneId: string, cols: numb
   return `> ${before}_${after}`;
 }
 
+/** A row of an agent blob's "+N lines · click here for the full diff" hint, which wraps over `moreRows` rows. */
+const isMoreRow = (blob: { moreRow?: number; moreRows?: number }, n: number): boolean =>
+  blob.moreRow !== undefined && n >= blob.moreRow && n < blob.moreRow + (blob.moreRows ?? 1);
+
 export function observatoryDetailRows(state: DashState, cols: number, g: Glyphs, depth: ColorDepth): DashRow[] {
   const paneId = state.observatoryPane || 'obs-detail';
   const detail = state.observatory?.details[paneId];
@@ -448,10 +453,12 @@ export function observatoryDetailRows(state: DashState, cols: number, g: Glyphs,
   const fleet = detail?.fleet ?? session?.fleet ?? {};
   const title = realSessionTitle(meta.title) || selection?.label || 'Select a session';
   const machine = session?.machine || state.observatory?.machines.find(m => m.id === selection?.machineId)?.label || 'local';
+  const copy = replicaMachine(meta) || (selection && observatoryReplica(state, selection));
+  const local = session?.machineId === 'unresolved' || state.observatory?.machines.some(m => m.local && m.id === selection?.machineId);
   const status = session ? chip(session, g, depth, state.now) : '';
   const errors = (state.observatory?.machines || []).filter(m => m.error).map(m => `${m.label} · not reachable · ${m.error}`);
   if (state.observatory?.machineError) errors.push(`machines · not reachable · ${state.observatory.machineError}`);
-  const signature = JSON.stringify([selection?.session, selection?.machineId, title, machine, status, meta.model, meta.tokens, meta.pending,
+  const signature = JSON.stringify([selection?.session, selection?.machineId, title, machine, copy, local, status, meta.model, meta.tokens, meta.pending,
     fleet.subagents, fleet.todos, detail?.cursor, detail?.error, detail?.loading, detail?.reply?.error, errors]);
   // The theme is in the key: the rows carry its colours, and a theme saved from the options screen
   // must repaint a conversation that has not moved since.
@@ -495,7 +502,7 @@ export function observatoryDetailRows(state: DashState, cols: number, g: Glyphs,
   }
   if (selection?.agentId) {
     const feed = detail?.feed;
-    add('worker:header', `${feed?.title || selection.agentId} · ${machine} · worker log`);
+    add('worker:header', `${feed?.title || selection.agentId} · ${copy ? `Copy from ${copy}` : machine} · worker log`);
     if (detail?.error) add('worker:error', detail.error);
     else if (!feed) add('worker:loading', detail ? 'Loading worker log…' : 'Click or press Enter to open this worker’s log.');
     if (feed) {
@@ -514,14 +521,22 @@ export function observatoryDetailRows(state: DashState, cols: number, g: Glyphs,
     detailMemo.set(key, { signature, detail, open: state.open, rows });
     return rows;
   }
-  const header = [title, machine, status, meta.model, `${compactTokens(meta.tokens || 0)} tokens`, `${meta.pending || 0} pending`].filter(Boolean).join(' · ');
+  const header = [title, copy ? `Copy from ${copy}` : machine, status, meta.model, `${compactTokens(meta.tokens || 0)} tokens`, `${meta.pending || 0} pending`].filter(Boolean).join(' · ');
   wrapVisible(header, Math.max(8, cols)).forEach((line, i) => add(`detail:header:${i}`, line));
   errors.forEach((error, i) => add(`detail:machine-error:${i}`, error));
   // The session's buttons; resolve and stop ask first (R and X from the keyboard). A narrow pane breaks them
   // across rows between buttons, each row with its own buttons' offsets: wrapped as one line, every row
   // carried the first row's, so a click on a button carried to the next row fired the one drawn above it.
   if (selection) {
-    const labels: [string, string][] = [['herdr', '↗ herdr'], ['review', '⌕ review'], ['resolve', '⚑ resolve'], ['kill', '■ stop']];
+    const labels: [string, string][] = [['review', '⌕ review']];
+    if (!copy) {
+      labels.unshift(['herdr', '↗ herdr']);
+      labels.push(['resolve', '⚑ resolve'], ['kill', '■ stop']);
+    }
+    // Export reads, so a copy oak sync fetched and another machine's session offer it too.
+    labels.push(['export', '↓ export']);
+    // The tracelet reads, so a copy oak sync fetched offers it too; another machine's session is read there.
+    if (local) labels.push(['tracelet', '↗ tracelet']);
     let line = '';
     let buttons: { action: string; x: number; w: number }[] = [];
     let n = 0;
@@ -614,6 +629,8 @@ interface UnitRows {
   day: string;
   syntax: boolean;
   selection: ObservatoryConversation['selection'];
+  /** Who a prompt's box names: "You", or the agent that sent it. */
+  who: string;
   rows: DashRow[];
 }
 /**
@@ -675,8 +692,9 @@ export function conversationRows(state: DashState, detail: ObservatoryConversati
     const open = fold !== '' && state.open.has(fold);
     const previews = tool ? [detail.previews[tool.editId]]
       : u.sessionUpdate === 'turn_end' ? u.records.slice(0, 8).map(r => detail.previews[r.id]) : [];
+    const who = detail.from?.event === first ? `From ${detail.from.name}` : 'You';
     const memo = units.get(first);
-    if (memo && memo.parts === parts && memo.open === open && memo.day === day && memo.syntax === syntax
+    if (memo && memo.parts === parts && memo.open === open && memo.day === day && memo.syntax === syntax && memo.who === who
       && memo.selection === detail.selection && memo.previews.length === previews.length && memo.previews.every((p, n) => p === previews[n])) {
       for (const row of memo.rows) rows.push(row);
       continue;
@@ -695,10 +713,10 @@ export function conversationRows(state: DashState, detail: ObservatoryConversati
       // does. A drag copies the words, not the box (`copy`).
       const inner = width - 2;
       const at = ts ? relTime(ts, detail.loadedAt) : '';
-      const stamp = at && displayWidth(`${g.box.tl}${g.box.h} You  ${at} ${g.box.tr}`) <= width ? at : '';
+      const stamp = at && displayWidth(`${g.box.tl}${g.box.h} ${who}  ${at} ${g.box.tr}`) <= width ? at : '';
       const words = wrapRows(stripSgr(u.content.text), inner).map(line =>
         ground ? `${ground}${line}${' '.repeat(Math.max(0, inner - displayWidth(line)))}\x1b[0m` : line);
-      const box = boxAround(tint('You', 'accent', depth), words, width, false, g, depth,
+      const box = boxAround(tint(sanitizeCell(who), 'accent', depth), words, width, false, g, depth,
         stamp && depth !== 'none' ? `\x1b[2m${stamp}\x1b[0m` : stamp, true);
       box.forEach((line, n) => add(line, { copy: n === 0 || n === box.length - 1 ? null : [1, inner] }));
     } else if (u.sessionUpdate === 'agent_message_chunk' || u.sessionUpdate === 'agent_thought_chunk') {
@@ -729,21 +747,21 @@ export function conversationRows(state: DashState, detail: ObservatoryConversati
       const blob = agentBlob(blobState, entry, { g, depth, width: Math.max(8, cols), open: !open, box: true });
       blob.rows.forEach((line, n) => add(line, {
         ...(n === 0 ? { openPath: fold } : { cont: true }),
-        ...(n === blob.moreRow && tool.editId ? { scope: detail.selection, buttons: [{ action: `conversation-diff:${tool.editId}`, x: 0, w: displayWidth(line) }] } : {}),
+        ...(isMoreRow(blob, n) && tool.editId ? { scope: detail.selection, buttons: [{ action: `conversation-diff:${tool.editId}`, x: 0, w: displayWidth(line) }] } : {}),
       }));
     } else if (u.sessionUpdate === 'turn_end') {
       text(`— turn ended · ${u.stopReason} · ${u.edits} edit${u.edits === 1 ? '' : 's'}`);
       for (const record of u.records.slice(0, 8)) {
         const blob = agentBlob(blobState, { kind: 'action', label: `Edit #${record.id}${record.partial ? ' partial' : ''}`, target: record.file,
           editId: record.id, ok: true }, { g, depth, width: Math.max(8, cols), open: true, box: true });
-        blob.rows.forEach((line, n) => add(line, n === blob.moreRow ? {
+        blob.rows.forEach((line, n) => add(line, isMoreRow(blob, n) ? {
           scope: detail.selection, buttons: [{ action: `conversation-diff:${record.id}`, x: 0, w: displayWidth(line) }],
         } : {}));
       }
       const more = u.records.length - 8;
       if (more > 0) text(`${more} more edit${more === 1 ? '' : 's'} · ⌕ review shows all`);
     }
-    units.set(first, { parts, open, previews, day, syntax, selection: detail.selection, rows: unit });
+    units.set(first, { parts, open, previews, day, syntax, selection: detail.selection, who, rows: unit });
     for (const row of unit) rows.push(row);
   }
   cache.set(key, { open: state.open, detail, rows });

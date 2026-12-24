@@ -133,7 +133,7 @@ oak usage --breakdown   # tokens + ~$ by week/month/model/session, for claude AN
 
 `undo/redo --json` return the structured result (`{ok, status, message}`) so callers can branch `conflict` → offer `--force` instead of parsing prose.
 
-If the store stays busy for 10 s after an undo or redo has changed the files, the result names the edits whose status was not recorded and the `oak undo|redo --ids … --record-only` command that records them without touching a file (`unrecorded: {ids, commands, message}` in `--json`).
+If the tracelet stays busy for 10 s after an undo or redo has changed the files, the result names the edits whose status was not recorded and the `oak undo|redo --ids … --record-only` command that records them without touching a file (`unrecorded: {ids, commands, message}` in `--json`).
 
 **Opt-in `claude -p` analysis** (spends tokens; returns the cached result unless `--fresh`):
 
@@ -172,7 +172,7 @@ editors, `oak usage` and the bundled status line run `oak __usage-records --json
 machine over SSH, in the background, at most every five minutes, and keep that machine's usage in the
 local database (a machine whose record log
 `oak sync` keeps here current is not asked); `oak doctor` says why a saved machine gave no reading, and
-`"machineUsage": false` in `~/.claude/claude-observatory/prefs.json` turns that off. The token and
+`"machineUsage": false` in `~/.claude/oak/prefs.json` turns that off. The token and
 dollar estimates count each message of the account once, across this machine and every machine whose
 usage the database holds (`usageTotals` in `oak usage --json`, whose `machines` lists them), and
 `oak usage --window week --by machine` breaks a window down. See [remote setup](../../docs/REMOTE.md) and the

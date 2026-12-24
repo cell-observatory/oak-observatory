@@ -85,7 +85,7 @@ function machines(t, names) {
           o.close();
         }
       },
-      records: () => path.join(home, '.claude', 'claude-observatory', 'records'),
+      records: () => path.join(home, '.claude', 'oak', 'records'),
     };
     out[name] = m;
   }
@@ -2345,7 +2345,7 @@ async function setUpAgain(t) {
   b.use();
   const old = core.segments(a.host).map((s) => s.name);
   a.use();
-  fs.rmSync(path.join(a.home, '.claude', 'claude-observatory'), { recursive: true, force: true });
+  fs.rmSync(path.join(a.home, '.claude', 'oak'), { recursive: true, force: true });
   fs.rmSync(core.indexDir(), { recursive: true, force: true });
   a.transcript('s-new', [userAsk('a session after it was set up again', 600), turn('new-1', 500, { input_tokens: 1, output_tokens: 1 })]);
   return { ...ms, old };
@@ -2470,7 +2470,7 @@ test('records: a machine set up again that compacts its new log before its backu
   a.use();
   const old = core.segments(a.host).map((s) => `records/${a.host}/${s.name}`);
   // a set up again: no store, no index; a session there, deleted, compacts its new log.
-  fs.rmSync(path.join(a.home, '.claude', 'claude-observatory'), { recursive: true, force: true });
+  fs.rmSync(path.join(a.home, '.claude', 'oak'), { recursive: true, force: true });
   fs.rmSync(core.indexDir(), { recursive: true, force: true });
   a.transcript('s-new', [userAsk('a session after it was set up again', 600), turn('new-1', 500, { input_tokens: 1, output_tokens: 1 })]);
   a.catchUp();
@@ -2489,7 +2489,7 @@ test('records: a machine set up again that compacts its new log before its backu
   core.claimBackupRecord(core.openBackupFolder(share).folder, core.machineHostTag());
   assert.equal((await core.syncNow(noMachine)).status, 'ok');
   a.use();
-  assert.ok(old.every((n) => fs.existsSync(path.join(a.home, '.claude', 'claude-observatory', n))), 'the log a kept before is back');
+  assert.ok(old.every((n) => fs.existsSync(path.join(a.home, '.claude', 'oak', n))), 'the log a kept before is back');
   a.catchUp();
   assert.deepEqual(holds(a, a.host), ['s-arch (archived)', 's-live'], 'and with it a\'s archive');
 });
@@ -2551,7 +2551,7 @@ test('records: a base of the log a machine set up again began anew leaves a part
   assert.ok(oldBase.base, 'control: b holds a\'s log before as a base');
   // a set up again, its new log compacted.
   a.use();
-  fs.rmSync(path.join(a.home, '.claude', 'claude-observatory'), { recursive: true, force: true });
+  fs.rmSync(path.join(a.home, '.claude', 'oak'), { recursive: true, force: true });
   fs.rmSync(core.indexDir(), { recursive: true, force: true });
   a.transcript('s-new', [userAsk('a session after it was set up again', 600), turn('new-1', 500, { input_tokens: 1, output_tokens: 1 })]);
   a.transcript('s-new2', [userAsk('another one', 500), turn('new-2', 400, { input_tokens: 1, output_tokens: 1 })]);
@@ -3246,8 +3246,8 @@ test('usage: the bill cycle follows the subscription again once a bill day set i
   const { a } = machines(t, ['a']);
   fs.writeFileSync(path.join(a.home, '.claude', '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: 'acct-a', subscriptionCreatedAt: '2026-01-14T10:00:00Z' } }));
   const prefs = (o) => {
-    fs.mkdirSync(path.join(a.home, '.claude', 'claude-observatory'), { recursive: true });
-    fs.writeFileSync(path.join(a.home, '.claude', 'claude-observatory', 'prefs.json'), JSON.stringify(o));
+    fs.mkdirSync(path.join(a.home, '.claude', 'oak'), { recursive: true });
+    fs.writeFileSync(path.join(a.home, '.claude', 'oak', 'prefs.json'), JSON.stringify(o));
   };
   prefs({ billDay: 3 });
   a.transcript('s-a', [userAsk('a'), turn('ba', 60, { input_tokens: 1, output_tokens: 1 })]);

@@ -21,7 +21,7 @@ import { demoFrame } from './demo-frame.mjs';
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const CLI = path.join(ROOT, 'packages', 'cli', 'dist', 'index.js');
-const COLS = 100, ROWS = 30;
+const COLS = 120, ROWS = 42;
 
 const herdrBinary = require(path.join(ROOT, 'packages/core/dist')).findHerdrBin();
 
@@ -57,7 +57,7 @@ const once = (session, tab = 'observatory') => {
   if (!session) return null;
   if (process.argv.includes('--renderer-only')) return tab === 'observatory' ? demoFrame(ws, session, COLS, ROWS) : null;
   capture.seed(session);
-  const args = ['tui', '--once', '--root', ws, '--no-mouse', '--tab', tab];
+  const args = ['tui', '--once', '--root', ws, '--no-mouse', '--tab', tab, '--cols', String(COLS), '--rows', String(ROWS)];
   if (session) args.push('--session', session);
   let frame;
   try {

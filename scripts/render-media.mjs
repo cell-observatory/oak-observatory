@@ -3,7 +3,7 @@
  * Renders the README's feature images (docs/media/*.png) — faithful mockups of the extension UI,
  * rasterized with headless Chrome at 2x. Regenerate after UI changes: `node scripts/render-media.mjs`.
  */
-import { writeFileSync, mkdirSync, mkdtempSync, rmSync } from 'fs';
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from 'fs';
 import { resolveChrome, capturePng, fitToContent } from './chrome.mjs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -15,6 +15,7 @@ if (!process.argv.includes('--html-only')) {
 }
 const OUT = new URL('../docs/media/', import.meta.url).pathname;
 mkdirSync(OUT, { recursive: true });
+const vscodeSrc = (file) => readFileSync(new URL(`../packages/vscode/src/${file}`, import.meta.url), 'utf8');
 
 // ---------- shared look (VS Code Dark Modern-ish + the extension's own colors) ----------
 const CSS = `
@@ -319,31 +320,6 @@ const actionsCol = `
   <div class="obsrow"><span style="color:var(--orange)">▸</span><span class="id">Outside the workspace</span><span class="r">1 file · 1 edit</span></div>
   <div class="obsrow"><span>▸</span><span class="id">Egress</span><span class="r">3</span></div>`;
 
-// Change Map — two labeled sections (Folders strip · Files ledger) + a bottom summary
-const cmCap = (label) => `<div style="font-size:9px;letter-spacing:.6px;text-transform:uppercase;color:var(--faint);margin:0 0 3px 1px">${label}</div>`;
-// Mirrors renderSummary in the extension. Two shapes, and they differ in more than the name:
-//   prompt-scoped:  #<index> · N pending · N accepted [· N reverted] · N EDITS · N files · N folders
-//   folder/none:    [folder] · N pending · N accepted [· N reverted] · N files · N folders
-// The prompt-scoped form names the ask by its INDEX only — the ask's text lives in the element's
-// title attribute, because the scope bar above already spells it out. This mockup used to inline the
-// full prompt text AND omit the mandatory edits term, so layout.png (the README's lead image)
-// advertised a summary line the product cannot produce.
-const cmSummary = (name, pending, accepted, edits, files, folders) => `
-  <div style="border-top:1px solid var(--border);margin-top:8px;padding-top:6px;font-family:'SF Mono',Menlo,monospace;font-size:10.5px;color:var(--dim)">
-${name ? `<b style="color:var(--accent)">${name}</b> · ` : ''}<b style="color:var(--pending)">${pending}</b> pending · <b style="color:var(--kept)">${accepted}</b> accepted${edits == null ? '' : ` · <b style="color:var(--ink)">${edits}</b> edits`} · <b style="color:var(--ink)">${files}</b> files · <b style="color:var(--ink)">${folders}</b> folders</div>`;
-const cmSeg = (color, name) => `<span style="flex:1;min-width:0;background:${color};box-shadow:inset 1px 0 0 var(--panel);display:flex;align-items:center;justify-content:center;font-size:9px;color:rgba(0,0,0,.78);font-weight:600;overflow:hidden">${name}</span>`;
-// No churn bar — the name takes the width; ⧉ is the row's stacked opener.
-const cmRow = (color, file, mod, _barPct, num, pend, age = '') => `
-  <div style="display:flex;align-items:center;gap:8px;font-size:11.5px;padding:2.5px 0">
-    <span class="mono" style="font-size:9.5px;color:var(--faint);width:46px;text-align:right;flex:none;white-space:nowrap">${age}</span>
-    <span style="width:6px;height:6px;border-radius:2px;background:${color};flex:none"></span>
-    <span class="mono" style="color:var(--ink);flex:1 1 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:60px">${file}</span>
-    <span style="font-size:9px;color:var(--faint);flex:none">${mod}</span>
-    <span class="mono" style="font-size:10px;color:var(--faint);width:40px;text-align:right;flex:none">${num}</span>
-    <span class="mono" style="font-size:10px;width:26px;text-align:right;flex:none;color:${pend ? 'var(--pending)' : 'var(--kept)'}">${pend || '✓'}</span>
-    <span style="font-size:10px;color:var(--blue);flex:none">⧉</span>
-  </div>`;
-
 // The terminal front-end, quoted from a real `oak demo --fast` session: status → one file's list → a
 // surgical undo that leaves the rest of the file alone.
 const terminalBody = () => `
@@ -354,7 +330,7 @@ const terminalBody = () => `
     <div class="out">oak server:      not running — starts with oak tui</div>
     <div class="out">codex hooks:     not installed (\`oak init --codex\` to capture codex sessions)</div>
     <div class="out">active session:  <span class="id2">demo-e60c9894</span></div>
-    <div class="out">store:           /tmp/obs-demo/home/.claude/claude-observatory/demo-e60c9894</div>
+    <div class="out">tracelet:        /tmp/obs-demo/home/.claude/oak/demo-e60c9894</div>
     <div class="out">last capture:    13:21:40</div>
     <div class="out">edits:           9  (<span class="warn">9 pending</span> · 0 kept · 0 undone)</div>
     <div class="cmd"><span class="pr">$</span>oak <span class="fl">list --file features</span></div>
@@ -498,189 +474,186 @@ const winDiag = (title, mock, notes) => `
     <div style="display:flex;flex-direction:column;gap:13px;padding-top:4px;">${notes}</div>
   </div>`;
 
-// ---------- 0.8.0: multitasking + per-agent overview tabs ----------
-// Phase badge — colored by agent state (working blue · awaiting orange · errored red · done green · idle grey).
-const phase = (label, color) => `<span style="font-size:9px;font-weight:700;letter-spacing:.02em;padding:1.5px 7px;border-radius:9px;color:${color};border:1px solid ${color};white-space:nowrap;text-transform:uppercase">${label}</span>`;
-// A tiny activity sparkline (bars), like the real per-agent one.
 // Emoji-free mini icons — tiny inline SVGs approximating the real codicons the product uses
 // (search / lightbulb / comment-discussion / clear-all / checklist / timeline-view-icon).
 const ico = (d, size = 13) => `<svg width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px">${d}</svg>`;
 const icoSearch = ico('<circle cx="6.8" cy="6.8" r="4.5"/><path d="M10.2 10.2L14 14"/>');
 const icoBulb = ico('<path d="M6 12.5h4M6.7 14.5h2.6M8 1.8a4.4 4.4 0 0 0-2.6 7.9c.7.5 1.1 1.1 1.1 1.8v.5h3v-.5c0-.7.4-1.3 1.1-1.8A4.4 4.4 0 0 0 8 1.8z"/>');
 const icoChat = ico('<path d="M1.5 3h8.5v5.5H6L4 10.5V8.5H1.5z"/><path d="M12 6h2.5v5.5H13V13l-2-1.5H8.5"/>');
-const icoSplit = ico('<rect x="1.6" y="3" width="12.8" height="10" rx="1.2"/><path d="M8 3v10"/>');
-const spark = (bars, color) => `<span style="display:inline-flex;align-items:flex-end;gap:1.5px;height:13px">${bars.map(h => `<span style="width:2.5px;height:${Math.max(2, Math.round(h * 13))}px;background:${color};border-radius:1px"></span>`).join('')}</span>`;
-const gADD = '#7ee787', gREM = '#ffa198';
+// ---------- the Overview and the Timeline, as OAK 0.13 opens them: tabs grouped into columns ----------
+// These drawings use the class names the two webviews emit, and take the rules and the icon font from the
+// extension's own source, so a change to its look reaches the images on the next render. The theme colours
+// the rules ask for are the mock palette's. The other charts colours stay unset: the rules' own
+// fallbacks are the palette every other image here uses.
+const CODICONS = JSON.parse(vscodeSrc('codicon.ts').match(/CODICON_STYLE = (".*");/)[1]);
+const VIEW_STYLES = [...vscodeSrc('extension.ts').matchAll(/<style>\$\{CODICON_STYLE\}([\s\S]*?)<\/style>/g)].map((m) => m[1]);
+const viewCss = (rule) => {
+  const css = VIEW_STYLES.find((s) => s.includes(rule));
+  if (!css) throw new Error(`packages/vscode/src/extension.ts has no webview style with "${rule}"`);
+  return css.replace(':root {', '& {').replace(/^ *body \{/m, '& {').replaceAll('body.vscode-dark ', '');
+};
+const VIEW_RULE = { overview: '.ov-groupcol {', timeline: '.tl-groupcol {' };
+const view = (kind, h, body) => `
+  <style>${CODICONS} .wv-${kind} { ${viewCss(VIEW_RULE[kind])}
+    --vscode-foreground:var(--ink); --vscode-descriptionForeground:var(--dim); --vscode-editor-background:var(--bg);
+    --vscode-font-family:-apple-system,'Segoe UI',sans-serif; --vscode-editor-font-family:'SF Mono',Menlo,monospace;
+    --vscode-widget-border:#313131; --vscode-list-activeSelectionBackground:#04395e;
+    --vscode-charts-yellow:var(--pending); --vscode-focusBorder:#0078d4; --vscode-button-background:#0078d4; }</style>
+  <div class="wv-${kind}" style="height:${h}px;overflow:hidden;background:var(--panel)">${body}</div>`;
 
-// ---------- 0.10.0: the Observatory Timeline panel ----------
-// ONE webview (`claudeObservatory.timeline`), whose own chrome is drawn below in the order `timelineShell`
-// builds it: the SESSION SELECTOR leads the window, then the tab strip — Feed · Prompts · Observations · Actions,
-// each counted with its unit on its tab (`badgeOf`) — with the GROUP TABS toggle beside the strip it rearranges, then
-// what the tab does not already say, its description, and its list. Every count and every ask below is the bundled demo session's
-// own (`demo --fast`, then `prompts --json` / `observations` / `actions`): 3 asks · 8 review units, 9 edit
-// rows in Observations, and 39 tool calls in the Actions tree — the CLI's 41 less the `agent` category the
-// tree filters out and the uncurated `read` group, which contributes only its failures and had none.
-const tlTab = (name, badge, on) =>
-  `<span style="display:inline-flex;align-items:center;gap:6px;flex:none;border:1px solid var(--border2);border-bottom:2px solid ${on ? 'var(--blue)' : 'transparent'};border-radius:5px 5px 0 0;padding:4px 11px;font-size:11px;white-space:nowrap;color:var(--${on ? 'ink' : 'dim'});${on ? 'background:rgba(80,120,200,0.18);' : ''}">${name}${badge ? `<span class="mono" style="font-size:9px;opacity:.72">${badge}</span>` : ''}</span>`;
-// One ask, as `renderPrompts` writes it: the facts line (± lines · edits/files/folders/pending · tokens ·
-// what it produced · failures · compactions · how long), the response caret, then the ask itself WRAPPED.
-const tlPromptRow = (ix, live, delta, edits, meta, dur, ask) => `
-  <div style="border:1px solid var(--border2);border-radius:5px;margin-bottom:5px;padding:5px 8px">
-    <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
-      <span class="mono" style="font-size:10px;color:var(--ink);flex:none">#${ix}</span>
-      ${live ? `<span style="font-size:8.5px;font-weight:600;color:#fff;background:var(--blue);border-radius:99px;padding:0 6px;flex:none">now</span>` : ''}
-      <span class="mono" style="font-size:9.5px;flex:none"><span style="color:${gADD}">${delta.split(' ')[0]}</span> <span style="color:${gREM}">${delta.split(' ')[1]}</span></span>
-      <span class="mono" style="font-size:9px;color:var(--faint);flex:none">${edits}</span>
-      <span class="mono" style="font-size:9px;color:var(--faint);flex:none">${meta}</span>
-      <span class="mono" style="font-size:9px;color:var(--faint);flex:none">${dur}</span>
-      <span style="margin-left:auto;flex:none;font-size:9px;border:1px solid var(--border2);border-radius:99px;padding:0 7px;color:var(--faint)">▸ response</span>
+const cod = (name) => `<i class="codicon codicon-${name}"></i>`;
+const delta = (cls, a, r) => `<span class="${cls}"><span class="mt-add">+${a}</span> <span class="mt-rem">−${r}</span></span>`;
+const badge = (text, color, size = '') => `<span class="mt-badge ${size}" style="background:var(--${color})">${text}</span>`;
+const spark = (vals) => {
+  const step = 100 / vals.length, max = Math.max(...vals);
+  return `<svg class="mt-spark" viewBox="0 0 100 16" preserveAspectRatio="none">${vals.map((v, i) =>
+    `<rect x="${i * step}" y="${16 - (v / max) * 16}" width="${step * .72}" height="${(v / max) * 16}"/>`).join('')}</svg>`;
+};
+// One column of a grouped panel (p: the Overview's `ov`, the Timeline's `tl`), open or folded to its rail.
+const column = (p, name, count, body, { hot = false, weight = 1, fold = true } = {}) => `
+  <div class="${p}-groupcol" style="--${p}-cw:${weight}"><div class="${p}-ghead">${name}<span class="${p}-tn${hot ? ' hot' : ''}">${count}</span>${fold ? `<button class="${p}-cfold">${cod('chevron-left')}</button>` : ''}</div>
+    <div class="${p === 'ov' ? 'ov-list' : 'tl-host'}">${body}</div></div>`;
+const rail = (p, name, count, { hot = false } = {}) => `<div class="${p}-groupcol rail"><button class="${p}-rail">${cod('chevron-right')}<span>${name}</span><span class="${p}-tn${hot ? ' hot' : ''}">${count}</span></button></div>`;
+
+const navButton = (icon, id = '') => `<button class="ov-nb"${id && ` id="ov-${id}"`}>${cod(icon)}</button>`;
+const overviewToolbar = (activeOnly) => `
+  <div class="ov-toolbar">
+    <div class="ov-tbrow">
+      <span class="ov-navgrp">${navButton('chevron-up', 'diffprev')}<span class="ov-nc">Diff 1/1</span>${navButton('chevron-down', 'diffnext')}${navButton('check', 'navkeep')}${navButton('close', 'navundo')}${navButton('comment-discussion', 'chatedit')}${navButton('diff', 'viewdiff')}</span><span class="ov-nbsep"></span>
+      <span class="ov-navgrp">${navButton('chevron-left', 'fileprev')}<span class="ov-nc">File 1/3 · features.py · 1 edit</span>${navButton('chevron-right', 'filenext')}${navButton('check-all', 'acceptfile')}${navButton('close-all', 'rejectfile')}</span><span class="ov-nbsep"></span>
+      <span class="ov-navgrp">${navButton('chevron-left', 'folderprev')}<span class="ov-nc">Folder 1/2 · src · 2 files · 2 edits</span>${navButton('chevron-right', 'foldernext')}${navButton('check-all', 'acceptfolder')}${navButton('close-all', 'rejectfolder')}</span><span class="ov-nbsep"></span>
+      <span class="ov-navgrp">${navButton('chevron-left', 'promptprev')}<span class="ov-nc">Prompt 1/1 · #1 · 4 files · 4 edits</span>${navButton('chevron-right', 'promptnext')}${navButton('list-ordered', 'reviewprompt')}${navButton('checklist', 'acceptprompt')}${navButton('close-all', 'rejectprompt')}${navButton('debug-step-back', 'rewindprompt')}</span>
     </div>
-    <div style="font-size:11.5px;line-height:1.4;color:var(--ink);margin-top:3px">${ask}</div>
-  </div>`;
-const timelinePanel = `
-  <div style="padding:10px 14px 6px;font-size:11px;color:var(--dim);letter-spacing:.06em;">OBSERVATORY TIMELINE</div>
-  <div style="padding:0 9px 5px;border-bottom:1px solid var(--border)">
-    <div style="display:flex;align-items:center;gap:6px;border:1px solid var(--border2);border-radius:5px;padding:3px 8px;font-size:11px">
-      <span style="color:var(--kept);font-size:10px;flex:none">●</span>
-      <span style="flex:1;min-width:0;color:var(--ink)">Pipeline: scaling, validation, tests</span>
-      <span style="color:var(--faint);font-size:9px;flex:none">▾</span>
+    <div class="ov-tbrow split">
+      <span class="ov-navgrp"><span class="ov-sesslabel">${microscope} Extend the training pipeline</span><button class="ov-tb" id="ov-keepall">${cod('checklist')} Accept All</button><button class="ov-tb" id="ov-undoall">${cod('close-all')} Reject All</button><button class="ov-tb" id="ov-clearres">${cod('clear-all')} Clear Resolved</button><button class="ov-tb">${cod('export')} Export</button><button class="ov-tb">Show Tracelet</button><button class="ov-tb">${cod('folder-opened')} Tracelet folder <span id="ov-store-size">48 KB</span></button></span>
+      <span class="ov-navgrp ov-navgrp-grow"><span class="ov-searchwrap">${cod('search')}<input class="ov-search-inp" placeholder="Search"></span><button class="ov-nb" id="ov-resetscope">${cod('clear-all')} Reset scope</button><button class="ov-nb">${cod('filter')} Filter</button><button class="ov-nb">${cod('sort-precedence')} Sort: Newest</button><button class="ov-tb ov-toggle${activeOnly ? ' on' : ''}">${cod('check')} Active only</button><span class="ov-nbsep"></span><button class="ov-nb" id="ov-spotlight">${cod('lightbulb')} Spotlight</button><button class="ov-tb">${cod('refresh')} Refresh</button><span class="ov-verwrap"><button class="ov-tb ov-verchip">v0.13.0 ${cod('chevron-down')}</button><button class="ov-tb">${cod('settings-gear')}</button></span></span>
     </div>
-  </div>
-  <div style="display:flex;align-items:flex-start;gap:6px;padding:5px 9px 0">
-    <div style="display:flex;flex:1 1 auto;flex-wrap:wrap;gap:4px;min-width:0">
-      ${tlTab('Feed', 0, false)}${tlTab('Prompts', '3 asks', true)}${tlTab('Observations', '9 edits', false)}${tlTab('Actions', '39 tool calls', false)}
-    </div>
-    <span style="flex:none;display:inline-flex;align-items:center;gap:5px;border:1px solid var(--border2);border-radius:5px;padding:3px 9px;font-size:11px;color:var(--dim);white-space:nowrap"><span style="opacity:.3">${icoSplit}</span> Group tabs</span>
-  </div>
-  <div style="border-top:1px solid var(--border);padding:6px 9px 5px;display:flex;align-items:baseline;gap:8px">
-    <span class="mono" style="font-size:10px;color:var(--faint)">3 with edits · 8 edits</span>
-  </div>
-  <div style="font-size:10px;line-height:1.45;color:var(--faint);padding:0 9px 6px;border-bottom:1px solid var(--border)">What you asked for, in order. Select one to scope the Overview beside it — its fleet, runs, tasks, shells and change map narrow to the work that ask caused.</div>
-  <div style="padding:6px 9px 10px">
-    ${tlPromptRow(3, true, '+17 −0', '2 edits · 2f · 2fo · 2⧗', '1k tok · 2 tasks', '~4m', 'Profile it and leave me the report somewhere outside the tree.')}
-    ${tlPromptRow(2, false, '+24 −7', '3 edits · 3f · 3fo · 3⧗', '1k tok · 1 subagent · 1 workflow run · 3 tasks', '12m', 'Now the tests and the usage docs, and drop the legacy scaler.')}
-    ${tlPromptRow(1, false, '+18 −3', '3 edits · 3f · 2fo · 3⧗', '7k tok · 2 tasks · <span style="color:#e5534b">✗ 1</span> · ⤺1', '18m', 'Add feature scaling and dataset validation to the training pipeline.')}
-  </div>`;
-// A compact fleet row for the Overview's LEFT master rail: phase dot · worktree ⑂branch · sparkline.
-const cmFleetRow = (dot, name, branch, bars, sel) => `
-  <div style="font-size:11px;padding:4px 0${sel ? ';box-shadow:inset 2px 0 0 var(--accent);background:var(--hl)' : ''}">
-    <div style="display:flex;align-items:center;gap:7px"><span class="dot" style="background:${dot}"></span>
-      <span>${branch === 'demo/pipeline' ? 'Validate data' : branch === 'feat-x' ? 'Check inputs' : 'Repair loader'}</span>
-      <span style="margin-left:auto">${spark(bars, dot)}</span></div>
-    <div style="font-size:9px;color:var(--faint);padding:2px 0 0 15px">lab · ${sel ? 'claude · working' : branch === 'feat-x' ? 'codex · blocked' : 'codex · done'} · 12k tok · 2m</div>
-  </div>`;
-// Overview (formerly Change Map) — now MASTER-DETAIL: a thin left rail (Fleet · Workflows tabs + a few
-// agent rows) feeds the right change-map detail (Folders strip + churn-ranked file ledger).
-const changeMapCol = `
-  <div style="display:flex;align-items:stretch">
-    <div style="flex:0 0 36%;min-width:0;padding:2px 12px 8px 16px;border-right:1px solid var(--border)">
-      <div style="display:flex;gap:11px;font-size:9.5px;letter-spacing:.04em;margin-bottom:6px">
-        <span style="color:var(--faint)">Sessions 4</span>
-        <span style="color:var(--ink);border-bottom:1.5px solid var(--accent);padding-bottom:3px">Workers 3</span>
-        <span style="color:var(--faint)">Processes <span style="color:var(--kept)">1/2</span></span>
-        <span style="color:var(--faint)">Tasks 3</span>
-        <span style="color:var(--faint)">Workflows 1</span>
-      </div>
-      ${cmFleetRow('var(--blue)', 'demo', 'demo/pipeline', [.3, .6, .4, .8, .5, .9, .7, 1], true)}
-      ${cmFleetRow('var(--pending)', 'demo', 'feat-x', [.5, .7, .3, .6, .8, .4, .6, .5], false)}
-      ${cmFleetRow('var(--kept)', 'demo', 'hotfix', [.4, .8, .6, .3, .7, .5, .2, .4], false)}
-    </div>
-    <div style="flex:1;min-width:0;padding:2px 16px 8px 14px">
-      ${cmCap('Folders')}
-      <div style="display:flex;height:16px;border-radius:3px;overflow:hidden;margin-bottom:9px">
-        ${cmSeg('var(--kept)', 'src/models')}${cmSeg('var(--pending)', 'src')}${cmSeg('var(--pending)', 'tests')}${cmSeg('var(--kept)', 'docs')}
-      </div>
-      ${cmCap('Files')}
-      ${cmRow('var(--kept)', 'USAGE.md', 'docs', 100, '+12', '', '14:42:07')}
-      ${cmRow('var(--pending)', 'test_pipeline.py', 'tests', 96, '+12', '1⧗', '14:41:12')}
-      ${cmRow('var(--kept)', 'dataset.py', 'src/models', 58, '+7', '', '14:38:55')}
-      ${cmRow('var(--pending)', 'features.py', 'src', 55, '+6', '1⧗', '14:36:20')}
-      ${cmSummary('#1', 2, 3, 5, 4, 3)}
-    </div>
-  </div>`;
-// One agent (worktree) row: badge · worktree ⑂branch · self tag · sparkline · ± · ⚠risk · ⇄collisions.
-const agentRow = (badge, name, branch, self, bars, sparkColor, added, removed, risk, coll) => `
-  <div style="display:flex;align-items:center;gap:9px;padding:7px 16px;font-size:12.5px">
-    <span style="color:var(--ink)">${name}</span>
-    ${badge}
-    <span class="mono" style="color:var(--dim);font-size:10.5px">lab · ${self ? "claude" : "codex"} · 12k tok · 2m</span>
-    ${self ? `<span style="font-size:8.5px;font-weight:700;color:var(--coral);border:1px solid var(--coral);border-radius:8px;padding:0 6px">self</span>` : ''}
-    <span style="margin-left:auto;display:flex;align-items:center;gap:13px">
-      ${spark(bars, sparkColor)}
-      <span class="mono" style="font-size:11px;white-space:nowrap"><span style="color:${gADD}">+${added}</span> <span style="color:${gREM}">−${removed}</span></span>
-      ${risk != null ? `<span style="font-size:11px;color:var(--pending);white-space:nowrap">⚠ ${risk}</span>` : ''}
-      ${coll != null ? `<span style="font-size:11px;color:var(--dim);white-space:nowrap">⇄ ${coll}</span>` : ''}
-    </span>
-  </div>`;
-// A nested subagent row under an agent: badge · agentType + italic description · current task · ± · chat.
-const subRow = (badge, type, desc, task, added, removed) => `
-  <div style="display:flex;align-items:center;gap:8px;padding:4px 16px 4px 42px;font-size:11.5px">
-    <span style="color:var(--faint)">└</span>
-    <span style="color:var(--purple);white-space:nowrap">${desc}</span>
-    ${badge}
-    <span style="color:var(--faint);font-size:10px">lab · claude · 3k tok · 1m</span>
-    <span style="color:var(--dim);font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto">${task}</span>
-    <span style="margin-left:auto;display:flex;align-items:center;gap:11px;white-space:nowrap">
-      <span class="mono" style="font-size:10.5px"><span style="color:${gADD}">+${added}</span> <span style="color:${gREM}">−${removed}</span></span>
-      <span style="color:var(--purple)">${icoChat}</span>
-    </span>
-  </div>`;
-// One row of the Prompts window (0.8.7): the facts the ask produced on one line, then the ask itself
-// WRAPPED — never clipped, because a truncated prompt is unrecognisable and the text is the row's whole
-// identity. `sel` outlines the ask the Overview beside it is currently scoped to.
-const promptRow = (ix, live, delta, edits, ask, extra, dur, sel, resp) => `
-  <div style="border:1px solid var(--${sel ? 'accent' : 'border2'});border-radius:6px;margin:7px 16px;padding:7px 10px${sel ? ';background:var(--side)' : ''}">
-    <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;font-size:11px">
-      <span class="mono" style="color:var(--ink);flex:none">#${ix}</span>
-      ${live ? `<span style="font-size:8.5px;font-weight:700;color:#fff;background:var(--blue);border-radius:99px;padding:0 6px;flex:none">${live}</span>` : ''}
-      ${delta ? `<span class="mono" style="font-size:10px;flex:none"><span style="color:${gADD}">${delta.split(' ')[0]}</span> <span style="color:${gREM}">${delta.split(' ')[1]}</span></span>` : ''}
-      ${edits ? `<span class="mono" style="font-size:9.5px;color:var(--faint);flex:none">${edits}</span>` : ''}
-      ${!delta && !edits ? `<span style="font-size:10px;color:var(--faint);font-style:italic;flex:none">${extra}</span>` : (extra ? `<span class="mono" style="font-size:9.5px;color:var(--faint);flex:none">${extra}</span>` : '')}
-      <span style="margin-left:auto;flex:none;font-size:9px;border:1px solid var(--${resp ? 'accent' : 'border2'});border-radius:99px;padding:0 8px;color:var(--${resp ? 'accent' : 'faint'})">${resp ? '▾' : '▸'} response</span>
-      <span class="mono" style="flex:none;font-size:9.5px;color:var(--faint)">${dur}</span>
-    </div>
-    <div style="font-size:11.5px;line-height:1.45;color:var(--ink);margin-top:4px">${ask}</div>
-    ${resp ? `<div style="margin-top:6px;border-top:1px dashed var(--border2);padding-top:6px">
-      <div style="font-size:8px;letter-spacing:.6px;text-transform:uppercase;color:var(--faint);margin-bottom:4px">Claude's response · 4 turns</div>
-      <div style="font-size:10.5px;line-height:1.5;color:var(--dim)">${resp}</div></div>` : ''}
   </div>`;
 
-// One FEED entry — exactly what core.FeedEntry carries: a timestamp, the call as its label, its target
-// as detail, and an error marker when the call reported one. No result column: the feed has no such field.
-// Each entry is a BORDERED BLOCK with air between blocks (the TUI's boxed blobs), and an edit's inline
-// diff reads as background BANDS, not text colour.
-const feedRow = (ts, tool, target, failed, diff = []) => `
-  <div style="margin:5px 12px;padding:3px 8px;border:1px solid var(--border);border-left:2px solid ${failed ? 'var(--pending)' : 'var(--border)'};border-radius:4px">
-    <div style="display:flex;align-items:baseline;gap:9px;font-size:11.5px">
-      <span class="mono" style="color:var(--faint);font-size:10px;flex:none">${ts}</span>
-      ${tool === '$'
-        ? `<span class="mono" style="color:var(--faint);flex:none">$</span><span class="mono" style="color:var(--blue);font-weight:600;flex:none">${target.split(' ')[0]}</span><span class="mono" style="color:var(--dim);min-width:0;overflow:hidden;white-space:nowrap">${target.split(' ').slice(1).join(' ')}</span>`
-        : `<span style="color:var(--ink);flex:none">${tool}</span><span class="mono" style="color:var(--dim);min-width:0;overflow:hidden;white-space:nowrap">${target}</span>`}
-      ${failed ? `<span style="margin-left:auto;color:var(--pending);font-size:10px;flex:none">✕ error</span>` : ''}
-    </div>
-    ${diff.map((l) => `<div class="mono" style="font-size:10px;white-space:pre;padding:0 6px;margin:0 -8px;background:${l.startsWith('+') ? 'rgba(46,160,67,.16)' : l.startsWith('-') ? 'rgba(229,83,75,.16)' : 'transparent'};color:${l.startsWith('@') ? 'var(--faint)' : 'var(--dim)'}">${l}</div>`).join('')}
-  </div>`;
+// One local Sessions row, as renderSessions writes it: no ± when nothing changed, ✓ when every edit is reviewed,
+// and resolve only when edits are pending. `facts` starts with the edit count.
+const sessRow = ({ glyph, title, badges, waits = '', added = 0, removed = 0, pending = 0, facts, size, effort = '', when, reviewing = false }) => `
+  <div class="mt-trow${reviewing ? ' sel' : ''}"><span class="mt-tg">${glyph}</span><span class="mt-ts">${title}</span>${badges.map((b) => `<span class="mt-agentbadge">${b}</span>`).join('')}${waits && `<span class="mt-pend">${waits}</span>`}${added || removed ? delta('mt-diff', added, removed) : ''}<span class="mt-meta">${pending ? `<span class="mt-pend">${pending} pending</span> · ` : parseInt(facts, 10) ? '<span class="mt-done">✓</span> · ' : ''}${facts} · <span class="mt-store">${size}</span></span>${effort && `<span class="mt-schip">${effort} effort</span>`}<span class="mt-tct">${when}${reviewing ? ' · reviewing' : ''}</span>${['Open workspace window', 'conversation', 'Show Tracelet', ...(pending ? ['resolve'] : [])].map((b) => `<button class="mt-resolve">${b}</button>`).join('')}<button class="mt-resolve mt-del">🗑</button></div>`;
+// Another machine's row (savedSessionHtml): its machine and model badges, workspace and time, what is pending, and
+// Open workspace window. Only pending work there offers resolve, which runs on that machine.
+const savedSessRow = ({ title, machine, model, workspace, when, pending = 0 }) => `
+  <div class="mt-trow"><span class="mt-tg">○</span><span class="mt-ts">${title}</span><span class="mt-agentbadge">on ${machine}</span><span class="mt-agentbadge">${model}</span><span class="mt-tct">${workspace} · ${when}</span>${pending ? `<span class="mt-pend">${pending} pending</span>` : ''}<button class="mt-resolve">Open workspace window</button>${pending ? '<button class="mt-resolve">resolve</button>' : ''}</div>`;
+const autoRow = '<div class="mt-trow sel"><span class="mt-tg">●</span><span class="mt-ts">Auto — newest session in this workspace</span><span class="mt-tct">following</span></div>';
+const sessionsList = `
+  ${autoRow}
+  ${sessRow({ glyph: '⚠', title: 'Check model inputs', badges: ['codex', 'gpt-6'], waits: 'permission', added: 42, removed: 7, pending: 2, facts: '4 edits · 58k tok · 11m', size: '31 KB', when: '14:42:40' })}
+  ${sessRow({ glyph: '●', title: 'Extend the training pipeline', badges: ['Opus 5'], added: 30, removed: 4, pending: 3, facts: '5 edits · 190k tok · 22m', size: '48 KB', effort: 'xhigh', when: '14:43:36', reviewing: true })}
+  <div class="mt-foldhdr mt-wkgrp">▸ 1 worker · ${badge('1 working', 'mt-working', 'sm')}</div>`;
 
-// The user's own ask — a grey band (the way the agent CLI paints user turns), the feed's prompt row.
-const promptBand = (ts, ix, ask) => `
-  <div style="margin:5px 12px;padding:4px 8px;border:1px solid var(--border);border-left:2px solid var(--faint);border-radius:4px;background:rgba(127,127,127,.14)">
-    <div style="display:flex;align-items:baseline;gap:9px;font-size:11.5px">
-      <span class="mono" style="color:var(--faint);font-size:10px;flex:none">${ts}</span>
-      <span style="color:var(--blue);flex:none">you</span><span class="mono" style="color:var(--faint);font-size:10px">${ix}</span>
-    </div>
-    <div class="mono" style="font-size:11px;color:var(--ink);padding:2px 0 1px 2px">${ask}</div>
+const workerRow = (title, state, color, meta, vals, added, removed, facts, { self = false, risk = 0, conflicts = 0, subs = '' } = {}) => `
+  <div class="mt-agent"><div class="mt-arow"><span class="mt-wt">${title}${self ? '<span class="mt-self">self</span>' : ''}</span>${badge(state, color)}<span class="mt-meta">${meta}</span>${spark(vals)}${delta('mt-diff', added, removed)}<span class="mt-meta">${facts}</span>${risk ? `<span class="mt-risk">⚠ ${risk}</span>` : ''}${conflicts ? `<span class="mt-col">⇄ ${conflicts}</span>` : ''}</div>${subs}</div>`;
+// Active only hides a finished worker, and the count its finished subagents fold into.
+const workersList = (activeOnly) => `
+  ${activeOnly ? '<div class="mt-fbar"><span class="mt-fon">active only · 2/3</span></div>' : ''}
+  <div class="mt-scope">Findings · 0 · oak finding list</div>
+  ${workerRow('Validate the dataset', 'working', 'mt-working', 'lab · claude · 14:43:36', [3, 6, 4, 8, 5, 9, 7, 10], 30, 4, '190k tok · 22m', { self: true, risk: 1, conflicts: 1, subs: `
+    ${activeOnly ? '' : '<div class="mt-done-subs">▸ 1 done</div>'}
+    <div class="mt-sub"><span class="mt-st">Map the models layer</span>${badge('working', 'mt-working', 'sm')}<span class="mt-meta">lab · claude · 3k tok · 14:43:33</span><span class="mt-cur">▶ reading src/models/*.py</span>${delta('mt-diff sm', 0, 0)}<span class="mt-meta">1m</span><button class="mt-chat">${cod('comment-discussion')}</button></div>` })}
+  ${workerRow('Check model inputs', 'blocked', 'mt-attn', 'lab · codex · 14:42:40', [5, 7, 3, 6, 8, 4, 6, 5], 42, 7, '58k tok · 11m', { risk: 2, conflicts: 1 })}
+  ${activeOnly ? '' : workerRow('Repair the loader', 'done', 'mt-done', 'lab · codex · 14:31:05', [4, 8, 6, 3, 7, 5, 2, 4], 6, 0, '24k tok · 5m')}`;
+
+const shellRow = (state, color, id, meta, desc) => `
+  <div class="mt-proc"><div class="mt-arow">${badge(state, color, 'sm')}<span class="mt-pid">${id}</span><span class="mt-meta" style="margin-left:auto">${meta}</span></div><div class="mt-pcmd">${desc}</div></div>`;
+const processesList = (activeOnly) => `
+  <div class="mt-chead">1 running · 2 total</div>
+  ${shellRow('running', 'mt-done', 'demo-serve', '5s · 62 B out', 'Serve the docs preview')}
+  ${activeOnly ? '' : shellRow('exit 0', 'mt-idle', 'demo-tests', '1m · 51 B out', 'Watch the test suite')}`;
+
+// A row's review buttons show while the pointer is over it (`hover`).
+const taskRow = (n, title, added, removed, facts, { doing = '', hover = false } = {}) => `
+  <div class="mt-trow ${doing ? 'wip' : 'done'}"><span class="mt-tg">${doing ? '◐' : '●'}</span><span class="mt-tid">#${n}</span><span class="mt-ts">${title}</span><span class="mt-tct"><span class="mt-add">+${added}</span> <span class="mt-rem">−${removed}</span> · ${facts}</span>${doing && `<span class="mt-taf">${doing}…</span>`}<span class="mt-tops"${hover ? ' style="opacity:1"' : ''}>${doing ? '<button class="mt-top">🧹</button>' : '<button class="mt-top keep">✓</button><button class="mt-top undo">✗</button>'}</span></div>`;
+const tasksList = `
+  <div class="mt-chead">3 tasks · 2 done</div>
+  ${taskRow(3, 'Tests and docs', 14, 1, '2 edits', { doing: 'Writing tests and docs' })}
+  <button class="mt-ttog">2 done · hide</button><button class="mt-ttog">clear resolved in completed tasks</button>
+  ${taskRow(2, 'Dataset validation', 7, 0, '1 edit · 1⧗', { hover: true })}
+  ${taskRow(1, 'Feature scaling', 9, 3, '2 edits · 2⧗')}`;
+
+const runAgent = (color, label, vals, added, removed, meta) => `
+  <div class="mt-wag">${badge('', color, 'xs')}<span class="mt-wat">${label}</span>${spark(vals)}${delta('mt-diff sm', added, removed)}<span class="mt-wmeta">${meta}</span></div>`;
+const runCard = (state, color, name, id, vals, added, removed, meta, phases, body) => `
+  <div class="mt-wf"><div class="mt-wrow"><button class="mt-wcar">▾</button>${badge(state, color, 'sm')}<span class="mt-wname">${name}</span></div>
+    <div class="mt-wmet">${spark(vals)}${delta('mt-diff sm', added, removed)}<span class="mt-meta">${meta}</span></div>
+    <div class="mt-wsub">${id}</div><div class="mt-wphs">${phases}</div>${body}</div>`;
+const runPhase = (name, count) => `<div class="mt-wphg">${name} <span class="mt-wpn">${count}</span></div>`;
+const workflowsList = `
+  ${runCard('running', 'mt-working', 'Review the pipeline changes', 'review-changes', [4, 5, 7, 6, 9, 5, 8, 6], 14, 1, '3 ag · 26k tok · 12m · 2 edits', 'Review 2/2 · Verify 0/1', `
+    ${runPhase('Review', '2/2')}
+    ${runAgent('mt-done', 'review:tests', [4, 8, 6, 3], 12, 0, '10k tok · 6m · 1 edit')}
+    ${runAgent('mt-done', 'review:docs', [3, 5, 8, 2], 2, 1, '8k tok · 5m · 1 edit')}
+    ${runPhase('Verify', '0/1')}
+    ${runAgent('mt-working', 'verify:features.py', [2, 6, 9, 7], 0, 0, '8k tok · 2m · 0 edits')}`)}
+  ${runCard('done', 'mt-done', 'Seed the demo tasks', 'seed-demo-tasks', [6, 8, 4, 7, 5, 3, 2, 1], 0, 0, '3 ag · 23k tok · 4m · 0 edits', 'Seed 3/3', runPhase('Seed', '3/3'))}`;
+
+// The five lists. Tasks and Workflows start folded to rails; `opened` unfolds one of them. Workflows is drawn with
+// its left edge dragged toward Processes, so each agent's metrics fit on its row: at an even split they wrap to a
+// second line, and the second run scrolls below the panel's foot.
+const overviewLists = ({ activeOnly = true, opened = '' } = {}) => {
+  const shown = activeOnly ? 2 : 3;
+  const [processesWeight, openedWeight] = opened === 'Workflows' ? [.6, 1.4] : [1, 1];
+  const list = (name, count, body) => (opened === name ? column('ov', name, count, body, { weight: openedWeight }) : rail('ov', name, count));
+  return `
+  <div class="ov-navtabrow"><div class="ov-navtabs"><button class="ov-tab on">Sessions · Workers · Processes · Tasks · Workflows<span class="ov-tn hot">2 · ${shown} · 1/2 · 3 · 2</span></button></div><button class="ov-tb ov-toggle on">${cod('split-horizontal')} Group tabs</button></div>
+  <div class="ov-ctl"><label class="mt-toggle"><input type="checkbox"${activeOnly ? ' checked' : ''}> Active only</label><button class="mt-clear">Clear completed</button></div>
+  <div class="ov-pane ov-group">${column('ov', 'Sessions', 2, sessionsList)}${column('ov', 'Workers', shown, workersList(activeOnly))}${column('ov', 'Processes', '1/2', processesList(activeOnly), { hot: true, weight: processesWeight })}${list('Tasks', 3, tasksList)}${list('Workflows', 2, workflowsList)}</div>`;
+};
+// One Files row, as renderLedger writes it: the time, the file target (status dot, name, folder), the counts
+// (+ and − lines, pending and accepted) as one unit and the three buttons as another. Each unit wraps whole, so
+// in a pane this narrow the counts and buttons take a second line under the name.
+const ledgerRow = (age, status, file, folder, added, removed, pending, kept) => `
+  <div class="cm-row"><span class="cm-age">${age}</span><button class="cm-open"><span class="cm-dot" style="background:var(--cm-${status})"></span><span class="cm-fn">${file}</span><span class="cm-md">${folder}</span></button><span class="cm-nums"><span class="cm-n"><span style="color:var(--cm-kept)">+${added}</span></span><span class="cm-n"><span style="color:var(--cm-reverted)">−${removed}</span></span><span class="cm-pd"><span style="color:var(--cm-pending)">${pending}⧗</span></span><span class="cm-pd"><span style="color:var(--cm-kept)">${kept}✓</span></span></span><span class="cm-acts"><button class="cm-act cm-stk">⧉</button><button class="cm-act cm-keep"${pending ? '' : ' disabled'}>✓</button><button class="cm-act cm-undo"${pending ? '' : ' disabled'}>✗</button></span></div>`;
+const folderTile = (status, name) => `<button class="cm-sg" style="background:var(--cm-${status});opacity:.9"><span class="cm-sl">${name}</span></button>`;
+// Active only is on, so the ledger lists the three files with pending edits; the strip still shows every folder.
+const changeMap = `
+  <div class="cm-caption">Folders</div>
+  <div class="cm-strip">${folderTile('pending', 'src')}${folderTile('kept', 'tests')}${folderTile('kept', 'docs')}${folderTile('pending', 'src/models')}</div>
+  <div class="cm-caption">Files</div>
+  <div class="cm-ledger">
+    ${ledgerRow('14:43:02', 'pending', 'features.py', 'src', 6, 1, 1, 0)}
+    ${ledgerRow('14:42:07', 'pending', 'train.py', 'src', 3, 2, 1, 0)}
+    ${ledgerRow('14:40:16', 'pending', 'dataset.py', 'src/models', 7, 0, 1, 0)}
+  </div>
+  <div class="cm-summary"><b style="color:var(--cm-pending)">3</b> pending · <b style="color:var(--cm-kept)">0</b> accepted · <b>3</b> files · <b>2</b> folders</div>`;
+// The whole panel as it first opens: the lists on the left 73%, the change map on the right.
+const overviewPanel = (h) => view('overview', h, `${overviewToolbar(true)}<div class="ov" style="--ov-nav:73%"><div class="ov-nav">${overviewLists()}</div><div class="ov-detail">${changeMap}</div></div>`);
+const overviewSide = (h, opts) => view('overview', h, `<div class="ov"><div class="ov-nav" style="flex:1;border:0">${overviewLists(opts)}</div></div>`);
+
+const feedEntry = (ts, verb, target, { kind = '', cls = '', mark = '', open = true, body = '' } = {}) => `
+  <div class="tlf-blob ${kind}"><div class="tlf-hrow">${kind === 'user' ? '' : `<span class="tlf-twig">${open ? '▾' : '▸'}</span>`}<span class="tlf-verb ${cls}">${verb}</span><span class="tlf-target${verb === '$' ? ' mono' : ''}">${target}</span><span class="tlf-mark ${mark}">${{ ok: '✓', err: '✗' }[mark] || ''}</span><span class="tlf-ts">${ts}</span></div>${body}</div>`;
+const saidEntry = (ts, text) => feedEntry(ts, 'said', '', { kind: 'said', cls: 'agent', body: `<div class="tla-text tla-md"><div>${text}</div></div>` });
+const feedList = `
+  <div class="rq-head">Extend the training pipeline · ● live · updated 14:43:36</div>
+  <div class="tla-bodywrap"><div class="tlf-body">
+    ${feedEntry('14:43:20', 'you', '#3', { kind: 'user', body: '<div class="tlf-user-text">Document the scaling change and run the tests.</div>' })}
+    ${feedEntry('14:43:22', 'thinking', '· 15 words', { cls: 'agent', open: false })}
+    ${saidEntry('14:43:23', 'I will update the usage doc and run the tests.')}
+    ${feedEntry('14:43:24', 'Read', 'src/features.py', { mark: 'ok' })}
+    ${feedEntry('14:43:26', 'Grep', 'def scale\\(', { mark: 'ok' })}
+    ${feedEntry('14:43:31', 'Edit', 'docs/USAGE.md', { mark: 'ok', body: `<div class="tlf-diff"><div class="tlf-dl hunk">@@ -12,2 +12,3 @@</div><div class="tlf-dl rem">-\`scale(values)\` normalises in place.</div><div class="tlf-dl add">+\`scale(values)\` returns a copy;</div><div class="tlf-dl add">+pass \`inplace=True\` to mutate.</div></div><button class="tlf-diffbtn">⧉ open this file’s changes · stacked</button><button class="tlf-diffbtn">view the diff — edit #5</button>` })}
+    ${feedEntry('14:43:34', '$', '<span class="tlf-sh-prog">python</span> <span class="tlf-sh-flag">-m</span> pytest <span class="tlf-sh-flag">-q</span>', { kind: 'err', cls: 'exec', mark: 'err' })}
+    ${saidEntry('14:43:36', 'The doc now says <code class="tla-code">scale()</code> returns a copy. One test fails on the old in-place call — fixing it next.')}
+  </div></div>`;
+const askRow = (n, ask, facts, { live = false, selected = false, response = '' } = {}) => `
+  <div class="rq-row${selected ? ' sel' : ''}"><div class="rq-facts"><span class="rq-ix">#${n}</span>${live ? '<span class="rq-live">now</span>' : ''}${facts}<button class="rq-review${selected ? ' on' : ''}">${selected ? '▸ reviewing' : 'review'}</button><button class="rq-exp${response ? ' on' : ''}">${response ? '▾' : '▸'} response</button></div><div class="rq-ask">${ask}</div>${response && `<div class="rq-resp"><div class="rq-rhead">4 turns</div><div class="rq-rtext">${response}</div></div>`}</div>`;
+const askFacts = (added, removed, ...meta) => `<span class="rq-diff"><span class="rq-add">+${added}</span> <span class="rq-rem">−${removed}</span></span>${meta.map((m) => (m.startsWith('✗') ? `<span class="rq-err">${m}</span>` : `<span class="rq-meta">${m}</span>`)).join('')}`;
+const promptsList = (scoped) => `
+  <div class="rq-head"><span class="rq-sum">2 with edits · 5 edits</span>${scoped ? '<button class="rq-clear">clear scope</button>' : ''}</div>
+  <div class="rq-desc">What you asked for, in order. Select one to scope the Overview beside it — its fleet, runs, tasks, shells and change map narrow to the work that ask caused.</div>
+  <div class="rq-list">
+    ${askRow(3, 'Document the scaling change and run the tests.', askFacts(2, 1, '1 edit · 1f · 1fo', '24k tok', '1 task', '✗ 1', '~16s'), { live: true })}
+    ${askRow(2, 'Is z-score scaling the right choice here?', '<span class="rq-none">no edits — a question or a decision</span><span class="rq-meta">6k tok</span><span class="rq-meta">12s</span>')}
+    ${askRow(1, 'Add feature scaling and dataset validation to the training pipeline.', askFacts(28, 3, '4 edits · 4f · 3fo · 3⧗', '160k tok', '2 subagents · 3 tasks · 2 shells', '21m'), scoped ? { selected: true, response: 'scale() z-scores each feature before training, and Dataset.validate() checks that features and labels line up. A sanity run failed on a one-value column, so scale() now guards against it.' } : {})}
   </div>`;
-// The agent's own words as a row (2026-09-23): a reply open as prose; its thinking folded to one line.
-const saidRow = (ts, verb, words, folded) => `
-  <div style="margin:5px 12px;padding:3px 8px;border:1px solid var(--border);border-left:2px solid ${verb === 'said' ? 'var(--purple)' : 'var(--border)'};border-radius:4px">
-    <div style="display:flex;align-items:baseline;gap:9px;font-size:11.5px">
-      <span style="color:var(--faint);font-size:9px;flex:none">${folded ? '▸' : '▾'}</span>
-      <span class="mono" style="color:var(--faint);font-size:10px;flex:none">${ts}</span>
-      <span class="mono" style="color:var(--purple);flex:none">${verb}</span>
-      ${folded ? `<span style="color:var(--faint);font-size:10.5px;min-width:0;overflow-wrap:anywhere">· ${words.trim().split(/\s+/).length} words</span>` : ''}
-    </div>
-    ${folded ? '' : `<div style="font-size:11.5px;line-height:1.5;color:var(--ink);padding:2px 0 1px 18px">${words}</div>`}
-  </div>`;
+// The grouped Timeline: Feed and Prompts open, Observations and Actions folded to rails.
+const timelinePanel = (h, scoped) => view('timeline', h, `
+  <div class="rq-sess" style="display:flex;align-items:center"><button class="rq-schip"><span class="rq-sdot live">●</span><span class="rq-sname">Extend the training pipeline</span><span class="rq-scar">▾</span></button><span class="rq-newanchor"><button class="rq-nb">＋</button></span></div>
+  <div class="tl-tabrow"><div class="tl-tabs"><button class="tl-tab on">Feed · Prompts · Observations · Actions</button></div><button class="tl-toggle on">${cod('split-horizontal')} Group tabs</button></div>
+  <div class="tl-body"><div class="tl-pane tl-group">${column('tl', 'Feed', '8 entries', feedList, { weight: 1.38 })}${column('tl', 'Prompts', '3 asks', promptsList(scoped), { weight: .62 })}${rail('tl', 'Observations', '5 edits')}${rail('tl', 'Actions', '24 tool calls')}</div></div>`);
 
 // One PROCESSES row: state · shell id · its description · runtime and output volume.
 const procRow = (state, color, id, desc, meta) => `
@@ -690,168 +663,6 @@ const procRow = (state, color, id, desc, meta) => `
     <span style="color:var(--dim);min-width:0;overflow:hidden;white-space:nowrap">${desc}</span>
     <span class="mono" style="margin-left:auto;color:var(--faint);font-size:10px;flex:none">${meta}</span>
   </div>`;
-
-// The Overview's Fleet tab — every agent (worktree) in this project, its subagents, and the collisions
-// strip (0.8.0: folded in from the old Multitasking window; header is now the Fleet · Workflows nav).
-const multitaskingBody = `
-  <div style="display:flex;align-items:center;gap:14px;padding:9px 16px 0;border-bottom:1px solid var(--border);font-size:12px">
-    <span style="color:var(--faint);padding-bottom:8px">Sessions 4</span>
-    <span style="color:var(--ink);border-bottom:1.5px solid var(--accent);padding-bottom:8px">Workers 3</span>
-    <span style="color:var(--faint);padding-bottom:8px;white-space:nowrap">Processes <span style="color:var(--kept)">1/2</span></span>
-    <span style="color:var(--faint);padding-bottom:8px">Tasks 3</span>
-    <span style="color:var(--faint);padding-bottom:8px">Workflows 1</span>
-    <span style="margin-left:auto;display:flex;gap:14px;color:var(--faint);font-size:11px;padding-bottom:8px"><span>☐ Active only</span><span>Clear completed</span></span>
-  </div>
-  ${agentRow(phase('working', 'var(--blue)'), 'Validate the dataset', 'main', true, [.3, .6, .4, .8, .5, .9, .7, 1], 'var(--blue)', 15, 0, 1, 1)}
-  ${subRow(phase('working', 'var(--blue)'), 'Explore', 'maps the models layer', 'reading src/models/*.py', 0, 0)}
-  <div style="padding:4px 42px;color:var(--faint);font-size:11px">▸ 1 done</div>
-  ${agentRow(phase('blocked', 'var(--pending)'), 'Check model inputs', 'feat-x', false, [.5, .7, .3, .6, .8, .4, .6, .5], 'var(--pending)', 42, 7, 2, 1)}
-  ${agentRow(phase('done', 'var(--kept)'), 'Repair the loader', 'hotfix', false, [.4, .8, .6, .3, .7, .5, .2, .4], 'var(--kept)', 6, 0, null, null)}`;
-
-// One Sessions-tab row, as the Overview draws it: ● live / ○ past · the session's title · the agent (when
-// it is not Claude) and model chips · ± lines · what is left to review, edits, tokens and duration, then
-// the store size, which opens the store folder · the effort chip · when it was last active · and the row's
-// conversation, resolve (only with pending edits) and 🗑 delete buttons.
-const sChip = (text, color, ink = color) => `<span class="mono" style="flex:none;font-size:9.5px;border:1px solid ${color};color:${ink};border-radius:3px;padding:0 4px;white-space:nowrap">${text}</span>`;
-const sBtn = (text) => `<span style="flex:none;font-size:9.5px;border:1px solid var(--border2);border-radius:3px;padding:0 5px;color:var(--dim);white-space:nowrap">${text}</span>`;
-const sessionRow = (live, title, agent, model, stats, store, effort, when, reviewing, pending) => `
-  <div class="mt-trow${reviewing ? ' sel' : ''}" style="display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;padding:5px 16px;font-size:12px${reviewing ? ';background:var(--side);box-shadow:inset 2px 0 0 var(--accent)' : ''}">
-    <span style="color:var(--${live ? 'blue' : 'faint'});flex:none">${live ? '●' : '○'}</span>
-    <span style="color:var(--${reviewing ? 'ink' : 'dim'});min-width:0;overflow-wrap:anywhere">${title}</span>
-    ${agent ? sChip(agent, 'var(--pending)') : ''}${sChip(model, 'var(--pending)')}
-    <span class="mono" style="color:var(--faint);font-size:10px">${stats} · <span style="text-decoration:underline dotted;text-underline-offset:2px">${store}</span></span>
-    ${effort ? sChip(effort + ' effort', 'var(--border2)', 'var(--dim)') : ''}
-    <span class="mono" style="margin-left:auto;color:var(--faint);font-size:10.5px;flex:none">${when}${reviewing ? ' · reviewing' : ''}</span>
-    ${sBtn('conversation')}${pending ? sBtn('resolve') : ''}${sBtn('🗑')}
-  </div>`;
-// savedSessionHtml carries the machine and workspace; only a saved (not indexed) row can resolve there.
-const remoteSessionRow = (title, machine, model, workspace, when, pending, synced) => `
-  <div class="mt-trow" style="display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;padding:5px 16px;font-size:12px">
-    <span style="color:var(--faint);flex:none">○</span>
-    <span style="color:var(--dim);min-width:0;overflow-wrap:anywhere">${title}</span>
-    ${sChip('on ' + machine, 'var(--pending)')}${sChip(model, 'var(--pending)')}
-    <span class="mono" style="margin-left:auto;color:var(--faint);font-size:10.5px">${workspace} · ${when}</span>
-    ${pending ? `<span style="color:var(--pending);font-size:10px">${pending} pending</span>` : ''}
-    ${pending && !synced ? sBtn('resolve') : ''}
-  </div>`;
-// Overview MASTER-DETAIL — a left nav (Sessions · Workers · Processes · Tasks · Workflows) drives the
-// right change-map detail (session chip + Folders strip + file ledger). Self/orchestrator selected.
-const ovAgentRow = (dot, branch, self, bars, added, removed, sel) => `
-  <div style="padding:6px 12px;font-size:11.5px${sel ? ';background:var(--bg);box-shadow:inset 2px 0 0 var(--accent)' : ''}">
-    <div style="display:flex;align-items:center;gap:7px"><span class="dot" style="background:${dot}"></span>
-      <span>${branch === 'demo/pipeline' ? 'Validate data' : branch === 'feat-x' ? 'Check inputs' : 'Repair loader'}</span>
-      ${self ? '<span style="font-size:8px;color:var(--coral);border:1px solid var(--coral);border-radius:8px;padding:0 5px">self</span>' : ''}
-      <span style="margin-left:auto">${spark(bars, dot)}</span></div>
-    <div style="font-size:9px;color:var(--faint);padding-top:3px">lab · ${self ? 'claude · working' : branch === 'feat-x' ? 'codex · blocked' : 'codex · done'} · 12k tok · 2m</div>
-  </div>`;
-const overviewTabsBody = `
-  <div style="display:flex;align-items:stretch">
-    <div style="flex:0 0 35%;min-width:0;background:var(--side);border-right:1px solid var(--border)">
-      <div style="display:flex;flex-wrap:wrap;gap:4px 10px;padding:9px 12px 7px;border-bottom:1px solid var(--border);font-size:11px;line-height:1.5">
-        <span style="color:var(--faint);white-space:nowrap">Sessions 4</span>
-        <span style="color:var(--ink);border-bottom:1.5px solid var(--accent);padding-bottom:4px;white-space:nowrap">Workers 3</span>
-        <span style="color:var(--faint);white-space:nowrap">Processes <span style="color:var(--kept)">1/2</span></span>
-        <span style="color:var(--faint);white-space:nowrap">Tasks 3</span>
-        <span style="color:var(--faint);white-space:nowrap">Workflows 1</span>
-      </div>
-      ${ovAgentRow('var(--blue)', 'demo/pipeline', true, [.3, .6, .4, .8, .5, .9, .7, 1], 40, 3, true)}
-      ${ovAgentRow('var(--pending)', 'feat-x', false, [.5, .7, .3, .6, .8, .4, .6, .5], 42, 7, false)}
-      ${ovAgentRow('var(--kept)', 'hotfix', false, [.4, .8, .6, .3, .7, .5, .2, .4], 6, 0, false)}
-      <div style="font-size:9px;letter-spacing:.08em;color:var(--faint);font-weight:600;padding:9px 12px 2px;border-top:1px solid var(--border);margin-top:5px">WORKFLOWS</div>
-      <div style="display:flex;align-items:center;gap:7px;padding:5px 12px;font-size:11px">
-        <span class="dot" style="background:var(--blue);flex:none"></span>
-        <span style="color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">ship-release <span style="color:var(--faint)">3/5</span></span>
-        <span style="margin-left:auto;flex:none">${spark([.4, .5, .7, .6, .9, .5, .8, .6], 'var(--blue)')}</span>
-      </div>
-    </div>
-    <div style="flex:1;min-width:0">
-      <div style="display:flex;align-items:center;gap:9px;padding:10px 16px 6px;font-size:11.5px">
-        <span style="background:var(--side);border:1px solid var(--border2);border-radius:12px;padding:2px 11px;display:inline-flex;flex-wrap:wrap;gap:2px 9px;align-items:center;min-width:0">
-          <span class="mono" style="color:var(--ink)">demo <span style="color:var(--faint)">⑂demo/pipeline</span></span>
-          <span style="color:var(--faint)">·</span><span>${microscope}</span><span class="mono" style="color:var(--ink)">Debug /effort &amp; optimize</span>
-          <span style="color:var(--faint)">·</span><span style="color:var(--dim)">5 edits</span>
-          <span style="color:var(--pending)">2⧗</span><span style="color:var(--kept)">3✓</span>
-          <span style="color:var(--faint)">·</span><span style="color:var(--ink)">60%</span>
-        </span>
-      </div>
-      <div style="padding:0 16px">${cmCap('Folders')}</div>
-      <div style="display:flex;height:16px;border-radius:3px;overflow:hidden;margin:0 16px 10px">
-        ${cmSeg('var(--kept)', 'src/models')}${cmSeg('var(--kept)', 'src')}${cmSeg('var(--pending)', 'tests')}${cmSeg('var(--pending)', 'docs')}
-      </div>
-      <div style="padding:0 16px 8px">
-        ${cmCap('Files')}
-        ${cmRow('var(--pending)', 'USAGE.md', 'docs', 100, '+12', '1⧗', '14:42:07')}
-        ${cmRow('var(--pending)', 'test_pipeline.py', 'tests', 96, '+12', '1⧗', '14:41:12')}
-        ${cmRow('var(--kept)', 'dataset.py', 'src/models', 58, '+7', '', '14:38:55')}
-        ${cmRow('var(--kept)', 'features.py', 'src', 55, '+6', '', '14:36:20')}
-        ${cmSummary('', 2, 3, null, 4, 4)}
-      </div>
-    </div>
-  </div>`;
-
-// The Overview's title-bar toolbar — TWO rows (the 0.8.4 layout): a controls row on top (session name +
-// session-wide bulk + view controls), the four review AXES below. The controls row is labeled; the axes
-// row is color-coded ICONS only, each naming its verb on hover.
-
-// The Overview's Workflows tab — one row per multi-agent workflow run (informative name, state,
-// per-phase progress groups, agents with tokens·time·edits) over a matching sparkline.
-const wfRunRow = (dot, name, state, meta, bars, color) => `
-  <div style="display:flex;align-items:center;gap:9px;padding:7px 16px;font-size:12.5px">
-    <span class="dot" style="background:${dot};flex:none"></span>
-    <span style="color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${name}</span>
-    ${state}
-    <span style="margin-left:auto;display:flex;align-items:center;gap:13px;flex:none">
-      <span class="mono" style="font-size:11px;color:var(--dim);white-space:nowrap">${meta}</span>
-      ${spark(bars, color)}
-    </span>
-  </div>`;
-const wfSubRow = (glyph, text, meta) => `
-  <div style="display:flex;align-items:center;gap:8px;padding:3px 16px 3px 42px;font-size:11.5px">
-    <span style="color:var(--faint)">└</span>${glyph}
-    <span style="color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${text}</span>
-    <span class="mono" style="margin-left:auto;color:var(--faint);font-size:10.5px;white-space:nowrap">${meta}</span>
-  </div>`;
-const workflowsBody = `
-  <div style="display:flex;align-items:center;gap:14px;padding:9px 16px 0;border-bottom:1px solid var(--border);font-size:12px">
-    <span style="color:var(--faint);padding-bottom:8px">Sessions 4</span>
-    <span style="color:var(--faint);padding-bottom:8px">Workers 3</span>
-    <span style="color:var(--faint);padding-bottom:8px;white-space:nowrap">Processes <span style="color:var(--kept)">1/2</span></span>
-    <span style="color:var(--faint);padding-bottom:8px">Tasks 3</span>
-    <span style="color:var(--ink);border-bottom:1.5px solid var(--accent);padding-bottom:8px">Workflows 2</span>
-    <span style="margin-left:auto;display:flex;gap:14px;color:var(--faint);font-size:11px;padding-bottom:8px"><span>☐ Active only</span><span>Clear completed</span></span>
-  </div>
-  ${wfRunRow('var(--blue)', 'review-changes', phase('running', 'var(--blue)'), '3/5 phases · 41k tok · 12m', [.4, .5, .7, .6, .9, .5, .8, .6], 'var(--blue)')}
-  ${wfSubRow(`<span style="color:var(--kept);font-size:10px">●</span>`, 'Review — 2 agents', '✓ done · 18k tok · 6 edits')}
-  ${wfSubRow(`<span style="color:var(--blue);font-size:10px">●</span>`, 'Verify — verify:pipeline.py', 'running · 8k tok · 2m')}
-  ${wfRunRow('var(--kept)', 'seed-demo-tasks', phase('done', 'var(--kept)'), '2/2 phases · 23k tok · 4m', [.6, .8, .4, .7, .5, .3, .2, .1], 'var(--kept)')}
-  ${wfSubRow(`<span style="color:var(--kept);font-size:10px">●</span>`, 'Seed — 3 agents', '✓ done · 23k tok · 9 edits')}`;
-
-// The Overview's Tasks tab — the session's numbered task list (TaskCreate/TaskUpdate), newest first,
-// each row joined to its STRICT per-task rollup for live ± / edit counts; completed rows fold behind "N done".
-const taskRow = (glyph, color, num, title, sub, meta, strike) => `
-  <div style="display:flex;align-items:center;gap:9px;padding:6px 16px;font-size:12.5px">
-    <span style="color:${color};flex:none">${glyph}</span>
-    <span class="mono" style="color:var(--faint);font-size:11px;flex:none">#${num}</span>
-    <span style="color:var(--${strike ? 'faint' : 'ink'});${strike ? 'text-decoration:line-through;' : ''}white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${title}</span>
-    ${sub ? `<span style="color:var(--faint);font-style:italic;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto">${sub}</span>` : ''}
-    <span class="mono" style="margin-left:auto;color:var(--faint);font-size:10.5px;flex:none;white-space:nowrap">${meta}</span>
-  </div>`;
-const tasksBody = `
-  <div style="display:flex;align-items:center;gap:14px;padding:9px 16px 0;border-bottom:1px solid var(--border);font-size:12px">
-    <span style="color:var(--faint);padding-bottom:8px">Sessions 4</span>
-    <span style="color:var(--faint);padding-bottom:8px">Workers 3</span>
-    <span style="color:var(--faint);padding-bottom:8px;white-space:nowrap">Processes <span style="color:var(--kept)">1/2</span></span>
-    <span style="color:var(--ink);border-bottom:1.5px solid var(--accent);padding-bottom:8px">Tasks 3</span>
-    <span style="color:var(--faint);padding-bottom:8px">Workflows 1</span>
-    <span style="margin-left:auto;display:flex;gap:14px;color:var(--faint);font-size:11px;padding-bottom:8px"><span>☐ Active only</span><span>Clear completed</span></span>
-  </div>
-  <div style="font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);padding:8px 16px 2px">3 tasks · 2 done</div>
-  ${taskRow('◐', 'var(--blue)', 3, 'Write pipeline tests', 'Writing pipeline tests…', '<span style="color:' + gADD + '">+12</span> −0 · 1⧗', false)}
-  <div style="display:flex;align-items:center;gap:8px;padding:5px 16px;font-size:11px;color:var(--faint);border-top:1px solid var(--border)">
-    <span>2 done · hide</span><span>clear resolved in completed tasks</span>
-  </div>
-  ${taskRow('✓', 'var(--kept)', 2, 'Dataset validation', '', '<span style="color:' + gADD + '">+7</span> −0 · 3 edits', true)}
-  ${taskRow('✓', 'var(--kept)', 1, 'Feature scaling', '', '<span style="color:' + gADD + '">+6</span> <span style="color:' + gREM + '">−1</span> · 2 edits', true)}`;
 
 // ---------- scenes ----------
 const scenes = {
@@ -876,32 +687,36 @@ const scenes = {
   'layout': scene(1760, `
     <div class="window">
       <div class="titlebar"><span class="tl" style="background:#ff5f57"></span><span class="tl" style="background:#febc2e"></span><span class="tl" style="background:#28c840"></span><span class="t">demo — Visual Studio Code</span></div>
-      <div class="row" style="align-items:stretch; height:472px;">
+      <!-- VS Code centres the panel (workbench.panel.alignment is "center" by default): it spans the editor's width,
+           and the side bar runs beside both. -->
+      <div class="row" style="align-items:stretch; height:818px;">
         <div style="width:48px;background:var(--side);border-right:1px solid var(--border);display:flex;flex-direction:column;align-items:center;padding-top:12px;gap:20px;">
           <span style="opacity:.4">🗎</span><span style="opacity:.4">${icoSearch}</span>
           <span style="position:relative;font-size:18px">${microscope}<span style="position:absolute;right:-7px;bottom:-5px;background:var(--accent);color:#fff;border-radius:8px;font-size:9px;padding:0 4px;">3</span></span>
           <span style="opacity:.4">⚙</span>
         </div>
-        <div style="width:300px;background:var(--side);border-right:1px solid var(--border);">
+        <div style="width:300px;background:var(--side);border-right:1px solid var(--border);display:flex;flex-direction:column;">
           <div style="padding:10px 14px 2px;font-size:11px;color:var(--dim);letter-spacing:.06em;">OBSERVATORY TRACES</div>
-          ${reviewList}
-          <div class="viewhead" style="border-top:1px solid var(--border);">FILE HISTORY <span style="float:right;color:var(--faint)">features.py</span></div>
+          <div style="flex:1;min-height:0;overflow:hidden">${reviewList}</div>
+          <!-- File History starts folded (package.json "visibility": "collapsed"): VS Code keeps a folded view's header,
+               twistie and title, at the foot of the side bar under the expanded Review. -->
+          <div class="viewhead" style="border-top:1px solid var(--border);padding:6px 10px;"><span style="color:var(--faint);margin-right:6px">›</span>FILE HISTORY</div>
         </div>
-        <div style="flex:1;display:flex;flex-direction:column;">
+        <div style="flex:1;min-width:0;display:flex;flex-direction:column;">
           <div style="display:flex;background:var(--side);border-bottom:1px solid var(--border);">
             <div style="padding:8px 18px;background:var(--bg);border-right:1px solid var(--border);font-size:12.5px;">features.py</div>
           </div>
-          ${editorCode()}
-        </div>
-        <div style="width:400px;background:var(--side);border-left:1px solid var(--border);">
-          ${timelinePanel}
-        </div>
-      </div>
-      <div style="border-top:1px solid var(--border);background:var(--panel);">
-        <div class="paneltabs"><span>PROBLEMS</span><span>OUTPUT</span><span>TERMINAL</span><span class="on">OBSERVATORY DASHBOARDS</span></div>
-        <div class="row" style="align-items:stretch;height:212px;">
-          <div class="col" style="flex:1.55;border-right:1px solid var(--border);"><div class="colhead">OVERVIEW</div>${changeMapCol}</div>
-          <div class="col" style="flex:1;"><div class="colhead">STATS</div>${statsCol(34, 34).replace(/<div class="uhead uusage">[\s\S]*$/, '<div class="urow"><span class="lbl">ctx</span><span class="track"><span class="fill" style="width:39%;background:var(--kept)"></span></span><span class="pct" style="color:var(--kept)">39%</span><span class="sub">390k/1M</span></div>')}</div>
+          <div style="flex:1;min-height:0;overflow:hidden">${editorCode()}</div>
+          <!-- Both of OAK's panel containers are panel tabs; the workspace window focuses the Dashboards last. -->
+          <div style="border-top:1px solid var(--border);background:var(--panel)">
+            <div class="paneltabs"><span>PROBLEMS</span><span>OUTPUT</span><span>TERMINAL</span><span class="on">OBSERVATORY DASHBOARDS</span><span>OBSERVATORY TIMELINE</span></div>
+            <div class="row" style="align-items:stretch">
+              <div style="flex:1;min-width:0"><div class="colhead"><span style="color:var(--faint);margin-right:6px;display:inline-block;transform:rotate(90deg)">›</span>OVERVIEW</div>${overviewPanel(372)}</div>
+              <!-- Stats starts folded. A folded view in the panel's horizontal pane view is a full-height strip as wide as a
+                   header, with its title hidden and only its twistie (VS Code paneview.css, paneviewlet.css). -->
+              <div style="flex:0 0 22px;border-left:1px solid var(--border);display:flex;justify-content:center;padding-top:9px;color:var(--faint);font-size:12px">›</div>
+            </div>
+          </div>
         </div>
       </div>
       <div class="statusbar">
@@ -1001,78 +816,36 @@ const scenes = {
       ${fileHistoryCol}
     </div>`),
 
-  // J. 0.8.0 — the Overview's Fleet tab: every agent (worktree) in this project, its subagents, collisions.
-  'multitasking': scene(820, `
-    <div class="window" style="padding-bottom:8px;">
-      ${multitaskingBody}
-    </div>`),
+  // J. the Overview's lists with Active only off, so finished workers and the subagent count show.
+  'multitasking': scene(1100, `<div class="window">${overviewSide(400, { activeOnly: false })}</div>`),
 
-  // J2. 0.8.7 — the Prompts window: the session as the conversation, one row per ask, each with what
-  //     it produced. The ask is never clipped — it wraps over as many lines as it takes. Selecting one
-  //     scopes the Overview beside it (the scoped row is outlined, and its scope bar appears there). Its tab counts the
-  //     asks; the line under the strip says the rest.
-  'prompts': scene(700, `
-    <div class="window" style="padding-bottom:8px;">
-      <div style="display:flex;flex-wrap:wrap;gap:4px;padding:10px 16px 0">${tlTab('Feed', 0, false)}${tlTab('Prompts', '6 asks', true)}${tlTab('Observations', 0, false)}${tlTab('Actions', 0, false)}</div>
-      <div class="mono" style="border-top:1px solid var(--border);padding:6px 16px 5px;font-size:10px;color:var(--faint)">4 with edits · 71 edits</div>
-      <div style="font-size:10.5px;color:var(--faint);padding:0 16px 8px;line-height:1.45;border-bottom:1px solid var(--border)">What you asked for, in order. Select one to scope the Overview beside it — its fleet, runs, tasks, shells and change map narrow to the work that ask caused.</div>
-      ${promptRow(6, '14:43:10', '', '', 'add a Processes tab so I can see the shells that are still running, and let me click one to follow its output', '2 tool calls · 41k tok', '~4m', false)}
-      ${promptRow(5, '', '+412 −96', '31 edits · 8f · 3fo · 12 pending', 'the loader is still reading the whole file into memory — stream it instead, and add a test that fails on the old behaviour', '190k tok · 2 tasks · 1 subagent · 1 shell', '22m', true,
-        'Right — the loader reads the file whole before yielding. I switched it to a streaming reader that emits one record at a time, and added a test that pins the old eager behaviour as a failure. Two call sites needed the iterator form; both updated.')}
-      ${promptRow(4, '', '', '', 'yes, that reading is right', 'no edits — a question or a decision · 6k tok', '40s', false)}
-      ${promptRow(3, '', '+188 −41', '18 edits · 5f · 2fo', 'split the training loop out of models.py — it has grown into two things', '120k tok · 3 tasks · 1 workflow run', '31m', false)}
-      ${promptRow(2, '', '+94 −12', '9 edits · 3f · 1fo', 'add type hints to the dataset module', '58k tok · 1 task', '11m', false)}
-      ${promptRow(1, '', '+220 −18', '13 edits · 6f · 4fo · 3 pending', 'set up the project: a package layout, a test runner, and the smallest CI that runs it', '210k tok · 4 tasks · 2 shells', '18m', false)}
-    </div>`),
+  // J2. the grouped Timeline with ask #1 selected (it scopes the Overview beside it) and its response open.
+  'prompts': scene(1000, `<div class="window">${timelinePanel(560, true)}</div>`),
 
-  // K. 0.8.0 — Overview master-detail: Fleet · Workflows left nav + the change-map detail (right).
-  'overview-workflows': scene(820, workflowsBody),
-  'overview-tasks': scene(820, tasksBody),
-  'overview-tabs': scene(860, `
-    <div class="window" style="padding-bottom:10px;">
-      ${overviewTabsBody}
-    </div>`),
+  // K. the whole Overview as it first opens, then its lists with the Workflows or the Tasks rail opened.
+  'overview-workflows': scene(1240, `<div class="window">${overviewSide(400, { activeOnly: false, opened: 'Workflows' })}</div>`),
+  'overview-tasks': scene(1240, `<div class="window">${overviewSide(400, { activeOnly: false, opened: 'Tasks' })}</div>`),
+  'overview-tabs': scene(1240, `<div class="window">${overviewPanel(480)}</div>`),
 
-  // L. the Sessions tab: machine state, then Auto, then one newest-first list across machines and
-  //    workspaces. Remote rows carry their machine badge; live and reviewing remain separate marks.
-  'sessions': scene(900, `
-    <div class="window" style="padding-bottom:10px;">
-      <div class="viewhead" style="padding-top:12px;">OVERVIEW · SESSIONS <span style="float:right;color:var(--faint)">6 sessions</span></div>
-      <div style="font-size:10.5px;color:var(--faint);padding:0 16px 8px;line-height:1.45;border-bottom:1px solid var(--border)">Sessions from every machine, newest activity first. Search, Active and Sort cover the whole list; select a session to review it.</div>
-      <div class="mt-scope" style="font-size:10px;line-height:1.35;color:var(--dim);border-left:2px solid var(--border);padding:2px 0 2px 6px;margin:5px 16px">laptop · read 14:42:58 (1)</div>
-      <div class="mt-scope" style="font-size:10px;line-height:1.35;color:var(--dim);border-left:2px solid var(--border);padding:2px 0 2px 6px;margin:5px 16px">build-box · from its records, synced 14:40:02 (1)</div>
-      <div class="mt-trow" style="display:flex;align-items:center;gap:9px;padding:5px 16px;font-size:12px">
-        <span style="color:var(--faint);flex:none">○</span>
-        <span style="color:var(--dim)">Auto — newest session in this workspace</span>
-      </div>
-      ${sessionRow(true, 'Extend the training pipeline', '', 'Opus 5', '<span style="color:var(--kept)">+412</span> <span style="color:var(--reverted)">−96</span> · <span style="color:var(--pending)">5 pending</span> · 14 edits · 190k tok · 22m', '3.1 MB', 'xhigh', '14:43:10', true, true)}
-      ${remoteSessionRow('Check the training artifacts', 'build-box', 'gpt-6', '~/projects/training', '14:38:22', 2, true)}
-      ${sessionRow(false, 'Explain the dataset validation rules', 'codex', 'gpt-6', '0 edits · 12k tok · 4m', '88 KB', '', '14:20:05', false, false)}
-      ${remoteSessionRow('Tighten the dataset checks', 'laptop', 'Sonnet 5', '~/projects/data-tools', '13:10:44', 1, false)}
-      ${sessionRow(false, 'Split the training loop out of models.py', '', 'Opus 5', '<span style="color:var(--kept)">+188</span> <span style="color:var(--reverted)">−41</span> · <span style="color:var(--kept)">✓</span> · 8 edits · 120k tok · 31m', '1.4 MB', 'high', '12:41:07', false, false)}
-      ${sessionRow(false, 'Add type hints to the dataset module', '', 'Sonnet 5', '<span style="color:var(--kept)">+94</span> <span style="color:var(--reverted)">−12</span> · <span style="color:var(--kept)">✓</span> · 4 edits · 58k tok · 11m', '640 KB', '', 'Sep 25 16:05', false, false)}
-    </div>`),
+  // L. the Sessions column, the other lists folded to rails: machine state, then Auto, then one newest-first list
+  //    across machines and workspaces (renderSessions). Remote rows carry their machine badge; the dot marks the
+  //    live session and the highlight the one under review. Active only is off, so finished sessions show.
+  'sessions': scene(900, `<div class="window">${view('overview', 372, `<div class="ov"><div class="ov-nav" style="flex:1;border:0">
+    <div class="ov-navtabrow"><div class="ov-navtabs"><button class="ov-tab on">Sessions · Workers · Processes · Tasks · Workflows<span class="ov-tn hot">4 · 3 · 1/2 · 3 · 2</span></button></div><button class="ov-tb ov-toggle on">${cod('split-horizontal')} Group tabs</button></div>
+    <div class="ov-ctl"><label class="mt-toggle"><input type="checkbox"> Active only</label><button class="mt-clear">Clear completed</button></div>
+    <div class="ov-pane ov-group">${column('ov', 'Sessions', 4, `
+      <div class="mt-scope">laptop · read 14:42:58 (1)</div>
+      <div class="mt-scope">build-box · from its records, synced 14:40:02 (1)</div>
+      ${autoRow}
+      ${sessRow({ glyph: '●', title: 'Extend the training pipeline', badges: ['Opus 5'], added: 412, removed: 96, pending: 5, facts: '14 edits · 190k tok · 22m', size: '3.1 MB', effort: 'xhigh', when: '14:43:10', reviewing: true })}
+      ${savedSessRow({ title: 'Check the training artifacts', machine: 'build-box', model: 'gpt-6', workspace: '~/projects/training', when: '14:38:22' })}
+      ${sessRow({ glyph: '○', title: 'Explain the dataset validation rules', badges: ['codex', 'gpt-6'], facts: '0 edits · 12k tok · 4m', size: '88 KB', when: '14:20:05' })}
+      ${savedSessRow({ title: 'Tighten the dataset checks', machine: 'laptop', model: 'Sonnet 5', workspace: '~/projects/data-tools', when: '13:10:44', pending: 1 })}
+      ${sessRow({ glyph: '○', title: 'Split the training loop out of models.py', badges: ['Opus 5'], added: 188, removed: 41, facts: '8 edits · 120k tok · 31m', size: '1.4 MB', effort: 'high', when: '12:41:07' })}
+      ${sessRow({ glyph: '○', title: 'Add type hints to the dataset module', badges: ['Sonnet 5'], added: 94, removed: 12, facts: '4 edits · 58k tok · 11m', size: '640 KB', when: 'Sep 25 16:05' })}`, { fold: false })}${rail('ov', 'Workers', 3)}${rail('ov', 'Processes', '1/2', { hot: true })}${rail('ov', 'Tasks', 3)}${rail('ov', 'Workflows', 2)}</div></div></div>`)}</div>`),
 
-  // L2. 0.8.7 — the FEED under whatever the nav selected: a live tail while the thing is still working,
-  //     an audit log the moment it has finished (fetched once, never re-polled).
-  'feed': scene(820, `
-    <div class="window" style="padding-bottom:10px;">
-      <div class="viewhead" style="padding-top:12px;">TIMELINE · FEED <span style="float:right;color:var(--faint)">following: docs-writer</span></div>
-      <div style="font-size:10.5px;color:var(--faint);padding:0 16px 8px;line-height:1.45;border-bottom:1px solid var(--border)">The Timeline Feed tab: the conversation as it happened — your prompts, the agent's replies and thinking, every tool call — or what the Overview's pick (an agent, run, task, or shell) is doing, read from the file it writes. A finished selection reads the same way and is labeled an audit log — it is fetched once, because a record that can no longer change costs nothing to keep.</div>
-      <div style="display:flex;align-items:center;gap:9px;padding:8px 16px 4px;font-size:11.5px">
-        <span class="dot" style="background:var(--blue)"></span><span style="color:var(--ink)">docs-writer</span>
-        <span style="font-size:9px;border:1px solid var(--border2);border-radius:99px;padding:0 7px;color:var(--blue)">live · 14:41:12</span>
-        <span style="margin-left:auto;color:var(--faint);font-size:10px" class="mono">18 entries · 3 not shown</span>
-      </div>
-      ${promptBand('14:40:58', '#2', 'Document the scaling change and run the tests.')}
-      ${saidRow('14:41:00', 'thinking', 'The usage doc describes the old in-place behaviour; fix that first, then run the suite.', true)}
-      ${saidRow('14:41:01', 'said', 'I will update the usage doc and run the tests.', false)}
-      ${feedRow('14:41:02', 'Read', 'src/models/dataset.py', false)}
-      ${feedRow('14:41:04', 'Grep', '"def scale\\("', false)}
-      ${feedRow('14:41:09', 'Write', 'docs/USAGE.md', false, ['@@ -12,2 +12,3 @@', '-`scale(df)` normalises in place.', '+`scale(df)` returns a copy;', '+pass `inplace=True` to mutate.'])}
-      ${feedRow('14:41:12', '$', 'python -m pytest -q', true)}
-      ${saidRow('14:41:14', 'said', 'The doc now says <code>scale()</code> returns a copy. One test fails on the old in-place call — fixing it next.', false)}
-    </div>`),
+  // L2. the grouped Timeline, its Feed following the session under review.
+  'feed': scene(1000, `<div class="window">${timelinePanel(560, false)}</div>`),
 
   // L3. 0.8.7 — background shells: what run_in_background left running, after the call scrolled away.
   'processes': scene(820, `
@@ -1155,14 +928,14 @@ Please explain what this change does and whether it looks correct.</div>
 // ---------- render ----------
 // per-scene capture box (width = sceneW + 48px body padding; the height only has to exceed the window's)
 const SIZE = {
-  layout: '1808,910',
+  layout: '1808,960',
   'win-actions': '1248,360', 'win-observations': '1228,288', 'win-stats': '1168,548',
   stats: '808,540', 'inline-review': '1028,400', observations: '1028,368',
   cli: '948,760', conflict: '928,420', diffs: '1028,330', 'stacked-diffs': '1028,1040', 'traces-sidebar': '428,466', spotlight: '1028,400',
   'file-history': '768,130',
-  multitasking: '868,480', 'overview-tabs': '908,400', prompts: '748,700',
-  'overview-workflows': '868,320', 'overview-tasks': '868,300',
-  sessions: '948,430', feed: '868,590', processes: '868,205', chat: '908,640', demo: '1008,900',
+  multitasking: '1148,480', 'overview-tabs': '1288,560', prompts: '1048,640',
+  'overview-workflows': '1288,480', 'overview-tasks': '1288,480',
+  sessions: '948,470', feed: '1048,640', processes: '868,205', chat: '908,640', demo: '1008,900',
 };
 const tmp = mkdtempSync(join(tmpdir(), 'obs-media-')); // one per run: concurrent renders never share it
 // Optional scene filter: `node scripts/render-media.mjs stacked-diffs diffs` renders only those.
@@ -1184,13 +957,13 @@ for (const [name, html] of Object.entries(scenes)) {
 }
 
 // Full-window mockups authored as standalone .src.html (their own PyCharm/JetBrains New-UI styling,
-// which the shared VS Code scene bits above don't cover). Each sets its own 1568x830 body size.
+// which the shared VS Code scene bits above don't cover). Each sets its own body size.
 for (const name of ['pyc-layout']) {
   if (htmlOnly || (only.length && !only.includes(name))) continue;
   const png = capturePng(CHROME, [
     '--headless', '--disable-extensions', '--disable-gpu', '--no-sandbox', '--ozone-platform=headless', '--default-background-color=00000000',
     '--force-device-scale-factor=2', '--hide-scrollbars',
-    '--window-size=1900,860',
+    '--window-size=1900,1030',
     `file://${join(OUT, `${name}.src.html`)}`,
   ]);
   writeFileSync(join(OUT, `${name}.png`), png);

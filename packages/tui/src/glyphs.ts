@@ -403,6 +403,23 @@ export function agentStateFace(st: AgentState, g: Glyphs): { glyph: string; labe
 export const surfaces = (): Surfaces => activeSurfaces.surfaces;
 export const inks = (): Inks => activeSurfaces.inks;
 
+/** SGR parameters for a hue or an ink of the theme in force, as text colour or (`ground`) as a ground: `38;2;…`, `38;5;…`
+ *  or the 16-colour code; empty without colour. For renderers that build their own sequences (the session docs pane). */
+export function hueParams(key: InkKey, depth: ColorDepth | string, ground = false): string {
+  if (depth === 'none') return '';
+  const w = key === 'text' || key === 'muted' || key === 'faint' ? activeSurfaces.inks[key] : activePalette[key];
+  const layer = ground ? 48 : 38;
+  return depth === 'truecolor' ? `${layer};2;${w.rgb}` : depth === '256' ? `${layer};5;${w.c256}` : String(w.c16 + (ground ? 10 : 0));
+}
+
+/** SGR parameters for a surface of the theme in force, as a ground or (`ink`) as text colour; empty with 16 colours or
+ *  none, which have no ground worth using (see `paint`). */
+export function surfaceParams(key: SurfaceKey, depth: ColorDepth | string, ink = false): string {
+  if (depth !== 'truecolor' && depth !== '256') return '';
+  const g = activeSurfaces.surfaces[key];
+  return depth === 'truecolor' ? `${ink ? 38 : 48};2;${g.rgb}` : `${ink ? 38 : 48};5;${g.c256}`;
+}
+
 /**
  * The ground a user's own prompt sits on: the grey the claude and codex CLIs paint behind the user's
  * turns. It opens a span; the caller pads what it covers (a pane's row, or the inside of the

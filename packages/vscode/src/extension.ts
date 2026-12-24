@@ -1,7 +1,7 @@
 /**
  * OAK — VS Code front-end.
  *
- * A sidebar over the SAME git-free store the CLI uses (~/.claude/claude-observatory/<session>/), so
+ * A sidebar over the SAME git-free store the CLI uses (~/.claude/oak/<session>/), so
  * undo/keep in either surface show up in the other. Reads the store + drives the shared surgical
  * undo engine from @oak-observatory/core. Capture itself is done by the hooks — this is review UI.
  */
@@ -503,6 +503,7 @@ class ReviewComments implements vscode.Disposable {
       vscode.window.showWarningMessage('OAK: this line is not part of a reviewable agent edit.');
       return;
     }
+    if (refuseOnCopy(session)) return;
     const line = (reply.thread.range?.start.line ?? 0) + 1; // core lines are 1-based; 0 = file-level
     let c: ReturnType<typeof core.addComment>;
     try {
@@ -933,7 +934,7 @@ class EditPeek implements vscode.Disposable {
 
   async keep(): Promise<void> {
     const s = currentSession();
-    if (this.edit && s) {
+    if (this.edit && s && !refuseOnCopy(s)) {
       const id = this.edit.id;
       core.keepGroup(s, id); // keep the whole same-code review unit
       await this.afterResolve(s, id);
@@ -942,7 +943,7 @@ class EditPeek implements vscode.Disposable {
 
   async undo(): Promise<void> {
     const s = currentSession();
-    if (this.edit && s) {
+    if (this.edit && s && !refuseOnCopy(s)) {
       const id = this.edit.id;
       await undoOne(s, id);
       await this.afterResolve(s, id);
@@ -1509,6 +1510,7 @@ async function withBulkScope(sess: unknown, run: (session: string) => void | Pro
     );
     return;
   }
+  if (refuseOnCopy(s)) return;
   await run(s);
   // force: this just changed the counts every panel is showing. An unforced refresh is dropped by the
   // Overview's 3s coalescing window, and the spawn already in flight was started BEFORE the mutation, so
@@ -3536,7 +3538,7 @@ function changeMapShell(): string {
   .ov-search-inp::placeholder { color: var(--vscode-input-placeholderForeground, var(--vscode-descriptionForeground)); }
   .ov-nb.on { border-color: var(--mt-agent); color: var(--vscode-foreground); }
   .ov-nb.on .codicon { color: var(--mt-agent); }
-  #ov-filter-lbl, #ov-sort-lbl { max-width:42vw; overflow:hidden; text-overflow:ellipsis; }
+  #ov-filter-lbl, #ov-sort-lbl { max-width:42vw; white-space:normal; overflow-wrap:anywhere; }
   .ov-drop-anchor { position:relative; display:inline-flex; }
   .ov-filterdrop { position:absolute; top:100%; right:0; margin-top:4px; z-index:40; min-width:170px; max-height:60vh; overflow:auto;
     background: var(--vscode-editorWidget-background, var(--vscode-editor-background)); border:1px solid var(--vscode-editorWidget-border, var(--cm-border));
@@ -3587,14 +3589,14 @@ function changeMapShell(): string {
     .ov-nav .ov-list { overflow-y:auto; }
     /* Stacked, never shrunk: three 150px columns do not fit a side-bar width, and narrowing them would
        clip the names they exist to show. Each column keeps its own scrolling list. */
-    .ov-group { flex-direction:column; }
+    .ov-nav .ov-group { flex-direction:column; }
     /* Stacked, the reader's dragged widths mean nothing (they are widths), so every column takes an
        equal share again and the dividers go away with them. */
-    .ov-groupcol { min-width:0; flex:1 1 0; }
+    .ov-nav .ov-groupcol { min-width:0; flex:1 1 0; }
     .ov-cgutter { display:none; }
-    .ov-group .ov-groupcol.rail { flex:0 0 auto; }
-    .ov-groupcol.rail .ov-rail { writing-mode:horizontal-tb; height:auto; padding:4px 6px; }
-    .ov-groupcol + .ov-groupcol { border-left:none; padding-left:0; border-top:1px solid var(--cm-border); padding-top:6px; }
+    .ov-nav .ov-group .ov-groupcol.rail { flex:0 0 auto; min-width:0; }
+    .ov-nav .ov-groupcol.rail .ov-rail { writing-mode:horizontal-tb; height:auto; padding:4px 6px; }
+    .ov-nav .ov-groupcol + .ov-groupcol { border-left:none; padding-left:0; border-top:1px solid var(--cm-border); padding-top:6px; }
     .ov-tab { padding:3px 8px; }
     .ov-toolbar { gap:3px; padding:4px 6px; }
     .ov-tb, .ov-nb { padding:2px 7px; }
@@ -3630,7 +3632,7 @@ function changeMapShell(): string {
      reader is looking for. The step's TEXT lives in the tour window; repeating it in here as well was
      one sentence of duplication for seven pixels of every panel, so it is gone. */
   .ov-ring { outline:2px solid var(--vscode-charts-blue, #4c8bf5); outline-offset:1px; border-radius:3px; }
-  .ov-tab { flex:none; display:flex; align-items:center; gap:6px; background:transparent; border:1px solid var(--cm-border); border-radius:5px 5px 0 0; border-bottom:2px solid transparent; color: var(--vscode-descriptionForeground); font:inherit; font-size:11px; padding:4px 12px; cursor:pointer; white-space:nowrap; }
+  .ov-tab { flex:0 1 auto; min-width:0; display:flex; flex-wrap:wrap; align-items:center; gap:6px; background:transparent; border:1px solid var(--cm-border); border-radius:5px 5px 0 0; border-bottom:2px solid transparent; color: var(--vscode-descriptionForeground); font:inherit; font-size:11px; padding:4px 12px; cursor:pointer; white-space:normal; overflow-wrap:anywhere; }
   .ov-tab:hover { background: var(--vscode-list-hoverBackground, rgba(127,127,127,0.12)); }
   .ov-tab.on { color: var(--vscode-foreground); border-bottom-color: var(--mt-working); background: var(--vscode-list-activeSelectionBackground, rgba(80,120,200,0.18)); }
   .ov-tn { font-family: var(--cm-mono); font-size:9px; opacity:0.72; font-variant-numeric:tabular-nums; }
@@ -3638,13 +3640,13 @@ function changeMapShell(): string {
   .ov-tn.hot { color: var(--mt-done); opacity:1; }
   .ov-ctl { display:flex; align-items:center; gap:8px; margin-bottom:5px; flex:none; flex-wrap:wrap; }
   .ov-pane { flex:1; min-height:0; display:flex; flex-direction:column; }
-  /* Grouped nav: one pane, its members side by side. min-width is the same 150px floor the nav itself
-     uses — below it a session name cannot be read, and this product wraps or tooltips rather than
-     truncating, so the narrow branch STACKS these columns instead of squeezing them.
+  /* Grouped nav: keep the readable 150px floor and wrap whole columns when their combined floors
+     exceed this pane's width (which depends on the split and how many rails are open, not the window).
+     The group scrolls vertically when its wrapped rows need more height than the panel gives it.
      --ov-cw is the column's share of the group, dragged on the divider and remembered in webview state;
      the floor above is what the drag clamps against. */
-  .ov-group { flex-direction:row; gap:8px; }
-  .ov-groupcol { flex: var(--ov-cw, 1) 1 0; min-width:150px; min-height:0; display:flex; flex-direction:column; position:relative; }
+  .ov-group { flex-direction:row; flex-wrap:wrap; overflow-y:auto; gap:8px; }
+  .ov-groupcol { flex: var(--ov-cw, 1) 1 0; min-width:150px; min-height:0; max-height:100%; display:flex; flex-direction:column; position:relative; }
   .ov-groupcol + .ov-groupcol { border-left:1px solid var(--cm-border); padding-left:8px; }
   /* The divider between two columns. An absolutely-positioned OVERLAY on the column's left edge rather
      than a sibling element, so the adjacent-sibling rule above still sees the columns as adjacent — a
@@ -3658,7 +3660,7 @@ function changeMapShell(): string {
      untouched while folded, so restoring gives back the width they set rather than an equal share. */
   .ov-group .ov-groupcol.rail { flex:0 0 28px; min-width:28px; padding-left:0; overflow:hidden; }
   .ov-groupcol .ov-rail { display:none; }
-  .ov-groupcol.rail .ov-rail { display:flex; align-items:center; justify-content:flex-start; gap:6px; width:100%; height:100%; background:transparent; border:0; color: var(--vscode-descriptionForeground); font:inherit; font-size:9px; letter-spacing:.6px; text-transform:uppercase; cursor:pointer; padding:6px 0; writing-mode:vertical-rl; }
+  .ov-groupcol.rail .ov-rail { display:flex; flex:1; align-items:center; justify-content:flex-start; gap:6px; width:100%; background:transparent; border:0; color: var(--vscode-descriptionForeground); font:inherit; font-size:9px; letter-spacing:.6px; text-transform:uppercase; cursor:pointer; padding:6px 0; writing-mode:vertical-rl; }
   .ov-groupcol.rail .ov-rail:hover { color: var(--vscode-foreground); background: var(--vscode-list-hoverBackground, rgba(127,127,127,0.12)); }
   .ov-groupcol.rail .ov-ghead, .ov-groupcol.rail .ov-list, .ov-groupcol.rail .ov-cgutter { display:none; }
   .ov-cfold { margin-left:auto; flex:none; background:transparent; border:0; color: var(--vscode-descriptionForeground); font:inherit; line-height:1; padding:0 2px; cursor:pointer; }
@@ -3700,7 +3702,7 @@ function changeMapShell(): string {
   .mt-diff.sm { font-size:9px; }
   .mt-add { color: var(--mt-done); }
   .mt-rem { color: var(--mt-warn); }
-  .mt-meta { font-family: var(--cm-mono); font-size:9px; color: var(--vscode-descriptionForeground); flex:none; white-space:nowrap; }
+  .mt-meta { font-family: var(--cm-mono); font-size:9px; color: var(--vscode-descriptionForeground); flex:0 1 auto; max-width:100%; white-space:normal; overflow-wrap:anywhere; }
   .mt-store { cursor:pointer; text-decoration:underline dotted; text-underline-offset:2px; }
   .mt-store:hover { color: var(--vscode-textLink-foreground); }
   #ov-store-size { font-family: var(--cm-mono); font-size:10px; opacity:.75; margin-left:2px; }
@@ -3779,8 +3781,8 @@ function changeMapShell(): string {
   .mt-proc { border:1px solid var(--cm-border); border-radius:5px; margin-bottom:5px; padding:5px 7px; cursor:pointer; }
   .mt-proc:hover { background: var(--vscode-list-hoverBackground, rgba(127,127,127,0.08)); }
   .mt-proc.sel { border-color: var(--cm-accent); background: var(--vscode-list-activeSelectionBackground, rgba(80,120,200,0.14)); }
-  .mt-pid { font-family: var(--cm-mono); font-size:10px; color: var(--vscode-foreground); flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; }
-  .mt-pcmd { font-size:9.5px; color: var(--vscode-descriptionForeground); margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .mt-pid { font-family: var(--cm-mono); font-size:10px; color: var(--vscode-foreground); flex:0 1 auto; min-width:0; overflow-wrap:anywhere; }
+  .mt-pcmd { font-size:9.5px; color: var(--vscode-descriptionForeground); margin-top:2px; white-space:normal; overflow-wrap:anywhere; }
   /* The prompt SCOPE bar — this panel is filtered to one ask (picked in the Prompts window beside it).
      The ask is named IN FULL and wraps over as many lines as it needs: the whole point of the bar is
      that you can see which question you are looking at the answer to. */
@@ -3799,12 +3801,12 @@ function changeMapShell(): string {
   /* metrics line under the name: sparkline · ±diff · N ag · tokens · time · edits (indented past the caret) */
   .mt-wmet { display:flex; align-items:center; gap:7px; flex-wrap:wrap; padding:3px 3px 1px 22px; }
   .mt-wmet .mt-spark { margin-left:0; }
-  .mt-wmeta { font-family: var(--cm-mono); font-size:10px; color: var(--vscode-descriptionForeground); white-space:nowrap; flex:none; }
+  .mt-wmeta { font-family: var(--cm-mono); font-size:10px; color: var(--vscode-descriptionForeground); white-space:normal; overflow-wrap:anywhere; max-width:100%; flex:0 1 auto; }
   .mt-wsub { padding:0 3px 1px 21px; font-family: var(--cm-mono); font-size:9px; color: var(--vscode-descriptionForeground); opacity:0.8; }
   .mt-wphs { padding:1px 3px 2px 21px; font-size:9.5px; color: var(--vscode-descriptionForeground); font-variant-numeric:tabular-nums; }
   .mt-wphg { padding:3px 3px 1px 20px; font-size:9px; text-transform:uppercase; letter-spacing:0.05em; color: var(--vscode-foreground); }
   .mt-wpn { font-family: var(--cm-mono); opacity:0.75; text-transform:none; letter-spacing:0; }
-  .mt-wag { display:flex; align-items:center; gap:6px; padding:1px 3px 1px 28px; font-size:11px; }
+  .mt-wag { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:1px 3px 1px 28px; font-size:11px; }
   .mt-wat { color: var(--vscode-foreground); overflow-wrap:anywhere; flex:0 1 auto; min-width:64px; }
 
   /* right DETAIL — the change-map for the selected nav item */
@@ -3849,28 +3851,32 @@ function changeMapShell(): string {
   /* Expanded, a repo-wide session runs to dozens of rows — cap it at five and scroll, so opening the
      folders never pushes the file ledger out of view. */
   .cm-strip.open { max-height:89px; overflow-y:auto; }
-  .cm-sg { border:0; padding:0 4px; cursor:pointer; height:17px; flex:1 1 86px; display:flex; align-items:center; justify-content:center; overflow:hidden; min-width:0; }
+  .cm-sg { border:0; padding:0 4px; cursor:pointer; min-height:17px; flex:1 1 86px; display:flex; align-items:center; justify-content:center; min-width:0; }
   .cm-sgx { font-family: var(--cm-mono); font-size:9px; font-weight:600; color: var(--vscode-descriptionForeground); background: var(--vscode-editorWidget-background, rgba(127,127,127,0.22)); }
   .cm-sgx:hover { color: var(--vscode-foreground); }
   .cm-sg.sel { outline:1px solid var(--vscode-foreground); outline-offset:-1px; }
-  .cm-sl { font-size:9px; color:rgba(0,0,0,.78); font-family: var(--cm-mono); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:600; }
+  .cm-sl { font-size:9px; color:rgba(0,0,0,.78); font-family: var(--cm-mono); white-space:normal; overflow-wrap:anywhere; min-width:0; font-weight:600; }
   /* ranked ledger */
   .cm-ledger { flex:1; overflow-y:auto; min-height:0; }
   /* "N min ago" to the left of each file — dim, fixed width so the filenames align. */
   .cm-age { flex:none; width:66px; text-align:right; padding-right:8px; color:var(--vscode-descriptionForeground); opacity:.75; font-variant-numeric:tabular-nums; white-space:nowrap; }
-  .cm-row { display:flex; align-items:center; gap:6px; width:100%; background:transparent; border:0; color:inherit; font:inherit; padding:2px 3px; cursor:pointer; text-align:left; border-radius:3px; }
+  .cm-row { display:flex; flex-wrap:wrap; align-items:center; gap:6px; width:100%; background:transparent; border:0; color:inherit; font:inherit; padding:2px 3px; cursor:pointer; text-align:left; border-radius:3px; }
   .cm-row:hover { background: var(--vscode-list-hoverBackground, rgba(127,127,127,0.12)); }
   .cm-dot { width:6px; height:6px; border-radius:2px; flex:none; }
   /* WRAPS, never ellipses (the no-truncation rule; a narrow panel showed clipped
      names beside free width) — long names take a second line inside the row. */
-  .cm-fn { font-family: var(--cm-mono); font-size:10px; white-space:normal; overflow-wrap:anywhere; flex:0 1 auto; min-width:120px; }
+  .cm-fn { font-family: var(--cm-mono); font-size:10px; white-space:normal; overflow-wrap:anywhere; flex:0 1 auto; min-width:min(120px, 100%); }
   .cm-ag { color: var(--cm-agent); font-size:7px; margin-left:3px; }
   .cm-rk { color: var(--cm-risk); font-size:9px; margin-left:3px; }
-  .cm-md { font-size:8.5px; color: var(--vscode-descriptionForeground); white-space:nowrap; flex:none; }
+  .cm-md { font-size:8.5px; color: var(--vscode-descriptionForeground); white-space:normal; overflow-wrap:anywhere; min-width:0; max-width:100%; flex:0 1 auto; }
+  /* The counts and the three buttons each wrap as one unit, so a narrow ledger never leaves one
+     number or one button alone on a line. */
+  .cm-nums, .cm-acts { display:inline-flex; align-items:center; gap:6px; flex:none; }
   .cm-n { font-family: var(--cm-mono); font-size:9px; width:40px; text-align:right; flex:none; font-variant-numeric:tabular-nums; color: var(--vscode-descriptionForeground); }
   .cm-pd { font-family: var(--cm-mono); font-size:9px; width:30px; text-align:right; flex:none; font-variant-numeric:tabular-nums; }
-  /* The name is the click target; the row is a container, so its two action buttons are valid markup. */
-  .cm-open { display:flex; align-items:center; gap:6px; flex:1; min-width:0; background:transparent; border:0; color:inherit; font:inherit; padding:0; cursor:pointer; text-align:left; }
+  /* Wrap the target as a readable unit before metrics, then wrap its name and folder inside it.
+     A zero basis let the fixed metrics squeeze it to nothing while its children painted over them. */
+  .cm-open { display:flex; flex-wrap:wrap; align-items:center; gap:6px; flex:1 1 200px; min-width:0; max-width:100%; background:transparent; border:0; color:inherit; font:inherit; padding:0; cursor:pointer; text-align:left; }
   /* Disabled rather than hidden when nothing is pending: a row that changes shape as its counts change
      makes the whole ledger jump, and the tooltip already says why the button will not act. */
   .cm-act { flex:none; width:20px; height:18px; padding:0; border:0; border-radius:3px; cursor:pointer; font:inherit; font-size:11px; line-height:1; background:transparent; color: var(--vscode-descriptionForeground); }
@@ -3963,7 +3969,8 @@ function changeMapShell(): string {
     `<button class="ov-tb" id="ov-undoall" title="Reject (revert) every pending edit in this session"><i class="codicon codicon-close-all"></i> Reject All</button>` +
     `<button class="ov-tb" id="ov-clearres" title="Clear resolved (kept / reverted) edits"><i class="codicon codicon-clear-all"></i> Clear Resolved</button>` +
     `<button class="ov-tb" id="ov-export" title="Export — a shareable review summary (markdown), or the full session trace of everything recorded (JSON)"><i class="codicon codicon-export"></i> Export</button>` +
-    `<button class="ov-tb" id="ov-store" title="Open this session’s store folder on disk — where every edit’s before/after blobs and the review log live"><i class="codicon codicon-folder-opened"></i> Store <span id="ov-store-size"></span></button>` +
+    `<button class="ov-tb" id="ov-tracelet" title="Show Tracelet">Show Tracelet</button>` +
+    `<button class="ov-tb" id="ov-store" title="Open this session’s tracelet folder on disk — where every edit’s before/after blobs and the review log live"><i class="codicon codicon-folder-opened"></i> Tracelet folder <span id="ov-store-size"></span></button>` +
     `</span>` +
     // Right cluster: search · active only | spotlight · refresh (view/utility controls). It GROWS to
     // fill the row after the left group, so the search field scales with the panel width.
@@ -4119,7 +4126,8 @@ class FileHistoryProvider implements vscode.TreeDataProvider<EditNode> {
     this._changed.fire();
     if (this.view) {
       const f = currentMachine() ? remoteReviewFile && remoteReviewFile.machine === currentMachine() && remoteReviewFile.session === currentSession() ? remoteReviewFile.file : undefined : activeEditorFile();
-      this.view.description = f ? path.basename(f) : undefined; // name the file being followed
+      // Name the file being followed, and a fetched copy as one.
+      this.view.description = [f ? path.basename(f) : '', copyNote()].filter(Boolean).join(' · ') || undefined;
     }
   }
 
@@ -4175,57 +4183,90 @@ class FileHistoryProvider implements vscode.TreeDataProvider<EditNode> {
   }
 }
 
-/** Spawn one CLI subcommand, parse its stdout as JSON, and hand the result (or null on any failure) to
- *  `cb` exactly once. Windows: the .cmd shim needs a shell. Shared by every panel that shells out. */
-/** Hard ceiling on any CLI child. The Overview's refresh gate (`running`) is cleared in its done()
- *  callback — with no timeout, one child that hangs without exiting (a wedged filesystem, a debugger
- *  stop, an NFS stall) left `running` set forever and every later refresh silently dropped, until the
- *  window was reloaded. Generous on purpose: the slowest legitimate spawn measured is a cold-cold
- *  rebuild at ~16s; 120s only ever fires on a child that was never coming back. */
+/** How long a caller waits for any CLI child. The Overview's refresh gate (`running`) is cleared in its done()
+ *  callback — with no deadline, one child that hangs without exiting (a wedged filesystem, a debugger stop, an NFS
+ *  stall) left `running` set forever and every later refresh silently dropped, until the window was reloaded. */
 const CLI_SPAWN_TIMEOUT_MS = 120_000;
+/** A local read past that deadline is not killed: it runs on so the caches it writes land, and the next refresh is
+ *  fast, instead of every refresh starting the same cold work and being killed again. This caps a truly wedged one. */
+const CLI_READ_HARD_TIMEOUT_MS = 10 * 60_000;
+const CACHEABLE_CLI_READS = new Set(['views', 'changemap', 'sessions', 'feed', 'prompts']);
+type CliJsonCallback = (data: unknown | null, stderr?: string) => void;
+const cliReads = new Map<string, { subscribe: (cb: CliJsonCallback) => void; stop: () => void }>();
 /** The setup check's deadline, the same in both editors (JetBrains' HEAVY_TIMEOUT_MS): doctor waits up
  *  to 30 s on each saved herdr machine in turn. */
 const DOCTOR_TIMEOUT_MS = 180_000;
-function spawnCliJson(args: string[], cwd: string, cb: (data: unknown | null, stderr?: string) => void): void {
+/** Spawn one CLI subcommand, parse its stdout as JSON, and hand the result (or null on any failure, the deadline
+ *  included) to `cb` exactly once. Identical local reads share one child. Shared by every panel that shells out. */
+function spawnCliJson(args: string[], cwd: string, cb: CliJsonCallback): void {
+  const remote = args.includes('--machine');
+  const bin = resolveObservatoryBin();
+  const key = !remote && CACHEABLE_CLI_READS.has(args[0]) ? JSON.stringify([bin, cwd, args]) : undefined;
+  const active = key === undefined ? undefined : cliReads.get(key);
+  if (active) return active.subscribe(cb);
+
   let child: cp.ChildProcess;
-  let fired = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let callbacks: CliJsonCallback[] | null = [cb];
+  let out = '';
   let err = '';
-  // A failure hands its caller what the CLI printed on stderr, for a panel that says why.
+  let softTimer: ReturnType<typeof setTimeout>;
+  let hardTimer: ReturnType<typeof setTimeout> | undefined;
   const once = (data: unknown | null) => {
-    if (fired) return;
-    fired = true;
-    if (timer) clearTimeout(timer);
-    cb(data, data === null ? err : undefined);
+    const pending = callbacks;
+    callbacks = null;
+    out = '';
+    clearTimeout(softTimer);
+    pending?.forEach((done) => done(data, data === null ? err : undefined));
   };
   try {
     // `--root <cwd>` carries a workspace path. The old shape passed an args ARRAY with shell:true,
     // which concatenates them UNQUOTED — so every panel here returned nothing on Windows for anyone
     // whose workspace sat under a spaced path (C:\Users\First Last\…). core/spawn quotes it.
-    child = core.spawnTool(resolveObservatoryBin(), args, { cwd, stdio: ['ignore', 'pipe', 'pipe'],
-      ...(args.includes('--machine') ? { env: { ...process.env, OAK_MACHINE_TIMEOUT_MS: String(SAVED_DEADLINE_MS) } } : {}) });
+    child = core.spawnTool(bin, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'],
+      ...(remote ? { env: { ...process.env, OAK_MACHINE_TIMEOUT_MS: String(SAVED_DEADLINE_MS) } } : {}) });
   } catch {
-    once(null);
+    cb(null, err);
     return;
   }
-  timer = setTimeout(() => {
+  const stop = () => {
     try {
-      child.kill();
+      if (key !== undefined && process.platform === 'win32' && child.pid && child.exitCode === null) {
+        // npm's cmd shim is a parent of the actual CLI on Windows.
+        core.spawnTool('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
+          .on('error', () => child.kill('SIGKILL'));
+      } else {
+        child.kill(key === undefined ? undefined : 'SIGKILL');
+      }
     } catch {
       /* already gone */
     }
-    once(null); // callers treat null as "this refresh failed" and clear their gates
-  }, args.includes('--machine') ? SAVED_DEADLINE_MS + 5000 : CLI_SPAWN_TIMEOUT_MS);
-  let out = '';
-  child.stdout?.on('data', (d) => (out += d));
-  child.stderr?.on('data', (d) => { if (err.length < 8192) err += d; });
+  };
+  softTimer = setTimeout(() => {
+    if (key === undefined) stop();
+    once(null);
+  }, remote ? SAVED_DEADLINE_MS + 5000 : CLI_SPAWN_TIMEOUT_MS);
+  if (key !== undefined) {
+    cliReads.set(key, { stop, subscribe(done) {
+      if (callbacks) callbacks.push(done);
+      else done(null, err);
+    } });
+    hardTimer = setTimeout(stop, CLI_READ_HARD_TIMEOUT_MS);
+    hardTimer.unref();
+  }
+  child.stdout?.on('data', (d) => { if (callbacks) out += d; });
+  child.stderr?.on('data', (d) => { if (callbacks && err.length < 8192) err += d; });
   child.on('error', () => once(null));
   child.on('close', () => {
+    clearTimeout(hardTimer);
+    if (key !== undefined) cliReads.delete(key);
+    if (!callbacks) return;
+    let data: unknown = null;
     try {
-      once(JSON.parse(out));
+      data = JSON.parse(out);
     } catch {
-      once(null);
+      /* a failed CLI may print no JSON */
     }
+    once(data);
   });
 }
 
@@ -4247,6 +4288,8 @@ const NO_SWEEP = 'noSweep';
  * error, never 0, so nothing is dropped then. Resolves once the store is settled.
  */
 async function sweepIgnoredAsking(session: string): Promise<void> {
+  // A fetched copy is another machine's records: its sweep runs there (the CLI refuses it here too).
+  if (fetchedCopy(session)) return;
   let would: number;
   try {
     would = core.countIgnored(session);
@@ -4440,6 +4483,11 @@ class DemoTourPanel {
 
   get isOpen(): boolean {
     return !!this.panel;
+  }
+
+  /** The editor column the tour sits in, so a view a step opens can go in another one rather than behind it. */
+  get column(): vscode.ViewColumn | undefined {
+    return this.panel?.viewColumn;
   }
 
   /** Open (or re-reveal) the tour. `float` overrides the remembered mode for this run. */
@@ -4909,7 +4957,7 @@ function timelineShell(): string {
   /* THE ASK, in full. No ellipsis, no line clamp: it wraps over as many lines as it takes — a clipped
      question is unrecognisable, and this text is the row's entire identity. */
   .rq-ask { font-size:11.5px; line-height:1.4; color: var(--vscode-foreground); white-space:pre-wrap; overflow-wrap:anywhere; margin-top:3px; }
-  .rq-meta { font-family: var(--cm-mono); font-size:9px; color: var(--vscode-descriptionForeground); flex:none; }
+  .rq-meta { font-family: var(--cm-mono); font-size:9px; color: var(--vscode-descriptionForeground); flex:0 1 auto; max-width:100%; overflow-wrap:anywhere; }
   .rq-diff { font-family: var(--cm-mono); font-size:9.5px; flex:none; font-variant-numeric:tabular-nums; }
   .rq-add { color: var(--mt-done); }
   .rq-rem { color: var(--mt-warn); }
@@ -4960,15 +5008,16 @@ function timelineShell(): string {
      Prompts beside Observations and Actions, all three at once. Same mechanics as the Overview's
      grouped nav: --tl-cw is the column's dragged share, the floor is what a drag clamps against, and a
      folded column becomes a rail that still names itself. */
-  .tl-group { flex-direction:row; gap:8px; padding:0 2px; }
-  .tl-groupcol { flex: var(--tl-cw, 1) 1 0; min-width:190px; min-height:0; display:flex; flex-direction:column; position:relative; }
+  /* A definite height keeps each column's scrolling list inside the panel when flex lines wrap. */
+  .tl-group { flex-direction:row; flex-wrap:wrap; overflow-y:auto; height:100%; gap:8px; padding:0 2px; }
+  .tl-groupcol { flex: var(--tl-cw, 1) 1 0; min-width:190px; min-height:0; max-height:100%; display:flex; flex-direction:column; position:relative; }
   .tl-groupcol + .tl-groupcol { border-left:1px solid var(--cm-border); }
   .tl-cgutter { position:absolute; left:-8px; top:0; bottom:0; width:9px; cursor:col-resize; z-index:3; touch-action:none; }
   .tl-cgutter::after { content:''; position:absolute; top:0; bottom:0; left:4px; width:1px; background:transparent; }
   .tl-cgutter:hover::after, .tl-cgutter.drag::after { background: var(--vscode-focusBorder, rgba(127,127,127,0.7)); }
   .tl-group .tl-groupcol.rail { flex:0 0 28px; min-width:28px; overflow:hidden; }
   .tl-groupcol .tl-rail { display:none; }
-  .tl-groupcol.rail .tl-rail { display:flex; align-items:center; justify-content:flex-start; gap:6px; width:100%; height:100%; background:transparent; border:0; color: var(--vscode-descriptionForeground); font:inherit; font-size:9px; letter-spacing:.6px; text-transform:uppercase; cursor:pointer; padding:8px 0; writing-mode:vertical-rl; }
+  .tl-groupcol.rail .tl-rail { display:flex; flex:1; align-items:center; justify-content:flex-start; gap:6px; width:100%; background:transparent; border:0; color: var(--vscode-descriptionForeground); font:inherit; font-size:9px; letter-spacing:.6px; text-transform:uppercase; cursor:pointer; padding:8px 0; writing-mode:vertical-rl; }
   .tl-groupcol.rail .tl-rail:hover { color: var(--vscode-foreground); background: var(--vscode-list-hoverBackground, rgba(127,127,127,0.12)); }
   .tl-groupcol.rail .tl-ghead, .tl-groupcol.rail .tl-host, .tl-groupcol.rail .tl-cgutter { display:none; }
   .tl-ghead { flex:none; display:flex; align-items:center; gap:6px; font-size:9px; letter-spacing:.6px; text-transform:uppercase; color: var(--vscode-descriptionForeground); padding:5px 8px 4px; border-bottom:1px solid var(--cm-border); }
@@ -5000,7 +5049,7 @@ function timelineShell(): string {
      contain-intrinsic-size, not at the two lines they actually wrap to, so the scrollbar under-reports
      the feed by half and grows under the reader's thumb as they scroll. The row COUNT is bounded
      instead (EDIT_FEED_CAP), which costs nothing at render time and leaves the scrollbar honest. */
-  .tl-row { display:flex; align-items:baseline; gap:6px; padding:2px 3px; border-radius:3px; }
+  .tl-row { display:flex; flex-wrap:wrap; align-items:baseline; gap:6px; padding:2px 3px; border-radius:3px; }
   .tl-row:hover { background: var(--vscode-list-hoverBackground, rgba(127,127,127,0.10)); }
   .tl-row.act { cursor:pointer; }
   .tl-tw { flex:none; width:13px; background:transparent; border:0; color: var(--vscode-descriptionForeground); font:inherit; font-size:9px; line-height:1.5; padding:0; cursor:pointer; text-align:left; }
@@ -5009,7 +5058,7 @@ function timelineShell(): string {
      longest word, capped at the row so one long path still wraps instead of overflowing it. */
   .tl-lb { flex:0 1 auto; max-width:100%; font-size:11px; line-height:1.45; overflow-wrap:break-word; }
   .tl-de { flex:1 1 auto; min-width:0; font-size:9.5px; line-height:1.45; color: var(--vscode-descriptionForeground); overflow-wrap:anywhere; }
-  .tl-ops { flex:none; display:inline-flex; gap:2px; opacity:0; transition:opacity .1s; }
+  .tl-ops { flex:0 1 auto; display:inline-flex; flex-wrap:wrap; gap:2px; opacity:0; transition:opacity .1s; }
   .tl-row:hover .tl-ops { opacity:1; }
   .tl-op { background:transparent; border:1px solid var(--cm-border); border-radius:3px; color:inherit; font:inherit; font-size:10px; line-height:1; padding:1px 5px; cursor:pointer; }
   .tl-op:hover { border-color: var(--cm-accent); }
@@ -5040,12 +5089,12 @@ function timelineShell(): string {
   .tlf-user-text { font-family: var(--cm-mono); font-size:calc(var(--tl-fs) - 2px); white-space:pre-wrap; overflow-wrap:anywhere; padding:2px 2px 3px 6px; }
   .tlf-blob.err { border-left-color: var(--mt-warn); }
   .tlf-blob.perm { border-left-color: var(--cm-pending); }
-  .tlf-hrow { display:flex; align-items:baseline; gap:6px; padding:0 2px; cursor:pointer; border-radius:3px; }
+  .tlf-hrow { display:flex; flex-wrap:wrap; align-items:baseline; gap:6px; padding:0 2px; cursor:pointer; border-radius:3px; }
   .tlf-hrow:hover { background: var(--vscode-list-hoverBackground, rgba(127,127,127,0.10)); }
   .tlf-twig { flex:none; width:10px; font-size:calc(var(--tl-fs) - 3px); color: var(--vscode-descriptionForeground); }
   .tlf-verb { flex:none; font-family: var(--cm-mono); font-size:calc(var(--tl-fs) - 1px); color: var(--cm-accent); }
   .tlf-verb.exec { color: var(--mt-done); }
-  .tlf-target { flex:1 1 auto; min-width:0; font-size:calc(var(--tl-fs) - 2px); color: var(--vscode-foreground); opacity:.85; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .tlf-target { flex:1 1 auto; min-width:0; font-size:calc(var(--tl-fs) - 2px); color: var(--vscode-foreground); opacity:.85; white-space:normal; overflow-wrap:anywhere; }
   .tlf-target.mono { font-family: var(--cm-mono); }
   .tlf-mark { flex:none; width:9px; font-size:calc(var(--tl-fs) - 3px); }
   .tlf-mark.ok { color: var(--mt-done); }
@@ -5066,7 +5115,7 @@ function timelineShell(): string {
   .tlf-sh-op { color: var(--vscode-descriptionForeground); }
   /* the inline diff preview — the CLI's own colours: @@ hunks dim-blue, adds green, removes red */
   .tlf-diff { font-family: var(--cm-mono); font-size:calc(var(--tl-fs) - 2px); margin:2px 0 2px 18px; border:1px solid var(--cm-border); border-radius:3px; padding:2px 6px; overflow-x:auto; }
-  .tlf-dl { white-space:pre; margin:0 -6px; padding:0 6px; }
+  .tlf-dl { white-space:pre-wrap; overflow-wrap:anywhere; margin:0 -6px; padding:0 6px; }
   /* Added/removed read as BANDS, the way a diff editor paints them — background fills at the
      theme's own diff tokens, foreground stays the default text colour. */
   .tlf-dl.add { background: var(--vscode-diffEditor-insertedTextBackground, rgba(46,160,67,0.18)); }
@@ -5147,10 +5196,11 @@ const TIMELINE_SCRIPT = `
   var TABS=[['feed','Feed'],['prompts','Prompts'],['observations','Observations'],['actions','Actions']];
   function isTab(t){ for(var i=0;i<TABS.length;i++) if(TABS[i][0]===t) return true; return false; }
   var TAB=isTab(WVSTATE.tab)? WVSTATE.tab : 'feed';
-  var GROUPED=!!WVSTATE.groupedTabs;
+  // A first open shows the tabs side by side, the Feed widest, with Observations and Actions folded to rails.
+  var GROUPED=(WVSTATE.groupedTabs!==undefined)?!!WVSTATE.groupedTabs:true;
   var OPEN=(WVSTATE.open&&typeof WVSTATE.open==='object')?WVSTATE.open:{};
-  var COLW=(Array.isArray(WVSTATE.colW) && WVSTATE.colW.length===TABS.length)?WVSTATE.colW.slice():[1,1,1,1];
-  var COLC=(WVSTATE.colC&&typeof WVSTATE.colC==='object')?WVSTATE.colC:{};
+  var COLW=(Array.isArray(WVSTATE.colW) && WVSTATE.colW.length===TABS.length)?WVSTATE.colW.slice():[1.38,0.62,1,1];
+  var COLC=(WVSTATE.colC&&typeof WVSTATE.colC==='object')?WVSTATE.colC:{observations:1,actions:1};
   var COL_MIN=190; // the floor a column drag clamps against — below it these rows would have to clip
   function saveState(){ try{ vscode.setState({ tab:TAB, groupedTabs:GROUPED, open:OPEN, colW:COLW, colC:COLC }); }catch(e){} }
   var TAB_TIP={
@@ -5679,6 +5729,7 @@ const TIMELINE_SCRIPT = `
       if(!a||!b) return;
       function setFrom(ev){
         var ra=a.getBoundingClientRect(), rb=b.getBoundingClientRect();
+        if(ra.top!==rb.top) return; // wrapped columns have no shared vertical divider
         var span=(rb.right-ra.left)||1, sum=COLW[p]+COLW[m];
         // The floor, as a fraction of THIS pair. Capped at .45 so a pair too narrow to hold two floors
         // still leaves a usable range instead of an impossible clamp (below the breakpoint the whole
@@ -6425,14 +6476,7 @@ async function consumeRemoteEditorReview(review: { openRequestedAll(session: str
     await vscode.commands.executeCommand('claudeObservatory.pinSession', request.session);
     if (request.action === 'workspace') {
       await review.openRequestedAll(request.session, null);
-      await vscode.commands.executeCommand('claudeObservatory.fileHistory.focus');
       await vscode.commands.executeCommand('claudeObservatory.reviewList.focus');
-      let terminal = vscode.window.terminals.find(t => t.name === 'OAK');
-      if (!terminal) {
-        terminal = vscode.window.createTerminal({ name: 'OAK', cwd: workspace });
-        terminal.sendText('oak');
-      }
-      terminal.show();
       await vscode.commands.executeCommand('claudeObservatory.timeline.focus');
       await overview.showWorkspaceDashboards();
     } else if (request.action === 'all') await review.openRequestedAll(request.session, request.prompt ?? null);
@@ -6658,12 +6702,35 @@ function activeSessionRows(rows: core.SessionMetaRow[], current: string | null |
 }
 
 /** The folder-reveal button a session picker row carries — a QuickPick row cannot link
- *  its store-size TEXT, so this opens the store folder instead (see revealStoreFolder). Shared by both
+ *  its store-size TEXT, so this opens the tracelet folder instead (see revealStoreFolder). Shared by both
  *  selectors, so they can never disagree about the affordance. */
 const workspaceWindowBtn: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('window'), tooltip: 'Open workspace window' };
-const revealStoreBtn: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('folder-opened'), tooltip: 'Reveal this session’s store folder on disk' };
+const traceletBtn: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('list-unordered'), tooltip: 'Show Tracelet' };
+const revealStoreBtn: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('folder-opened'), tooltip: 'Reveal this session’s tracelet folder on disk' };
+const copyIdBtn: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('copy'), tooltip: 'Copy the session’s full id' };
+const copyStoreBtn: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon('files'), tooltip: 'Copy the path of this session’s tracelet folder' };
+/** A session row's buttons in both pickers. Copy id is on every row; the tracelet folder's two (copy its path, reveal it) only
+ *  where this machine holds one — a saved machine's session, another machine's listed here, and a copy oak sync fetched
+ *  (read from sync/replicas, so its storeBytes is 0) have none. */
+function sessionRowButtons(storeBytes: number, local = true): vscode.QuickInputButton[] {
+  if (!local) return [workspaceWindowBtn, copyIdBtn];
+  return [workspaceWindowBtn, copyIdBtn, traceletBtn, ...(storeBytes ? [copyStoreBtn, revealStoreBtn] : []), deleteSessionBtn];
+}
+/** Copy a picker row's session id, or its tracelet folder's path; true when [button] was one of the two. */
+function copySessionRef(button: vscode.QuickInputButton, id: string): boolean {
+  if (button === copyIdBtn) {
+    void vscode.env.clipboard.writeText(id);
+    vscode.window.setStatusBarMessage(`OAK: copied the session id ${id}`, 3000);
+    return true;
+  }
+  if (button !== copyStoreBtn) return false;
+  const dir = core.storeDir(id);
+  void vscode.env.clipboard.writeText(dir);
+  vscode.window.setStatusBarMessage(`OAK: copied the tracelet folder ${dir}`, 3000);
+  return true;
+}
 /**
- * Open a session's store folder — the ONE body behind every store affordance: the Overview's Store
+ * Open a session's tracelet folder — shared by the tracelet view, the Overview’s Tracelet folder
  * button, a Sessions row's size, and both session pickers' folder button.
  *
  * The manifest pins this extension to the workspace side, so in a remote window (Remote-SSH, WSL, a dev
@@ -6676,14 +6743,14 @@ const revealStoreBtn: vscode.QuickInputButton = { iconPath: new vscode.ThemeIcon
 function revealStoreFolder(id: string): void {
   let dir = '';
   try {
-    dir = core.storeDir(id);
+    dir = core.sessionReplica(id)?.dir ?? core.storeDir(id);
   } catch {
     /* not a session id — reported below as having no folder */
   }
   if (!dir || !fs.existsSync(dir)) {
     void vscode.window.showWarningMessage(id
-      ? `OAK: session ${id.slice(0, 8)} has no store folder yet — nothing from it has been captured.`
-      : 'OAK: no session is selected, so there is no store folder to open.');
+      ? `OAK: session ${id.slice(0, 8)} has no tracelet folder yet — nothing from it has been captured.`
+      : 'OAK: no session is selected, so there is no tracelet folder to open.');
     return;
   }
   const uri = vscode.Uri.file(dir);
@@ -6691,8 +6758,8 @@ function revealStoreFolder(id: string): void {
     ? vscode.commands.executeCommand('vscode.openFolder', uri, { forceNewWindow: true, noRecentEntry: true })
     : vscode.env.openExternal(uri);
   opened.then(
-    (ok) => { if (ok === false) void vscode.window.showWarningMessage(`OAK: could not open the store folder ${dir}`); },
-    (e) => void vscode.window.showWarningMessage(`OAK: could not open the store folder ${dir} — ${e instanceof Error ? e.message : String(e)}`)
+    (ok) => { if (ok === false) void vscode.window.showWarningMessage(`OAK: could not open the tracelet folder ${dir}`); },
+    (e) => void vscode.window.showWarningMessage(`OAK: could not open the tracelet folder ${dir} — ${e instanceof Error ? e.message : String(e)}`)
   );
 }
 
@@ -6834,6 +6901,439 @@ function runOak(args: string[], opts: { timeoutMs: number; input?: string; cance
       }
     });
   });
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// A session's trace: exported with a preview first, and a trace file someone exported, opened read-only. A saved
+// machine's session is exported there (`--machine`); this machine's is built in-process as the CLI builds it.
+// ---------------------------------------------------------------------------------------------------------------
+
+/** How long an export may take. The CLI gives a forwarded `export` 600 s, and this outlasts it, so the answer that ends a
+ *  slow one is the CLI's, which names the machine. */
+const TRACE_EXPORT_DEADLINE_MS = 615_000;
+/** `summary` from a saved machine: the CLI's own 120 s, outlasted the same way. */
+const SUMMARY_DEADLINE_MS = 135_000;
+
+/** The CLI once under a progress notification with a Cancel button, which stops it and the ssh it started; null when the
+ *  reader cancelled it. */
+async function oakWithProgress(title: string, args: string[], timeoutMs: number): Promise<{ code: number | null; stdout: string; stderr: string } | null> {
+  let stopped = false;
+  const r = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title, cancellable: true }, (_p, token) => {
+    token.onCancellationRequested(() => { stopped = true; });
+    return runOak(args, { timeoutMs, cancel: token });
+  });
+  return stopped ? null : r;
+}
+
+/** Why a CLI run failed, in the CLI's words. */
+function oakFailure(r: { stdout: string; stderr: string }, fallback: string): string {
+  return core.cliFailureMessage(r.stdout, r.stderr, fallback).replace(/^oak: /, '');
+}
+
+/** `oak export --preview --json`, or core.tracePreview of a trace built here: what a trace holds before it is saved. */
+type TracePreviewView = core.TracePreview & { source?: { kind: string; machine?: string } };
+
+/** The review summary (markdown) in a new tab: a saved machine's from that machine, with a Cancel; this machine's here. */
+async function exportSummary(): Promise<void> {
+  const s = currentSession();
+  if (!s) {
+    vscode.window.showWarningMessage('OAK: no active Claude Code session to summarize.');
+    return;
+  }
+  const machine = currentMachine();
+  let md: string;
+  if (machine) {
+    const r = await oakWithProgress(`OAK: reading the review summary from ${machine}…`, ['summary', '--markdown', '--session', s, '--machine', machine], SUMMARY_DEADLINE_MS);
+    if (!r) return;
+    if (r.code !== 0) {
+      void vscode.window.showErrorMessage(`OAK: no review summary from ${machine} — ${oakFailure(r, r.code === null ? `no answer within ${SUMMARY_DEADLINE_MS / 1000} s` : 'it gave no summary')}`);
+      return;
+    }
+    md = r.stdout;
+  } else md = core.reviewSummaryMarkdown(core.reviewSummary(s));
+  const doc = await vscode.workspace.openTextDocument({ content: md, language: 'markdown' });
+  await vscode.window.showTextDocument(doc);
+}
+
+/**
+ * The full session trace, saved to a file the reader picks, after a preview of what it holds: the counts, the size, what
+ * the 64 MiB limit left out, and each likely secret (kind, where, masked). A saved machine's session is built and written
+ * by the CLI on that machine (`export --preview`, then `export --out`, each with a Cancel); this machine's is built once,
+ * here, and the previewed trace is the one written. Nothing opens as an untitled document any more: that skipped the
+ * preview, and Save on it was the one step the preview exists to come before.
+ */
+async function exportTrace(version: string, localSession?: string): Promise<void> {
+  const s = localSession ?? currentSession();
+  if (!s) {
+    vscode.window.showWarningMessage('OAK: no active Claude Code session to export.');
+    return;
+  }
+  const machine = localSession ? undefined : currentMachine();
+  let preview: TracePreviewView;
+  let trace: core.SessionTrace | undefined;
+  if (machine) {
+    const r = await oakWithProgress(`OAK: building the session trace on ${machine}…`, ['export', '--preview', '--json', '--session', s, '--machine', machine], TRACE_EXPORT_DEADLINE_MS);
+    if (!r) return;
+    let parsed: TracePreviewView | null = null;
+    try { parsed = r.code === 0 ? JSON.parse(r.stdout) : null; } catch { parsed = null; }
+    if (!parsed || typeof parsed.counts !== 'object' || !Array.isArray(parsed.secrets)) {
+      void vscode.window.showErrorMessage(`OAK: could not build the session trace on ${machine} — ${oakFailure(r, r.code === null ? `no answer within ${TRACE_EXPORT_DEADLINE_MS / 1000} s` : 'it gave no trace')}`);
+      return;
+    }
+    preview = parsed;
+  } else {
+    // No `root`: the CLI's export shows the session's own workspace, and this is the same trace.
+    trace = core.buildSessionTrace(workspaceRoot() ?? process.cwd(), s, { toolVersion: version });
+    preview = { ...core.tracePreview(trace), ...(trace.source ? { source: trace.source } : {}) };
+  }
+  if (!(await confirmTracePreview(preview, machine))) return;
+  const dir = workspaceRoot();
+  const dest = await vscode.window.showSaveDialog({
+    title: 'OAK — save the session trace',
+    saveLabel: 'Save Trace',
+    filters: { 'OAK trace (JSON)': ['json'] },
+    ...(dir ? { defaultUri: vscode.Uri.file(path.join(dir, `oak-trace-${core.graphemeHead(s, 8)}.json`)) } : {}),
+  });
+  if (!dest) return;
+  const file = dest.fsPath;
+  if (machine) {
+    const r = await oakWithProgress(`OAK: saving the session trace from ${machine}…`, ['export', '--out', file, '--session', s, '--machine', machine], TRACE_EXPORT_DEADLINE_MS);
+    if (!r) {
+      void vscode.window.showInformationMessage(`OAK: stopped — no trace was saved to ${file}`);
+      return;
+    }
+    if (r.code !== 0) {
+      void vscode.window.showErrorMessage(`OAK: the session trace from ${machine} was not saved — ${oakFailure(r, r.code === null ? `no answer within ${TRACE_EXPORT_DEADLINE_MS / 1000} s` : 'it gave no trace')}`);
+      return;
+    }
+    // The session may have run on between the preview and the save: say so when the saved trace has more flags.
+    const flagged = (r.stderr.match(/likely secret:/g) ?? []).length;
+    if (flagged > preview.secrets.length)
+      void vscode.window.showWarningMessage(`OAK: the saved trace has ${flagged} likely secrets — ${flagged - preview.secrets.length} more than the preview showed, as the session ran on meanwhile. ${oakFailure({ stdout: '', stderr: r.stderr }, '')}`);
+  } else {
+    try {
+      writeTraceFile(trace!, file);
+    } catch (e) {
+      void vscode.window.showErrorMessage(`OAK: the session trace was not saved to ${file} — ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+  }
+  const OPEN = 'Open';
+  if (await vscode.window.showInformationMessage(`OAK: saved the session trace${machine ? ` from ${machine}` : ''} to ${file}`, OPEN) === OPEN)
+    await vscode.window.showTextDocument(vscode.Uri.file(file));
+}
+
+/** Write a trace built here as `oak export --out` writes it, whole or not at all: into a file beside [file], renamed over it
+ *  once every byte is down. */
+function writeTraceFile(trace: core.SessionTrace, file: string): void {
+  const partial = path.join(path.dirname(file), `.${path.basename(file)}.oak-${process.pid}.partial`);
+  const fd = fs.openSync(partial, 'wx');
+  try {
+    try {
+      for (const chunk of core.traceJsonChunks(trace)) fs.writeFileSync(fd, chunk);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(partial, file);
+  } catch (e) {
+    try { fs.rmSync(partial, { force: true }); } catch { /* the error below says what failed */ }
+    throw e;
+  }
+}
+
+/** The preview, as a list the reader confirms from: Save and Cancel first, then each likely secret, what the size limit
+ *  left out, what failed to build, and the count of each section. One step either way; the other rows are facts. */
+async function confirmTracePreview(p: TracePreviewView, machine?: string): Promise<boolean> {
+  type Item = vscode.QuickPickItem & { act?: 'save' | 'cancel' };
+  const Sep = vscode.QuickPickItemKind.Separator;
+  const n = p.secrets.length;
+  const flags = n ? ` · ${n} likely secret${n === 1 ? '' : 's'}, saved as captured` : '';
+  const items: Item[] = [
+    { label: '$(save) Save the trace…', description: `${core.compactBytes(p.sizeBytes)}${flags}`, act: 'save', alwaysShow: true },
+    { label: '$(close) Cancel', act: 'cancel', alwaysShow: true },
+  ];
+  if (n) {
+    items.push({ label: 'Likely secrets — the trace holds them as captured; nothing is removed', kind: Sep });
+    for (const f of p.secrets)
+      items.push({ label: `$(warning) ${f.kind}`, description: `${f.section}${f.index === null ? '' : `[${f.index}]`}.${f.field}`, detail: `masked: ${f.preview}` });
+  }
+  if (p.dropped.length) {
+    items.push({ label: 'Left out to fit the 64 MiB limit', kind: Sep });
+    for (const d of p.dropped) items.push({ label: d });
+  }
+  const failed = p.errors.filter((e) => !p.dropped.includes(e));
+  if (failed.length) {
+    items.push({ label: 'Not in the trace — could not be built', kind: Sep });
+    for (const e of failed) items.push({ label: e });
+  }
+  items.push({ label: 'What it holds', kind: Sep });
+  for (const [k, v] of Object.entries(p.counts)) items.push({ label: k, description: v === null ? 'unavailable' : String(v) });
+  const copy = p.source?.kind === 'replica' ? ` (a copy from ${p.source.machine})` : '';
+  const qp = vscode.window.createQuickPick<Item>();
+  qp.items = items;
+  qp.title = `OAK — save ${machine ? `${machine}’s` : 'this'} session trace${copy}? ${core.compactBytes(p.sizeBytes)}${n ? ` · ${n} likely secret${n === 1 ? '' : 's'}` : ''}`;
+  qp.placeholder = n ? 'Check the flagged secrets below before you share the file' : 'Save writes the whole trace to a file you choose';
+  qp.ignoreFocusOut = true;
+  qp.matchOnDescription = true;
+  qp.matchOnDetail = true;
+  const ok = await new Promise<boolean>((resolve) => {
+    qp.onDidAccept(() => {
+      const act = qp.selectedItems[0]?.act;
+      if (act) resolve(act === 'save'); // the other rows are facts: accepting one leaves the list open
+    });
+    qp.onDidHide(() => resolve(false));
+    qp.show();
+  });
+  qp.dispose();
+  return ok;
+}
+
+/** The CLI supplies the newest entries in time order. Only the escaped body changes on refresh. */
+function traceletBody(view: core.TraceletView): string {
+  const { activity, edits, logs, versions, sync } = view.sections;
+  if (!activity || !edits || !logs || !versions || !sync) throw new Error('incomplete tracelet');
+  const time = (ts: number) => ts ? new Date(ts).toLocaleString() : '';
+  const section = <T extends { ts: number }>(name: string, list: core.TraceletList<T>, describe: (e: T) => string) =>
+    `<h2>${name}</h2>` +
+    (list.truncated ? `<p>${escHtml(list.truncated)} older ${list.truncated === 1 ? 'entry' : 'entries'} omitted</p>` : '') +
+    (list.note ? `<p>${escHtml(list.note)}</p>` : '') +
+    (list.entries.length ? list.entries.map(e =>
+      `<div><time>${escHtml(time(e.ts))}</time> ${escHtml(describe(e))}</div>`).join('') : '<p>No entries</p>');
+  const origin = sync.copy ? `Fetched copy from ${sync.copy.machine}` : 'This machine';
+  return `<p>${escHtml(origin)} · Read-only · ${escHtml(view.session)}</p>` +
+    // A command whole (the Feed's `cmd`), not its one-line head, which the Feed cuts at 300 characters.
+    section('Activity', activity, e => [e.label, e.promptText, e.reasoning, e.cmd ?? e.target, e.detail, e.ok === false && '(failed)'].filter(Boolean).join(' ')) +
+    section('Edits', edits, e => `#${e.id} · ${e.tool} · ${e.status} · ${e.file}`) +
+    section('Logs', logs, e => `${e.source} · ${e.kind} ${e.text}`) +
+    section('File versions', versions, e => `${e.file} · ${e.hash} · ${e.size === null ? 'missing' : core.compactBytes(e.size)} · ${e.staging ? 'staging' : '#' + e.edit}`) +
+    `<h2>Sync</h2><p>${escHtml(origin)} · Generation ${escHtml(sync.generation ?? 'unknown')}${sync.generationMarked ? '' : ' (unmarked)'} · Last sync ${escHtml(sync.lastSyncMs ? time(sync.lastSyncMs) : 'never')}</p>`;
+}
+
+const TRACELET_SCRIPT = `(function(){
+  var api = acquireVsCodeApi(), last;
+  ['trace','export','folder'].forEach(function(id){
+    document.getElementById(id).onclick = function(){ api.postMessage({type:id}); };
+  });
+  window.addEventListener('message', function(e){
+    if (e.data.html !== last) document.querySelector('main').innerHTML = last = e.data.html;
+  });
+  api.postMessage({type:'ready'});
+})();`;
+
+/** Bind every action to this local session, even when another review becomes current. [column] places it without taking
+ *  focus (the guided tour); it opens in the active column otherwise. */
+function showTracelet(id: string, version: string, column?: vscode.ViewColumn): vscode.WebviewPanel | undefined {
+  if (!core.isSafeSessionId(id) || id.startsWith('-') || core.isReservedStoreDir(id)) return undefined;
+  const panel = vscode.window.createWebviewPanel('claudeObservatory.tracelet', `Tracelet · ${id.slice(0, 8)}`,
+    column === undefined ? vscode.ViewColumn.Active : { viewColumn: column, preserveFocus: true },
+    { enableScripts: true, enableCommandUris: false, localResourceRoots: [] });
+  let disposed = false, busy = false, timer: ReturnType<typeof setTimeout> | undefined;
+  const read = async () => {
+    if (disposed || busy || panel.visible === false) return;
+    busy = true;
+    let html: string;
+    try {
+      const r = await runOak(['tracelet', '--session', id, '--json'], { timeoutMs: 30000 });
+      if (r.code !== 0) throw new Error(oakFailure(r, 'oak tracelet gave no view'));
+      const view: core.TraceletView = JSON.parse(r.stdout);
+      if (view.session !== id) throw new Error('unexpected session');
+      html = traceletBody(view);
+    } catch (e) {
+      html = `<p>Could not read the tracelet — ${escHtml(e)}</p>`;
+    }
+    busy = false;
+    if (disposed) return;
+    void panel.webview.postMessage({ html });
+    timer = setTimeout(() => { timer = undefined; return read(); }, 5000);
+  };
+  panel.onDidDispose(() => { disposed = true; clearTimeout(timer); });
+  panel.webview.onDidReceiveMessage(async m => {
+    if (m?.type === 'ready' && !timer) await read();
+    if (m?.type === 'folder') revealStoreFolder(id);
+    if (m?.type === 'export') await exportTrace(version, id);
+    if (m?.type === 'trace') {
+      const r = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: 'OAK: building the trace…' },
+        () => runOak(['open', '--session', id, '--json'], { timeoutMs: 120_000 }));
+      let view: TraceFileView | null = null;
+      try { if (r.code === 0) view = JSON.parse(r.stdout); } catch { /* reported below */ }
+      if (view?.source?.kind === 'session-store' && view.source.session === id) showTraceFileView(view);
+      else void vscode.window.showErrorMessage(`OAK: could not open the trace — ${oakFailure(r, 'oak open gave no view')}`);
+    }
+  });
+  const nonce = getNonce();
+  panel.webview.html = `<!doctype html><html><head>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}';">
+<style nonce="${nonce}">
+body{color:var(--vscode-foreground);font-family:var(--vscode-font-family);overflow-wrap:anywhere}
+nav{position:sticky;top:0;background:var(--vscode-editor-background);padding:12px 0}
+button{font:inherit;padding:5px 10px;border:0;background:var(--vscode-button-background);color:var(--vscode-button-foreground);cursor:pointer}
+button:hover{background:var(--vscode-button-hoverBackground)}
+h2{font-size:1.15em;margin-top:1.6em}
+div{white-space:pre-wrap;padding:6px 0;border-top:1px solid var(--vscode-panel-border)}
+time,p{color:var(--vscode-descriptionForeground)}
+</style></head><body>
+<nav><button id="trace">Open Trace</button> <button id="export">Export Trace</button> <button id="folder">Open Tracelet Folder</button></nav>
+<main>Reading tracelet…</main><script nonce="${nonce}">${TRACELET_SCRIPT}</script></body></html>`;
+  return panel;
+}
+
+/** `oak open <file> --json` (packages/cli/src/open.ts): another person's trace, one read-only view. Its strings arrive
+ *  stripped of control sequences, and this view still treats each as untrusted text. */
+interface TraceFileView {
+  source: core.TraceViewSource;
+  files: { path: string; added: number; removed: number; edits: number[] }[];
+  edits: { n: number; file: string; op: string; added: number; removed: number; diff: string; ts: number }[];
+  prompts: { index: number; text: string; ts: number }[] | null;
+  actions: { tool: string; target: string; cmd?: string; isError?: boolean; ts: number }[] | null;
+  subagents: unknown[] | null;
+  secrets: core.TraceSecret[];
+  errors: string[];
+}
+
+/** An opened trace's edit diffs, by the read-only document path that shows one (`/<view>/edit-<n>.diff`). */
+const traceFileDiffs = new Map<string, string>();
+const TRACE_FILE_SCHEME = 'oak-trace-file';
+let traceFileViews = 0;
+
+/** Pick a trace file (or take [target]), read it with `oak open --json`, and show it read-only; a refused file shows the
+ *  CLI's own reason. */
+async function openTraceFile(target?: unknown): Promise<void> {
+  const uri = target && typeof target === 'object' && typeof (target as vscode.Uri).fsPath === 'string' ? target as vscode.Uri
+    : (await vscode.window.showOpenDialog({ canSelectFiles: true, canSelectFolders: false, canSelectMany: false, openLabel: 'Open Trace',
+      title: 'OAK — open a trace file', filters: { 'OAK trace (JSON)': ['json'], 'All files': ['*'] } }))?.[0];
+  if (!uri) return;
+  await openTraceFileAt(uri.fsPath);
+}
+
+/** Read [file] with `oak open --json` and show it read-only, in [column] without taking focus when one is given (the guided
+ *  tour); a refused file shows the CLI's own reason. */
+async function openTraceFileAt(file: string, column?: vscode.ViewColumn): Promise<vscode.WebviewPanel | undefined> {
+  // `--` ahead of the path, so a file named like a flag is read as a file.
+  const r = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: 'OAK: reading the trace file…' },
+    () => runOak(['open', '--json', '--', file], { timeoutMs: 120_000 }));
+  let view: TraceFileView | null = null;
+  try { view = r.code === 0 ? JSON.parse(r.stdout) : null; } catch { view = null; }
+  if (!view || view.source?.kind !== 'trace-file') {
+    void vscode.window.showErrorMessage(`OAK: could not open ${path.basename(file)} — ${oakFailure(r, 'oak open gave no view of it')}`);
+    return undefined;
+  }
+  return showTraceFileView(view, column);
+}
+
+function showTraceFileView(view: TraceFileView, column?: vscode.ViewColumn): vscode.WebviewPanel {
+  const id = String(++traceFileViews);
+  const name = view.source.title || `session ${String(view.source.session).slice(0, 8)}`;
+  // No command links, no local resources: the page is text this extension escaped, and one click message.
+  const panel = vscode.window.createWebviewPanel('claudeObservatory.traceFile', view.source.kind === 'trace-file' ? `Trace file: ${name}` : `Trace: ${name}`,
+    column === undefined ? vscode.ViewColumn.Active : { viewColumn: column, preserveFocus: true },
+    { enableScripts: true, enableCommandUris: false, localResourceRoots: [] });
+  for (const e of Array.isArray(view.edits) ? view.edits : [])
+    if (Number.isSafeInteger(e.n)) traceFileDiffs.set(`/${id}/edit-${e.n}.diff`, String(e.diff ?? ''));
+  panel.webview.html = traceFileHtml(view, getNonce());
+  panel.webview.onDidReceiveMessage((m: { type?: string; n?: unknown }) => {
+    const key = `/${id}/edit-${m?.n}.diff`;
+    if (m?.type !== 'diff' || !Number.isSafeInteger(m.n) || !traceFileDiffs.has(key)) return;
+    void vscode.workspace.openTextDocument(vscode.Uri.from({ scheme: TRACE_FILE_SCHEME, path: key }))
+      .then((d) => vscode.window.showTextDocument(d, { viewColumn: vscode.ViewColumn.Beside, preview: true }));
+  });
+  panel.onDidDispose(() => { for (const k of [...traceFileDiffs.keys()]) if (k.startsWith(`/${id}/`)) traceFileDiffs.delete(k); });
+  return panel;
+}
+
+/** Text as HTML text: every character that could open markup or an attribute is escaped. */
+function escHtml(s: unknown): string {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+/** The click on an edit: its number, to the host, which opens that edit's diff read-only. Nothing else runs. */
+const TRACE_FILE_SCRIPT = `(function(){
+  var api = acquireVsCodeApi();
+  document.addEventListener('click', function (e) {
+    var t = e.target && e.target.closest ? e.target.closest('[data-edit]') : null;
+    if (t) api.postMessage({ type: 'diff', n: Number(t.getAttribute('data-edit')) });
+  });
+})();`;
+
+/** An opened trace as a page: every string from the file goes through escHtml, and the only attribute built from it is an
+ *  edit's number, checked to be an integer. No links: nothing in it opens a path or a URL. */
+function traceFileHtml(v: TraceFileView, nonce: string): string {
+  const list = <T,>(a: T[] | null | undefined): T[] => (Array.isArray(a) ? a : []);
+  const s = v.source;
+  const edits = new Map(list(v.edits).map((e) => [e.n, e]));
+  const count = (a: unknown[] | null | undefined, what: string) => `${Array.isArray(a) ? a.length : '—'} ${what}`;
+  const out: string[] = [];
+  if (s.kind === 'session-store') out.push(`<p class="banner">Read-only trace built from ${s.replica ? 'a copy from ' + escHtml(s.replica.machine) : 'this session’s tracelet'}.</p>`);
+  else out.push(`<p class="banner">Read from a file: ${escHtml(s.path)}<br>This is a trace someone exported, shown read-only — nothing in it can be kept, undone, commented on or sent.</p>`);
+  out.push(`<h1>${escHtml(s.title || 'Session trace')}</h1><table>` +
+    `<tr><th>Session</th><td>${escHtml(s.session)}</td></tr>` +
+    `<tr><th>${s.kind === 'trace-file' ? 'Exported' : 'Built'}</th><td>${escHtml(s.exportedAt)} by ${escHtml(s.tool)}</td></tr>` +
+    `<tr><th>Root</th><td>${escHtml(s.root)}</td></tr></table>`);
+  out.push(`<p class="dim">${escHtml([count(v.edits, 'edits'), count(v.files, 'files'), count(v.prompts, 'prompts'), count(v.actions, 'actions'), count(v.subagents, 'subagents')].join(' · '))}</p>`);
+  const secrets = list(v.secrets);
+  if (secrets.length) {
+    out.push(`<h2>Likely secrets (${secrets.length})</h2><p class="dim">Flagged when it was exported. The file holds them as captured.</p><ul>`);
+    for (const f of secrets)
+      out.push(`<li><b>${escHtml(f.kind)}</b> in ${escHtml(`${f.section}${f.index === null ? '' : `[${f.index}]`}.${f.field}`)} <code>${escHtml(f.preview)}</code></li>`);
+    out.push('</ul>');
+  }
+  const errors = list(v.errors);
+  if (errors.length) out.push(`<h2>Trace warnings</h2><ul>${errors.map((e) => `<li>${escHtml(e)}</li>`).join('')}</ul>`);
+  out.push(`<h2>Files (${list(v.files).length})</h2>`);
+  for (const f of list(v.files)) {
+    out.push(`<div class="file"><div><span class="path">${escHtml(f.path)}</span> <span class="add">+${escHtml(f.added)}</span> <span class="del">−${escHtml(f.removed)}</span></div><ul>`);
+    for (const n of list(f.edits)) {
+      const e = edits.get(n);
+      if (!e || !Number.isSafeInteger(e.n)) continue;
+      out.push(`<li><button type="button" data-edit="${e.n}">#${e.n} ${escHtml(e.op)} +${escHtml(e.added)} −${escHtml(e.removed)}</button> <span class="dim">${escHtml(Number.isFinite(e.ts) ? core.relTime(e.ts) : '')}</span></li>`);
+    }
+    out.push('</ul></div>');
+  }
+  out.push(`<h2>Prompts (${Array.isArray(v.prompts) ? v.prompts.length : 'unavailable'})</h2><ol>`);
+  for (const p of list(v.prompts)) out.push(`<li class="text">${escHtml(p.text)}</li>`);
+  out.push(`</ol><h2>Actions (${Array.isArray(v.actions) ? v.actions.length : 'unavailable'})</h2><ul>`);
+  for (const a of list(v.actions)) out.push(`<li class="text"><b>${escHtml(a.tool)}</b> ${escHtml(a.cmd ?? a.target)}${a.isError ? ' <span class="del">error</span>' : ''}</li>`);
+  out.push('</ul>');
+  const csp = `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}';`;
+  const style = `<style nonce="${nonce}">
+  body { font-family: var(--vscode-font-family); font-size: 13px; color: var(--vscode-foreground); padding: 8px 16px 24px; }
+  .banner { border: 1px solid var(--vscode-widget-border, rgba(127,127,127,0.35)); border-radius: 4px; padding: 6px 10px; color: var(--vscode-descriptionForeground); overflow-wrap: anywhere; }
+  h1 { font-size: 16px; margin: 14px 0 6px; overflow-wrap: anywhere; } h2 { font-size: 13px; margin: 18px 0 6px; }
+  th { text-align: left; font-weight: 600; padding-right: 12px; vertical-align: top; } td { overflow-wrap: anywhere; }
+  .dim { color: var(--vscode-descriptionForeground); } .add { color: var(--vscode-charts-green, #3fb950); } .del { color: var(--vscode-charts-red, #f85149); }
+  .path { font-family: var(--vscode-editor-font-family, monospace); overflow-wrap: anywhere; } .file { margin-bottom: 8px; }
+  .text { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 4px; }
+  ul, ol { margin: 4px 0; padding-left: 22px; }
+  button { font: inherit; color: var(--vscode-textLink-foreground); background: none; border: 0; padding: 0; cursor: pointer; }
+  </style>`;
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}">${style}</head><body>${out.join('')}<script nonce="${nonce}">${TRACE_FILE_SCRIPT}</script></body></html>`;
+}
+
+/** The copy `oak sync fetch` brought here of another machine's session, when that is what [session] is here: it reads as
+ *  any session does, but it is that machine's, so nothing here decides it (the CLI refuses the same), and its file paths
+ *  are that machine's. A saved machine's session is read and decided there, so it is never one. */
+function fetchedCopy(session: string | undefined): { machine: string; host: string } | null {
+  if (!session || currentMachine()) return null;
+  try {
+    return core.sessionReplica(session);
+  } catch {
+    return null;
+  }
+}
+
+/** The OAK webview views, each named "copy from <machine>" while a fetched copy is under review (refreshAll). */
+const copyLabelledViews = new Set<{ description?: string }>();
+/** What every view says of the session under review when it is a fetched copy; nothing otherwise. */
+function copyNote(): string | undefined {
+  const copy = fetchedCopy(currentSession());
+  return copy ? `copy from ${copy.machine} · read-only` : undefined;
+}
+
+/** Refuse a decision on a fetched copy, saying why and where to make it; false when [session] is this machine's own. */
+function refuseOnCopy(session: string | undefined): boolean {
+  const copy = fetchedCopy(session);
+  if (!copy) return false;
+  void vscode.window.showWarningMessage(`OAK: session ${String(session).slice(0, 8)} is ${copy.machine}’s session, which oak sync fetched here: this machine holds a read-only copy, and its file paths are ${copy.machine}’s — decide it on ${copy.machine}.`);
+  return true;
 }
 
 /** A single background follower per selected shell. Only startup has a deadline; a quiet shell can stay open. */
@@ -7694,6 +8194,7 @@ class TimelineViewProvider implements vscode.WebviewViewProvider {
   }
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
+    copyLabelledViews.add(view);
     view.webview.options = { enableScripts: true };
     view.webview.html = timelineShell();
     view.webview.onDidReceiveMessage((m: { type?: string; id?: string | null; tab?: string; key?: string; verb?: string; shows?: Record<string, boolean>; q?: string; act?: string; host?: string; hand?: boolean; machine?: string }) => {
@@ -7995,6 +8496,7 @@ class StatsUsageViewProvider implements vscode.WebviewViewProvider {
   } | null };
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
+    copyLabelledViews.add(view);
     view.webview.options = { enableScripts: true };
     view.webview.html = combinedShell(); // set once; both sections update via postMessage (no flash)
     view.webview.onDidReceiveMessage((m: { type?: string }) => {
@@ -8510,6 +9012,7 @@ class ReviewViewProvider implements vscode.WebviewViewProvider {
   onMutate?: () => void;
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
+    copyLabelledViews.add(view);
     view.webview.options = { enableScripts: true };
     view.webview.html = reviewShell();
     // The stacked page's token colors are RESOLVED from the active theme at render time (inline
@@ -8529,6 +9032,8 @@ class ReviewViewProvider implements vscode.WebviewViewProvider {
       if (m.type === 'ready') this.refresh();
       else if (currentMachine() && !['setQuery', 'setFilterSpec', 'setSort', 'cycleSort'].includes(m.type ?? '')) {
         void this.remoteAction(m);
+      } else if (['keep', 'undo', 'redo', 'keepAll', 'undoAll', 'keepFile', 'undoFile', 'redoFile', 'clearResolved', 'dismissCancelled'].includes(m.type ?? '') && refuseOnCopy(currentSession())) {
+        // A copy oak sync fetched: read here, decided on its own machine.
       } else if (m.type === 'open' && typeof m.id === 'number') {
         const s = currentSession();
         if (!s) return;
@@ -8903,6 +9408,7 @@ class ReviewViewProvider implements vscode.WebviewViewProvider {
         if (this.stackedPanel === panel) await this.patchStacked(session, m.id);
         return;
       }
+      if ((m.type === 'keep' || m.type === 'undo' || m.type === 'redo') && refuseOnCopy(session)) return;
       if (m.type === 'keep' && typeof m.id === 'number') {
         core.keepGroup(session, m.id);
         this.onMutate?.();
@@ -9606,6 +10112,7 @@ class ChangeMapViewProvider implements vscode.WebviewViewProvider {
   }
   resolveWebviewView(view: vscode.WebviewView): void {
     this.panelView = view;
+    copyLabelledViews.add(view);
     if (!this.editorPanel) this.view = view; // an open editor tab keeps the wheel
     this.wire(view);
     view.onDidChangeVisibility(() => {
@@ -9885,6 +10392,7 @@ class ChangeMapViewProvider implements vscode.WebviewViewProvider {
       else if (m.type === 'exportSummary') void vscode.commands.executeCommand('claudeObservatory.exportSummary');
       else if (m.type === 'exportMenu') void vscode.commands.executeCommand('claudeObservatory.exportMenu');
       else if (m.type === 'openWorkspaceWindow') void openWorkspaceWindow(String(m.id || ''), m.machine || undefined);
+      else if (m.type === 'showTracelet') void vscode.commands.executeCommand('claudeObservatory.showTracelet', m.id);
       else if (m.type === 'openStore') revealStoreFolder(String(m.id || currentSession() || ''));
       // A session row opens its conversation in the Feed tab.
       else if (m.type === 'openConversation' && typeof m.id === 'string' && m.id)
@@ -10312,14 +10820,16 @@ const OVERVIEW_SCRIPT = `
   // Grouped mode is a LAYOUT preference of this panel, not a workspace setting — the same call navW/navH
   // made. It needs its own remembered split, because two or three columns want more of the panel than one
   // list does; both modes drive the SAME custom properties, so the reader's drag still works either way.
-  var GROUPNAV=!!WVSTATE.groupedNav;
-  var NAV_WG=(typeof WVSTATE.navWG==='number')?WVSTATE.navWG:45, NAV_HG=(typeof WVSTATE.navHG==='number')?WVSTATE.navHG:60;
+  // A first open groups the lists into columns, with Tasks and Workflows folded to rails.
+  var GROUPNAV=(WVSTATE.groupedNav!==undefined)?!!WVSTATE.groupedNav:true;
+  var NAV_WG=(typeof WVSTATE.navWG==='number')?WVSTATE.navWG:73, NAV_HG=(typeof WVSTATE.navHG==='number')?WVSTATE.navHG:60;
   // Grouped-mode column layout: one flex-grow weight per column per group (COLW), and the set of columns
   // folded to a rail (COLC). Both are the reader's, and NOTHING recomputes them from a payload — the
   // Processes column is always present and its BADGE arrives on a later tick, so re-deriving either on
   // data arrival would throw away a drag or a fold made seconds earlier.
   var COLW=(WVSTATE.colW&&typeof WVSTATE.colW==='object')?WVSTATE.colW:{};
-  var COLC=(WVSTATE.colC&&typeof WVSTATE.colC==='object')?WVSTATE.colC:{};
+  function defaultFolds(){ return {tasks:1, workflows:1}; }
+  var COLC=(WVSTATE.colC&&typeof WVSTATE.colC==='object')?WVSTATE.colC:defaultFolds();
   var COL_MIN=150; // the floor a drag clamps against — the same 150px below which a name cannot be read
   function saveState(){ try{ vscode.setState({ activeOnly:ACTIVE_ONLY, navW:NAV_W, navH:NAV_H, groupedNav:GROUPNAV, navWG:NAV_WG, navHG:NAV_HG, colW:COLW, colC:COLC }); }catch(e){} }
   // --- the pane splitter -----------------------------------------------------------------------
@@ -10359,7 +10869,7 @@ const OVERVIEW_SCRIPT = `
       g.addEventListener('pointermove', move); g.addEventListener('pointerup', up); g.addEventListener('pointercancel', up);
     });
     g.addEventListener('dblclick', function(){
-      if(stacked()){ if(GROUPNAV) NAV_HG=60; else NAV_H=45; } else { if(GROUPNAV) NAV_WG=45; else NAV_W=25; }
+      if(stacked()){ if(GROUPNAV) NAV_HG=60; else NAV_H=45; } else { if(GROUPNAV) NAV_WG=73; else NAV_W=25; }
       applySplit(); saveState(); });
   })();
   var tip=document.getElementById('cm-tip');
@@ -10627,12 +11137,14 @@ const OVERVIEW_SCRIPT = `
         // SORTING is for). The name takes the freed width instead of a track of empty space.
         // Added and removed, APART — the same change the terminal's map made. +900/−4 and +4/−900 are
         // the same churn and are not remotely the same change to review.
+        '<span class="cm-nums">'+
         '<span class="cm-n" title="lines added"><span style="color:'+PAL.kept+'">+'+(f.added||0)+'</span></span>'+
         '<span class="cm-n" title="lines removed"><span style="color:'+PAL.reverted+'">−'+(f.removed||0)+'</span></span>'+
         // Pending and accepted as NUMBERS. "How much is left to review here" is what this ledger is
         // for, and a proportional bar cannot answer it.
         '<span class="cm-pd" title="pending edits"><span style="color:'+PAL.pending+'">'+(f.pending||0)+'⧗</span></span>'+
         '<span class="cm-pd" title="accepted edits"><span style="color:'+PAL.kept+'">'+(f.kept||0)+'✓</span></span>'+
+        '</span><span class="cm-acts">'+
         // The stacked opener: every change in this file as the stacked layout —
         // the same view the feed's edit clicks open.
         '<button class="cm-act cm-stk" data-idx="'+k+'" data-act="stack" title="Open this file&#39;s changes stacked">⧉</button>'+
@@ -10640,7 +11152,7 @@ const OVERVIEW_SCRIPT = `
         // is nothing pending, so the row keeps its shape and the reason is in the tooltip.
         '<button class="cm-act cm-keep" data-idx="'+k+'" data-act="keep"'+(f.pending?'':' disabled title="nothing pending in this file"')+(f.pending?' title="Keep the '+f.pending+' pending edit(s) in this file"':'')+'>✓</button>'+
         '<button class="cm-act cm-undo" data-idx="'+k+'" data-act="undo"'+(f.pending?'':' disabled title="nothing pending in this file"')+(f.pending?' title="Undo the '+f.pending+' pending edit(s) in this file"':'')+'>✗</button>'+
-        '</div>';
+        '</span></div>';
     }
     var host=document.getElementById('cm-ledger');
     host.innerHTML=h||'<div class="cm-none">nothing matches this filter</div>';
@@ -11261,7 +11773,7 @@ const OVERVIEW_SCRIPT = `
       bits.push(fmtDur(r.durationMs||0));
       // The store's on-disk footprint, clickable: the same fact the session
       // pickers carry, missing only from this panel — and the click opens the folder, everywhere.
-      if(r.storeBytes) bits.push('<span class="mt-store" data-store="'+esc(String(r.id))+'" title="This session’s store on disk — every edit’s before/after blobs and the review log. Click to open the folder.">'+fmtBytes(r.storeBytes)+'</span>');
+      if(r.storeBytes) bits.push('<span class="mt-store" data-store="'+esc(String(r.id))+'" title="This session’s tracelet on disk — every edit’s before/after blobs and the review log. Click to open the folder.">'+fmtBytes(r.storeBytes)+'</span>');
       var meta=bits.length? '<span class="mt-meta">'+bits.join(' · ')+'</span>' : '';
       var chip=r.effort? '<span class="mt-schip">'+esc(r.effort)+' effort</span>' : '';
       // WHO ran it: Claude stays the unmarked default; any other agent is
@@ -11278,6 +11790,7 @@ const OVERVIEW_SCRIPT = `
         '<span class="mt-tct">'+esc(ago(r.lastActiveMs))+(mine?' · reviewing':'')+'</span>'+
         '<button class="mt-resolve" data-workspace-window="'+esc(r.id)+'">Open workspace window</button>'+
         '<button class="mt-resolve" data-conversation="'+esc(r.id)+'" title="Read this conversation">conversation</button>'+ 
+        '<button class="mt-resolve" data-tracelet="'+esc(r.id)+'">Show Tracelet</button>'+
         // Resolve: accept what is left and stop carrying the history. Only offered where there IS
         // something to resolve, so the row never advertises a no-op.
         (r.pending? '<button class="mt-resolve" data-resolve="'+esc(r.id)+'" data-name="'+esc(name)+'" data-pending="'+r.pending+'" title="Resolve this session — accept its '+r.pending+' pending edit(s), then clear its records. Files on disk are NOT changed.">resolve</button>' : '')+
@@ -11298,6 +11811,8 @@ const OVERVIEW_SCRIPT = `
     for(var b=0;b<bs.length;b++) bs[b].addEventListener('click', function(){ var agent=this.getAttribute('data-agent-row'); if(agent) setFeed('agent', agent, this.getAttribute('data-worker-title')||'', this.getAttribute('data-sess-switch'), this.getAttribute('data-machine')); else switchTo(this.getAttribute('data-sess-switch')); });
     var ww=host.querySelectorAll('[data-workspace-window]');
     for(var w=0;w<ww.length;w++) ww[w].addEventListener('click', function(ev){ ev.stopPropagation(); vscode.postMessage({type:'openWorkspaceWindow',id:this.getAttribute('data-workspace-window'),machine:this.getAttribute('data-machine')||''}); });
+    var tl=host.querySelectorAll('[data-tracelet]');
+    for(var ti=0;ti<tl.length;ti++) tl[ti].addEventListener('click', function(ev){ ev.stopPropagation(); vscode.postMessage({type:'showTracelet',id:this.getAttribute('data-tracelet')}); });
     var sst=host.querySelectorAll('[data-store]');
     for(var s2=0;s2<sst.length;s2++) sst[s2].addEventListener('click', function(ev){ ev.stopPropagation(); vscode.postMessage({type:'openStore', id:this.getAttribute('data-store')}); });
     var db=host.querySelectorAll('[data-conversation]');
@@ -11526,6 +12041,7 @@ const OVERVIEW_SCRIPT = `
       if(!a||!b) return;
       function setFrom(ev){
         var ra=a.getBoundingClientRect(), rb=b.getBoundingClientRect();
+        if(ra.top!==rb.top) return; // wrapped columns have no shared vertical divider
         var span=(rb.right-ra.left)||1;
         var w=colWeights(gr), sum=w[p]+w[m];
         // The 150px floor, expressed as a fraction of THIS pair. Capped at .45 so a pair too narrow to
@@ -11787,7 +12303,7 @@ const OVERVIEW_SCRIPT = `
     // describing, and ring the named control. An anchor this build does not know simply does not ring —
     // the step still reads, which is what lets core add a step an older editor has never heard of.
     else if(m.type==='workspaceDashboards'){
-      GROUPNAV=true; NAV='sessions'; COLC={}; GROUP_BUILT=null;
+      GROUPNAV=true; NAV='sessions'; COLC=defaultFolds(); GROUP_BUILT=null;
       saveState(); applySplit(); paint();
     }
     else if(m.type==='tour'){ applyTour(m.tab||null, m.anchor||null); }
@@ -11842,7 +12358,7 @@ const OVERVIEW_SCRIPT = `
     tbtn('ov-acceptfile','keepOpenFile'); tbtn('ov-rejectfile','undoOpenFile');
     tbtn('ov-folderprev','navFolderPrev'); tbtn('ov-foldernext','navFolderNext');
     tbtn('ov-acceptfolder','acceptCurrentFolder'); tbtn('ov-rejectfolder','rejectCurrentFolder');
-    tbtn('ov-export','exportMenu'); tbtn('ov-store','openStore');
+    tbtn('ov-export','exportMenu'); tbtn('ov-store','openStore'); tbtn('ov-tracelet','showTracelet');
     tbtn('ov-spotlight','toggleHeatmap');
     // Search is an inline field and Filter an inline dropdown now (not the palette pop-ups) — wired here.
     wireFilterUI();
@@ -11924,14 +12440,21 @@ function marketplaceManaged(channel?: core.UpdateChannel): boolean {
  *  pre-release), so the daily notifier and the Update flow track whatever channel the user switched
  *  to — the same resolution the CLI performs (core.resolveReleaseFromList, the shared backend). */
 function fetchReleaseList(): Promise<any[]> {
+  // A GitHub token from the extension host's environment, GH_TOKEN then GITHUB_TOKEN as gh and the CLI read them, sent with
+  // this one request (it follows no redirect): without one GitHub allows 60 calls an hour per IP address, which machines
+  // sharing one address use up together.
+  const token = (process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '').trim();
   return new Promise((resolve, reject) => {
     const req = https.get(
       `https://api.github.com/repos/${RELEASE_REPO}/releases?per_page=100`,
-      { headers: { 'User-Agent': 'oak-observatory-vscode', Accept: 'application/vnd.github+json' } },
+      { headers: { 'User-Agent': 'oak-observatory-vscode', Accept: 'application/vnd.github+json', ...(token ? { Authorization: `Bearer ${token}` } : {}) } },
       (res) => {
         if (res.statusCode && res.statusCode >= 400) {
           res.resume();
-          return reject(new Error(`github api ${res.statusCode}`));
+          const why = token && res.statusCode === 401 ? ' (GitHub refused the token in GH_TOKEN or GITHUB_TOKEN)'
+            : !token && (res.statusCode === 403 || res.statusCode === 429) ? ' (GitHub allows 60 calls an hour per IP address without a token; set GH_TOKEN or GITHUB_TOKEN to use your own allowance)'
+            : '';
+          return reject(new Error(`github api ${res.statusCode}${why}`));
         }
         let body = '';
         res.setEncoding('utf8');
@@ -12108,14 +12631,15 @@ async function runUpdate(target: core.UpdateChannel | null): Promise<void> {
       // The plan tells us the target; if the CLI could not produce one we fall back to our own
       // release lookup, so a missing CLI never blocks our own update.
       let release: any = null;
+      let unreached = '';
       try {
         release = await fetchLatestRelease(target ?? undefined);
-      } catch {
-        /* offline — reported below */
+      } catch (e) {
+        unreached = String((e as Error)?.message || e); // reported below, with why (a rate limit names its fix)
       }
       const latest = core.versionOfRelease(release) ?? '';
       if (!latest) {
-        skipped.push('could not reach the release feed');
+        skipped.push(`could not reach the release feed${unreached ? ` (${unreached})` : ''}`);
       } else if (core.compareVersions(latest, extensionVersion) !== 0 || switching) {
         const vsix = core.assetFor((release.assets || []) as { name?: string }[], 'vscode') as any;
         if (!vsix) skipped.push(`release ${latest} has no .vsix asset`);
@@ -12567,6 +13091,17 @@ export function activate(context: vscode.ExtensionContext): void {
   let tourOpenedFile = false;
   /** Set when the tour turned Spotlight on, so it can turn it back off when the step is left. */
   let tourLitSpotlight = false;
+  /** The views an auto step opened (the demo's tracelet, its saved trace), closed when the step is left. */
+  let tourViews: vscode.WebviewPanel[] = [];
+  /** Bumped by every step shown, so a view that finishes opening after the reader moved on is closed, not kept. */
+  let tourShown = 0;
+  const closeTourViews = () => {
+    const open = tourViews;
+    tourViews = [];
+    for (const p of open) p.dispose();
+  };
+  /** A column beside the tour, never the tour's own: a view opened behind the tour would be hidden by its reveal. */
+  const tourSideColumn = () => (tourPanel.column === vscode.ViewColumn.One ? vscode.ViewColumn.Two : vscode.ViewColumn.One);
   /**
    * Autoplay. ONE timer per step, which is also a wait step's countdown — that single timer is what
    * makes pausing actually pause. (The site's browser demo keeps them separate, so pausing there clears
@@ -12685,7 +13220,7 @@ export function activate(context: vscode.ExtensionContext): void {
     if (state !== 'waiting' && tourPlaying) scheduleAdvance(tourStep);
   };
   /** Run an `auto` step's action, reusing the handler the product already ships. */
-  const runTourAction = async (kind: core.DemoActionKind): Promise<boolean> => {
+  const runTourAction = async (kind: core.DemoActionKind, shown = tourShown): Promise<boolean> => {
     const s = currentSession();
     const root = workspaceRoot();
     // Belt and braces: this function ACCEPTS AND REVERTS EDITS, and a `wait` step does it on a timer
@@ -12703,6 +13238,33 @@ export function activate(context: vscode.ExtensionContext): void {
     // The `editor` view branch already opened it — and reports whether it found anything it could open.
     if (kind === 'open-demo-file') return tourOpenedFile;
     if (!s) return false;
+    // The trace stops, through the handlers Show Tracelet, Export Trace and Open Trace File… use, minus their dialogs: the
+    // demo session only (gated above), its scratch folder for the file, which Exit Demo removes, and no clipboard.
+    const version = String(context.extension?.packageJSON?.version ?? '');
+    const keep = (p: vscode.WebviewPanel | undefined): boolean => {
+      if (!p) return false;
+      if (shown !== tourShown) { p.dispose(); return false; } // the reader moved on while it opened
+      tourViews.push(p);
+      return true;
+    };
+    if (kind === 'show-tracelet') return keep(showTracelet(s, version, tourSideColumn()));
+    if (kind === 'export-trace') {
+      const file = core.demoTracePath(s);
+      if (!file) return false; // no scratch folder Exit Demo would remove, so nothing is written
+      try {
+        writeTraceFile(core.buildSessionTrace(root ?? process.cwd(), s, { toolVersion: version }), file);
+      } catch (e) {
+        void vscode.window.showErrorMessage(`OAK: the session trace was not saved to ${file} — ${e instanceof Error ? e.message : String(e)}`);
+        return false;
+      }
+      void vscode.window.showInformationMessage(`OAK: saved the session trace to ${file}`);
+      return true;
+    }
+    if (kind === 'open-trace-file') {
+      const file = core.demoTracePath(s);
+      if (!file || !fs.existsSync(file)) return false; // the export step has not saved one
+      return keep(await openTraceFileAt(file, tourSideColumn()));
+    }
     // Autoplay applies an unanswered ask itself, so every WAIT kind has to be performable too — always
     // through the command the product already ships, never a second implementation of keep or undo.
     if (kind === 'keep-edit' || kind === 'undo-edit') {
@@ -12772,6 +13334,9 @@ export function activate(context: vscode.ExtensionContext): void {
       tourLitSpotlight = false;
       await vscode.commands.executeCommand('claudeObservatory.toggleHeatmap');
     }
+    // …and closes what its auto action opened, for the same reason.
+    closeTourViews();
+    const shown = ++tourShown;
     tourStep = i;
     const step = TOUR[i];
     // Keep the fleet inside its 60s active window while the tour explains it. On step advance ONLY:
@@ -12844,7 +13409,10 @@ export function activate(context: vscode.ExtensionContext): void {
     if (step.action?.mode === 'auto') {
       // An auto step that no-ops (nothing pending, no demo pinned, no openable file) must not print its
       // past-tense line: the reader can see that nothing moved, and "✓ done" over that is a lie.
-      actionState = (await runTourAction(step.action.kind)) ? 'satisfied' : 'vacated';
+      actionState = (await runTourAction(step.action.kind, shown)) ? 'satisfied' : 'vacated';
+      // Opening a saved trace waits on the CLI: a reader who moved on meanwhile has the next step showing, and
+      // this one must not draw itself back over it.
+      if (shown !== tourShown) return;
       refreshAll(true);
     } else if (step.action) {
       const watched = currentSession();
@@ -12930,6 +13498,8 @@ export function activate(context: vscode.ExtensionContext): void {
       tourLitSpotlight = false;
       await vscode.commands.executeCommand('claudeObservatory.toggleHeatmap');
     }
+    closeTourViews();
+    tourShown++;
     clearTourTips();
     tourPanel.close();
     updateEmptyStateContext();
@@ -13767,6 +14337,11 @@ export function activate(context: vscode.ExtensionContext): void {
     // the verdict a wait step is looking for.
     checkTourWatch();
     updateEmptyStateContext();
+    // A copy oak sync fetched reads as any session does; its views say whose it is, and its decision buttons go (the
+    // package.json when-clauses read this key; the commands behind them refuse it too).
+    const note = copyNote();
+    void vscode.commands.executeCommand('setContext', 'claudeObservatory.copy', !!note);
+    for (const v of copyLabelledViews) v.description = note;
     // The two feeds the Timeline window renders. Dropped HERE as well as in that window's own refresh:
     // this is the one place that knows the store changed, and the Actions cycle carries time-derived
     // "active" flags that must never survive a change. Both drops are free and idempotent.
@@ -13874,7 +14449,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('claudeObservatory.addReviewComment', (reply: vscode.CommentReply) => reviewComments.add(reply)),
     vscode.commands.registerCommand('claudeObservatory.sendReviewComments', async () => {
       const session = currentSession();
-      if (!session) return;
+      if (!session || refuseOnCopy(session)) return;
       const cwd = workspaceRoot() ?? process.cwd();
       // A saved machine's session keeps its comments there: composed there, sent to its agent, and marked sent there.
       const machine = currentMachine();
@@ -13913,6 +14488,10 @@ export function activate(context: vscode.ExtensionContext): void {
       if (note !== undefined) await deliverChatPrompt(q + note, "The quoted reply", session, machine);
     }),
     vscode.workspace.registerTextDocumentContentProvider(MD_SCHEME, obsMd),
+    // An opened trace file's edit diffs, read-only (openTraceFile).
+    vscode.workspace.registerTextDocumentContentProvider(TRACE_FILE_SCHEME, {
+      provideTextDocumentContent: (uri) => traceFileDiffs.get(uri.path) ?? 'This trace view was closed: open the trace file again to read its edits.',
+    }),
     editPeek
   );
 
@@ -13953,12 +14532,17 @@ export function activate(context: vscode.ExtensionContext): void {
     })
   );
 
+  // Keep existing keybindings working without contributing the old ids to menus or the palette.
+  const registerAlias = (id: string, old: string, handler: () => unknown) =>
+    [vscode.commands.registerCommand(id, handler), vscode.commands.registerCommand(old, handler)];
+
   const withSession = (fn: (session: string) => void | Promise<void>) => async () => {
     const s = currentSession();
     if (!s) {
       vscode.window.showWarningMessage('OAK: no active Claude Code session for this workspace.');
       return;
     }
+    if (refuseOnCopy(s)) return;
     await fn(s);
     // force: this just changed the counts the panels are showing. An unforced refresh is dropped by the
     // Overview's 3s coalescing window — and the spawn already in flight was started BEFORE the mutation,
@@ -14114,7 +14698,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       const cur = navCurrentRec();
-      if (!cur) return;
+      if (!cur || refuseOnCopy(cur.s)) return;
       core.keepGroup(cur.s, cur.rec.id);
       refreshAll();
       await advanceAfterResolve(cur.s, cur.rec.id);
@@ -14130,7 +14714,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       const cur = navCurrentRec();
-      if (!cur) return;
+      if (!cur || refuseOnCopy(cur.s)) return;
       await undoOne(cur.s, cur.rec.id);
       refreshAll();
       await advanceAfterResolve(cur.s, cur.rec.id);
@@ -14138,44 +14722,26 @@ export function activate(context: vscode.ExtensionContext): void {
     // Revision navigation: step the active file's edit history in a current-vs-revision diff.
     vscode.commands.registerCommand('claudeObservatory.diffPrevRevision', () => diffRevisionStep(-1)),
     vscode.commands.registerCommand('claudeObservatory.diffNextRevision', () => diffRevisionStep(1)),
-    // Export a shareable review summary (kept/reverted per file) as markdown in a new editor tab.
-    vscode.commands.registerCommand('claudeObservatory.exportSummary', async () => {
-      const s = currentSession();
-      if (!s) {
-        vscode.window.showWarningMessage('OAK: no active Claude Code session to summarize.');
-        return;
-      }
-      const md = core.reviewSummaryMarkdown(core.reviewSummary(s));
-      const doc = await vscode.workspace.openTextDocument({ content: md, language: 'markdown' });
-      await vscode.window.showTextDocument(doc);
+    // Export a shareable review summary (kept/reverted per file) as markdown in a new editor tab; a saved machine's from it.
+    vscode.commands.registerCommand('claudeObservatory.exportSummary', exportSummary),
+    // The FULL session trace — everything the observatory recorded, as one JSON document (core.buildSessionTrace; the CLI
+    // `export` verb and JetBrains produce the identical shape), previewed, then saved to a file the reader picks.
+    vscode.commands.registerCommand('claudeObservatory.showTracelet', (row?: string) => {
+      const id = row ?? currentSession();
+      if (!id) return void vscode.window.showWarningMessage('OAK: no session is selected.');
+      if (!row && currentMachine() && !core.sessionReplica(id))
+        return void vscode.window.showWarningMessage('OAK: fetch a copy with oak sync to view this tracelet here.');
+      showTracelet(id, String(context.extension?.packageJSON?.version ?? ''));
     }),
-    // The FULL session trace — everything the observatory recorded, as one JSON document
-    // (core.buildSessionTrace; the CLI `export` verb and JetBrains produce the identical shape).
-    vscode.commands.registerCommand('claudeObservatory.exportTrace', async () => {
-      const s = currentSession();
-      if (!s) {
-        vscode.window.showWarningMessage('OAK: no active Claude Code session to export.');
-        return;
-      }
-      const cwd = workspaceRoot() ?? process.cwd();
-      const trace = core.buildSessionTrace(cwd, s, {
-        root: cwd,
-        toolVersion: String(context.extension?.packageJSON?.version ?? ''),
-      });
-      const doc = await vscode.workspace.openTextDocument({
-        content: JSON.stringify(trace, null, 2) + '\n',
-        language: 'json',
-      });
-      await vscode.window.showTextDocument(doc);
-      if (trace.errors.length)
-        vscode.window.showWarningMessage(`OAK: trace sections that failed to build: ${trace.errors.join(', ')}`);
-    }),
+    vscode.commands.registerCommand('claudeObservatory.exportTrace', () => exportTrace(String(context.extension?.packageJSON?.version ?? ''))),
+    // A trace someone exported, read-only (`oak open --json`).
+    vscode.commands.registerCommand('claudeObservatory.openTraceFile', openTraceFile),
     // The Overview's Export button: one button, both exports (the expansion issue asked for).
     vscode.commands.registerCommand('claudeObservatory.exportMenu', async () => {
       const pick = await vscode.window.showQuickPick(
         [
           { label: 'Review summary', description: 'kept / reverted per file — markdown', cmd: 'claudeObservatory.exportSummary' },
-          { label: 'Full session trace', description: 'everything recorded — every edit with its diff, prompts, actions, tasks, subagents, egress, observations, usage — JSON', cmd: 'claudeObservatory.exportTrace' },
+          { label: 'Export Trace', description: 'everything recorded — every edit with its diff, prompts, actions, tasks, subagents, egress, observations, usage — a JSON file, previewed with its likely secrets before it is saved', cmd: 'claudeObservatory.exportTrace' },
         ],
         { title: 'Export', placeHolder: 'What to export' }
       );
@@ -14564,7 +15130,7 @@ export function activate(context: vscode.ExtensionContext): void {
         description: sessionBadgePrefix(r) + core.relTime(r.lastActiveMs) + (r.current ? ' · active' : ''),
         detail: [r.id, r.workspace].filter(Boolean).join(' · '), // matchOnDetail below — pasting an id finds its row
         id: r.id,
-        buttons: r.storeBytes ? [workspaceWindowBtn, revealStoreBtn, deleteSessionBtn] : [workspaceWindowBtn, deleteSessionBtn],
+        buttons: sessionRowButtons(r.storeBytes),
       });
       const Sep = vscode.QuickPickItemKind.Separator;
       const active = meta.sessions.filter((r) => r.current).map(row);
@@ -14581,14 +15147,14 @@ export function activate(context: vscode.ExtensionContext): void {
           if (!ls) continue;
           listed.add(m.label);
           for (const r of ls.sessions) rows.push({ row: r, item: { label: r.title || `session ${r.id.slice(0, 8)}`,
-            description: `on ${m.label} · ${sessionBadgePrefix(r)}${core.relTime(r.lastActiveMs)}`, detail: [r.id, r.workspace].filter(Boolean).join(' · '), id: r.id, remote: m.label, buttons: [workspaceWindowBtn] } });
+            description: `on ${m.label} · ${sessionBadgePrefix(r)}${core.relTime(r.lastActiveMs)}`, detail: [r.id, r.workspace].filter(Boolean).join(' · '), id: r.id, remote: m.label, buttons: sessionRowButtons(0, false) } });
         }
         const savedLabels = new Set(snap.machines.map((m) => m.label));
         for (const m of machines) {
           if (listed.has(m.label)) continue;
           if (!savedLabels.has(m.label)) note(`${m.label} · synced ${m.syncedAt ? core.relTime(m.syncedAt) : 'at a time not recorded'}`);
           for (const r of m.sessions) rows.push({ row: r, item: { label: r.title || `session ${r.id.slice(0, 8)}`,
-            description: `${m.label} · ${sessionBadgePrefix(r)}${core.relTime(r.lastActiveMs)}`, detail: [r.id, r.workspace].filter(Boolean).join(' · '), id: r.id, synced: { machine: m, row: r }, buttons: [workspaceWindowBtn] } });
+            description: `${m.label} · ${sessionBadgePrefix(r)}${core.relTime(r.lastActiveMs)}`, detail: [r.id, r.workspace].filter(Boolean).join(' · '), id: r.id, synced: { machine: m, row: r }, buttons: sessionRowButtons(0, false) } });
         }
         rows.sort((a, b) => {
           const ah = a.row.attention?.kind !== 'idle-done' && !!a.row.attention, bh = b.row.attention?.kind !== 'idle-done' && !!b.row.attention;
@@ -14628,13 +15194,15 @@ export function activate(context: vscode.ExtensionContext): void {
         qp.onDidAccept(() => resolve(qp.selectedItems[0]));
         qp.onDidHide(() => { alive = false; resolve(undefined); });
         // Two row buttons: 🗑 deletes the session (shared confirm + core.deleteSession), 📁 reveals its
-        // store folder in the OS file manager WITHOUT switching the review to it.
+        // tracelet folder in the OS file manager WITHOUT switching the review to it.
         // Delete keeps the picker OPEN — ignoreFocusOut holds it through the modal confirm's focus theft,
         // then the accepted row is dropped from the live item list; the `alive` guard skips the mutation
         // if the picker closed anyway.
         qp.onDidTriggerItemButton(async (e) => {
           const it = e.item as Item;
           if (e.button === workspaceWindowBtn) { await openWorkspaceWindow(it.id, it.remote || it.synced?.machine.label); return; }
+          if (e.button === traceletBtn) { void vscode.commands.executeCommand('claudeObservatory.showTracelet', it.id); return; }
+          if (copySessionRef(e.button, it.id)) return;
           if (e.button !== deleteSessionBtn) { revealStoreFolder(it.id); return; }
           const prev = qp.ignoreFocusOut;
           qp.ignoreFocusOut = true;
@@ -14680,7 +15248,7 @@ export function activate(context: vscode.ExtensionContext): void {
      * changed where NEW data goes while leaving the old data behind would strand a session's history
      * somewhere the product no longer looks.
      */
-    vscode.commands.registerCommand('claudeObservatory.storeLocation', async () => {
+    ...registerAlias('claudeObservatory.traceletsLocation', 'claudeObservatory.storeLocation', async () => {
       const current = core.rootDir();
       const prefs = core.readPrefs();
       const MOVE = 'Move it…';
@@ -14691,34 +15259,34 @@ export function activate(context: vscode.ExtensionContext): void {
           { label: MOVE, detail: 'Pick a new directory — your existing sessions move with it' },
           ...(prefs.storeDir ? [{ label: DEFAULT, detail: 'Move it back beside your agent config' }] : []),
         ],
-        { title: 'OAK — store location' }
+        { title: 'OAK — tracelets folder' }
       );
       if (!pick || pick.label === current) return;
       let target = '';
       if (pick.label === MOVE) {
         const chosen = await vscode.window.showOpenDialog({
-          canSelectFolders: true, canSelectFiles: false, canSelectMany: false, openLabel: 'Move the store here',
+          canSelectFolders: true, canSelectFiles: false, canSelectMany: false, openLabel: 'Move the tracelets folder here',
         });
         if (!chosen?.length) return;
         // Canonical (#43), as the OS and every other surface spell it: moveStore compares the target with the store's
         // own path to refuse a move into itself, and records it as given.
         target = canonFsPath(chosen[0]);
       } else {
-        target = path.join(core.claudeConfigDir(), 'claude-observatory');
+        target = core.oakFolder('data');
       }
       // The move records the new location in prefs.json itself, over the file as it is then, while captures wait for it.
       const res = core.moveStore(target);
       if ('error' in res) {
-        void vscode.window.showErrorMessage(`OAK: store not moved — ${res.error}`);
+        void vscode.window.showErrorMessage(`OAK: tracelets folder not moved — ${res.error}`);
         return;
       }
       if (res.unrecorded) {
-        void vscode.window.showErrorMessage(`OAK: the store moved to ${res.to}, but prefs.json could not record it, so OAK looks for it where it was — ${res.unrecorded}`);
+        void vscode.window.showErrorMessage(`OAK: the tracelets folder moved to ${res.to}, but prefs.json could not record it, so OAK looks for it where it was — ${res.unrecorded}`);
         return;
       }
       const notes = [res.left, res.missed ? core.missedDuringMove(res.missed) : undefined].filter(Boolean);
-      if (notes.length) void vscode.window.showWarningMessage(`OAK: store moved to ${res.to} — ${notes.join(' — ')}`);
-      else void vscode.window.showInformationMessage(`OAK: store moved to ${res.to}`);
+      if (notes.length) void vscode.window.showWarningMessage(`OAK: tracelets folder moved to ${res.to} — ${notes.join(' — ')}`);
+      else void vscode.window.showInformationMessage(`OAK: tracelets folder moved to ${res.to}`);
       void vscode.commands.executeCommand('claudeObservatory.refresh', NO_SWEEP);
     }),
     // The Timeline's selector as a command, so the Prompts tab's chip and the palette drive one
@@ -14736,7 +15304,7 @@ export function activate(context: vscode.ExtensionContext): void {
         description: sessionBadgePrefix(r) + core.relTime(r.lastActiveMs) + (r.id === current ? ' · reviewing' : ''),
         detail: r.id, // matchOnDetail below — pasting an id finds its row
         id: r.id,
-        buttons: r.storeBytes ? [workspaceWindowBtn, revealStoreBtn, deleteSessionBtn] : [workspaceWindowBtn, deleteSessionBtn],
+        buttons: sessionRowButtons(r.storeBytes),
       }));
       // Never a dead end: an active-only list can be empty, or the one you want can be an hour old.
       items.push({ label: '$(list-unordered) All sessions…', description: 'every session recorded for this workspace', id: '', all: true });
@@ -14749,7 +15317,7 @@ export function activate(context: vscode.ExtensionContext): void {
       const pick = await new Promise<Item | undefined>((resolve) => {
         qp.onDidAccept(() => resolve(qp.selectedItems[0]));
         qp.onDidHide(() => { alive = false; resolve(undefined); });
-        // 🗑 deletes the session (shared confirm + core.deleteSession); 📁 reveals its store folder in the
+        // 🗑 deletes the session (shared confirm + core.deleteSession); 📁 reveals its tracelet folder in the
         // OS file manager without switching the review. Delete keeps the picker OPEN —
         // ignoreFocusOut holds it through the modal confirm, then the row is dropped from the live list
         // (the `alive` guard skips that if the picker closed anyway). The "All sessions…" row has no
@@ -14757,6 +15325,8 @@ export function activate(context: vscode.ExtensionContext): void {
         qp.onDidTriggerItemButton(async (e) => {
           const it = e.item as Item;
           if (e.button === workspaceWindowBtn) { await openWorkspaceWindow(it.id); return; }
+          if (e.button === traceletBtn) { void vscode.commands.executeCommand('claudeObservatory.showTracelet', it.id); return; }
+          if (copySessionRef(e.button, it.id)) return;
           if (e.button !== deleteSessionBtn) { revealStoreFolder(it.id); return; }
           const prev = qp.ignoreFocusOut;
           qp.ignoreFocusOut = true;
@@ -14849,7 +15419,7 @@ export function activate(context: vscode.ExtensionContext): void {
     // The Overview, as an editor tab. Default stays the bottom panel; this is opt-in per invocation or
     // via claudeObservatory.overviewLocation.
     vscode.commands.registerCommand('claudeObservatory.openOverviewInEditor', () => changeMapProvider.openInEditor()),
-    vscode.commands.registerCommand('claudeObservatory.cleanStore', () =>
+    ...registerAlias('claudeObservatory.cleanTracelets', 'claudeObservatory.cleanStore', () =>
       withSession(async (s) => {
         const pick = await vscode.window.showQuickPick(
           [
@@ -14861,7 +15431,7 @@ export function activate(context: vscode.ExtensionContext): void {
             { label: '$(history) Clear completed sessions…', description: 'drop finished sessions with nothing left to review', act: 'completed' as const },
             { label: '$(close) Drop this session…', description: "delete this session's captured edits + blobs (files on disk are NOT changed)", act: 'drop' as const },
           ],
-          { placeHolder: 'Clean the OAK store' }
+          { placeHolder: 'Clean tracelets…' }
         );
         if (!pick) return;
         if (pick.act === 'completed') {
@@ -15200,8 +15770,8 @@ export function activate(context: vscode.ExtensionContext): void {
     storeStamp++; // any session's change can move the shared listing's rows (see sharedListing)
     if (relevantStoreEvent(uri)) scheduleRefresh();
   };
-  // Made again whenever the store has moved (this window's Store location command, the terminal app's options, `oak
-  // store --move`): left on the folder it started on, it saw no capture or verdict again, and the panels stopped
+  // Made again whenever the store has moved (this window's Tracelets folder command, the terminal app's options, `oak
+  // tracelet --move`): left on the folder it started on, it saw no capture or verdict again, and the panels stopped
   // following another surface's work. Every refresh checks, and an agent's transcript writes refresh.
   let storeWatch: { root: string; watcher: vscode.FileSystemWatcher; sync: vscode.FileSystemWatcher[] } | undefined;
   watchStore = () => {
@@ -15300,7 +15870,8 @@ export function activate(context: vscode.ExtensionContext): void {
   transcriptWatcher.onDidCreate(scheduleTxRefresh);
   context.subscriptions.push(transcriptWatcher);
   const codexWatcher = vscode.workspace.createFileSystemWatcher(
-    new vscode.RelativePattern(vscode.Uri.file(core.codexHome()), '{sessions,archived_sessions}/**/*.jsonl')
+    // `.jsonl.zst`: Codex compresses a rollout idle for 7 days, and deletes a compressed one with its thread.
+    new vscode.RelativePattern(vscode.Uri.file(core.codexHome()), '{sessions,archived_sessions}/**/*.{jsonl,jsonl.zst}')
   );
   // Codex paths are sharded by date, not workspace, so every rollout written anywhere on the machine woke this window for
   // a full refresh. The local index knows each rollout's session and the folder it ran in (core.indexedRollouts), read
@@ -15531,6 +16102,7 @@ function offerDemo(context: vscode.ExtensionContext, run: () => void, standDown:
 
 
 export function deactivate(): void {
+  for (const read of cliReads.values()) read.stop();
   /* disposables handled via context.subscriptions */
   // …except core's caches, which are module state in an imported package and nothing disposes them.
   // The raw-text layer can be holding up to its byte budget of transcript text at this point.

@@ -76,8 +76,8 @@ export interface EnsureHerdrOptions {
   env?: NodeJS.ProcessEnv;
   run?: HerdrRun;
   download?: (url: string) => Promise<Buffer>;
-  /** Detached server launch; injected only by tests that must not leave a process behind. */
-  spawnDetached?: (file: string, args: string[], logFile: string, env: NodeJS.ProcessEnv) => void;
+  /** Server launch; injected only by tests that must not leave a process behind. Returns why it failed, if it knows. */
+  spawnDetached?: (file: string, args: string[], logFile: string, env: NodeJS.ProcessEnv) => string | void;
   /** What decides whether the server must leave this login's scope (see [planHerdrServerLaunch]).
    *  Defaults to probing this host; tests inject it. */
   loginSession?: (env: NodeJS.ProcessEnv, platform: NodeJS.Platform) => LoginSessionFacts;
@@ -112,11 +112,15 @@ export interface HerdrReport {
   python3: boolean;
   /** True when this call started the server (false when one was already running). */
   serverStarted: boolean;
+  /** True when this call bound OAK's session docs key in herdr's config (see [planHerdrDocsKey]). */
+  docsKeyConfigured?: boolean;
   /** True when this call wrote OAK's sidebar widths into herdr's config (see [ensureHerdrSidebarConfig]). */
   sidebarConfigured: boolean;
   /** True when this call set gruvbox because no theme name was chosen. */
   themeConfigured: boolean;
   warnings: string[];
+  /** Windows: the folder this call added to the user's PATH, so herdr is found there from now on. */
+  pathAdded?: string;
   bin: string | null;
   pinned: string;
 }
@@ -320,6 +324,33 @@ function removeOldHerdrExes(dir: string): void {
   }
 }
 
+// The user's PATH as Windows keeps it (HKCU\Environment), which new terminals and SSH logins read. With $env:OAK_ADD set the
+// folder is appended when missing, keeping the value's registry type so `%VAR%` entries still expand, and a user variable
+// is then cleared through .NET, which tells running programs (Explorer) that the environment changed.
+const WINDOWS_USER_PATH = "$ErrorActionPreference = 'Stop'; $dir = $env:OAK_DIR.TrimEnd('\\'); " +
+  "$key = Get-Item -LiteralPath 'HKCU:\\Environment'; $has = $key.GetValueNames() -contains 'Path'; " +
+  "$raw = if ($has) { $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames') } else { '' }; " +
+  "$parts = @($raw -split ';' | Where-Object { $_ -ne '' }); " +
+  "foreach ($p in $parts) { if ([Environment]::ExpandEnvironmentVariables($p).TrimEnd('\\') -ieq $dir) { 'present'; exit 0 } }; " +
+  "if (-not $env:OAK_ADD) { 'missing'; exit 0 }; " +
+  "$kind = if ($has) { $key.GetValueKind('Path') } else { [Microsoft.Win32.RegistryValueKind]::ExpandString }; " +
+  "Set-ItemProperty -LiteralPath 'HKCU:\\Environment' -Name 'Path' -Value (($parts + $dir) -join ';') -Type $kind; " +
+  "[Environment]::SetEnvironmentVariable('OAK_PATH_CHANGED', $null, 'User'); 'added'";
+
+/** Windows: whether `dir` is on the user's PATH as Windows keeps it; with `add`, append it when it is not. */
+export function windowsUserPath(dir: string, add: boolean, env: NodeJS.ProcessEnv = process.env): 'present' | 'missing' | 'added' | { error: string } {
+  const r = spawnToolSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_USER_PATH],
+    { stdio: 'pipe', encoding: 'utf8', direct: true, env: { ...env, OAK_DIR: dir, OAK_ADD: add ? '1' : '' } });
+  const said = String(r.stdout ?? '').trim().split(/\r?\n/).pop();
+  if (r.status === 0 && (said === 'present' || said === 'missing' || said === 'added')) return said;
+  return { error: String(r.stderr || r.error?.message || '').trim() || `exit ${r.status ?? '?'}` };
+}
+
+/** Windows: whether this process's PATH holds `dir` (Windows paths ignore case). */
+export function onWindowsPath(dir: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  return pathDirs(env).some((d) => path.resolve(d).toLowerCase() === path.resolve(dir).toLowerCase());
+}
+
 /** `herdr 0.9.1` → `0.9.1`. Null when the binary did not answer (missing, or not herdr at all). */
 export function parseHerdrVersion(out: string): string | null {
   const m = /herdr\s+v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?)/i.exec(out);
@@ -480,10 +511,6 @@ export async function ensureHerdr(opts: EnsureHerdrOptions = {}): Promise<HerdrR
         const detail = String(r.stderr || r.error?.message || '').trim();
         throw new Error(`could not expand the herdr archive into ${dir} (Expand-Archive exited ${r.status ?? '?'})${detail ? `: ${detail}` : ''}`);
       }
-      // Windows paths ignore case.
-      if (!pathDirs(env).some(d => path.resolve(d).toLowerCase() === path.resolve(dir).toLowerCase())) {
-        report.warnings.push(`add ${dir} to PATH so \`herdr\` resolves in your shell`);
-      }
     } else {
       installBinary(tmp, dest);
       if (!pathDirs(env).some(dir => path.resolve(dir) === path.resolve(path.dirname(dest)))) {
@@ -513,6 +540,14 @@ export async function ensureHerdr(opts: EnsureHerdrOptions = {}): Promise<HerdrR
   if (!report.installed) {
     report.warnings.push(`installed herdr at ${bin} but it did not report a version`);
     return report;
+  }
+  // herdr on another machine finds herdr.exe on a Windows host only on PATH (or as a running server), so our folder
+  // goes on the user's PATH: `herdr machine add` failed against a host whose herdr sat there alone.
+  const ours = path.dirname(mine);
+  if (platform === 'win32' && path.resolve(bin as string).toLowerCase() === path.resolve(mine).toLowerCase() && !onWindowsPath(ours, env)) {
+    const r = windowsUserPath(ours, true, env);
+    if (r === 'added') report.pathAdded = ours;
+    else if (r !== 'present') report.warnings.push(`add ${ours} to your user PATH, so \`herdr\` resolves in a shell and herdr on another machine finds it here: OAK could not (${typeof r === 'string' ? r : r.error})`);
   }
 
   // --- integrations (claude + codex) -------------------------------------------------------------
@@ -640,7 +675,21 @@ export async function ensureHerdr(opts: EnsureHerdrOptions = {}): Promise<HerdrR
     const before = fs.existsSync(configFile) ? fs.readFileSync(configFile, 'utf8') : null;
     const sidebar = sidebarWidthsAbsent(before ?? '');
     const theme = themeNameAbsent(before ?? '');
-    const defaults = [sidebar ? 'sidebar widths' : '', theme ? 'gruvbox theme' : ''].filter(Boolean).join(' and ');
+    // The session docs key (prefix+f), only where it is free, and only once: a mark beside the file records that the
+    // binding was there, so one the person removes stays removed. A `keys` table this cannot append to gets the snippet instead.
+    // Not on Windows, where herdr loads no docs action or pane of OAK's plugin (it declares them for Linux and macOS).
+    const keyMark = `${configFile}.oak-docs-key`;
+    const docsKey: HerdrDocsKeyPlan | null = platform === 'win32' ? null : fs.existsSync(keyMark) ? { kind: 'present' } : planHerdrDocsKey(before ?? '');
+    const markKey = (): void => {
+      try {
+        fs.writeFileSync(keyMark, `OAK bound ${HERDR_DOCS_KEY} to ${HERDR_DOCS_ACTION} in ${path.basename(configFile)}, or found the action bound, and does not add it again. Delete this file to have OAK add it again.\n`);
+      } catch { /* without the mark, a binding the person removes comes back on the next run */ }
+    };
+    if (docsKey?.kind === 'present' && !fs.existsSync(keyMark)) markKey();
+    if (docsKey?.kind === 'manual') report.warnings.push(`OAK did not add its session docs key to ${configFile} (${docsKey.why}); to use ${HERDR_DOCS_KEY} for it, add:\n${herdrDocsKeySnippet()}`);
+    else if (docsKey?.kind === 'taken') report.warnings.push(`${HERDR_DOCS_KEY} is bound to ${docsKey.by} in herdr, so OAK left it; bind ${HERDR_DOCS_ACTION} to a free key to open selected paths in the session docs pane`);
+    const keyAdd = docsKey?.kind === 'add';
+    const defaults = [sidebar ? 'sidebar widths' : '', theme ? 'gruvbox theme' : '', keyAdd ? `session docs key (${HERDR_DOCS_KEY})` : ''].filter(Boolean).join(' and ');
     const check = (): { ok: boolean; said: string } => {
       const r = run(bin, ['config', 'check']);
       // herdr prints `config: issues found` first, on stdout, and its reason on the next line.
@@ -654,6 +703,7 @@ export async function ensureHerdr(opts: EnsureHerdrOptions = {}): Promise<HerdrR
     } else if (defaults) {
       const sidebarSet = ensureHerdrSidebarConfig(configFile) === 'set';
       const themeSet = ensureHerdrThemeConfig(configFile) === 'set';
+      const keySet = keyAdd && ensureHerdrDocsKeyConfig(configFile) === 'set';
       const after = check();
       if (after.ok) {
         // The pre-touch copy is written only once the edit is known good: a rejected edit is restored
@@ -661,11 +711,13 @@ export async function ensureHerdr(opts: EnsureHerdrOptions = {}): Promise<HerdrR
         if (before !== null) fs.writeFileSync(`${configFile}.bak-oak-${Date.now()}`, before, { mode: fs.statSync(configFile).mode & 0o777 });
         report.sidebarConfigured = sidebarSet;
         report.themeConfigured = themeSet;
+        report.docsKeyConfigured = keySet;
+        if (keySet) markKey();
         if (running) run(bin, ['server', 'reload-config']);
       } else {
         if (before === null) fs.unlinkSync(configFile);
         else fs.writeFileSync(configFile, before);
-        report.warnings.push(`herdr rejected the ${defaults} OAK added to ${configFile}${after.said ? ` (${after.said})` : ''} — restored it; set ${[sidebar ? 'ui.sidebar_min_width and ui.sidebar_max_width' : '', theme ? 'theme.name' : ''].filter(Boolean).join(' and ')} yourself`);
+        report.warnings.push(`herdr rejected the ${defaults} OAK added to ${configFile}${after.said ? ` (${after.said})` : ''} — restored it; set ${[sidebar ? 'ui.sidebar_min_width and ui.sidebar_max_width' : '', theme ? 'theme.name' : '', keyAdd ? `a [[keys.command]] for ${HERDR_DOCS_ACTION}` : ''].filter(Boolean).join(' and ')} yourself`);
       }
     }
   } catch (error) {
@@ -684,11 +736,17 @@ export async function ensureHerdr(opts: EnsureHerdrOptions = {}): Promise<HerdrR
     // CLAUDE_CODE_SESSION_ID, every `claude` a pane starts thinks it is a child of that session —
     // transcript saving off, Remote Control refused. CLAUDE_CONFIG_DIR (config, not identity) stays.
     const serverEnv = stripSessionIdentity(env);
-    // Detached is not enough on a systemd host: see [planHerdrServerLaunch].
-    const launch = planHerdrServerLaunch(bin, ['server'], (opts.loginSession ?? probeLoginSession)(serverEnv, platform));
+    // Detached is not enough on a systemd host: see [planHerdrServerLaunch]. Nor on Windows, where an ssh login runs
+    // in a job that ends every process left in it when the connection closes, and Node cannot start one outside it:
+    // herdr's own remote start can. Its bridge, with nothing to relay, starts the server outside the job and ends
+    // (measured on Windows OpenSSH 2026-12-07: a detached `herdr server` died with the login, this one did not).
+    const launch: { file: string; args: string[]; warning?: string } = platform === 'win32'
+      ? { file: bin, args: ['remote-client-bridge'] }
+      : planHerdrServerLaunch(bin, ['server'], (opts.loginSession ?? probeLoginSession)(serverEnv, platform));
     if (launch.warning) report.warnings.push(launch.warning);
-    (opts.spawnDetached ?? spawnHerdrServer)(launch.file, launch.args, logFile, serverEnv);
-    report.serverStarted = true;
+    const failed = (opts.spawnDetached ?? (platform === 'win32' ? startHerdrServerWindows : spawnHerdrServer))(launch.file, launch.args, logFile, serverEnv);
+    if (failed) report.warnings.push(`herdr's server did not start: ${failed}`);
+    else report.serverStarted = true;
   }
   return report;
 }
@@ -701,6 +759,18 @@ function spawnHerdrServer(bin: string, args: string[], logFile: string, env: Nod
   try {
     const child = spawnTool(bin, args, { detached: true, stdio: ['ignore', fd, fd], env });
     child.unref();
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** Windows: run herdr's bridge with nothing on its stdin and wait for it; it leaves the server running. */
+function startHerdrServerWindows(bin: string, args: string[], logFile: string, env: NodeJS.ProcessEnv): string | void {
+  const fd = fs.openSync(logFile, 'a');
+  try {
+    const r = spawnToolSync(bin, args, { stdio: ['ignore', fd, fd], env, timeout: 30_000, killSignal: 'SIGKILL' });
+    if (r.error) return r.error.message;
+    if (r.status !== 0) return `\`herdr ${args.join(' ')}\` exited ${r.status ?? 'on a signal'} (its output is in ${logFile})`;
   } finally {
     fs.closeSync(fd);
   }
@@ -903,6 +973,67 @@ export function ensureHerdrSidebarConfig(file: string): 'set' | 'kept' {
   const next = addTableKeys(text, 'ui', [['sidebar_min_width', HERDR_SIDEBAR_MIN_WIDTH], ['sidebar_max_width', HERDR_SIDEBAR_MAX_WIDTH]]);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, next);
+  return 'set';
+}
+
+/** The key OAK binds after herdr's prefix to its session docs link action: free in herdr 0.9.5's defaults (checked against
+ *  `herdr --default-config`), and not one of OAK's own prefix or tab keys (herdr-keys.ts). */
+export const HERDR_DOCS_KEY = 'prefix+f';
+export const HERDR_DOCS_ACTION = 'oak.observatory.docs-link';
+
+/** The binding, as a person adds it to herdr's config.toml by hand. */
+export function herdrDocsKeySnippet(eol = '\n'): string {
+  return [`[[keys.command]]`, `key = "${HERDR_DOCS_KEY}"`, `type = "plugin_action"`, `command = "${HERDR_DOCS_ACTION}"`,
+    `description = "open a path in OAK's session docs"`].join(eol) + eol;
+}
+
+export type HerdrDocsKeyPlan = { kind: 'add'; text: string } | { kind: 'present' } | { kind: 'taken'; by: string } | { kind: 'manual'; why: string } | { kind: 'unparsed' };
+
+/**
+ * What to do about OAK's docs key in herdr's config `text`: add it (`text` then holds the whole new file: the binding
+ * appended as one `[[keys.command]]` table, nothing else touched), leave it (bound to the action already, at any key),
+ * leave it because the key is herdr's or the user's (`taken`), or leave the file to the user (`manual`): a `keys` written
+ * inline or as dotted keys, where a table appended after it is not valid TOML. A file that does not parse is `unparsed`:
+ * herdr's own check reports it.
+ */
+export function planHerdrDocsKey(text: string, version?: string): HerdrDocsKeyPlan {
+  let before: Record<string, unknown>;
+  try { before = parseToml(text) as Record<string, unknown>; } catch { return { kind: 'unparsed' }; }
+  const keys = before.keys;
+  if (keys !== undefined) {
+    if (!keys || typeof keys !== 'object' || Array.isArray(keys)) return { kind: 'manual', why: '`keys` is not a table' };
+    if (!/^\uFEFF?[ \t]*\[\[?[ \t]*(?:keys|"keys"|'keys')[ \t]*[.\]]/m.test(text)) return { kind: 'manual', why: '`keys` is written inline or as dotted keys' };
+    const commands = (keys as Record<string, unknown>).command;
+    if (commands !== undefined && !Array.isArray(commands)) return { kind: 'manual', why: '`keys.command` is not a list of tables' };
+    if (Array.isArray(commands) && commands.some((c) => c && typeof c === 'object' && (c as Record<string, unknown>).command === HERDR_DOCS_ACTION)) return { kind: 'present' };
+  }
+  const { herdrPrefixFrom } = require('./herdr-keys') as typeof import('./herdr-keys');
+  const by = herdrPrefixFrom(text, version).bound[HERDR_DOCS_KEY.slice('prefix+'.length)];
+  if (by) return { kind: 'taken', by };
+  const nl = text.indexOf('\n');
+  const eol = nl > 0 && text[nl - 1] === '\r' ? '\r\n' : '\n';
+  const next = `${text}${text && !text.endsWith('\n') ? eol : ''}${text ? eol : ''}# OAK: open a file path selected in copy mode, or pick one on the pane's screen, in the session docs pane.${eol}${herdrDocsKeySnippet(eol)}`;
+  // Kept only when it means the file's own TOML plus exactly this binding.
+  try {
+    const after = parseToml(next) as Record<string, unknown>;
+    const ours = { key: HERDR_DOCS_KEY, type: 'plugin_action', command: HERDR_DOCS_ACTION, description: "open a path in OAK's session docs" };
+    const own = (before.keys ?? {}) as Record<string, unknown>;
+    const expected = { ...before, keys: { ...own, command: [...((own.command as unknown[]) ?? []), ours] } };
+    if (!isDeepStrictEqual(canonToml(after), canonToml(expected))) return { kind: 'manual', why: 'the binding would not read back as written' };
+  } catch {
+    return { kind: 'manual', why: 'the file would not parse with the binding appended' };
+  }
+  return { kind: 'add', text: next };
+}
+
+/** Write OAK's docs key into herdr's config when `planHerdrDocsKey` says to add it. Like the sidebar widths, the caller has
+ *  herdr check the file, keeps a backup only when it passes, and restores it otherwise. */
+export function ensureHerdrDocsKeyConfig(file: string, version?: string): 'set' | 'kept' {
+  const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  const plan = planHerdrDocsKey(text, version);
+  if (plan.kind !== 'add') return 'kept';
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, plan.text);
   return 'set';
 }
 

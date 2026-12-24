@@ -11,6 +11,17 @@
  * screen active, the cursor hidden, or stdin in raw mode leaves the user with a shell that echoes
  * nothing and looks broken, with no hint that this program did it.
  */
+
+import { createObservatoryDocs, docsFrameKey, DOCS_REFRESH_MS } from './observatory-docs';
+import { serveDocsFocus } from './docs-focus';
+import type { DocsJump } from './docs-observatory';
+import { createClipboard, remoteClipboard } from './clipboard';
+import { docsKeyIsText } from './docs-view';
+import { createKittyImages } from './doc-images';
+import { addDocsPane } from './tree';
+import { docsPaneBody } from './frame';
+import { openTraceArgs, previewRows, revealStoreFolder, runTraceFile, TraceViewer, traceText, type ExportPreview } from './shared-trace';
+import { TRACELET_REFRESH_MS, traceletCopy, traceletLines, type TraceletJson } from './tracelet-view';
 import { chromeBottom } from './layout';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -19,9 +30,10 @@ import { isatty, ReadStream } from 'tty';
 import { StringDecoder } from 'string_decoder';
 import { createNativeInput, translateNativeMouse, type NativeInputPart, type NativeKeyEvent } from './native-input';
 import { routeNativeHostReply } from './native';
-import { selectAndPin, observatoryReply, observatorySelection, observatorySessions, hasActiveWorker, sessionMachine, listedMachine, newestAnywhere, pickerSessionRows, syncConflictResolution, syncInUse, type ObservatorySelection, type SyncView } from './observatory';
+import { selectAndPin, observatoryReply, observatorySelection, observatorySessions, hasActiveWorker, replicaMachine, sessionMachine, listedMachine, newestAnywhere, pickerSessionRows, syncConflictResolution, syncInUse, type ObservatorySelection, type SyncView } from './observatory';
 import { createObservatory } from './observatory-runtime';
 import { commentAnchor, firstChangedLine } from './richdiff';
+import { launchEditorHere as launchEditor } from './editor';
 // helpLines() is module-level so a test can read it; it cannot reach the `core` handle the app is
 // constructed with, so it takes the keymap straight from the settings layer.
 import { keymap as coreKeymap, herdrPrefixFrom, OAK_TAB_KEYS, type OakPrefixKey, type OakTabKey } from '@oak-observatory/core';
@@ -84,7 +96,6 @@ import {
   stepReviewId,
   selectableRows,
   selectionIds,
-  clipboardPlan,
   pastePlan,
   isPasteKey,
   seenTransitions,
@@ -206,6 +217,8 @@ const FOCUS_OFF = '\x1b[?1004l';
 /** The focus server's reconnect: the first wait after a disconnect, and the longest a run of failures doubles it to. */
 const FOCUS_RETRY_MS = 3_000;
 const FOCUS_RETRY_MAX_MS = 60_000;
+/** The longest `oak tui --once` waits for a Docs pane's summary and git reads before it paints without them. */
+const ONCE_DOCS_SETTLE_MS = 5_000;
 /** The keys a reader HOLDS DOWN — movement, and the two that edit text. See `repeatActs`. */
 /** The rebindable verbs the Observatory answers too, with the meaning they have on Review. */
 const OBSERVATORY_SHARED: ReadonlySet<string> = new Set(['help', 'options', 'filter', 'session', 'inbox', 'nextHand', 'refresh']);
@@ -253,6 +266,13 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     return i >= 0 && args[i + 1] ? args[i + 1] : null;
   };
   const once = args.includes('--once');
+  if (args.some(arg => arg === '--open' || arg.startsWith('--open='))) {
+    const file = flag('--open');
+    if (file && (args.includes('--open=' + file) || !file.startsWith('--'))) return runTraceFile(core, file, once);
+    process.stderr.write('oak tui --open requires a trace file\n');
+    process.exitCode = 1;
+    return;
+  }
   // The reader's saved settings. A FLAG still wins over a preference, and the environment still wins
   // over both where it is an instruction rather than a default (NO_COLOR): the precedence is
   // flag > preference > environment, and it is applied here once rather than at each use.
@@ -292,6 +312,8 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   /** Where that frame's bottom rows begin (the status row when it speaks, else the usage bar) and its status text
    *  whole, which the row cuts at the terminal's edge (FrameOpts.bottom). Null under an overlay. */
   let lastBottom: { first: number; status: string } | null = null;
+  /** The Docs pane a left press landed in, which takes the motion and release until the button comes up (onMouse). */
+  let docsHeld: string | null = null;
   /** An armed text selection: a left press on a body cell that may become a drag-to-copy. Columns
    *  ride along because the copy is CHARACTER-precise — the span runs cell to cell, like the
    *  terminal's own selection, not row to row. On a tree tab (the Observatory) the selection is held
@@ -408,7 +430,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   /** Save the keys `sets` names (APP_PREF_KEYS) as `next` has them, over prefs.json as it is now, so every other key
    *  stays as the file has it. Written whole, the copy read at start undid what the file was given while the app ran,
    *  at the next tab switch: a switch turned off (`oak titles --off`, `"machineUsage": false`) came back on, and a
-   *  store `oak store --move` moved was looked for where it had been. */
+   *  tracelets folder `oak tracelet --move` moved was looked for where it had been. */
   function writeOwn(next: import('@oak-observatory/core').Prefs, sets: readonly AppPrefKey[]): void {
     // A file that does not parse (a hand edit half done) is left as it is: `writePrefs` refuses it, and the caller says so.
     const now = core.readPrefs();
@@ -440,7 +462,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
           sizes: { ...(t.panes.sizes ?? {}) } as Record<string, number>,
           // A tree tab persists its arrangement (reader splits and dragged ratios survive a restart),
           // plus its focus and zoom. Validated on the way back in by `restoredTree`/`parseTree`.
-          ...(t.root ? { root: t.root as unknown, treeFocus: t.treeFocus, treeZoom: t.treeZoom } : {}),
+          ...(t.root ? { root: t.root as unknown, treeFocus: t.treeFocus, treeZoom: t.treeZoom, treeMinimized: [...(t.treeMinimized ?? [])], ...(t.id === 'observatory' ? { docsAdded: true } : {}) } : {}),
         };
       }
       prefs = { ...prefs, layout: { version: core.LAYOUT_VERSION, active: tabs[active].id, tabs: out } };
@@ -545,6 +567,12 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     state.activeTab = i;
     nativeSessions.get(tabs[active]?.id)?.setHostActive?.(true, [2004, 1004, ...(mouse ? [1003, 1006] : [])]);
     state.hoverTab = null;
+    loadTabSession();
+  }
+
+  /** The active tab's session, shown: a switch to a tab, or a tab retargeted while shown (F3 from the herdr tab). */
+  function loadTabSession(): void {
+    const i = active;
     if (tabs[i].session && tabs[i].session !== state.session) {
       state.session = tabs[i].session!;
       forgetSessionSelection();
@@ -834,6 +862,9 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   type PaletteItem = { kind: 'session' | 'tab' | 'workspace' | 'action' | 'command' | 'search'; label: string; detail: string; run: () => void };
   /** The palette's commands: the fixed ones, and the review-comment ones that take text. */
   const TEXT_COMMANDS: Readonly<Record<string, string>> = {
+    export: 'preview and save the selected session’s trace',
+    summary: 'save a Markdown summary of the selected session',
+    open: 'open a trace file — open <file>',
     comment: 'comment on the edit whose diff is shown — comment [<line>:] <note>',
     'send-comments': 'draft every unsent review comment into the reply box',
     quote: "quote the agent's last reply into the reply box",
@@ -843,6 +874,14 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   /** A text box's backspace: its last character as a reader counts them goes whole. `slice(0, -1)` took one UTF-16
    *  unit, so a pasted emoji lost half of its surrogate pair, or a family its last member and left the joiner. */
   const backspaced = (s: string): string => core.graphemeHead(s, s.length - 1);
+  let traceSave: { kind: 'export' | 'summary'; session: string; machine?: string; file: string; lines: string[] } | null = null;
+  let traceViewer: TraceViewer | null = null;
+  /** A session's tracelet over the Observatory (openTracelet): its read, `oak tracelet --session <id> --json`, started at
+   *  most every TRACELET_REFRESH_MS and only while its overlay, marked by `title`, is the one on screen. */
+  let tracelet: { session: string; label: string; title: string; view: TraceletJson | null; json: string; lines: string[]; at: number;
+    error: string; reading: boolean; started: number; timer: NodeJS.Timeout } | null = null;
+  let traceDiff = false;
+  let traceListOverlay: DashState['overlay'];
   let paletteOpen = false;
   let paletteFilter = '';
   let paletteCursor = 0;
@@ -883,7 +922,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     }
     // An action row presses its key, so it is offered only where that key means the action: Review's verbs
     // on Review, and on the Observatory the ones both tabs share plus the Observatory's own (on the
-    // Observatory "Keep the selection" once pressed `a`, which asked to accept every edit and clear the store).
+    // Observatory "Keep the selection" once pressed `a`, which asked to accept every edit and clear the tracelet).
     const tabId = tabs[active]?.id;
     for (const r of core.REBINDABLE) {
       if (tabId === 'observatory' ? !OBSERVATORY_SHARED.has(r.action) : tabId !== 'review' && !['session', 'options', 'help'].includes(r.action)) continue;
@@ -899,7 +938,8 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
         ['Reply to the pinned conversation', 'c', () => void observatoryKey('c')],
         ["Go to the session's herdr pane", 't', () => void observatoryKey('t')],
         ['Pin the selected conversation', 'enter', () => void observatoryKey('enter')],
-        ['Resolve the session: keep its pending edits and clear its store', 'R', () => void observatoryKey('R')],
+        ['Resolve the session: keep its pending edits and clear its tracelet', 'R', () => void observatoryKey('R')],
+        ["Show the session's tracelet", 'T', () => void observatoryKey('T')],
         ["Stop the session's agent", 'X', () => void observatoryKey('X')],
         ['Show or hide archived sessions', 'B', () => void observatoryKey('B')],
         ['Choose what the focused pane shows', 'v', () => paneOp('view')],
@@ -918,8 +958,8 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     for (const [name, c] of Object.entries(COMMANDS)) if (name !== '?') items.push({ kind: 'command', label: name, detail: c.what, run: () => runCommand(name) });
     for (const [name, what] of Object.entries(TEXT_COMMANDS)) {
       // `comment` needs its note: choosing the row types the command and waits for the rest.
-      items.push({ kind: 'command', label: name, detail: what, run: name === 'comment'
-        ? () => { paletteOpen = true; paletteFilter = 'comment '; renderPalette(); } : () => runCommand(name) });
+      items.push({ kind: 'command', label: name, detail: what, run: name === 'comment' || name === 'open'
+        ? () => { paletteOpen = true; paletteFilter = name + ' '; renderPalette(); } : () => runCommand(name) });
     }
     return items;
   }
@@ -992,13 +1032,17 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   }
 
   // ---- Conversation search results: the palette's last row, answered by `oak search` ----
-  type SearchHitLite = { session: string; title: string | null; agent: string; ts: number; prompt: string; snippet: string; where: string };
+  type SearchHitLite = { session: string; title: string | null; agent: string; ts: number; prompt: string; snippet: string; where: string; machine?: string };
   let searchOpen = false;
   let searchHits: SearchHitLite[] = [];
   let searchCursor = 0;
   let searchQuery = '';
+  let searchErrors: string[] = [];
+  let paletteSearchCancel: AbortController | undefined;
+  process.on('exit', () => paletteSearchCancel?.abort());
   function runConversationSearch(q: string): void {
     paletteOpen = false;
+    paletteSearchCancel?.abort();
     const placeholder = `searching every conversation for “${q}”…`;
     state.overlay = { title: placeholder, lines: ['  one moment — the first search prepares the search cache'], scroll: 0 };
     schedulePaint();
@@ -1009,35 +1053,35 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     // Through the CLI as a child, like every other read: the query is one argv VALUE (`--query <text>`,
     // never a leading dash, never a shell string), and a scan of a 600 MB history cannot freeze the keyboard.
     if (!backend) return;
-    void backend
-      .run(['search', '--json', '--query', q, '--limit', '40'])
-      .then((out) => {
-        let parsed: { hits?: SearchHitLite[] } | null = null;
-        try {
-          parsed = JSON.parse(out) as { hits?: SearchHitLite[] };
-        } catch {
-          parsed = null;
-        }
-        const hits = Array.isArray(parsed?.hits) ? parsed!.hits! : [];
-        if (!ours()) {
-          state.status = `search for “${q}” finished: ${hits.length} matching ask${hits.length === 1 ? '' : 's'} (: to search again)`;
-          return schedulePaint();
-        }
-        closeOverlay();
-        searchHits = hits;
-        searchQuery = q;
-        searchCursor = 0;
-        searchOpen = true;
-        renderSearchResults();
-      })
-      .catch((e: unknown) => {
-        if (ours()) closeOverlay();
-        state.status = `search failed: ${String((e as Error)?.message ?? e)}`;
-        schedulePaint();
-      });
+    const cancel = new AbortController();
+    paletteSearchCancel = cancel;
+    void Promise.all(conversationMachines().map(async machine => {
+      try {
+        const result = await searchConversations(q, machine, cancel.signal);
+        return { hits: (result.hits ?? []).map(hit => ({ ...hit, machine })), error: '' };
+      } catch (error) {
+        return { hits: [], error: `${machine || 'this machine'} · ${error instanceof Error ? error.message : error}` };
+      }
+    })).then(results => {
+      if (cancel.signal.aborted) return;
+      const hits = results.flatMap(result => result.hits);
+      // Another overlay took the screen meanwhile: leave it up, and say the search finished.
+      if (!ours()) {
+        state.status = `search for “${q}” finished: ${hits.length} matching ask${hits.length === 1 ? '' : 's'} (: to search again)`;
+        return schedulePaint();
+      }
+      closeOverlay();
+      searchHits = hits;
+      searchErrors = results.flatMap(result => result.error ? [result.error] : []);
+      searchQuery = q;
+      searchCursor = 0;
+      searchOpen = true;
+      renderSearchResults();
+    });
   }
+
   function renderSearchResults(): void {
-    if (!searchHits.length) {
+    if (!searchHits.length && !searchErrors.length) {
       searchOpen = false;
       closeOverlay();
       state.status = `nothing matches “${searchQuery}” in any conversation`;
@@ -1047,16 +1091,16 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     const lines: string[] = [];
     searchHits.forEach((h, i) => {
       const who = h.agent && h.agent !== 'claude' ? `[${h.agent}] ` : '';
-      lines.push(`${i === searchCursor ? '> ' : '  '}${who}${h.title || `session ${h.session.slice(0, 8)}`}  \x1b[2m${core.relTime(h.ts)} · ${h.where === 'prompt' ? 'ask' : 'answer'}\x1b[0m`);
+      lines.push(`${i === searchCursor ? '> ' : '  '}${who}${h.title || `session ${h.session.slice(0, 8)}`}  \x1b[2m${h.machine ? h.machine + ' · ' : ''}${core.relTime(h.ts)} · ${h.where === 'prompt' ? 'ask' : 'answer'}\x1b[0m`);
       lines.push(`      ${h.snippet}`);
     });
-    state.overlay = { title: `“${searchQuery}” — ${searchHits.length} matching ask${searchHits.length === 1 ? '' : 's'} · ↑↓ · ↵ opens the session · esc`, lines, scroll: Math.max(0, searchCursor * 2 - 10), cursor: searchCursor * 2 };
+    state.overlay = { head: searchErrors.length ? traceText(searchErrors.join(' · ')).replace(/\n/g, ' ') : undefined, title: `“${searchQuery}” — ${searchHits.length} matching session${searchHits.length === 1 ? '' : 's'} · ↑↓ · ↵ opens the session · esc`, lines, scroll: Math.max(0, searchCursor * 2 - 10), cursor: searchCursor * 2 };
     schedulePaint();
   }
   function searchKey(ev: { key: string; ctrl?: boolean; alt?: boolean }): void {
     ev = listKey(ev);
     if (ev.key === 'down') {
-      searchCursor = Math.min(searchHits.length - 1, searchCursor + 1);
+      searchCursor = Math.max(0, Math.min(searchHits.length - 1, searchCursor + 1));
       return renderSearchResults();
     }
     if (ev.key === 'up') {
@@ -1068,7 +1112,8 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       searchOpen = false;
       state.overlay = null;
       if (h) {
-        if (state.session !== h.session) choosePicked(h.session);
+        const owner = h.machine ?? '';
+        choosePicked(h.session, owner);
         state.status = `${core.relTime(h.ts)} — ${h.prompt}`;
       }
       return schedulePaint();
@@ -1143,16 +1188,17 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   /** Restore a tree tab's saved arrangement, VALIDATED — a bad tree (unknown view, ratio outside
    *  (0,1), duplicate id, malformed split) falls back to the default, and a focus/zoom naming a pane
    *  the tree no longer has is dropped. It can never restore a blank or broken frame. */
-  const restoredTree = (id: string, dflt: PaneNode, dfltFocus: string): { root: PaneNode; treeFocus: string; treeZoom: string | null } => {
+  const restoredTree = (id: string, dflt: PaneNode, dfltFocus: string): { root: PaneNode; treeFocus: string; treeZoom: string | null; treeMinimized: Set<string> } => {
     const saved = prefs.layout?.tabs?.[id];
     let root: PaneNode = (saved?.root ? parseTree(saved.root) : null) ?? dflt;
     for (const leaf of leafPanes(root)) {
       if (leaf.view === 'feed' || leaf.view === 'agent') root = setPaneView(root, leaf.id, 'session-detail');
     }
+    if (id === 'observatory') root = addDocsPane(root, saved?.docsAdded);
     const ids = new Set(leafIds(root));
     const treeFocus = saved?.treeFocus && ids.has(saved.treeFocus) ? saved.treeFocus : ids.has(dfltFocus) ? dfltFocus : firstLeafId(root);
     const treeZoom = saved?.treeZoom && ids.has(saved.treeZoom) ? saved.treeZoom : null;
-    return { root, treeFocus, treeZoom };
+    return { root, treeFocus, treeZoom, treeMinimized: new Set((saved?.treeMinimized ?? []).filter(id => ids.has(id))) };
   };
   const obsTree = restoredTree('observatory', OBSERVATORY_TREE, 'obs-sessions');
 
@@ -1176,6 +1222,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       root: obsTree.root,
       treeFocus: obsTree.treeFocus,
       treeZoom: obsTree.treeZoom,
+      treeMinimized: obsTree.treeMinimized,
     },
     {
       // Prompts, Traces, Diff and Map — the review surface. Dashboards and the Agent strip fold, so
@@ -1258,6 +1305,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   let errorHeldUntil = 0;
   const state: DashState = {
     views: null,
+    localReplica: id => core.sessionReplica(id)?.machine,
     screen: 'edits',
     cursor: 0,
     scroll: 0,
@@ -1360,7 +1408,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     if (hit && (hit.held || Date.now() - hit.at < 15_000)) return hit.held;
     let held: boolean;
     try {
-      held = Boolean(core.describeSession(id).transcript) || fs.existsSync(core.storeDir(id));
+      held = Boolean(core.describeSession(id).transcript) || fs.existsSync(core.storeDir(id)) || !!core.sessionReplica(id);
     } catch {
       held = true; // cannot tell: it stays this machine's, as it was before any catalog was consulted
     }
@@ -1480,9 +1528,22 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       } finally { observatory.close(); }
       state.now = Date.now();
       state.status = state.error || (views ? `${target.slice(0, 8)} · one frame (--once)` : target ? 'no view data for this session' : noSessionStatus());
+      const root = tabs[active]?.root;
+      const onceDocs = root ? createObservatoryDocs(core, state, { cli: process.argv[1], depth: colorDepth }) : null;
+      if (root && onceDocs) {
+        const empty = emptyLeaves(state, root, cols, glyphs, colorDepth);
+        const places = resolveZoomedTree(root, { x: 0, y: 0, w: cols, h: rows - chromeBottom(rows) }, tabs[active].treeFocus, tabs[active].treeZoom, empty).placements;
+        onceDocs.sync(places.filter(p => p.view === 'docs' && !tabs[active].treeMinimized?.has(p.id)).map(p => {
+          const r = docsPaneBody(p, glyphs); return { id: p.id, cols: r.w, rows: r.h };
+        }), new Set(leafIds(root)));
+        // The file list, the summary rows (Session, Pending edits, Usage, Agents) and the git rows come from reads the live
+        // app paints as they land: the frame used to print before any had started.
+        await onceDocs.settle(ONCE_DOCS_SETTLE_MS);
+      }
       for (const line of renderDashFrame(state, { cols, rows, color: colorDepth, glyphs })) {
         out.write(line + '\n');
       }
+      onceDocs?.close();
     })();
     return;
   }
@@ -1502,6 +1563,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   let daemon: import('@oak-observatory/core').DaemonClient | null = null;
   let focusRetry: NodeJS.Timeout | undefined;
   let focusClosed = false;
+  let docsFocus: Awaited<ReturnType<typeof serveDocsFocus>> | undefined;
   /** Until the next try, after a disconnect or a try that failed: doubled by each failure, to a minute, and back to the
    *  first once one connects. A reconnect that failed (the server it starts not up yet where the store went) was never
    *  tried again, so focus requests went nowhere until the app restarted. */
@@ -1696,6 +1758,9 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   let optionsShown = false;
   let backend: Backend | null = null;
   let observatory: ReturnType<typeof createObservatory> | undefined;
+  let sessionDocs: ReturnType<typeof createObservatoryDocs> | undefined;
+  let docsTick: NodeJS.Timeout | undefined;
+  const docsImages = createKittyImages();
   let tick: NodeJS.Timeout | null = null;
   let animTick: NodeJS.Timeout | null = null; // the session master's blob animation (observatory only)
   let repaintTimer: NodeJS.Timeout | null = null;
@@ -1714,6 +1779,9 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     if (repaintTimer) clearTimeout(repaintTimer);
     backend?.close();
     observatory?.close();
+    clearInterval(docsTick);
+    sessionDocs?.close();
+    docsFocus?.close();
     // A saved machine's herdr command (an Observatory read, a tab name) runs apart from the terminal, so
     // neither a hangup nor this exit reaches it: stopped here, or it ran on after the app. A reply being sent
     // there is the exception (keepOnExit): it finishes after the app has gone, as a send from VS Code does.
@@ -1955,6 +2023,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     updateNativeGrid();
     syncWindowTitle();
     lastBottom = null;
+    if (sessionDocs) out.write(docsImages.flush(state.overlay || tabs[active]?.kind === 'native' ? [] : sessionDocs.images()));
     const lines = renderDashFrame(state, { cols: frameCols, rows: frameRows, color: colorDepth, glyphs, bottom: (first, status) => { lastBottom = { first, status }; } });
     // The frame after the hold ends puts the standing row back.
     if (state.statusUntil && state.statusUntil > state.now && !holdTimer) {
@@ -2067,6 +2136,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   process.stdout.on('resize', () => {
     onScreen = null; // the terminal reflows or clears its screen to the new size, whatever size that is
     refreshSize();
+    syncSessionDocs();
     schedulePaint();
   });
 
@@ -2505,7 +2575,8 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
 
   /** Only decide on rows read from the current owner, including between periodic polls. */
   const reviewReady = (): boolean => {
-    if (reviewMachine(state.session) === state.reviewMachine?.label && state.views !== null) return true;
+    const machine = reviewMachine(state.session);
+    if (machine === state.reviewMachine?.label && state.views !== null) return !refuseReplica(state.session, machine);
     ask(true);
     state.status = 'waiting for the current review before deciding';
     schedulePaint();
@@ -2822,6 +2893,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
    * CLI's own session scope, and it always asks first with the real count.
    */
   const mutateAll = (verb: 'keep' | 'undo'): void => {
+    if (refuseReplica(state.session, reviewMachine(state.session))) return;
     const tree = mapTree();
     if (!tree) {
       state.status = 'the change map has not been read yet';
@@ -2839,6 +2911,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
 
   /** The finishing verb: accept what is left, then stop carrying the session's resolved history. */
   const confirmResolve = (): void => {
+    if (refuseReplica(state.session, reviewMachine(state.session))) return;
     const tree = mapTree();
     const pend = tree?.pending ?? 0;
     state.confirm = {
@@ -2896,6 +2969,8 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       if (q.verb === 'delete' && pickerOpen) return renderSessionPicker();
       return schedulePaint();
     }
+    if (['delete', 'resolve', 'kill'].includes(q.verb) &&
+        refuseReplica(q.session ?? state.session, q.verb === 'delete' ? undefined : reviewMachine(q.session ?? state.session))) return;
     if (q.verb === 'delete') return applyDeleteSession(q.session ?? '', q.pending ?? 0, q.seenThrough);
     if (q.verb === 'keep yours') return applySyncResolve(q.conflict ?? '');
     if (q.verb === 'take over') return applySyncRestore();
@@ -2917,6 +2992,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
 
   /** The refresh's ignore sweep, once confirmed: where the session's store is, then a forced re-read. */
   const applySweep = (session: string, machine?: string, after?: string): void => {
+    if (refuseReplica(session, machine)) return;
     const droppedNote = (dropped: number) => dropped > 0 ? `refreshing… · dropped ${dropped} now-ignored edit${dropped === 1 ? '' : 's'}` : 'refreshing…';
     if (machine) {
       state.status = 'refreshing…';
@@ -2944,6 +3020,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
    * before dropping anything. Both the refresh key and `:ignore` come here.
    */
   const refreshAsking = (): void => {
+    if (refuseReplica(state.session, reviewMachine(state.session))) return ask(true);
     // A user-CLICKED Refresh is the safe place to apply a newly-added `.observatoryignore`.
     // Adding the file fires no capture hook, so the sweep that drops now-ignored records (capture.ts,
     // the WRITE path) never runs, and a plain refresh — a read — left them. The sweep cannot be
@@ -3093,6 +3170,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   }
 
   const mutateScope = (verb: 'keep' | 'undo' | 'redo', scope: 'one' | 'all'): void => {
+    if (refuseReplica(state.session, reviewMachine(state.session))) return;
     // `state.screen` cannot represent the Diff face, so focusPane leaves it on whatever the previous
     // window showed. Without this guard, pressing `a`/`u` with Detail focused silently kept or UNDID
     // an edit in the Traces list — a row the reader was not looking at, in a tool that reverts code.
@@ -3260,6 +3338,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
    * picked: a worker opens its own log. */
   function pinSession(sessionId: string, machineId?: string, leaf?: string, within?: Pick<ObservatorySelection, 'agentId' | 'workers' | 'processId'>): void {
     if (!sessionId || state.confirm) return;
+    tabKeySeq++;
     const tab = tabs.find(t => t.id === 'observatory')!;
     const detailLeaf = (id?: string) => leafPanes(tab.root!).find(p => p.id === id && p.view === 'session-detail');
     let paneId = (detailLeaf(tab.treeFocus) ?? detailLeaf(leaf) ?? leafPanes(tab.root!).find(p => p.view === 'session-detail'))?.id;
@@ -3275,11 +3354,12 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     state.scopeWorker = next.scopeWorker && (within?.agentId || within?.workers)
       ? { ...next.scopeWorker, agentId: within.agentId, workers: within.workers } : next.scopeWorker;
     state.observatory = next.observatory;
+    pinLeaf = paneId;
+    syncSessionDocs();
     state.treeScroll = next.treeScroll;
     // Review follows the pin: switching to it — its tab, its key, `r` — shows this session, read on
     // the machine the pinned row names.
     targetReview(sessionId, next.scopeWorker ?? undefined);
-    pinLeaf = paneId;
     observatory?.load(paneId);
     state.status = within?.agentId ? `worker ${within.agentId} · live log · Tab to Review` : `pinned ${state.scopeWorker?.label} · t herdr · Tab to Review`;
     schedulePaint();
@@ -3296,21 +3376,20 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     pinSession(sessionId, machineId, pinLeaf, { agentId });
   }
 
-  /** Reveal a session's store folder on disk — the blob's store size is clickable.
+  /** Reveal a session's tracelet folder on disk — `o` in its tracelet view.
    *  Opens the OS file manager (open · xdg-open · explorer)
    *  detached AND prints the path: the path is the guaranteed feedback, since a headless box over SSH has
-   *  no file manager to open (a remote dev box is exactly that). */
+   *  no file manager to open (a remote dev box is exactly that). A copy oak sync fetched is another machine's. */
   function revealStore(session: string): void {
     if (!session) return;
-    const dir = core.storeDir(session);
-    const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
-    try {
-      // windowsHide: false — the launcher hides a child's window on Windows, and this one is a window to show.
-      const child = core.spawnTool(cmd, [dir], { stdio: 'ignore', detached: true, windowsHide: false });
-      child.on('error', () => {}); // best-effort — the path below is the guaranteed feedback, never silent
-      child.unref();
-    } catch { /* no file manager (headless/SSH) — the path still shows */ }
-    state.status = `store: ${dir}`;
+    const copy = core.sessionReplica(session)?.machine;
+    if (copy) {
+      state.status = `this is ${copy}'s session: its tracelet is on ${copy}, and this machine holds the copy oak sync fetched`;
+      return schedulePaint();
+    }
+    const { dir, state: shown, error } = revealStoreFolder(core, session, fs);
+    if (shown === 'unreadable') return traceFailure(error);
+    state.status = shown === 'missing' ? `tracelet folder does not exist: ${dir}` : `tracelet folder: ${dir}`;
     schedulePaint();
   }
 
@@ -3320,6 +3399,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   function targetReview(session: string, selection?: ObservatorySelection): number {
     const ri = tabs.findIndex((t) => t.id === 'review');
     if (ri < 0 || !session) return -1;
+    tabKeySeq++;
     adoptOpen = false; // the reader chose what Review shows
 
     const from = selection?.machineId ? state.observatory?.machines.find((m) => m.id === selection.machineId) : undefined;
@@ -3344,14 +3424,33 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     switchTab(ri); // → state.session, ask() refetches the review for this session
   }
 
+  /** Both Docs hosts use this pin path; requests cannot cross a pending review confirmation. */
+  function jumpDocs(target: DocsJump): string {
+    if (state.confirm) return 'Finish the pending review confirmation before changing focus.';
+    const machine = target.machine ? state.observatory?.machines.find(m => m.label === target.machine || m.id === target.machine)
+      : sessionMachine(state, target.session);
+    if (target.machine && !machine) return 'That agent’s machine is not connected to this OAK app.';
+    pinSession(target.session, machine?.id, undefined, target.agentId ? { agentId: target.agentId } : undefined);
+    const obs = tabs.find(t => t.id === 'observatory');
+    if (obs && pinLeaf) { obs.treeFocus = pinLeaf; obs.treeZoom = null; obs.treeMinimized = new Set([...obs.treeMinimized ?? []].filter(id => id !== pinLeaf)); }
+    if (target.tab === 'review') {
+      const ri = targetReview(target.session, state.scopeWorker ?? undefined);
+      if (ri >= 0) { switchTab(ri); loadTabSession(); }
+    }
+    schedulePaint();
+    return `Opened ${target.tab === 'review' ? 'Review' : 'Observatory'} on this session.`;
+  }
+
   /**
    * Dispatch a session blob's button. `feed` drives it (its live feed + prompt);
-   * `review` opens the review tab on it; `resolve` accepts every pending edit and clears its store (asks
-   * first — it is destructive to the review state, though never to the files); `kill` stops its agent
+   * `review` opens the review tab on it; `resolve` accepts every pending edit and clears its tracelet (asks
+   * first — it is destructive to the review state, though never to the files); `tracelet` shows its tracelet; `kill` stops its agent
    * (asks first). Shared by the mouse (a button click) and the keyboard (f/r/a/x on the selection).
    */
   function blobAction(action: string, session: string, label: string, selection?: ObservatorySelection): void {
     if (!session) return;
+    const owner = state.observatory?.machines.find(m => m.id === selection?.machineId);
+    const machine = owner?.local || selection?.machineId === 'unresolved' ? undefined : owner?.label ?? reviewMachine(session);
     if (action === 'feed') return pinSession(session, selection?.machineId ?? reviewMachineId(session));
     if (action === 'herdr') return jumpHerdr(selection || observatorySelection(state, session));
     if (action.startsWith('conversation-diff:')) {
@@ -3364,12 +3463,14 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       return;
     }
     if (action === 'review') return reviewSession(session, selection);
-    if (action === 'store') return revealStore(session);
+    if (action === 'export') return void prepareTraceSave('export', { session, machine });
+    if (action === 'tracelet') return openTracelet(session, label, machine);
+    if ((action === 'resolve' || action === 'kill') && refuseReplica(session, machine)) return;
     // An irreversible verb names where it acts: a session reviewed on another machine says so,
     // and its agent runs there, beyond this machine's reach.
-    const on = action === 'resolve' || action === 'kill' ? reviewMachine(session) : undefined;
+    const on = action === 'resolve' || action === 'kill' ? machine : undefined;
     if (action === 'resolve') {
-      state.confirm = { verb: 'resolve', ids: [], session, label: `accept every pending edit in ${label}${on ? ` on ${on}` : ''} and clear its store` };
+      state.confirm = { verb: 'resolve', ids: [], session, label: `accept every pending edit in ${label}${on ? ` on ${on}` : ''} and clear its tracelet` };
       return schedulePaint();
     }
     if (action === 'kill') {
@@ -3661,69 +3762,11 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     launchEditorHere(ed, [target]);
   }
 
-  /**
-   * Run the reader's editor here on `targets`. A GUI editor opens its own window and returns. Suspending this terminal
-   * for a fork-and-return child is one full flash of the alternate screen for nothing — so it is spawned DETACHED, the
-   * dashboard never blinks, and the status row says where the files went. Terminal editors get the real terminal,
-   * inherited, and this process waits (below).
-   */
+  /** Run the reader's editor here on `targets` (editor.ts launchEditorHere, which the session docs pane uses too). */
   function launchEditorHere(ed: string, targets: string[]): void {
-    // Split on whitespace so `EDITOR="code -w"` works. No shell: a path with a space in it must not
-    // become two arguments, and these come from the store rather than from the reader.
-    const parts = ed.split(/\s+/).filter(Boolean);
-    if (core.editorKind(ed) === 'gui') {
-      let win;
-      try {
-        // windowsHide: false — the editor's window is the point; the launcher would start it hidden on Windows.
-        win = core.spawnTool(parts[0], [...parts.slice(1), ...targets], { stdio: 'ignore', cwd, detached: true, windowsHide: false });
-      } catch (e) {
-        state.status = `could not run $EDITOR (${ed}): ${String((e as Error)?.message || e)}`;
-        return schedulePaint();
-      }
-      // ENOENT arrives async on 'error'. The success line below is already on screen by then, and
-      // this replaces it — the honest order for a spawn we deliberately do not wait on.
-      win.on('error', (e: Error) => {
-        state.status = `could not run $EDITOR (${ed}): ${e.message}`;
-        schedulePaint();
-      });
-      win.unref();
-      state.status = `opened in ${parts[0]}`;
-      return schedulePaint();
-    }
-    suspendTerminal();
-    let child;
-    try {
-      // windowsHide: false — an editor not known to be a GUI one is run here and waited on, and may still be one
-      // (notepad): started hidden on Windows, it would hold the app with no window to close.
-      child = core.spawnTool(parts[0], [...parts.slice(1), ...targets], { stdio: 'inherit', cwd, windowsHide: false });
-    } catch (e) {
-      resumeTerminal();
-      state.status = `could not run $EDITOR (${ed}): ${String((e as Error)?.message || e)}`;
-      return schedulePaint();
-    }
-    // Node emits BOTH 'error' and 'close' for a spawn that never started, and 'close' arrived last —
-    // so the ENOENT was written to `state.error` and then the close handler overwrote the line with
-    // "back from code", reporting success for an editor that does not exist. Remember the failure and
-    // let it win.
-    let failed = '';
-    child.on('error', (e: Error) => {
-      failed = `could not run $EDITOR (${ed}): ${e.message}`;
-      resumeTerminal();
-      state.status = failed;
-      schedulePaint();
-    });
-    child.on('close', (code: number | null, signal: NodeJS.Signals | null) => {
-      resumeTerminal();
-      if (failed) {
-        state.status = failed; // the spawn never happened; 'close' says nothing about it
-      } else if (code || signal) {
-        // A non-zero exit is not a crash of ours, but it is not "back from" either — the reader's
-        // editor refused, and the file may be unsaved. Nor is one that ctrl+c stopped (the app stays).
-        state.status = `${parts[0]} ${signal ? `was stopped (${signal})` : `exited ${code}`}`;
-      } else {
-        state.status = `back from ${parts[0]}`;
-      }
-      schedulePaint();
+    launchEditor(ed, targets, {
+      cwd, suspend: suspendTerminal, resume: resumeTerminal, core,
+      status: (line) => { state.status = line; schedulePaint(); },
     });
   }
 
@@ -3784,6 +3827,11 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     const launch = core.remoteEditorLaunch(ed, target, file, dir);
     if (!launch) {
       state.status = `could not open ${path.basename(file)} on ${label}: invalid ssh target "${target}"`;
+      return schedulePaint();
+    }
+    // A terminal editor runs there under `env` and POSIX quoting, which a Windows host's login shell has neither of.
+    if (launch.kind === 'tty' && core.machinePlatform(target) === 'windows') {
+      state.status = `${bin} cannot open a file on ${label}: a terminal editor over ssh is not supported on a Windows host`;
       return schedulePaint();
     }
     const ran = [launch.command, ...launch.args].join(' ');
@@ -3904,6 +3952,11 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       state.status = `could not run ${native.command} (${bin}): ${String((e as Error)?.message || e)} — set $CLAUDE_BIN or install the Claude Code CLI`;
       return schedulePaint();
     }
+    // Through the shared Codex server, its hooks run outside this pane: the pane is recorded for them, and herdr told.
+    if (native.remote) {
+      const thread = native.args[native.args.length - 1];
+      void paneContext.then((c) => c.nested && c.paneId ? core.recordCodexRemotePane(thread, { paneId: c.paneId, socketPath: c.socketPath }, [native.command, ...cliArgs]) : null).catch(() => null);
+    }
     // Node emits BOTH 'error' and 'close' for a spawn that never started, and 'close' arrives last —
     // remember the failure and let it win, or an ENOENT is overwritten by "back from Claude".
     let failed = '';
@@ -3951,6 +4004,25 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   }
 
   // --- terminal setup ---------------------------------------------------------------------------
+  sessionDocs = createObservatoryDocs(core, state, { cli: process.argv[1], depth: colorDepth,
+    jump: jumpDocs,
+    editor: () => prefs.editor, images: () => docsImages.caps,
+    changed: () => schedulePaint(), write: text => { out.write(text); }, copy: (text, what) => copyText(text, what),
+    suspend: suspendTerminal, resume: () => { resumeTerminal(); docsImages.reset(); out.write(docsImages.probe()); } });
+  syncSessionDocs();
+  out.write(docsImages.probe());
+  docsTick = setInterval(syncSessionDocs, DOCS_REFRESH_MS);
+  docsTick.unref?.();
+  if (!args.includes('--no-server') && !process.env.OAK_NO_SERVER && !core.noBackgroundChildren()) void serveDocsFocus(core, async target => {
+    const message = jumpDocs(target);
+    if (!message.startsWith('Opened')) return message;
+    const pane = process.env.HERDR_PANE_ID;
+    if (!pane) return `${message} Switch to OAK’s terminal.`;
+    try { await core.herdrRequest('pane.focus', { pane_id: pane }, { timeoutMs: 1000 }); }
+    catch { return `${message} OAK’s herdr pane could not be brought forward.`; }
+    return message;
+  }).then(server => { if (restored) server.close(); else docsFocus = server; });
+
   observatory = createObservatory(core, state, { cwd, changed: () => { machinesChanged(); schedulePaint(); },
     status(message) { state.status = message; schedulePaint(); },
     // The poll lists this machine's sessions every tick unless Review is reading another machine's, or there is no
@@ -4039,6 +4111,8 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       return;
     }
     if (ev.t === 'key' && 'event' in ev && (ev.event === 'release' || ev.super || ev.hyper || ev.meta)) return;
+    // A newer choice or navigation wins over a pending F2/F3 lookup; terminal replies and pointer motion do not.
+    if (ev.t === 'key' || ev.t === 'paste' || (ev.t === 'mouse' && ev.kind !== 'move' && ev.kind !== 'up')) tabKeySeq++;
     // Acting in the Review tab settles what it reviews: the launch no longer moves it (adoptNewestAnywhere).
     // Leaving it is not acting in it: quit, the tab-switch keys (Tab, shift+Tab, ctrl+n/ctrl+p,
     // alt+<digit>, F1 to F3), the tab bar and a click's release are exempt.
@@ -4114,6 +4188,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       }
     }
     if (ev.t === 'reply') {
+      if (docsImages.reply(ev.raw ?? '')) { sessionDocs?.imagesChanged(); return; }
       if (takeClipboardReply(ev.raw ?? '')) return;
       // The background-colour answer (OSC 11), asked for at startup: it derives the SELECTION
       // colour (mix the real ground 28% toward black/white by relative luminance — theme-proof on
@@ -4164,6 +4239,12 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     // leader of its own, and on the herdr tab it listens on herdr's prefix instead.
     const ownKey = key?.t === 'key' && key.ctrl && !key.alt && !key.shift &&
       !('super' in key && (key.super || key.hyper || key.meta)) && key.key === 'q';
+    // A configured herdr prefix is never text or a find command in Docs. On OAK's own tabs it names
+    // the route to herdr; the native tab continues to own the prefix's command sequence below.
+    if (!ownKey && !(key?.t === 'key' && tabKeyOf(key)) && focusedDocs() && pressedPrefix(part)) {
+      state.status = 'herdr prefix · F1 opens herdr';
+      schedulePaint(); return;
+    }
     // On the herdr tab OAK's tab keys go first, as a click on its tab bar does; then a held ctrl+q (its second press
     // quits; anything else sends it on), then herdr's prefix, then a first ctrl+q, which arms the quit and is held. The
     // program's own motion and release reach it wherever they are let go (holder).
@@ -4290,6 +4371,21 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     return { tl, topRows, cols: lay.cols, bodyH };
   }
 
+  function syncSessionDocs(): void {
+    if (!sessionDocs || out.suspended()) return;
+    const tab = tabs[active];
+    const visible = !state.overlay && tab?.root ? treeGeom(tab.root).tl.placements
+      .filter(p => p.view === 'docs' && !tab.treeMinimized?.has(p.id) && p.rect.h > 2)
+      .map(p => { const body = docsPaneBody(p, glyphs); return { id: p.id, cols: body.w, rows: body.h }; }) : [];
+    const ids = new Set(tabs.flatMap(t => t.root ? leafPanes(t.root).filter(p => p.view === 'docs').map(p => p.id) : []));
+    sessionDocs.sync(visible, ids, pinLeaf ? state.observatory?.details[pinLeaf]?.selection ?? null : null);
+  }
+  function focusedDocs(): string | undefined {
+    const tab = tabs[active];
+    return !state.overlay && !state.confirm && tab?.root
+      ? leafPanes(tab.root).find(p => p.id === tab.treeFocus && p.view === 'docs')?.id : undefined;
+  }
+
   /** Advance a tree tab's focus to the next VISIBLE pane (fold/zoom-aware, via treeGeom). Run by the
    *  palette's “Focus the next pane” row. */
   function cycleTreeFocus(tab: TabState): void {
@@ -4411,6 +4507,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
     // needs the kitty keyboard protocol): the hint says to click instead.
     state.herdrBack = herdrKeys ? (herdrKeys.prefix ? herdrKeys.oak[0] ?? null : null) : undefined;
     state.herdrTabs = herdrKeys ? core.OAK_TAB_KEYS.filter((k) => !herdrKeys.tabTaken[k]) : undefined;
+    state.herdrDocs = herdrKeys?.docs?.keys ?? null;
     // The program in a native tab owns the pointer — ours steps back to the arrow while it is up.
     if (pointerShape !== 'default') setPointer('default');
     const fail = (note: string): void => {
@@ -4579,171 +4676,11 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
    *  Claude Code's own UI uses, working over SSH and tmux alike. Plain text only: escapes stripped
    *  before slicing, so columns are display cells; the span is anchor-cell to release-cell
    *  inclusive, exactly like the terminal's own selection. */
-  /** Whether this terminal's clipboard is somewhere OSC 52 can't be beaten: over SSH/WSL the
-   *  native tools write the REMOTE machine's clipboard — the wrong one — so the escape stays the
-   *  only honest path there and oversize stays a refusal. */
-  const REMOTE_CLIPBOARD = !!(process.env.SSH_CONNECTION || process.env.SSH_TTY || process.env.WSL_DISTRO_NAME || process.env.WSLENV);
-  /** One copy process at a time on each path, tmux's buffer and the system's tools: while one runs the newest copy
-   *  waits, and an older one waiting is dropped, since only the newest would stay on the clipboard. A program in herdr's
-   *  pane that writes the clipboard on every change started a process for every write. A process that has not finished
-   *  in ten seconds holds its path no longer: it is stopped (`stop`, which a copy sets for the process it runs), a toast
-   *  says that nothing was copied, and what it does after is not heard. Failing late, it ran the next tool with its older
-   *  text after a newer copy. */
-  const copying: Record<'tmux' | 'tools', { busy: boolean; next: ((done: () => void) => void) | null; stop: (() => void) | null }> = {
-    tmux: { busy: false, next: null, stop: null },
-    tools: { busy: false, next: null, stop: null },
-  };
-  const oneCopyAtATime = (via: 'tmux' | 'tools', run: (done: () => void) => void): void => {
-    const lane = copying[via];
-    if (lane.busy) {
-      lane.next = run;
-      return;
-    }
-    lane.busy = true;
-    let finished = false;
-    const done = (): void => {
-      if (finished) return;
-      finished = true;
-      clearTimeout(stuck);
-      lane.busy = false;
-      const next = lane.next;
-      lane.next = null;
-      if (next) oneCopyAtATime(via, next);
-    };
-    const stuck = setTimeout(() => {
-      lane.stop?.();
-      done();
-    }, 10_000);
-    stuck.unref?.();
-    run(done);
-  };
-  /** What a copy says when the ten-second release stopped its process: nothing reached the clipboard. herdr said that it
-   *  copied, so a copy of herdr's is named. */
-  const copyStopped = (cmd: string, doneMsg: string, refuseTail: string): void =>
-    copyRefused(`${doneMsg ? 'nothing copied' : "herdr's copy did not reach the clipboard"}: ${cmd} did not finish in 10 s${refuseTail}`);
-  /**
-   * The ONE clipboard door (adopted from herdr). Within the OSC 52 ceiling: the escape,
-   * which works locally and remotely alike. Past it, on a LOCAL terminal: pipe to the platform's
-   * own tool (wl-copy → xclip → pbcopy — first present wins), because the ceiling exists only for
-   * the escape. Past it remotely, or with no tool: the same loud refusal as ever — never truncate.
-   * An empty `doneMsg` is a copy herdr made: herdr says so itself, so OAK adds no toast, and a refusal names herdr's copy.
-   */
-  const copyText = (text: string, doneMsg: string, refuseTail = ''): void => {
-    const payload = Buffer.from(text, 'utf8').toString('base64');
-    const plan = clipboardPlan(payload.length, { remote: REMOTE_CLIPBOARD, platform: process.platform, tmux: !!process.env.TMUX });
-    if (plan.via !== 'tmux') return copyVia(plan, text, payload, doneMsg, refuseTail);
-    // THROUGH tmux, never past it: under the default `set-clipboard external` tmux IGNORES an
-    // inner application's OSC 52 — the escape died in tmux while the toast said "copied"
-    // (verified live). `load-buffer -w` is tmux's own door: the paste buffer gets
-    // the text unconditionally (prefix ] pastes), and tmux forwards it to the outer terminal's
-    // clipboard — its OWN copies are exactly what `external` permits. A failed spawn (a tmux too
-    // old for `-w`) falls back to the ordinary ladder.
-    oneCopyAtATime('tmux', (done) => {
-      const fallback = (): void => {
-        const p = clipboardPlan(payload.length, { remote: REMOTE_CLIPBOARD, platform: process.platform });
-        if (p.via !== 'tmux') copyVia(p, text, payload, doneMsg, refuseTail); // tmux can't recur: the flag is off
-        done();
-      };
-      let child;
-      try {
-        child = core.spawnTool('tmux', ['load-buffer', '-w', '-'], { stdio: ['pipe', 'ignore', 'ignore'] });
-      } catch {
-        return fallback();
-      }
-      // A failed spawn can report both an error and an exit: the first decides. Stopped, it decides nothing.
-      let settled = false;
-      copying.tmux.stop = () => {
-        settled = true;
-        child.kill();
-        copyStopped('tmux', doneMsg, refuseTail);
-      };
-      child.on('error', () => {
-        if (settled) return;
-        settled = true;
-        fallback();
-      });
-      child.stdin!.on('error', () => { /* the exit code decides; a dead pipe is not news */ });
-      child.on('exit', (code: number | null) => {
-        if (settled) return;
-        settled = true;
-        if (code !== 0) return fallback();
-        copyToast(doneMsg && `${doneMsg} via tmux`);
-        done();
-      });
-      child.stdin!.end(text);
-    });
-  };
-
-  /** The non-tmux rungs of the one clipboard door — the escape within its ceiling, the platform's
-   *  own tools past it locally, the loud refusal where neither can work. Split from copyText so the
-   *  tmux rung can fall through here without recursing into its own detection. */
-  const copyVia = (
-    plan: Exclude<ReturnType<typeof clipboardPlan>, { via: 'tmux' }>,
-    text: string,
-    payload: string,
-    doneMsg: string,
-    refuseTail = ''
-  ): void => {
-    if (plan.via === 'osc52') {
-      out.write(`\x1b]52;c;${payload}\x07`);
-      return copyToast(doneMsg);
-    }
-    // Too large for OSC 52. herdr's copy is named: nothing OAK selected was.
-    const tooLarge = `${doneMsg ? 'too large to copy through the terminal' : "herdr's copy is too large for the terminal"} (${Math.round(payload.length / 1024)}KB, limit ~73KB)`;
-    if (plan.via === 'tools') {
-      const tools = plan.tools;
-      return oneCopyAtATime('tools', (done) => {
-        // The tools that ran and failed (with no display to copy to, say) are named: installing one would not help. One
-        // that is not installed is named to install (on X11, xclip where wl-copy has no Wayland display); pbcopy is macOS's.
-        const failed: string[] = [], missing: string[] = [];
-        const tryTool = (i: number): void => {
-          if (i >= tools.length) {
-            copyRefused(`${tooLarge}${failed.length ? `, and ${failed.join(' and ')} failed` : ''}${missing.length ? ` — install ${missing.join(' or ')} for big copies` : ''}${refuseTail}`);
-            return done();
-          }
-          const [cmd, args] = tools[i];
-          const absent = (): void => {
-            if (cmd !== 'pbcopy') missing.push(cmd);
-            tryTool(i + 1);
-          };
-          let child;
-          try {
-            child = core.spawnTool(cmd, args, { stdio: ['pipe', 'ignore', 'ignore'] });
-          } catch {
-            return absent();
-          }
-          let settled = false;
-          copying.tools.stop = () => {
-            settled = true;
-            child.kill();
-            copyStopped(cmd, doneMsg, refuseTail);
-          };
-          child.on('error', () => {
-            if (settled) return;
-            settled = true;
-            absent();
-          });
-          // A fast-exiting tool (wl-copy with no Wayland session) EPIPEs the pending write — an
-          // unhandled stream error is an uncaughtException that kills the whole review (proven by
-          // the re-review's positive control). The exit handler already advances the ladder.
-          child.stdin!.on('error', () => { /* the exit code decides; a dead pipe is not news */ });
-          child.on('exit', (code: number | null) => {
-            if (settled) return;
-            settled = true;
-            if (code !== 0) {
-              failed.push(cmd);
-              return tryTool(i + 1);
-            }
-            copyToast(doneMsg && `${doneMsg} via ${cmd}`);
-            done();
-          });
-          child.stdin!.end(text);
-        };
-        tryTool(0);
-      });
-    }
-    copyRefused(`${tooLarge}${doneMsg ? ' — select less' : ''}${refuseTail}`);
-  };
+  /** Whether this terminal's clipboard is somewhere OSC 52 can't be beaten (clipboard.ts). */
+  const REMOTE_CLIPBOARD = remoteClipboard(process.env);
+  /** The ONE clipboard door (clipboard.ts), which the docs panes copy through too. */
+  const copyText = createClipboard({ write: (text) => { out.write(text); }, toast: (text) => copyToast(text), refused: copyRefused,
+    spawn: (file, args, options) => core.spawnTool(file, args, options), remote: REMOTE_CLIPBOARD, tmux: () => !!process.env.TMUX, platform: process.platform });
 
   /** Route pasted text to whoever owns the keyboard — the Observatory's reply box when it has focus
    *  (a prompt is the most-pasted string in this product), the filter when one is open, DISCARDED otherwise:
@@ -4751,9 +4688,13 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
    *  destructive verbs. One door for the terminal's bracketed paste AND the app's own ^V. */
   const routePaste = (raw: string): void => {
     const replyPane = focusedReplyPane();
+    const docsPane = focusedDocs();
     // One line of text, as each of the boxes below takes.
     const line = (): string => raw.replace(/[\r\n\t]+/g, ' ').replace(/[\x00-\x1f\x7f-\x9f]/g, '');
-    if (replyPane) {
+    if (traceSave) {
+      traceSave.file += line();
+      renderTraceSave(0);
+    } else if (replyPane) {
       const reply = state.observatory!.details[replyPane].reply!;
       const text = line();
       observatory?.editReply(replyPane, reply.text.slice(0, reply.caret) + text + reply.text.slice(reply.caret), reply.caret + text.length);
@@ -4776,11 +4717,13 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       diffFind += line();
       state.status = `find in diff: ${diffFind}`;
       schedulePaint();
+    } else if (docsPane) {
+      sessionDocs?.paste(docsPane, raw);
     }
   };
   /** Whether anything on screen takes text a paste would go into (routePaste's list). */
-  const takesPaste = (): boolean => !!focusedReplyPane() || filterOpen || !!(state.overlay && pickerFilter !== null && !state.confirm)
-    || paletteOpen || !!(state.overlay && helpFilter !== null) || diffFindOpen;
+  const takesPaste = (): boolean => !!traceSave || !!focusedReplyPane() || filterOpen || !!(state.overlay && pickerFilter !== null && !state.confirm)
+    || paletteOpen || !!(state.overlay && helpFilter !== null) || diffFindOpen || !!sessionDocs?.takesPaste(focusedDocs() ?? '');
 
   /** How much of a clipboard ^V will take. A runaway buffer pasted into the prompt would wrap
    *  megabytes per paint; half a MB is far past any real prompt and still instant. */
@@ -4826,9 +4769,10 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
         state.status = 'nothing to paste';
         return schedulePaint();
       }
-      const cut = text.length > PASTE_MAX;
-      // Cut where a character ends: cut at a UTF-16 index, the paste could end in half of an emoji's surrogate pair.
-      const head = cut ? core.graphemeHead(text, PASTE_MAX) : text;
+      // 512 KB of UTF-8, cut where a character ends: cut at a UTF-16 index, the paste could end in half of an emoji's
+      // surrogate pair. The reader keeps reading past PASTE_MAX UTF-16 units, so a longer clipboard is longer here too.
+      const cut = Buffer.byteLength(text) > PASTE_MAX;
+      const head = cut ? core.graphemeHeadBytes(text, PASTE_MAX) : text;
       if (into) {
         into.paste?.(head);
         if (!cut) return;
@@ -5020,6 +4964,29 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
         return dragTo(at);
       }
       return;
+    }
+    const docsRoot = tabs[active]?.root;
+    if (docsRoot && !state.overlay && !state.confirm) {
+      const { tl, topRows } = treeGeom(docsRoot);
+      // A left press in a Docs pane holds the motion and the release that follow, held to its body wherever the pointer
+      // goes, so a drag that selects there ends there (a press, a release, or motion with no button held lets go).
+      const held = docsHeld ? tl.placements.find(p => p.id === docsHeld) : undefined;
+      if (ev.kind === 'down' || ev.kind === 'up' || (ev.kind === 'move' && ev.button === 3)) docsHeld = null;
+      const pane = held && (ev.kind === 'move' || ev.kind === 'up') ? held : tl.placements.find(p => p.view === 'docs' && ev.col >= p.rect.x && ev.col < p.rect.x + p.rect.w
+        && ev.row >= topRows + p.rect.y && ev.row < topRows + p.rect.y + p.rect.h);
+      if (pane && !tabs[active].treeMinimized?.has(pane.id)) {
+        const body = docsPaneBody(pane, glyphs);
+        let row = ev.row - topRows - pane.rect.y - body.y, col = ev.col - pane.rect.x - body.x;
+        if (pane === held) { row = Math.max(0, Math.min(body.h - 1, row)); col = Math.max(0, Math.min(body.w - 1, col)); }
+        if (row >= 0 && row < body.h && col >= 0 && col < body.w) {
+          if (ev.kind !== 'move' && ev.kind !== 'up') tabs[active].treeFocus = pane.id;
+          if (ev.kind === 'down' && (ev.button ?? 0) === 0) docsHeld = pane.id;
+          syncSessionDocs();
+          sessionDocs?.handle(pane.id, { t: 'mouse', kind: ev.kind as import('./input').MouseEvent['kind'], row, col,
+            button: ev.button ?? 0, ctrl: false, alt: false, shift: false });
+          return;
+        }
+      }
     }
     // FREE MOTION — the pointer moving with nothing held (SGR button 3). Reached only when no drag
     // and no selection is armed, because both own the mouse while they are live.
@@ -5290,7 +5257,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       const items: [string, string][] = [];
       // Everything the menu offers is a key, so an action a rebind left without one has no row.
       const offer = (action: string, what: string): void => { const k = keyOf(action); if (k) items.push([k, what]); };
-      if (row?.ids.length) {
+      if (row?.ids.length && !replicaMachine(state.views) && (state.reviewMachine || !state.localReplica?.(state.session))) {
         offer('keep', `Keep ${row.ids.length === 1 ? `edit #${row.ids[0]}` : `these ${row.ids.length} edits`}`);
         offer('undo', `Undo ${row.ids.length === 1 ? `edit #${row.ids[0]}` : `these ${row.ids.length} edits`}`);
         offer('mark', 'Mark for a bulk keep or undo');
@@ -5892,7 +5859,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
         // applier. Blank restores the default location, which is also a move.
         if (cap.id === 'storeDir') {
           const want = cap.buf.trim();
-          const target = want || path.join(core.claudeConfigDir(), 'claude-observatory');
+          const target = want || core.oakFolder('data');
           const parsed = want ? core.parseStorePath(want) : { dir: target };
           if ('error' in parsed) {
             state.status = parsed.error;
@@ -5900,12 +5867,12 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
           }
           const res = core.moveStore(parsed.dir);
           if ('error' in res) {
-            state.status = `store not moved — ${res.error}`;
+            state.status = `tracelets folder not moved — ${res.error}`;
             return (schedulePaint(), true);
           }
-          // Said as "store moved", one prefs.json could not record hid that it still names where the store was.
+          // Said as "moved", one prefs.json could not record hid that it still names where the tracelets folder was.
           if (res.unrecorded) {
-            state.status = `store moved to ${res.to}, but its location was not saved, so OAK looks for it where it was — ${res.unrecorded}`;
+            state.status = `tracelets folder moved to ${res.to}, but its location was not saved, so OAK looks for it where it was — ${res.unrecorded}`;
             return (schedulePaint(), true);
           }
           // The move recorded the new location in prefs.json (while captures waited for it); this copy follows it.
@@ -5913,7 +5880,7 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
           if (want) next.storeDir = parsed.dir;
           else delete next.storeDir;
           prefs = next;
-          state.status = `store moved to ${res.to}${res.left ? ` — ${res.left}` : ''}${res.missed ? ` — ${core.missedDuringMove(res.missed)}` : ''}`;
+          state.status = `tracelets folder moved to ${res.to}${res.left ? ` — ${res.left}` : ''}${res.missed ? ` — ${core.missedDuringMove(res.missed)}` : ''}`;
           ask();
           return (schedulePaint(), true);
         }
@@ -5976,7 +5943,7 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
       else if (row.kind === 'toggle') saveOptions(applyOption(prefs, row.id, 1));
       else if (row.id === 'reset') {
         // Irreversible in one key, so it asks: the file goes, and with it every rebind and the layout.
-        state.confirm = { verb: 'reset', ids: [], label: 'reset every option to its default — keys, layout, editor, theme and the store location (the store itself is not moved)' };
+        state.confirm = { verb: 'reset', ids: [], label: 'reset every option to its default — keys, layout, editor, theme and the tracelets folder (its tracelets are not moved)' };
       }
       return (schedulePaint(), true);
     }
@@ -6107,11 +6074,17 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
     }
     renderSessionPicker();
   }
+  function conversationMachines(): string[] {
+    return ['', ...(state.observatory?.machines ?? []).filter(m => !m.local && !m.sessionsError).map(m => m.label)];
+  }
+  async function searchConversations(q: string, machine: string, signal: AbortSignal): Promise<{ hits?: SearchHitLite[]; matched?: number }> {
+    const out = await backend!.run(['search', '--json', `--query=${q}`, '--per-session', '--limit', String(PICKER_SEARCH_LIMIT)],
+      machine || undefined, { timeoutMs: PICKER_SEARCH_TIMEOUT_MS, signal, checked: true });
+    return JSON.parse(out);
+  }
   function searchPickerText(q: string): void {
     if (!backend) return;
-    // The saved machines whose sessions the picker can list; one that cannot list them already has its note.
-    const remotes = (state.observatory?.machines ?? []).filter((m) => !m.local && !m.sessionsError).map((m) => m.label);
-    for (const machine of ['', ...remotes]) {
+    for (const machine of conversationMachines()) {
       let m = pickerText.get(machine);
       if (!m) pickerText.set(machine, (m = { inflight: null, queued: null, query: null, hits: new Map() }));
       if (m.inflight !== null) m.queued = q;
@@ -6124,33 +6097,33 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
     const abort = (m.abort = new AbortController());
     // `--query=`: one argv value, so a query that starts with a dash is still the query. `--per-session`:
     // one session's many matching asks take one of the limit's places, not all of them.
-    void backend!.run(['search', '--json', `--query=${q}`, '--per-session', '--limit', String(PICKER_SEARCH_LIMIT)], machine || undefined,
-      { timeoutMs: PICKER_SEARCH_TIMEOUT_MS, signal: abort.signal }).then((out) => {
-      if (pickerText.get(machine) !== m) return; // cancelled with the picker that asked
+    const finish = (): void => {
       m.inflight = null;
       m.abort = undefined;
       m.query = q;
-      m.hits = new Map();
-      m.cut = false;
-      m.error = undefined;
-      try {
-        const res = JSON.parse(out) as { hits?: { session?: unknown; snippet?: unknown }[]; matched?: unknown };
-        const hits = res.hits;
-        if (!Array.isArray(hits)) throw new Error('no hits in the answer');
-        // Cut at the limit: a build that counts its matches says so; an older one does not count, and
-        // ignores `--per-session` too, so a full answer may have left some out.
-        m.cut = typeof res.matched === 'number' ? res.matched > hits.length : hits.length >= PICKER_SEARCH_LIMIT;
-        // Ranked best first, so a session's first hit is its best excerpt.
-        for (const h of hits) if (typeof h.session === 'string' && !m.hits.has(h.session)) m.hits.set(h.session, String(h.snippet ?? ''));
-      } catch {
-        m.error = out.trim().split('\n')[0]?.replace(/^oak: /, '') || 'no answer';
-      }
       const next = m.queued;
       m.queued = null;
       if (next !== null && next !== q && (pickerFilter ?? '').trim() === next) runPickerSearch(machine, m, next);
       if (pickerOpen && !state.confirm) renderSessionPicker(true);
+    };
+    void searchConversations(q, machine, abort.signal).then(res => {
+      if (pickerText.get(machine) !== m) return;
+      const hits = res.hits;
+      if (!Array.isArray(hits)) throw new Error('no hits in the answer');
+      m.cut = typeof res.matched === 'number' ? res.matched > hits.length : hits.length >= PICKER_SEARCH_LIMIT;
+      m.hits = new Map();
+      for (const h of hits) if (typeof h.session === 'string' && !m.hits.has(h.session)) m.hits.set(h.session, String(h.snippet ?? ''));
+      m.error = undefined;
+      finish();
+    }).catch((error: Error) => {
+      if (pickerText.get(machine) !== m) return;
+      m.hits = new Map();
+      m.cut = false;
+      m.error = error.message.trim().split('\n')[0]?.replace(/^oak: /, '') || 'no answer';
+      finish();
     });
   }
+
   /** One line of a hit's excerpt in `room` columns: from a word shortly before the first matching word,
    *  cut at a word boundary — never an ellipsis, and none of the control characters a transcript holds. */
   function saidLine(snippet: string, q: string, room: number): string {
@@ -6609,6 +6582,7 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
       state.status = `that session is on ${String(row.owner)} — delete it there: oak sessions --delete ${id} --machine ${String(row.owner)}`;
       return schedulePaint();
     }
+    if (refuseReplica(id, undefined)) return;
     if (!core.isSafeSessionId(id) || row?.error) {
       state.status = 'that row is not a local session this dashboard can delete';
       return schedulePaint();
@@ -6717,6 +6691,12 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
   }
 
   function closeOverlay(): boolean {
+    traceSave = null;
+    traceViewer = null;
+    if (tracelet) { clearInterval(tracelet.timer); tracelet = null; }
+    traceDiff = false;
+    traceListOverlay = null;
+    searchOpen = false;
     rowMenu = null; // the overlay is shared; a stale menu would answer the NEXT overlay's Enter
     jumpRows = null;
     if (!state.overlay) return false;
@@ -6922,12 +6902,210 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
     state.findNeedle = undefined;
   }
 
+
+
+  function refuseReplica(session: string, machine?: string): boolean {
+    const replica = replicaMachine(session === state.session && machine === state.reviewMachine?.label ? state.views : null)
+      || (!machine && core.sessionReplica(session)?.machine);
+    if (!replica) return false;
+    state.status = `Read-only copy from ${replica}`;
+    schedulePaint();
+    return true;
+  }
+
+  function traceTarget(): { session: string; machine?: string } {
+    const tab = tabs[active];
+    if (tab?.id === 'observatory') {
+      const selected = state.observatory?.details[tab.treeFocus ?? '']?.selection ?? state.scopeWorker;
+      if (selected?.session) {
+        const owner = state.observatory?.machines.find(m => m.id === selected.machineId);
+        return { session: selected.session, machine: owner ? (owner.local ? undefined : owner.label) : reviewMachine(selected.session) };
+      }
+    }
+    const session = tabs.find(t => t.id === 'review')?.session || state.session;
+    return { session, machine: reviewMachine(session) };
+  }
+
+  function traceFailure(error: unknown): void {
+    state.status = traceText(error instanceof Error ? error.message : String(error)).trim().replace(/\n/g, ' ');
+    schedulePaint();
+  }
+
+  function renderTraceSave(scroll = state.overlay?.scroll ?? 0): void {
+    const save = traceSave!;
+    const dest = save.file.trim() && path.resolve(process.cwd(), save.file.trim());
+    const overwrite = dest && fs.existsSync(dest) ? ' · overwrites existing file' : '';
+    state.overlay = { title: `${save.kind === 'export' ? 'Export preview' : 'Markdown summary'} · ${save.session.slice(0, 8)}${save.machine ? ' · ' + save.machine : ''} · Enter saves · Esc cancels`,
+      head: `Save to ${traceText(save.file)}▏${overwrite}`, lines: ['Backspace edits · Ctrl+U clears · ↑↓ scroll', ...save.lines], scroll };
+    schedulePaint();
+  }
+
+  async function prepareTraceSave(kind: 'export' | 'summary', target = traceTarget()): Promise<void> {
+    if (!target.session) return traceFailure('select a session first');
+    const save = { kind, ...target, file: `oak-${kind === 'export' ? 'trace' : 'summary'}-${target.session.slice(0, 8)}.${kind === 'export' ? 'json' : 'md'}`, lines: [] as string[] };
+    if (kind === 'export') {
+      const loading = { title: 'Building export preview…', lines: ['Esc cancels'], scroll: 0 };
+      state.overlay = loading;
+      schedulePaint();
+      try {
+        const raw = await backend!.run(['export', '--session', target.session, '--preview', '--json'], target.machine, { checked: true });
+        if (state.overlay?.lines !== loading.lines) return;
+        save.lines = previewRows(JSON.parse(raw) as ExportPreview);
+      } catch (error) {
+        if (state.overlay?.lines !== loading.lines) return;
+        closeOverlay();
+        return traceFailure(error);
+      }
+    }
+    traceSave = save;
+    renderTraceSave(0);
+  }
+
+  async function saveTrace(): Promise<void> {
+    const { kind, session, machine, file } = traceSave!;
+    if (!file.trim()) return traceFailure('enter a destination file');
+    const dest = path.resolve(process.cwd(), file.trim());
+    closeOverlay();
+    state.status = `writing ${dest}…`;
+    schedulePaint();
+    try {
+      const args = [kind, '--session', session];
+      if (kind === 'export') {
+        await backend!.run([...args, '--out', dest], machine, { checked: true });
+      } else {
+        const markdown = await backend!.run([...args, '--markdown'], machine, { checked: true });
+        await fs.promises.writeFile(dest, markdown);
+      }
+      state.status = `wrote ${dest}`;
+      schedulePaint();
+    } catch (error) { traceFailure(error); }
+  }
+
+  /** Open a trace file, or (`{ session }`) the session's trace as `oak open --session` builds it from its tracelet. */
+  async function openTrace(source: string | { session: string }): Promise<void> {
+    const loading = { title: typeof source === 'string' ? 'Opening trace file…' : 'Building the session\'s trace…', lines: ['Esc cancels'], scroll: 0 };
+    state.overlay = loading;
+    schedulePaint();
+    try {
+      const raw = await backend!.run(typeof source === 'string' ? openTraceArgs(source) : ['open', '--session', source.session, '--json'], undefined, { checked: true });
+      if (state.overlay?.lines !== loading.lines) return;
+      traceViewer = new TraceViewer(raw);
+      state.overlay = { title: `${traceViewer.heading} · Enter opens an edit’s Diff · Esc closes`, lines: traceViewer.lines.map(line => '  ' + line), cursor: 0, scroll: 0 };
+      schedulePaint();
+    } catch (error) {
+      if (state.overlay?.lines !== loading.lines) return;
+      closeOverlay();
+      traceFailure(error);
+    }
+  }
+
+  const traceletShown = (): boolean => !!tracelet && state.overlay?.title === tracelet.title;
+  /** Show a session's tracelet over the Observatory, in the five sections `oak tracelet --session` reads: this machine's,
+   *  or a copy oak sync fetched. `t` opens its trace, `x` exports it, `o` shows its folder; Esc closes. Another machine's
+   *  session has its tracelet there, which this machine does not read. */
+  function openTracelet(session: string, label: string, machine?: string): void {
+    if (machine) {
+      state.status = `${label} is on ${machine}: its tracelet is read there (oak tracelet --session ${session})`;
+      return schedulePaint();
+    }
+    closeOverlay();
+    // Checked every half second, as the docs pane checks on its tick: a timer of the bound's own period fired a moment
+    // before the bound had passed, and skipped a whole period.
+    const timer = setInterval(readTracelet, 500);
+    timer.unref?.();
+    tracelet = { session, label, title: '', view: null, json: '', lines: [], at: 0, error: '', reading: false, started: 0, timer };
+    renderTracelet(0);
+    readTracelet();
+  }
+  function renderTracelet(scroll = state.overlay?.scroll ?? 0): void {
+    const tl = tracelet!;
+    const copy = traceletCopy(tl.view);
+    const when = tl.error ? `could not be read at ${core.relTime(tl.at)}: ${tl.error}` : tl.at ? `read ${core.relTime(tl.at)}` : 'reading…';
+    tl.title = `Tracelet · ${tl.label}${copy ? ` · copy from ${copy}` : ''} · ${when} · t trace · x export · o folder · esc closes`;
+    if (!tl.view) tl.lines = ['  ' + (tl.error ? `The tracelet could not be read: ${tl.error}` : 'Reading the session\'s tracelet…')];
+    state.overlay = { title: tl.title, lines: tl.lines, scroll };
+    schedulePaint();
+  }
+  /** Read the shown tracelet again, once TRACELET_REFRESH_MS has passed since the last read began; a tracelet no longer
+   *  on screen (another overlay took its place) is read no more. */
+  function readTracelet(): void {
+    const tl = tracelet;
+    if (!tl) return;
+    if (tl.started && !traceletShown()) { clearInterval(tl.timer); tracelet = null; return; }
+    if (tl.reading || Date.now() - tl.started < TRACELET_REFRESH_MS) return;
+    tl.reading = true;
+    tl.started = Date.now();
+    void backend!.run(['tracelet', '--session', tl.session, '--json'], undefined, { checked: true }).then((raw) => {
+      tl.error = '';
+      if (raw === tl.json) return;
+      tl.view = JSON.parse(raw) as TraceletJson;
+      tl.json = raw;
+      const { lines, heads } = traceletLines(tl.view);
+      const head = new Set(heads);
+      tl.lines = lines.map((line, i) => '  ' + (head.has(i) && colorDepth !== 'none' ? `\x1b[1m${line}\x1b[22m` : line));
+    }).catch((error) => { tl.error = traceText(String(error?.message || error)).trim().split('\n')[0]; }).finally(() => {
+      tl.reading = false;
+      tl.at = Date.now();
+      if (tracelet === tl && traceletShown()) renderTracelet();
+    });
+  }
+
+  function traceKey(ev: { key: string; ctrl?: boolean; alt?: boolean }): boolean {
+    // The tracelet's keys: its session's trace, the trace's export, and its folder. The rest scroll it or close it.
+    if (traceletShown() && !ev.ctrl && !ev.alt && ['t', 'x', 'o'].includes(ev.key)) {
+      const { session } = tracelet!;
+      if (ev.key === 'o') revealStore(session);
+      else {
+        closeOverlay();
+        void (ev.key === 't' ? openTrace({ session }) : prepareTraceSave('export', { session }));
+      }
+      return true;
+    }
+    if (traceSave) {
+      if (ev.key === 'escape') closeOverlay();
+      else if (ev.key === 'enter') void saveTrace();
+      else if (ev.ctrl && ev.key === 'v') pasteFromClipboard();
+      else if (ev.ctrl && ev.key === 'u') { traceSave.file = ''; renderTraceSave(0); }
+      else if (ev.key === 'backspace') { traceSave.file = backspaced(traceSave.file); renderTraceSave(0); }
+      else if (ev.key.length === 1 && !ev.ctrl && !ev.alt) { traceSave.file += ev.key; renderTraceSave(0); }
+      else if (ev.key === 'up' || ev.key === 'down') move(ev.key === 'up' ? -1 : 1);
+      else if (ev.key === 'pgup' || ev.key === 'pgdn') move(ev.key === 'pgup' ? -10 : 10);
+      return true;
+    }
+    if (!traceViewer || !state.overlay) return false;
+    if (traceDiff && (ev.key === 'escape' || ev.key === 'enter') && traceListOverlay) {
+      state.overlay = traceListOverlay;
+      traceDiff = false;
+      schedulePaint();
+      return true;
+    }
+    if (!traceDiff && ev.key === 'enter') {
+      const edit = traceViewer.edits.get(state.overlay.cursor ?? 0);
+      if (edit) {
+        traceListOverlay = state.overlay;
+        traceDiff = true;
+        state.overlay = { title: `Diff · edit #${edit.n} · Read-only · Esc back`, scroll: 0,
+          lines: edit.diff ? renderRichDiff(edit.diff, { cols: Math.max(20, frameCols - 6), color: colorDepth, glyphs, header: false }) : ['No diff recorded.'] };
+        schedulePaint();
+      }
+      return true;
+    }
+    return false;
+  }
   function runCommand(line: string): void {
     if (!line) {
       state.status = 'ready';
       return schedulePaint();
     }
     const [name, ...rest] = line.split(/\s+/).filter(Boolean);
+    if (name === 'export' || name === 'summary') return void prepareTraceSave(name);
+    if (name === 'open') {
+      const file = line.slice(name.length).trim();
+      if (file) return void openTrace(file);
+      paletteOpen = true;
+      paletteFilter = 'open ';
+      return renderPalette();
+    }
     // Not the bare `oak ignore` verb: that sweeps the launch directory's session without asking. This is
     // the refresh's sweep, on the reviewed session where its store is, counted and confirmed first.
     if (name === 'ignore') return refreshAsking();
@@ -6988,6 +7166,7 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
     }
     if (['quote', 'send-comments', 'comments'].includes(name)) {
       const session = state.session;
+      if (refuseReplica(session, reviewMachine(session))) return;
       /** Into the session's reply composer, never sent from here; `ids` are the comments it carries. */
       const draftReply = (text: string, ids: string[] | null): void => {
         openConversation(session);
@@ -7046,7 +7225,7 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
       return schedulePaint();
     }
     // `rest` is deliberately DROPPED, not forwarded — see COMMANDS. Say so rather than ignoring it
-    // silently, or `:store --move /tmp/x` looks like it worked.
+    // silently, or `:tracelet --move /tmp/x` looks like it worked.
     state.status = rest.length ? `${name} takes no arguments here — running the plain form…` : `running ${name}…`;
     schedulePaint();
     runVerb(name, cmd.args());
@@ -7199,6 +7378,7 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
       tab.treeFocus = firstLeafId(tab.root);
       tab.treeZoom = null;
       state.status = 'pane closed';
+      saveLayout(); syncSessionDocs();
       ask();
       return schedulePaint();
     }
@@ -7228,10 +7408,11 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
     return schedulePaint();
   }
 
-  /** Pin the session in herdr's focused pane in the Observatory (herdr's prefix, then `M`). It is the way back to
-   *  OAK's tabs when herdr's config binds `m`, so a pane with nothing to pin goes there too, with the reason. */
+  /** Pin the session in herdr's focused pane in the Observatory (herdr's prefix, then `M`), on the machine OAK's herdr
+   *  snapshots show running it, this machine's pane first: herdr's focused pane may be a saved machine's. It is the way
+   *  back to OAK's tabs when herdr's config binds `m`, so a pane with nothing to pin goes there too, with the reason. */
   function pinHerdrFocused(): void {
-    void observatory?.current().then(selection => pinSession(selection.session, selection.machineId))
+    void observatory?.current().then(selection => pinFocused(selection.session))
       .catch(error => { toOakTab(); state.status = String(error.message || error); schedulePaint(); });
   }
 
@@ -7254,9 +7435,11 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
    * holding text you typed (the palette, the session picker's search, the help's filter, find in the diff, an options
    * entry) closes too, and its text goes with it. One thing holds the key back and says so on the status row: a question
    * standing, which no tab switch leaves behind. The `/` filter keeps its text on its tab and the reply box its draft.
-   * Inside a herdr pane there is no herdr tab, and F1 says so.
+   * Inside a herdr pane there is no herdr tab, and F1 says so. From the herdr tab, F2 and F3 open the session in herdr's
+   * focused pane (followHerdrPane).
    */
   function tabKeyPressed(key: OakTabKey): void {
+    tabKeySeq++;
     const i = tabs.findIndex((t) => t.id === TAB_KEYS[key]);
     if (i < 0) {
       state.status = "F1: no herdr tab here — OAK runs in a herdr pane, and herdr's own keys move between its tabs";
@@ -7276,8 +7459,31 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
     claudeAsk = null;
     state.goto = null;
     if (open) state.status = 'ready';
+    if (i !== active && tabs[active]?.id === 'herdr' && (key === 'f2' || key === 'f3') && observatory) followHerdrPane(key);
     if (i !== active) return switchTab(i);
     schedulePaint();
+  }
+
+  /** Pin a session in herdr's focused pane where OAK's herdr snapshots show it running (sessionMachine); with no
+   *  snapshot showing it, the Observatory's own row for it. */
+  function pinFocused(session: string): void {
+    pinSession(session, sessionMachine(state, session)?.id);
+  }
+
+  /** A session F2 or F3 is looking up opens only if no newer input or explicit pin came after it. */
+  let tabKeySeq = 0;
+  /** F2 and F3 from the herdr tab raise their tab at once and, when herdr answers, show the session in herdr's focused
+   *  pane there, as herdr's prefix then `M` or `V` opens it. A pane with no session (a shell) leaves the tab as it stands,
+   *  and so does a tab key, a click or a question that came first. */
+  function followHerdrPane(key: 'f2' | 'f3'): void {
+    const seq = tabKeySeq;
+    const still = () => seq === tabKeySeq && tabs[active]?.id === TAB_KEYS[key] && !state.confirm;
+    void observatory!.current().then((selection) => {
+      if (!still()) return;
+      if (key === 'f2') return pinFocused(selection.session);
+      targetReview(selection.session);
+      loadTabSession();
+    }, () => { /* no session in the pane */ });
   }
 
   /** OAK's tab keys on the herdr tab, before herdr or the program sees them, as a click on OAK's tab bar is (a ctrl+q
@@ -7367,7 +7573,7 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
     prefixHeld = Buffer.from(part.bytes);
     // The way back from here: m, M or V, which OAK takes after any prefix it caught, a tab key, or a click when herdr's
     // config binds them all. The widest wording that fits the row, so a narrow terminal drops a part rather than cutting one.
-    const hints = herdrPrefixHints(core.herdrKeyLabel(p), cfg.oak, core.OAK_TAB_KEYS.filter((k) => !cfg.taken[k]));
+    const hints = herdrPrefixHints(core.herdrKeyLabel(p), cfg.oak, core.OAK_TAB_KEYS.filter((k) => !cfg.taken[k]), cfg.docs?.afterPrefix ?? null);
     state.status = hints.find((s) => displayWidth(s) <= frameCols - 1) ?? hints[hints.length - 1];
     schedulePaint();
     return true;
@@ -7471,14 +7677,18 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
     if (tab?.id !== 'observatory' || !tab.root) return false;
     const focused = leafPanes(tab.root).find(p => p.id === tab.treeFocus);
     const detail = focused?.view === 'session-detail' ? state.observatory?.details[focused.id] : undefined;
-    const selection = detail?.selection || state.scopeWorker;
+    const selection = focused?.view === 'session-detail' ? detail?.selection || state.scopeWorker : state.scopeWorker;
     // With nothing selected these act on the reviewed session: the Review tab's, which the launch rule may
     // have moved to a saved machine while `state.session` stayed the launch session.
     const reviewed = (): string => tabs.find((t) => t.id === 'review')?.session || state.session;
     const session = selection?.session || reviewed();
     const label = selection?.label || session.slice(0, 8);
-    if (selection?.agentId && (key === 'R' || key === 'X' || key === 't')) {
+    if (selection?.agentId && (key === 'R' || key === 'X' || key === 't' || key === 'T')) {
       state.status = 'Worker log · select the parent session for its herdr pane or session actions'; schedulePaint(); return true;
+    }
+    if (keys().get(key) === 'copy' && selection?.session) {
+      copyText(selection.session, `copied ${selection.session}`);
+      return true;
     }
     switch (key) {
       case 'W': void openWorkspaceWindow(detail?.selection || workspaceGroupSelection || selection || undefined); return true;
@@ -7502,6 +7712,7 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
       // Both ask first, and esc (or n) cancels: the blob's resolve and stop buttons, from the keyboard.
       case 'R': blobAction('resolve', session, label, selection || undefined); return true;
       case 'X': blobAction('kill', session, label, selection || undefined); return true;
+      case 'T': blobAction('tracelet', session, label, selection || undefined); return true;
       case 'B':
         // Changes retention, not identity. A pinned conversation survives the filter.
         state.allSessions = !state.allSessions;
@@ -7578,6 +7789,7 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
     const switchChord = (ev.ctrl && !ev.alt && (ev.key === 'n' || ev.key === 'p')) || (ev.alt && !ev.ctrl && /^[1-9]$/.test(ev.key));
     if (replyPane && ch !== '\x03' && !switchChord) return replyKey(replyPane, ev);
     if (ev.event === 'repeat' && !repeatActs(ev)) return;
+    if (ch !== '\x03' && traceKey(ev)) return;
     // esc during a pane drag cancels it — the pane stays where it was.
     if (paneDrag && ev.key === 'escape') {
       paneDrag = null;
@@ -7627,6 +7839,8 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
       copySpan(sp.a, sp.b, sp.clip);
       return;
     }
+    // The same for a selection in the focused Docs pane (docs-select.ts): it copies its source, and ends.
+    if (ch === '\x03' && focusedDocs() && sessionDocs?.copySelection(focusedDocs()!)) return schedulePaint();
     // ^V is the OS paste: read the clipboard the same ladder the copy writes —
     // the tmux buffer inside tmux, the platform's own tools on a local terminal — and route it
     // exactly like a terminal paste (the reply box when it has focus, the filter when one is open).
@@ -7680,6 +7894,49 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
       state.toast = undefined;
       return openClaude();
     }
+    const docsPane = focusedDocs();
+    const docsView = docsPane ? state.docs?.[docsPane]?.view : undefined;
+    const docsAction = ev.action ?? (!ev.ctrl && !ev.alt ? keys().get(ch) : undefined);
+    // Text typed in Docs (its list filter, find, the picker, the export prompt) is its own, `m`, `.` and `[` included;
+    // otherwise OAK's pane commands come first.
+    if (docsPane && ((!!docsView && docsKeyIsText(docsView, ev)) || !docsFrameKey(ev) && !['minimize', 'zoom', 'reset'].includes(docsAction ?? ''))) {
+      syncSessionDocs();
+      sessionDocs?.handle(docsPane, { ...ev, shift: !!ev.shift, t: 'key' });
+      return;
+    }
+    // Window commands belong to the tree too, but never while the tab's filter or the diff's find takes typing.
+    if (!state.overlay && !state.confirm && !filterOpen && !diffFindOpen && tabs[active]?.root && !ev.ctrl && !ev.alt) {
+      const tab = tabs[active], focus = tab.treeFocus ?? firstLeafId(tab.root!);
+      if (docsAction === 'minimize') {
+        const minimized = new Set(tab.treeMinimized);
+        if (minimized.has(focus)) minimized.delete(focus); else minimized.add(focus);
+        tab.treeMinimized = minimized; tab.treeZoom = null;
+        saveLayout(); syncSessionDocs(); return schedulePaint();
+      }
+      if (docsAction === 'zoom') return paneOp('zoom');
+      if (['<', '>', ',', '.'].includes(ev.key)) {
+        const { tl } = treeGeom(tab.root!);
+        const pane = tl.placements.find(p => p.id === focus);
+        const seam = pane && [...tl.seams].reverse().find(s => s.axis === 'v'
+          ? s.y0 < pane.rect.y + pane.rect.h && s.y1 > pane.rect.y && (s.x0 === pane.rect.x + pane.rect.w || s.x1 === pane.rect.x)
+          : s.x0 < pane.rect.x + pane.rect.w && s.x1 > pane.rect.x && (s.y0 === pane.rect.y + pane.rect.h || s.y1 === pane.rect.y));
+        if (seam && pane) {
+          const extent = seam.axis === 'v' ? seam.region.w : seam.region.h;
+          const start = seam.axis === 'v' ? seam.region.x : seam.region.y;
+          const edge = seam.axis === 'v' ? seam.x0 : seam.y0;
+          const first = seam.axis === 'v' ? pane.rect.x < seam.x0 : pane.rect.y < seam.y0;
+          const delta = (['>', '.'].includes(ev.key) ? 2 : -2) * (first ? 1 : -1);
+          tab.root = setRatioAt(tab.root!, seam.path, Math.max(0.05, Math.min(0.95, (edge - start + delta) / (extent - 1))));
+          saveLayout(); syncSessionDocs();
+        }
+        return schedulePaint();
+      }
+      if (ev.key === '_' || docsAction === 'reset') {
+        tab.root = OBSERVATORY_TREE; tab.treeFocus = 'obs-sessions'; tab.treeZoom = null; tab.treeMinimized = new Set();
+        saveLayout(); syncSessionDocs(); return schedulePaint();
+      }
+      if (ev.key === '[' || ev.key === ']') { state.status = 'Use v to choose this pane’s view'; return schedulePaint(); }
+    }
     // OBSERVATORY NAV: the arrow keys drive the whole tab. ↑/↓ move the session
     // SELECTION through the master (which drives the detail); when the detail holds focus they scroll it.
     // ←/→ move focus between the two panes; the letters are `observatoryKey`'s. Gated to the observatory
@@ -7697,6 +7954,7 @@ if (row.kind === 'key') options.capture = { id: row.id, kind: 'key', buf: '' };
         const pane = panes[Number(fkey[1]) - 4];
         if (pane) {
           const tab = tabs[active];
+          tab.treeMinimized = new Set([...(tab.treeMinimized ?? [])].filter(id => id !== pane.id));
           if (tab.treeFocus === pane.id) tab.treeZoom = tab.treeZoom === pane.id ? null : pane.id;
           else { tab.treeFocus = pane.id; tab.treeZoom = null; }
           saveLayout(); schedulePaint();
@@ -8472,7 +8730,7 @@ export const COMMANDS: Readonly<Record<string, { args: () => string[]; what: str
   // `?` is the key the frame advertises for help everywhere else, so it is the thing a reader types
   // into a prompt first. It answered "no command" until now.
   '?': { args: () => ['help'], what: 'the CLI’s own help — every verb this build has' },
-  store: { args: () => ['store'], what: 'where the observatory keeps its data' },
+  tracelet: { args: () => ['tracelet'], what: 'the tracelets folder, where OAK keeps each session’s tracelet' },
   doctor: { args: () => ['doctor'], what: 'check the setup' },
   status: { args: () => ['status'], what: 'hooks, session and edit counts' },
   version: { args: () => ['version'], what: 'this build' },
@@ -8529,7 +8787,8 @@ export function helpLines(prefs: import('@oak-observatory/core').Prefs, herdr: i
       "                        on the herdr tab before herdr or the program sees them, with herdr's prefix or without,",
       "                        unless herdr's config binds the key. A box you typed in closes and drops the text (the",
       '                        palette, the session picker or help search, find in the diff, an options entry); a',
-      '                        standing question keeps them until you answer it',
+      '                        standing question keeps them until you answer it. From the herdr tab, F2 and F3 open',
+      "                        the session in herdr's focused pane, as M and V after herdr's prefix do",
       ...Object.entries(herdr.tabTaken).map(([k, why]) => `                        ${k.toUpperCase()}: your herdr config binds it (${why}), so on the herdr tab it is herdr's`),
       ...OAK_TAB_KEYS.filter((k) => herdr.taken[k]).map((k) => `                        ${p} ${k.toUpperCase()}: your herdr config binds it (${herdr.taken[k]}), so it is herdr's`),
       '    Tab / shift+Tab     next / previous tab, from Observatory and Review (ctrl+n / ctrl+p and alt+1-3 too)',
@@ -8557,10 +8816,12 @@ export function helpLines(prefs: import('@oak-observatory/core').Prefs, herdr: i
       '                        in herdr; no pane disables replies',
       "    t                   go to the session's herdr pane",
       '    W                   open this workspace window in your GUI editor (one machine and workspace)',
-      '    R                   resolve the session: keep its pending edits and clear its store (asks first)',
+      '    R                   resolve the session: keep its pending edits and clear its tracelet (asks first)',
       "    X                   stop the session's running agent (asks first; esc or n cancels either)",
+      "    T                   the session's tracelet: activity, edits, logs, file versions and sync, read again",
+      '                        every 2 s; t its trace, x export the trace, o its folder (a copy oak sync fetched too)',
       '    B                   show or hide archived sessions (no pane, no pending edits and no worker at it)',
-      '    buttons             ↗ herdr · ⌕ review · ⚑ resolve · ■ stop, under the session title',
+      '    buttons             ↗ herdr · ⌕ review · ⚑ resolve · ■ stop · ↓ export · ↗ tracelet, under the session title',
       '    F4, F5, …           focus a pane; press again to zoom, again to restore',
       '    ←/→                 focus master / detail; wheel or PgUp/PgDn scroll each pane',
       "                        (on a session's workers row, → opens its group and ← closes it)",
@@ -8647,16 +8908,16 @@ export function helpLines(prefs: import('@oak-observatory/core').Prefs, herdr: i
         ['inbox', 'needs you — every session waiting on you, the other machines\' too as oak sync brought them, most urgent first, then oak sync\'s open conflicts; enter jumps to a session (another machine\'s is read there), or opens a conflict'],
         ['nextHand', 'jump to the next session waiting on you on this machine (permission, then question, then input)'],
         ['refresh', 'refresh; asks first when .observatoryignore now covers recorded edits, which it drops'],
-        ['copy', 'copy the selected path — or the diff, when the Diff face is focused'],
+        ['copy', 'copy the selected path — or the diff, when the Diff face is focused, or in the Observatory the selected session’s id'],
       ]),
       // E opens the terminal editor too, unless a rebind gave E a verb of its own.
       `    ${(km.get('E') ? k('editor') : `${k('editor')} / E`).padEnd(14)} open the selection in the terminal editor (GUI editors detach; terminal ones take over until exit; a saved machine's file opens there, over ssh or Remote-SSH)`,
       `    W              open the selection in the GUI editor, at the edit's line when an edit is selected (${k('options')} sets it; a saved machine's file opens through Remote-SSH, a JetBrains IDE's project through Gateway)`,
       ...boundRows([
-        ['options', 'options (editor, display, store, sync, keys)'],
+        ['options', 'options (editor, display, tracelets, sync, keys)'],
         ['help', 'these keys'],
       ]),
-      '    :              the palette: type a command (status, doctor, store, ignore, version, help,',
+      '    :              the palette: type a command (status, doctor, tracelet, ignore, version, help,',
       '                   comment [<line>:] <note>, send-comments, quote) and Enter runs it; or type to',
       '                   find sessions, tabs, workspaces and actions (scattered letters work)',
       '',
@@ -8667,7 +8928,7 @@ export function helpLines(prefs: import('@oak-observatory/core').Prefs, herdr: i
       '',
       '  Every verb key above is READ FROM YOUR OWN KEYMAP, so a rebind shows here the moment you',
       '  make it, and the options window rebinds them. It refuses the keys the frame keeps for',
-      "  itself — Space, the digits, : ' ` and the Observatory's own c d f t v B H J K L R W X | -;",
+      "  itself — Space, the digits, : ' ` and the Observatory's own c d f t v B H J K L R T W X | -;",
       '  F-keys, arrows, Tab, Enter and Esc are never offered, because they are how you leave a mode.',
   ];
 }

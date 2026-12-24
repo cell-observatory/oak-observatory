@@ -5,7 +5,8 @@ import * as path from 'path';
 import * as os from 'os';
 import { claudeConfigDir } from './paths';
 import { codexHome } from './codex';
-import { prefsPath, readPrefs, type Prefs } from './prefs';
+import { prefsPath, projectPrefsPath, readPrefs, type Prefs } from './prefs';
+import { OAK_FOLDERS } from './data-dir';
 import { repoRoot } from './session';
 import type { Check } from './diagnose';
 
@@ -33,7 +34,7 @@ The parent can use oak agent start … --after <id…> to start work once those 
 - Write changes.diff beside the report: run git diff --binary, then append each untracked file with git diff --no-index --binary /dev/null <file>.
 - Stay inside the assigned worktree and output folder. OAK flags writes outside them. Use only the explicitly granted build caches for build tools.
 - Use synthetic data only. Never copy real session content, credentials or personal paths into tests, documentation or reports.
-- When blocked, or when a decision belongs to the user, stop and ask. OAK shows the wait for input; a raised hand may appear as blocked.
+- When blocked, or when a decision belongs to the user, stop and ask. OAK shows the wait for input; a raised hand may appear as blocked. The parent that started you answers with oak agent tell.
 - A delegated agent starts no agents of its own, through OAK or a built-in delegation tool.
 - Prove each fix with a test that fails before and passes after. Run the project's checks once at the end and record their results.
 - The parent reads the report, reviews the changes in OAK, merges, closes the tab and checks the round's cost.
@@ -46,10 +47,14 @@ Use OAK for independent work, parallel work, and long tasks that need their own 
 
 If you are already a delegated agent (OAK_DELEGATED is set), do not delegate again. Otherwise, start agents of your own kind (${kind}), unless the brief or an explicit flag specifies another kind.
 
+On Linux and macOS, inside an agent's herdr pane, run \`oak docs open <path>[:L[-M]]\` to show the user a file or a cited line range beside the agent.
+
 Write a brief whose first line is # Title; this title names the tab. Follow it with the goal, scope, constraints, required proof and deliverables. Keep the brief outside the clean repository used to create a worktree.
 
-1. Run oak agent start --kind ${kind} --brief <file> --worktree. Save the returned id, worktree and output paths. Flags override the model and effort saved by oak agent setup.
-2. Run oak agent wait <id> in the background using the harness's background execution facility, so it reports completion. Use --until any to return when an agent needs attention.
+Agents you start never wait for the user. OAK trusts each agent's folder in its CLI's own config, starts Claude Code in auto mode and Codex with approval never, and fails the start, saying why, if a prompt still shows. You own the agents you start: watch them, answer their questions with oak agent tell <id> <text>, and close them when they are done. Never leave one waiting on the user; when an agent needs a decision only the user can make, ask the user yourself and pass the answer on.
+
+1. Run oak agent start --kind ${kind} --brief <file> --worktree. Save the returned id, worktree and output paths. Flags override the model and effort saved by oak agent setup. If the start fails, read its reason, fix the cause and start the agent again.
+2. Run oak agent wait <id> --until any in the background using the harness's background execution facility, so it returns when an agent is done or needs attention. When one is blocked or waiting, read its tab or log, answer it with oak agent tell, and wait again.
 3. Read report.md in the returned output folder and inspect changes.diff.
 4. Review the changes in OAK, including the tests and anything not verified.
 5. Merge the reviewed changes into the parent branch. The delegated agent leaves them uncommitted; the parent applies the reviewed diff and commits following the project's own rules.
@@ -100,7 +105,7 @@ function location(project?: string): { config: string; codex: string; prefs: str
   if (project && !root) throw new Error('agent setup --project needs a Git repository');
   const config = root ? path.join(root, '.claude') : claudeConfigDir();
   return { config, codex: root ? path.join(root, 'AGENTS.md') : path.join(codexHome(), 'AGENTS.md'),
-    prefs: root ? path.join(config, 'claude-observatory', 'prefs.json') : prefsPath(),
+    prefs: root ? projectPrefsPath(root) : prefsPath(),
     manifest: path.join(config, 'oak-agent-setup.json'), ...(root ? { project: root } : {}) };
 }
 function owned(file: string): Owned[] {
@@ -115,10 +120,14 @@ function owned(file: string): Owned[] {
     if (e.part === 'file') return same(path.join(config, 'skills/oak-delegate/SKILL.md')) || same(path.join(config, 'agents/oak-builder.md'));
     if (e.part === 'block') return same(user ? path.join(codexHome(), 'AGENTS.md') : path.join(path.dirname(config), 'AGENTS.md'));
     if (e.part === 'permission') return same(path.join(config, 'settings.json'));
-    return /^(claude|codex)\.(model|effort|agentType|sandbox|permissionMode|args|writableRoots)$/.test(e.part) && same(user ? prefsPath() : path.join(config, 'claude-observatory/prefs.json'));
+    return /^(claude|codex)\.(model|effort|agentType|sandbox|permissionMode|args|writableRoots)$/.test(e.part) && prefsAt(e);
   };
+  // OAK's settings file at either of its names (data-dir.ts, projectPrefsPath): a manifest written before 0.13.0 names the
+  // old one, which is read as the one OAK uses now.
+  const prefsAt = (e: Owned): boolean => [OAK_FOLDERS.data.name, OAK_FOLDERS.data.legacy].some((n) => path.resolve(e.path) === path.resolve(config, n, 'prefs.json')) || path.resolve(e.path) === path.resolve(prefsPath());
   if (m.entries.some((e: Owned) => !allowed(e))) throw new Error(`${file} names content outside its setup scope; left unchanged`);
-  return m.entries;
+  const prefs = user ? prefsPath() : projectPrefsPath(path.dirname(config));
+  return m.entries.map((e: Owned) => (e.part.includes('.') && prefsAt(e) ? { ...e, path: prefs } : e));
 }
 function block(text: string): string | null {
   const start = text.indexOf(DELEGATE_BEGIN), end = text.indexOf(DELEGATE_END);

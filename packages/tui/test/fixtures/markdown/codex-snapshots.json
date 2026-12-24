@@ -1,0 +1,124 @@
+{
+ "complex": {
+  "md": "# H1: Markdown Streaming Test\nIntro paragraph with bold **text**, italic *text*, and inline code `x=1`.\nCombined bold-italic ***both*** and escaped asterisks \\*literal\\*.\nAuto-link: <https://example.com> and reference link [ref][r1].\nLink with title: [hover me](https://example.com \"Example\") and mailto <mailto:test@example.com>.\nImage: ![alt text](https://example.com/img.png \"Title\")\n> Blockquote level 1\n>> Blockquote level 2 with `inline code`\n- Unordered list item 1\n  - Nested bullet with italics _inner_\n- Unordered list item 2 with ~~strikethrough~~\n1. Ordered item one\n2. Ordered item two with sublist:\n   1) Alt-numbered subitem\n- [ ] Task: unchecked\n- [x] Task: checked with link [home](https://example.org)\n---\nTable below (alignment test):\n| Left | Center | Right |\n|:-----|:------:|------:|\n| a    |   b    |     c |\nInline HTML: <sup>sup</sup> and <sub>sub</sub>.\nHTML block:\n<div style=\"border:1px solid #ccc;padding:2px\">inline block</div>\nEscapes: \\_underscores\\_, backslash \\\\, ticks ``code with `backtick` inside``.\nEmoji shortcodes: :sparkles: :tada: (if supported).\nHard break test (line ends with two spaces)  \nNext line should be close to previous.\nFootnote reference here[^1] and another[^longnote].\nHorizontal rule with asterisks:\n***\nFenced code block (JSON):\n```json\n{ \"a\": 1, \"b\": [true, false] }\n```\nFenced code with tildes and triple backticks inside:\n~~~markdown\nTo close ``` you need tildes.\n~~~\nIndented code block:\n    for i in range(3): print(i)\nDefinition-like list:\nTerm\n: Definition with `code`.\nCharacter entities: &amp; &lt; &gt; &quot; &#39;\n[^1]: This is the first footnote.\n[^longnote]: A longer footnote with a link to [Rust](https://www.rust-lang.org/).\nEscaped pipe in text: a \\| b \\| c.\nURL with parentheses: [link](https://example.com/path_(with)_parens).\n[r1]: https://example.com/ref \"Reference link title\"\n",
+  "want": "# H1: Markdown Streaming Test\n\nIntro paragraph with bold text, italic text, and inline code x=1.\nCombined bold-italic both and escaped asterisks *literal*.\nAuto-link: https://example.com (https://example.com) and reference link [ref][r1].\nLink with title: hover me (https://example.com) and mailto mailto:test@example.com (mailto:test@example.com).\nImage: alt text\n\n> Blockquote level 1\n>\n> > Blockquote level 2 with inline code\n\n• Unordered list item 1\n    • Nested bullet with italics inner\n\n• Unordered list item 2 with strikethrough\n\n1. Ordered item one\n2. Ordered item two with sublist:\n    1. Alt-numbered subitem\n\n☐ Task: unchecked\n☑ Task: checked with link home (https://example.org)\n\n———\n\nTable below (alignment test):\n\n Left    Center    Right\n━━━━━━  ━━━━━━━━  ━━━━━━━\n a         b           c\nInline HTML: <sup>sup</sup> and <sub>sub</sub>.\nHTML block:\n<div style=\"border:1px solid #ccc;padding:2px\">inline block</div>\nEscapes: \\_underscores\\_, backslash \\\\, ticks ``code with `backtick` inside``.\nEmoji shortcodes: :sparkles: :tada: (if supported).\nHard break test (line ends with two spaces)\nNext line should be close to previous.\nFootnote reference here[^1] and another[^longnote].\nHorizontal rule with asterisks:\n***\nFenced code block (JSON):\n```json\n{ \"a\": 1, \"b\": [true, false] }\n```\nFenced code with tildes and triple backticks inside:\n~~~markdown\nTo close ``` you need tildes.\n~~~\nIndented code block:\n    for i in range(3): print(i)\nDefinition-like list:\nTerm\n: Definition with `code`.\nCharacter entities: &amp; &lt; &gt; &quot; &#39;\n[^1]: This is the first footnote.\n[^longnote]: A longer footnote with a link to [Rust](https://www.rust-lang.org/).\nEscaped pipe in text: a \\| b \\| c.\nURL with parentheses: [link](https://example.com/path_(with)_parens).\n[r1]: https://example.com/ref \"Reference link title\""
+ },
+ "tables": [
+  {
+   "name": "keeps_grid_when_only_one_compact_record_fragments",
+   "widths": [
+    40
+   ],
+   "md": "| Key | Date | State |\n| --- | --- | --- |\n| short | 2025-01-01 | Ready |\n| verylongidentifier | 2025-02-02 | Ready |\n| final | 2025-03-03 | Done |\n",
+   "want": [
+    " Key                Date          State\n━━━━━━━━━━━━━━━━━  ━━━━━━━━━━━━  ━━━━━━━\n short              2025-01-01    Ready\n─────────────────  ────────────  ───────\n verylongidentif    2025-02-02    Ready\n ier\n─────────────────  ────────────  ───────\n final              2025-03-03    Done"
+   ]
+  },
+  {
+   "name": "renders_halfwidth_sound_marks_at_constrained_width",
+   "widths": [
+    23,
+    17
+   ],
+   "md": "| Key | Notes |\n| --- | --- |\n| ｶﾞﾊﾟtail | First ｶﾞ row with an escaped \\| pipe. |\n| ﾊﾟｶﾞtail | Second ﾊﾟ row with an escaped \\| pipe. |\n| short | Final ｶﾞﾊﾟ row. |\n",
+   "want": [
+    " Key         Notes\n━━━━━━━━━━  ━━━━━━━━━━━\n ｶﾞﾊﾟtail    First ｶﾞ\n             row with\n             an\n             escaped |\n             pipe.\n──────────  ───────────\n ﾊﾟｶﾞtail    Second ﾊﾟ\n             row with\n             an\n             escaped |\n             pipe.\n──────────  ───────────\n short       Final ｶﾞ\n             ﾊﾟ row.",
+    " Key\n  ｶﾞﾊﾟtail\n Notes\n  First ｶﾞ row\n  with an escaped\n  | pipe.\n─────────────────\n Key\n  ﾊﾟｶﾞtail\n Notes\n  Second ﾊﾟ row\n  with an escaped\n  | pipe.\n─────────────────\n Key\n  short\n Notes\n  Final ｶﾞﾊﾟ row."
+   ]
+  },
+  {
+   "name": "renders_key_value_records_when_compact_fragmentation_is_systemic",
+   "widths": [
+    17
+   ],
+   "md": "| Key | Notes |\n| --- | --- |\n| firstlongid | A readable explanatory sentence for this row. |\n| secondlongid | Another readable explanatory sentence for this row. |\n| short | A final readable explanatory sentence for this row. |\n",
+   "want": [
+    " Key\n  firstlongid\n Notes\n  A readable\n  explanatory\n  sentence for\n  this row.\n─────────────────\n Key\n  secondlongid\n Notes\n  Another\n  readable\n  explanatory\n  sentence for\n  this row.\n─────────────────\n Key\n  short\n Notes\n  A final\n  readable\n  explanatory\n  sentence for\n  this row."
+   ]
+  },
+  {
+   "name": "renders_records_when_multiple_prose_columns_are_starved",
+   "widths": [
+    76
+   ],
+   "md": "| Issue | Activity | Complexity | Why start |\n| --- | ---: | ---: | --- |\n| [#24485: newline shortcut fails in PyCharm terminal on Windows](https://github.com/openai/codex/issues/24485) | `+1` 0, substantive comments 0 | Low | New, deterministic regression range; localized composer/keymap path. |\n| [#23926: Vim composer `e` stalls at word end](https://github.com/openai/codex/issues/23926) | `+1` 0, comments 0 | Low | Standing best quick win; deterministic motion bug. |\n| [#23651: Zellij scrollback misses Codex transcript over SSH](https://github.com/openai/codex/issues/23651) | `+1` 3, human comments 2 | Medium | Clear regression and strong scrollback evidence. |\n| [#23740: raw ANSI/control sequences in Windows Terminal](https://github.com/openai/codex/issues/23740) | `+1` 7, human comments 7 | Medium | Highest activity; established Windows rendering regression family. |\n| [#24527: typing lag increases with session length](https://github.com/openai/codex/issues/24527) | `+1` 0, substantive comments 0 | Medium | New TUI-visible performance report; needs profiling before implementation. |\n",
+   "want": [
+    " Issue       #24485: newline shortcut fails in PyCharm terminal on Windows\n             (https://github.com/openai/codex/issues/24485)\n Activity    +1 0, substantive comments 0\n Complexity  Low\n Why start   New, deterministic regression range; localized composer/keymap\n             path.\n────────────────────────────────────────────────────────────────────────────\n Issue       #23926: Vim composer e stalls at word end (https://github.com/\n             openai/codex/issues/23926)\n Activity    +1 0, comments 0\n Complexity  Low\n Why start   Standing best quick win; deterministic motion bug.\n────────────────────────────────────────────────────────────────────────────\n Issue       #23651: Zellij scrollback misses Codex transcript over SSH\n             (https://github.com/openai/codex/issues/23651)\n Activity    +1 3, human comments 2\n Complexity  Medium\n Why start   Clear regression and strong scrollback evidence.\n────────────────────────────────────────────────────────────────────────────\n Issue       #23740: raw ANSI/control sequences in Windows Terminal\n             (https://github.com/openai/codex/issues/23740)\n Activity    +1 7, human comments 7\n Complexity  Medium\n Why start   Highest activity; established Windows rendering regression\n             family.\n────────────────────────────────────────────────────────────────────────────\n Issue       #24527: typing lag increases with session length (https://\n             github.com/openai/codex/issues/24527)\n Activity    +1 0, substantive comments 0\n Complexity  Medium\n Why start   New TUI-visible performance report; needs profiling before\n             implementation."
+   ]
+  },
+  {
+   "name": "renders_stacked_key_value_records_when_path_column_becomes_too_narrow",
+   "widths": [
+    42
+   ],
+   "md": "| Session | Why useful | Detected table blocks |\n| --- | --- | --- |\n| 2026-05-25 current gallery (/Users/sample.users/.notes/archives/2026/05/25/reports-2026-05-25T18-13-09-00000000-0000-4000-8000-000000000001.jsonl) | The large gallery from this corpus: emojis, links, emphasis, code, alignment, paragraphs, and a 30+ row table | 7 |\n| 2026-05-14 renderer testing (/Users/sample.users/.notes/archives/2026/05/14/reports-2026-05-14T12-57-18-00000000-0000-4000-8000-000000000002.jsonl) | Explicit \"markdown tables for testing\" archive with several successive assistant samples | 16 |\n| 2026-05-14 five-table test (/Users/sample.users/.notes/archives/2026/05/14/reports-2026-05-14T12-27-57-00000000-0000-4000-8000-000000000003.jsonl) | Explicit request for five tables containing emojis, code, italics, and varied cell content | 10 |\n",
+   "want": [
+    " Session\n  2026-05-25 current gallery (/Users/\n  sample.users/.notes/archives/2026/05/25/\n  reports-2026-05-25T18-13-09-00000000-\n  0000-4000-8000-000000000001.jsonl)\n Why useful\n  The large gallery from this corpus:\n  emojis, links, emphasis, code,\n  alignment, paragraphs, and a 30+ row\n  table\n Detected table blocks\n  7\n──────────────────────────────────────────\n Session\n  2026-05-14 renderer testing (/Users/\n  sample.users/.notes/archives/2026/05/14/\n  reports-2026-05-14T12-57-18-00000000-\n  0000-4000-8000-000000000002.jsonl)\n Why useful\n  Explicit \"markdown tables for testing\"\n  archive with several successive\n  assistant samples\n Detected table blocks\n  16\n──────────────────────────────────────────\n Session\n  2026-05-14 five-table test (/Users/\n  sample.users/.notes/archives/2026/05/14/\n  reports-2026-05-14T12-27-57-00000000-\n  0000-4000-8000-000000000003.jsonl)\n Why useful\n  Explicit request for five tables\n  containing emojis, code, italics, and\n  varied cell content\n Detected table blocks\n  10"
+   ]
+  },
+  {
+   "name": "wraps_file_paths_before_collapsing_narrative_columns",
+   "widths": [
+    120
+   ],
+   "md": "| Unit | Files | Adds | Removes | What It Adds |\n|---|---:|---:|---:|---|\n| Suggestion engine and unit coverage | next_prompt_suggestion.rs (codex-rs/core/src/next_prompt_suggestion.rs:1), next_prompt_suggestion_tests.rs (codex-rs/core/src/next_prompt_suggestion_tests.rs:1) | 704 | 0 | Sampling workflow, stable-history checks, tool-flow suppression, fast reasoning profile, filtering rules, cancellation and timeout. |\n| Model instruction fragment and contextual isolation | next_prompt_suggestion.rs (codex-rs/core/src/context/next_prompt_suggestion.rs:1), contextual_user_message_tests.rs (codex-rs/core/src/context/contextual_user_message_tests.rs:1) | 54 | 0 | Synthetic suggestion prompt and an isolation test for ordinary user text. |\n",
+   "want": [
+    " Unit                                                Files    Adds    Removes    What It Adds\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  ━━━━━━━━━━━━━━━━━━  ━━━━━━  ━━━━━━━━━  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n Suggestion engine and unit coverage      next_prompt_sugg     704          0    Sampling workflow, stable-history\n                                                 estion.rs                       checks, tool-flow suppression, fast\n                                           (codex-rs/core/                       reasoning profile, filtering rules,\n                                                      src/                       cancellation and timeout.\n                                          next_prompt_sugg\n                                             estion.rs:1),\n                                          next_prompt_sugg\n                                           estion_tests.rs\n                                           (codex-rs/core/\n                                                      src/\n                                          next_prompt_sugg\n                                          estion_tests.rs:\n                                                        1)\n───────────────────────────────────────  ──────────────────  ──────  ─────────  ────────────────────────────────────────\n Model instruction fragment and           next_prompt_sugg      54          0    Synthetic suggestion prompt and an\n contextual isolation                            estion.rs                       isolation test for ordinary user text.\n                                           (codex-rs/core/\n                                              src/context/\n                                          next_prompt_sugg\n                                             estion.rs:1),\n                                          contextual_user_\n                                          message_tests.rs\n                                           (codex-rs/core/\n                                              src/context/\n                                          contextual_user_\n                                          message_tests.rs\n                                                       :1)"
+   ]
+  }
+ ],
+ "tasks": [
+  {
+   "md": "- [ ] Unchecked\n- [x] Checked\n- [X] Uppercase\n- Ordinary\n",
+   "want": "☐ Unchecked\n☑ Checked\n☑ Uppercase\n• Ordinary"
+  },
+  {
+   "md": "- [ ] Parent task with enough words to wrap\n  - [x] Nested task\n  - Ordinary child\n- [x] Done\n",
+   "want": "☐ Parent task with\n  enough words to wrap\n    ☑ Nested task\n    • Ordinary child\n\n☑ Done"
+  },
+  {
+   "md": "9. [ ] Numbered task with enough words to wrap\n10. [x] Done\n11. Ordinary\n",
+   "want": "9. ☐ Numbered task with\n     enough words to\n     wrap\n\n10. ☑ Done\n11. Ordinary"
+  },
+  {
+   "md": "> - [ ] Quoted task with enough words to wrap\n> - [x] Done\n",
+   "want": "> ☐ Quoted task with\n>   enough words to wrap\n>\n> ☑ Done"
+  },
+  {
+   "md": "- [ ] First paragraph\n\n  Second paragraph\n\n- [x] Next task\n",
+   "want": "☐ First paragraph\n\n  Second paragraph\n\n☑ Next task"
+  },
+  {
+   "md": "- [ ]\n- [x]\n",
+   "want": "• [ ]\n• [x]"
+  },
+  {
+   "md": "- [x] **Bold**, *italic*, and `code`\n\n`- [x] inline`\n\n```text\n- [x] fenced\n```\n\n[ ] Plain text\n\n- \\[x] Escaped\n",
+   "want": "☑ Bold, italic, and code\n\n- [x] inline\n\n- [x] fenced\n\n[ ] Plain text\n\n• [x] Escaped"
+  },
+  {
+   "md": "- [ ] \n  - child\n\n- [x] # title\n\n- [x] > quote\n\n- [x] ---\n",
+   "want": "☐\n    • child\n\n☑ # title\n☑ > quote\n☑\n\n  ———"
+  },
+  {
+   "md": "-     [x] code, not a task\n",
+   "want": "•\n      [x] code, not a task"
+  },
+  {
+   "md": "- [x] <b>done</b>\n\n- Parent\n  - [x] \n\n  Continued paragraph\n",
+   "want": "☑ <b>done</b>\n• Parent\n    ☑\n\n  Continued paragraph"
+  },
+  {
+   "md": "- [x] <div>done</div>\n",
+   "want": "☑  <div>done</div>"
+  },
+  {
+   "md": "- [x] \n  <div>done</div>\n",
+   "want": "☑ <div>done</div>"
+  },
+  {
+   "md": "> - Parent\n>   - [x] \n>\n>   Continued paragraph\n",
+   "want": "> • Parent\n>     ☑\n>\n>   Continued paragraph"
+  }
+ ]
+}

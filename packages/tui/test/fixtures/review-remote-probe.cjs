@@ -403,7 +403,7 @@ const lastRequest = () => requests[requests.length - 1];
     // the confirmation names the machine, and an agent there is stopped there.
     assert.equal(state.tabs.find(t => t.id === 'review').session, 'remote-live');
     await key('R');
-    assert.match(state.confirm?.label ?? '', /accept every pending edit in .* on build-box and clear its store/);
+    assert.match(state.confirm?.label ?? '', /accept every pending edit in .* on build-box and clear its tracelet/);
     await key('n');
     assert.equal(state.confirm, null);
     await key('X');

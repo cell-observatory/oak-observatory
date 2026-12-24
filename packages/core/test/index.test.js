@@ -106,7 +106,7 @@ test('index: first WAL open waits for a writer to release its lock', { skip }, a
 test('index: lives beside the config, outside the movable store, one file per store and format', { skip }, (t) => {
   const f = indexFixture(t, core);
   const file = core.indexFile();
-  assert.equal(path.dirname(file), path.join(process.env.CLAUDE_CONFIG_DIR, 'claude-observatory-index'));
+  assert.equal(path.dirname(file), path.join(process.env.CLAUDE_CONFIG_DIR, 'oak-index'));
   assert.match(path.basename(file), /^index-v1-[0-9a-f]{16}\.sqlite$/);
   assert.ok(!file.startsWith(core.rootDir() + path.sep), 'never inside the store root');
   // A store moved elsewhere keys a file of its own.
@@ -450,6 +450,72 @@ test('index build lock: a kick starts a build past a lock left behind, and past 
   assert.ok(!pids().some(alive), 'and each has ended');
 });
 
+// A build of an older OAK still running at the update (0.12.1, between passes) could not open the index this one had
+// migrated past what it knows, and held every build off for an hour (backOffIndexBuild): the hour in which the
+// migration's work waits for one. Once this OAK opens the index itself, a backoff an older OAK wrote is lifted; one that
+// this OAK or a newer one wrote, whose build could not open the index, stands.
+test('index build lock: a backoff an older OAK wrote is lifted once this OAK opens the index; its own stands', { skip }, async (t) => {
+  const f = indexFixture(t, core);
+  const claim = path.join(core.indexDir(), 'build.kick');
+  const stub = path.join(f.dir, 'oak-stub.js');
+  // Each build a kick starts says who it is, so the test waits for it to end (Windows will not remove the folder of a
+  // script a process still has open).
+  const started = path.join(f.dir, 'started');
+  fs.writeFileSync(stub, `require('fs').appendFileSync(${JSON.stringify(started)}, process.pid + '\\n');\n`);
+  delete process.env.OAK_NO_BACKGROUND;
+  t.after(() => { process.env.OAK_NO_BACKGROUND = '1'; });
+  withIndex(() => {});
+  const backoff = (text) => {
+    fs.writeFileSync(claim, text);
+    const until = new Date(Date.now() + 3_600_000);
+    fs.utimesSync(claim, until, until);
+  };
+  const opened = () => {
+    const ix = core.useIndex({ kick: false });
+    assert.ok(ix.ok, ix.reason);
+    ix.close();
+  };
+  // Lifted: dated now, not removed, so a kick of either version waits a minute, as after any build started (removed, a
+  // 0.12.1 hook started another doomed build at once for each lift); a kick for a moved hand goes ahead.
+  const lifted = (what) => {
+    assert.ok(Math.abs(fs.statSync(claim).mtimeMs - Date.now()) < 5000, `${what}: dated now, not an hour ahead`);
+    assert.equal(core.kickIndexBuild(stub), false, `${what}: a kick then waits its minute`);
+    assert.equal(core.kickIndexBuild(stub, { now: true }), true, `${what}: one for a moved hand goes ahead`);
+  };
+  // As 0.12.1 writes one: its pid alone.
+  backoff('4242');
+  assert.equal(core.kickIndexBuild(stub), false, 'control: the backoff holds a kick off');
+  opened();
+  lifted('lifted once this OAK opened the index');
+  // One that names an older schema version than this OAK knows is lifted too, and so is one the status line's usage
+  // readout finds, which opens the index as well.
+  backoff(`4242 backoff schema ${core.SCHEMA_VERSION - 1}`);
+  opened();
+  lifted('an older version\'s');
+  backoff('4242');
+  assert.ok(core.indexedUsageTotals({ fiveReset: null, weekReset: null }), 'control: the readout read the index');
+  lifted('lifted once the status line\'s readout opened the index');
+  // A kick's own claim, dated ahead by a file server's clock, is no backoff: it stays as it is.
+  fs.writeFileSync(claim, `4242 ${Date.now()} 0.5`);
+  const ahead = new Date(Date.now() + 5000);
+  fs.utimesSync(claim, ahead, ahead);
+  opened();
+  assert.ok(fs.statSync(claim).mtimeMs > Date.now() + 2000, 'a kick\'s claim dated ahead stays dated ahead');
+  // This OAK's own stands, and a newer one's.
+  core.backOffIndexBuild(core.SCHEMA_VERSION);
+  assert.ok(fs.statSync(claim).mtimeMs > Date.now() + 60_000, 'control: this OAK\'s backoff is dated ahead');
+  opened();
+  assert.equal(core.kickIndexBuild(stub), false, 'this OAK\'s own backoff stands');
+  backoff(`4242 backoff schema ${core.SCHEMA_VERSION + 1}`);
+  opened();
+  assert.equal(core.kickIndexBuild(stub), false, 'and a newer one\'s');
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+  const pids = () => (fs.existsSync(started) ? fs.readFileSync(started, 'utf8').split('\n').filter(Boolean).map(Number) : []);
+  for (let i = 0; i < 200 && (pids().length < 3 || pids().some(alive)); i++) await new Promise((done) => setTimeout(done, 50));
+  assert.equal(pids().length, 3, 'the three kicks that start a build each started one');
+  assert.ok(!pids().some(alive), 'and each has ended');
+});
+
 // Issue #179, bug 2: a session that regenerated a large file (a plot a script rewrites), every line changed each time, held
 // a background build in one diff for hours (units.ts hopShape, through the session's review units and counts), until the
 // line diffs were bounded (line-diff.ts). Its catch-up now finishes promptly, and counts each rewrite as the replacement
@@ -468,6 +534,120 @@ test('index: a session that regenerated a large file, every line changed, catche
   });
   assert.deepEqual(core.reviewUnits(id).map((u) => u.recordIds), [[1, 2, 3]], 'each rewrite replaced every line the one before it wrote');
   assert.deepEqual(core.lineDelta(id, core.findRecord(id, 2)), { added: lines, removed: lines }, 'a rewrite counts as the replacement');
+});
+
+// Schema version 14: an earlier OAK counted a pair past the diff's bound as one replaced span, and merged the edits made
+// inside it into one unit. Its rows would have stayed: a session with nothing new is not read again.
+test('index: counts and units a schema 13 index holds of edits past the diff\'s bound are worked out again, once, and published', { skip }, (t) => {
+  const f = indexFixture(t, core);
+  const id = 'fixture-coarse', gone = 'fixture-files-gone', day = Date.parse('2026-10-01T10:00:00Z');
+  const from = Array.from({ length: 3000 }, (_, i) => `line ${i}\n`);
+  const formatted = from.map((l, i) => (i % 10 ? l : `formatted ${i}\n`));
+  const second = formatted.with(1505, 'two\n');
+  f.store(id, f.work, [['app.py', from.join(''), formatted.join(''), day], ['app.py', formatted.join(''), second.join(''), day + 1000]]);
+  f.store(gone, f.work, [['gone.py', from.join(''), formatted.join(''), day]]);
+  f.claude(id, f.work, [ask('Format it'), reply('x1', [text('Done.')])]);
+  const run = path.join(core.projectDir(f.work), id, 'subagents', 'workflows', 'wf_format');
+  f.write(path.join(run, 'journal.jsonl'), [{ type: 'started', key: 'p', agentId: 'a1111111' }]);
+  f.write(path.join(run, 'agent-a1111111.jsonl'), [reply('w1', [{ type: 'tool_use', id: 'e1', name: 'Edit', input: { file_path: '/app.py', old_string: from.join(''), new_string: formatted.join('') } }])]);
+  const held = (db, sid = id) => ({
+    session: { ...one(db, 'SELECT edits, pending, added, removed FROM sessions WHERE session_id = ?', sid) },
+    units: rows(db, 'SELECT members, added, removed FROM units WHERE session_id = ? ORDER BY rep_id', sid).map((r) => [r.members, r.added, r.removed]),
+    runs: rows(db, 'SELECT record FROM workflow_runs WHERE session_id = ?', sid).map((r) => JSON.parse(r.record)).map((r) => [r.added, r.removed]),
+  });
+  const facts = (db) => rows(db, 'SELECT added, removed FROM edit_facts ORDER BY added DESC').map((r) => [r.added, r.removed]);
+  const right = { session: { edits: 2, pending: 2, added: 301, removed: 301 }, units: [['[1]', 300, 300], ['[2]', 1, 1]], runs: [[300, 300]] };
+  withIndex((db) => {
+    assert.deepEqual(held(db), right);
+    assert.deepEqual(facts(db), [[300, 300], [1, 1]]);
+    // As a schema 13 index held them.
+    db.exec(`UPDATE edit_facts SET added = 2991, removed = 2991 WHERE added = 300;
+      DELETE FROM units WHERE rep_id = 1;
+      UPDATE units SET members = '[1,2]', added = 2991, removed = 2991 WHERE session_id = '${id}';
+      UPDATE sessions SET edits = 1, pending = 1, added = 2991, removed = 2991;
+      UPDATE workflow_runs SET record = json_set(record, '$.added', 2991, '$.removed', 2991);`);
+  });
+  const log = () => {
+    const dir = path.join(core.recordsRoot(), core.machineHostTag());
+    return fs.readdirSync(dir).filter((n) => n.endsWith('.jsonl')).sort().flatMap((n) => fs.readFileSync(path.join(dir, n), 'utf8').trim().split('\n')).map((l) => JSON.parse(l));
+  };
+  const before = log().length;
+  withIndex((db) => {
+    assert.equal(held(db).session.added, 2991, 'control: a session with nothing new is not read again');
+    db.exec('PRAGMA user_version = 13');
+  });
+  fs.rmSync(core.storeDir(gone), { recursive: true });
+  withIndex((db) => {
+    assert.deepEqual(held(db), right);
+    assert.deepEqual(facts(db), [[300, 300], [1, 1]]);
+    assert.deepEqual({ ...held(db, gone).session }, { edits: 1, pending: 1, added: 2991, removed: 2991 }, 'a session whose files are gone keeps what it has');
+  });
+  // The other machines read these from this one's record log.
+  const again = log().slice(before);
+  assert.deepEqual(again.filter((r) => r.t === 'edit_facts').map((r) => [r.r.added, r.r.removed]), [[300, 300]]);
+  assert.deepEqual(again.filter((r) => r.t === 'workflow_runs').map((r) => JSON.parse(r.r.record).added), [300]);
+  assert.ok(again.some((r) => r.t === 'units' && r.r?.members === '[1]' && r.r.added === 300));
+  const settled = log().length;
+  withIndex((db) => assert.deepEqual(held(db), right));
+  assert.equal(log().length, settled, 'once');
+});
+
+// A session oak sync pulled here keeps no store here: its edits are its machine's, from that machine's log kept under
+// sync/replicas. Schema version 14 read every session's store again, this one's too, and the store it lacks marked
+// those edits cleared, for good: the copy of the log, unchanged, is not applied again. A catch-up that finds its log
+// unit due for another reason (a session brought back from the archive) cleared them the same way.
+test('index: the edits of a session oak sync pulled here stay as its machine\'s log says, through schema version 14 and a due log unit', { skip }, (t) => {
+  const f = indexFixture(t, core);
+  const origin = 'a1b2c3d4e5f6';
+  const pulled = (id) => {
+    const file = f.claude(id, f.work, [ask('Work done on the other machine'), reply(`${id}-1`, [text('Done there.')])], f.work, false);
+    const st = fs.statSync(file);
+    fs.mkdirSync(core.syncDir(), { recursive: true });
+    fs.appendFileSync(path.join(core.syncDir(), 'manifest.jsonl'), JSON.stringify({ family: 'transcripts', name: `${path.basename(path.dirname(file))}/${id}.jsonl`, size: st.size, mtime: Math.floor(st.mtimeMs), origin }) + '\n');
+  };
+  const id = 'fixture-pulled-edits';
+  pulled(id);
+  const rep = path.join(core.syncDir(), 'replicas', origin, id);
+  fs.mkdirSync(rep, { recursive: true });
+  fs.writeFileSync(path.join(rep, 'log.jsonl'), [1, 2].map((n) => JSON.stringify({ id: n, uid: `u${n}`, ts: 1000 * n, tool: 'Edit', file: `/remote/${n}.ts`, beforeBlob: null, afterBlob: 'f'.repeat(64), status: 'pending' }) + '\n').join(''));
+  // Controls: this machine's own session, and one oak sync pulled that was resumed here (its store here), each with a
+  // store that then goes; their edits are this machine's records, which stay, marked cleared.
+  const own = 'fixture-own-edits';
+  f.claude(own, f.work, [ask('Own work here'), reply('o1', [text('ok')])]);
+  f.store(own, f.work, [['own.ts', 'a\n', 'b\n', 3000]]);
+  const resumed = 'fixture-pulled-resumed';
+  pulled(resumed);
+  f.store(resumed, f.work, [['resumed.ts', 'c\n', 'd\n', 4000]]);
+  const edits = (db, sid) => rows(db, 'SELECT machine_id, id, cleared_ms IS NOT NULL AS cleared FROM edits WHERE session_id = ? ORDER BY id', sid).map((r) => [r.machine_id, r.id, r.cleared]);
+  const theirs = [[origin, 1, 0], [origin, 2, 0]];
+  const logUnit = `unit:log:${origin}:${id}`;
+  const unitAt = (db, source = logUnit) => one(db, 'SELECT updated_ms FROM ingest_state WHERE source = ?', source)?.updated_ms;
+  const captured = [`unit:log:${core.machineHostTag()}:${own}`, `unit:log:${origin}:${resumed}`];
+  const read = withIndex((db) => {
+    assert.deepEqual(rows(db, 'SELECT session_id, machine_id, origin FROM sessions WHERE session_id IN (?, ?) ORDER BY session_id', id, resumed).map((r) => [r.session_id, r.machine_id, r.origin]),
+      [[id, origin, 'pulled'], [resumed, origin, 'pulled']], 'control: both filed under their machine, as pulled');
+    assert.deepEqual(edits(db, id), theirs, 'control: its machine\'s edits, pending');
+    assert.ok(unitAt(db), 'control: its log unit was read');
+    db.exec('PRAGMA user_version = 13');
+    return unitAt(db);
+  });
+  const t0 = Date.now();
+  while (Date.now() === t0) { /* a later millisecond than the units' read */ }
+  withIndex((db) => {
+    assert.equal(one(db, 'PRAGMA user_version').user_version, core.SCHEMA_VERSION, 'control: migrated');
+    assert.deepEqual(edits(db, id), theirs, 'its machine\'s edits stay pending through the migration');
+    assert.equal(unitAt(db), read, 'and its log unit, of a store it never had here, is not read again');
+    for (const source of captured) assert.ok(unitAt(db, source) > read, `control: ${source}, of a store kept here, is read again`);
+  });
+  withIndex((db) => db.prepare('DELETE FROM ingest_state WHERE source = ?').run(logUnit));
+  for (const sid of [own, resumed]) fs.rmSync(core.storeDir(sid), { recursive: true });
+  withIndex((db) => {
+    assert.ok(unitAt(db) > read, 'control: its log unit was due, and read');
+    assert.deepEqual(edits(db, id), theirs, 'its machine\'s edits stay pending when its log unit is due');
+    assert.deepEqual(edits(db, own), [[core.machineHostTag(), 1, 1]], 'control: this machine\'s own session\'s store went, its edits marked cleared');
+    assert.deepEqual(edits(db, resumed), [[origin, 1, 1]], 'control: so did the store of the one resumed here');
+  });
+  assert.deepEqual(core.queryIndex('edits', { machine: origin }).rows.map((r) => [r.session, r.id]).sort(), [[id, 1], [id, 2]], 'oak query edits lists them as pending');
 });
 
 // --- the listings, with parity ------------------------------------------------------------------------------------
@@ -801,6 +981,30 @@ test('index: a catch-up takes the sessions it finds up to date off the failed li
   }
 });
 
+// A session that failed once and was then deleted stayed on the failed list for good: a catch-up passes deleted sessions
+// over, so none found it up to date, and the index never said it had caught up again. Readers that need a caught-up index
+// served every listing the old way, and `oak doctor` warned of a session it would never add (2026-12-23, on a machine
+// whose failure dated from 12-11).
+test('index: a deleted session comes off the failed list', { skip }, (t) => {
+  const f = indexFixture(t, core);
+  f.claude('fixture-kept', f.work, [ask('Kept'), reply('k1', [text('ok')])]);
+  f.claude('fixture-deleted', f.work, [ask('Deleted later'), reply('d1', [text('ok')])]);
+  caughtUp().close();
+  core.hideSession('fixture-deleted');
+  const o = core.openIndex();
+  assert.ok(o.ok, o.reason);
+  try {
+    assert.equal(core.catchUp(o.db).caughtUp, true, 'control: the delete itself leaves the index caught up');
+    o.db.prepare("INSERT INTO meta (key, value) VALUES ('failed_sessions', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .run(JSON.stringify([{ id: 'fixture-deleted', problem: 'Session transcript changed while reading its listing', at: Date.now() - 60_000 }]));
+    assert.deepEqual(core.failedSessions(o.db).map((x) => x.id), ['fixture-deleted'], 'control: listed');
+    assert.ok(fs.existsSync(path.join(core.projectDir(f.work), 'fixture-deleted.jsonl')), 'control: its transcript is still on disk');
+    const again = core.catchUp(o.db);
+    assert.deepEqual(core.failedSessions(o.db), [], 'the deleted session is off the failed list');
+    assert.equal(again.caughtUp, true);
+  } finally { o.close(); }
+});
+
 test('index: a copy listed as failed comes off the list once a catch-up finds it as it was', { skip }, (t) => {
   const f = indexFixture(t, core);
   f.claude('fixture-own', f.work, [ask('Own work here'), reply('o1', [text('ok')])]);
@@ -840,9 +1044,11 @@ for (const when of ['after its last session', 'as it records its failures']) {
     const reader = core.openIndex();
     assert.ok(o.ok && reader.ok);
     let version = null;
-    // It stalls past its lease, and another process takes the catch-up over and reads every session whole.
+    // It stalls past its lease long enough to be taken for hung, and another process takes the catch-up over and reads
+    // every session whole, the one this catch-up failed put back.
     const takeOver = () => {
-      reader.db.prepare('UPDATE lease SET until_ms = ? WHERE id = 1').run(Date.now() - 1);
+      if (fs.existsSync(`${files[ids[1]]}.away`)) fs.renameSync(`${files[ids[1]]}.away`, files[ids[1]]);
+      reader.db.prepare('UPDATE lease SET until_ms = ? WHERE id = 1').run(Date.now() - core.LEASE_HUNG_MS - 1);
       const other = cp.spawnSync(process.execPath, ['-e', `const core = require(${JSON.stringify(path.join(DIST, 'index.js'))}); const o = core.openIndex();
 const r = core.catchUp(o.db); o.close(); console.log(JSON.stringify({ ran: r.ran, caughtUp: r.caughtUp, problems: r.problems }));`], { env: process.env, encoding: 'utf8' });
       assert.equal(other.status, 0, other.stderr);
@@ -877,8 +1083,8 @@ const r = core.catchUp(o.db); o.close(); console.log(JSON.stringify({ ran: r.ran
     });
     try {
       const r = core.catchUp(db, { afterUnit: (id) => {
-        // The next session is written to after this catch-up looked at it: it fails it ("changed while reading").
-        if (id === ids[0]) fs.appendFileSync(files[ids[1]], JSON.stringify({ cwd: f.work, sessionId: ids[1], ...ask('More') }) + '\n');
+        // The next session's transcript goes after this catch-up looked at it: it fails it ("changed while reading").
+        if (id === ids[0]) fs.renameSync(files[ids[1]], `${files[ids[1]]}.away`);
         else if (when === 'after its last session') takeOver();
         else armed = true;
       } });
@@ -896,6 +1102,269 @@ const r = core.catchUp(o.db); o.close(); console.log(JSON.stringify({ ran: r.ran
     }
   });
 }
+
+// An agent at work in a large session appends to its transcript every few seconds, more often than a catch-up takes to
+// read it: the session failed every pass ("changed while reading its listing"), so the index never said it had caught up,
+// never set its first build (`oak doctor`: "not built yet"), and every listing was served the old way (2026-12-10).
+test('index: a session written to while its listing is read is indexed as of the stat taken before the read, is no failure, and is read again by the next catch-up', { skip }, (t) => {
+  const f = indexFixture(t, core);
+  const id = 'fixture-growing';
+  const lead = f.claude('fixture-grow-lead', f.work, [ask('Newest'), reply('gl', [text('ok')])]);
+  const file = f.claude(id, f.work, [ask('A long task'), reply('g1', [text('Working.')])]);
+  const add = (target, sid, rec) => fs.appendFileSync(target, JSON.stringify({ cwd: f.work, sessionId: sid, ...rec }) + '\n');
+  // The agent writes once the catch-up has begun to read its transcript (opened it): in the middle of the read. The other
+  // session is taken first (newest first), and arms it.
+  let armed = false;
+  let wrote = 0;
+  const open = fs.openSync;
+  fs.openSync = function (p, ...rest) {
+    if (armed && p === file) {
+      armed = false;
+      add(file, id, ask(`More ${++wrote}`));
+    }
+    return open.call(this, p, ...rest);
+  };
+  t.after(() => { fs.openSync = open; });
+  const o = core.openIndex();
+  assert.ok(o.ok, o.reason);
+  try {
+    const inputs = () => one(o.db, 'SELECT inputs FROM sessions WHERE session_id = ?', id)?.inputs;
+    const seen = [];
+    for (let pass = 1; pass <= 3; pass++) {
+      const now = Date.now() / 1000;
+      if (pass > 1) add(lead, 'fixture-grow-lead', ask(`Lead ${pass}`));
+      fs.utimesSync(lead, now, now);
+      fs.utimesSync(file, now - 100, now - 100);
+      const r = core.catchUp(o.db, { afterUnit: (s) => { if (s === 'fixture-grow-lead') armed = true; } });
+      assert.equal(wrote, pass, `control: pass ${pass} wrote to the transcript while reading it`);
+      assert.deepEqual(r.problems, [], `pass ${pass}`);
+      assert.deepEqual(core.failedSessions(o.db), [], `pass ${pass}: no failure listed`);
+      assert.equal(r.caughtUp, true, `pass ${pass}: caught up, to the snapshot it read`);
+      assert.equal(r.updated, 2, `pass ${pass}: the growing session was read again, as it stayed due`);
+      seen.push(inputs());
+    }
+    assert.ok(one(o.db, "SELECT value FROM meta WHERE key = 'first_build_ms'"), 'the first build is recorded');
+    assert.equal(one(o.db, 'SELECT title FROM sessions WHERE session_id = ?', id).title, 'A long task');
+    assert.equal(new Set(seen).size, 3, 'each pass recorded the snapshot it read');
+    // Quiet now: the next catch-up reads the line written during the last read, and the one after has nothing to do.
+    const next = core.catchUp(o.db);
+    assert.deepEqual([next.caughtUp, next.updated], [true, 1], 'the last line written during a read is read');
+    assert.notEqual(inputs(), seen[2], 'its facts were read again: the last pass stamped them with the stat taken before that line');
+    assert.deepEqual(prompts(o.db, id).map((x) => x[1]), ['A long task', 'More 1', 'More 2', 'More 3']);
+    assert.equal(core.catchUp(o.db).updated, 0, 'and nothing is due once the file is quiet');
+  } finally {
+    o.close();
+  }
+  listingParity(f.work);
+});
+
+// A build's lease lapses while it parses a large transcript, which renews nothing; a reader that found it expired took it,
+// and the build's next write found the lease gone and ended its pass, losing that session's work (reproduced at an 8 %
+// CPU quota, 2026-12-10). A reader that never took the lease from a live process left the index behind a build stuck in
+// one long step, which holds the build lock as well, so no other build could start: for up to six hours (the build
+// lock's horizon), where 0.12.1's readers took a lapsed lease over after 30 s.
+// A no-wait lease attempt lowers the connection's busy timeout for that one transaction: left lowered, every later write
+// on that connection fails at once while another process writes, instead of waiting its 5 seconds.
+test('index: a lease attempt that does not wait restores the connection\'s busy timeout, taken or refused', { skip }, (t) => {
+  indexFixture(t, core);
+  const mine = core.openIndex(), other = core.openIndex();
+  assert.ok(mine.ok && other.ok);
+  const timeout = () => Object.values(mine.db.prepare('PRAGMA busy_timeout').get())[0];
+  try {
+    assert.equal(timeout(), 5000, 'control: the connection waits 5 s');
+    assert.equal(core.tryLease(mine.db, Date.now(), 'no-wait', 0, 0), true);
+    assert.equal(timeout(), 5000, 'restored after a lease taken');
+    other.db.exec('BEGIN IMMEDIATE');
+    try { assert.equal(core.tryLease(mine.db, Date.now(), 'no-wait', 0, 0), false, 'control: refused while another connection writes'); }
+    finally { other.db.exec('ROLLBACK'); }
+    assert.equal(timeout(), 5000, 'restored after a busy refusal');
+  } finally { mine.db.close(); other.db.close(); }
+});
+
+test('index: a reader or a build takes the lease from a live process only once it has renewed nothing for LEASE_HUNG_MS', { skip }, (t) => {
+  const f = indexFixture(t, core);
+  f.claude('fixture-lapsed', f.work, [ask('One'), reply('l1', [text('x')])]);
+  const holder = core.openIndex();
+  const other = core.openIndex();
+  assert.ok(holder.ok && other.ok);
+  const lease = () => one(holder.db, 'SELECT holder FROM lease WHERE id = 1').holder;
+  const lapse = (ms) => holder.db.prepare('UPDATE lease SET until_ms = ? WHERE id = 1').run(Date.now() - ms);
+  // A live process, not this one, holds the lease as a build does, `ms` past its expiry.
+  const hold = (ms) => {
+    assert.ok(core.tryLease(holder.db, Date.now(), 'live-build'));
+    holder.db.prepare('UPDATE lease SET pid = ? WHERE id = 1').run(process.ppid);
+    lapse(ms);
+  };
+  try {
+    // A build still at work: a minute past, and a minute short of LEASE_HUNG_MS. Nothing takes its lease.
+    for (const ms of [60_000, core.LEASE_HUNG_MS - 60_000]) {
+      hold(ms);
+      const ix = core.useIndex({ inlineBytes: 1 << 20 });
+      assert.ok(ix.ok, ix.reason);
+      assert.deepEqual([ix.catchUp.ran, ix.catchUp.caughtUp, ix.catchUp.left], [false, false, 0], `the reader answered from what is there (${ms} ms past)`);
+      ix.close();
+      assert.equal(core.indexStatus().building?.pid, process.ppid, 'oak doctor says the build is running');
+      assert.equal(lease(), 'live-build', 'and left the lease to its holder');
+      assert.equal(core.catchUpUsage(other.db, {}).ran, false, 'the status line\'s usage catch-up, a reader, too');
+      assert.equal(lease(), 'live-build');
+      assert.equal(core.catchUp(other.db).ran, false, 'a build leaves it to a holder that may still be at work');
+      assert.equal(lease(), 'live-build');
+    }
+    // One hung inside its write transaction holds SQLite's write lock as well: a reader answers at once from what is
+    // there, rather than wait out the busy timeout (5 s) on every read.
+    hold(core.LEASE_HUNG_MS + 1);
+    holder.db.exec('BEGIN IMMEDIATE');
+    try {
+      let t0 = Date.now();
+      const stuck = core.useIndex({ inlineBytes: 1 << 20 });
+      assert.deepEqual([stuck.catchUp.ran, stuck.catchUp.caughtUp], [false, false], 'a reader cannot write past the hung one\'s lock');
+      stuck.close();
+      assert.ok(Date.now() - t0 < 2000, `and answered at once (${Date.now() - t0} ms)`);
+      t0 = Date.now();
+      assert.equal(core.catchUpUsage(other.db, {}).ran, false, 'the status line\'s usage catch-up neither');
+      assert.ok(Date.now() - t0 < 2000, `which answered at once too (${Date.now() - t0} ms)`);
+    } finally {
+      holder.db.exec('ROLLBACK');
+    }
+    assert.equal(lease(), 'live-build', 'control: the lease is still the hung holder\'s');
+    // One that has renewed nothing for LEASE_HUNG_MS is hung: the status line's usage catch-up takes its lease over, and
+    // a reader takes it over and catches up, the session begun meanwhile included.
+    f.claude('fixture-hung-new', f.work, [ask('Begun while the build hung'), reply('h1', [text('y')])]);
+    hold(core.LEASE_HUNG_MS + 1);
+    assert.equal(core.indexStatus().building, null, 'oak doctor no longer counts a hung one as running');
+    assert.equal(core.catchUpUsage(other.db, {}).ran, true, 'the status line\'s usage catch-up took the lease over');
+    assert.notEqual(lease(), 'live-build');
+    hold(core.LEASE_HUNG_MS + 1);
+    const ix = core.useIndex({ inlineBytes: 1 << 20 });
+    assert.ok(ix.ok, ix.reason);
+    assert.deepEqual([ix.catchUp.ran, ix.catchUp.caughtUp], [true, true], `the reader took the hung holder's lease over: ${JSON.stringify(ix.catchUp)}`);
+    assert.ok(one(ix.db, "SELECT 1 AS x FROM sessions WHERE session_id = 'fixture-hung-new'"), 'and indexed the session begun meanwhile');
+    ix.close();
+    assert.notEqual(lease(), 'live-build');
+    // The hung build, woken, writes nothing more: each of its writes finds the lease gone.
+    assert.throws(() => core.indexWrite(holder.db, () => holder.db.prepare("INSERT INTO meta (key, value) VALUES ('hung-build-wrote', '1')").run()), { name: 'LeaseLostError' });
+    assert.equal(one(other.db, "SELECT count(*) AS n FROM meta WHERE key = 'hung-build-wrote'").n, 0);
+    // A build takes it over too.
+    hold(core.LEASE_HUNG_MS + 1);
+    const build = core.catchUp(other.db);
+    assert.deepEqual([build.ran, build.caughtUp], [true, true], 'the build took the hung holder\'s lease over');
+    // A holder whose process is gone (a crash) is anyone's at once, a reader's too, as before.
+    assert.ok(core.tryLease(holder.db, Date.now(), 'crashed-build'));
+    const dead = cp.spawnSync(process.execPath, ['-e', 'console.log(process.pid)'], { encoding: 'utf8' });
+    holder.db.prepare('UPDATE lease SET pid = ? WHERE id = 1').run(Number(dead.stdout));
+    f.claude('fixture-lapsed-2', f.work, [ask('Two'), reply('l2', [text('y')])]);
+    const after = core.useIndex({ inlineBytes: 1 << 20 });
+    assert.deepEqual([after.catchUp.ran, after.catchUp.caughtUp], [true, true], 'a reader takes a dead holder\'s lease');
+    after.close();
+  } finally {
+    holder.close();
+    other.close();
+  }
+});
+
+// The lease was renewed only at commits: the parses of one session's tool calls, workers and workflow runs, which write
+// nothing until all three are read, outlasted it on a slow machine.
+test('index: a catch-up renews its lease between the parses of a session\'s tool calls, workers and workflow runs', { skip }, (t) => {
+  const f = indexFixture(t, core);
+  const id = 'fixture-renew';
+  const file = f.claude(id, f.work, [ask('Start workers'), reply('r1', [text('ok')])]);
+  const side = path.join(path.dirname(file), id, 'subagents');
+  f.write(path.join(side, 'agent-a1.jsonl'), [{ type: 'user', sessionId: id, isSidechain: true, message: { role: 'user', content: 'Worker task' } }]);
+  fs.mkdirSync(path.join(side, 'workflows'), { recursive: true });
+  const watch = core.openIndex();
+  assert.ok(watch.ok, watch.reason);
+  // The lease lapses while the workers are read (the plain readdir of their folder, as parseSubagents lists it); the
+  // workflow runs are read next (parseWorkflows' plain readdir of theirs): the lease is current again by then.
+  const readdir = fs.readdirSync;
+  let lapsed = 0;
+  let during = null;
+  fs.readdirSync = function (p, opts) {
+    if (opts === undefined && p === side) {
+      watch.db.prepare('UPDATE lease SET until_ms = ? WHERE id = 1').run(Date.now() - 1);
+      lapsed++;
+    } else if (opts === undefined && p === path.join(side, 'workflows') && lapsed) {
+      during = one(watch.db, 'SELECT until_ms FROM lease WHERE id = 1').until_ms;
+    }
+    return readdir.call(this, p, opts);
+  };
+  t.after(() => { fs.readdirSync = readdir; });
+  try {
+    const r = core.catchUp(watch.db);
+    assert.equal(r.caughtUp, true, JSON.stringify(r.problems));
+    assert.ok(lapsed > 0 && during !== null, 'control: the workers and then the workflow runs were read');
+    assert.ok(during > Date.now(), `the lease was renewed before the workflow runs were read (until ${during})`);
+  } finally {
+    fs.readdirSync = readdir;
+    watch.close();
+  }
+});
+
+// A reader's estimate counted only the bytes past a transcript's cursors, not the whole transcript a due read of its tool
+// calls and workers parses: after one line appended to a 420 MB transcript, listings and `oak query` caught up inline
+// for about 4 s, against a 2 s budget.
+test('index: a reader leaves a due re-read of a large transcript\'s tool calls to a background build, and catches up the rest', { skip }, (t) => {
+  const f = indexFixture(t, core);
+  const id = 'fixture-big-work';
+  const read = (k) => reply(`b${k}`, [{ type: 'tool_use', id: `read-${k}`, name: 'Read', input: { file_path: path.join(f.work, `f${k}.ts`) } }, text('x'.repeat(2000))]);
+  const recs = [ask('Read many files')];
+  for (let k = 0; k < 1500; k++) recs.push(read(k));
+  const file = f.claude(id, f.work, recs);
+  assert.ok(fs.statSync(file).size > 3 << 20, 'control: a transcript of some MB');
+  withIndex(() => {});
+  const add = (text) => fs.appendFileSync(file, JSON.stringify({ cwd: f.work, sessionId: id, ...ask(text) }) + '\n');
+  const work = (db) => one(db, "SELECT state, updated_ms FROM ingest_state WHERE source LIKE 'unit:work:%' AND session_id = ?", id);
+  const asks = (db) => prompts(db, id).map((x) => x[1]);
+  // A build is started for what is left (kickIndexBuild), here a stub that starts nothing.
+  const claim = path.join(core.indexDir(), 'build.kick');
+  const stub = path.join(f.dir, 'oak-stub.js');
+  fs.writeFileSync(stub, '');
+  core.setOakCliEntry(stub);
+  delete process.env.OAK_NO_BACKGROUND;
+  t.after(() => { core.setOakCliEntry(undefined); process.env.OAK_NO_BACKGROUND = '1'; });
+  const o = core.openIndex();
+  assert.ok(o.ok, o.reason);
+  let before;
+  try {
+    before = work(o.db);
+    // A query's reader: its tool calls are due, left to the build; the rest is caught up, and it says it is not.
+    add('One more');
+    fs.rmSync(claim, { force: true });
+    // inlineBytes is what leaves the tool calls to the build. The budget only has to outlast reading the asks: at 100 ms
+    // a slow Windows runner ran out before reading anything (updated 0), which a 1 ms budget reproduces here.
+    const ix = core.useIndex({ budgetMs: 10000, inlineBytes: 1 << 20, kick: true });
+    assert.ok(ix.ok, ix.reason);
+    try {
+      assert.deepEqual([ix.catchUp.caughtUp, ix.catchUp.workLeft], [false, 1], JSON.stringify(ix.catchUp));
+      assert.ok(ix.catchUp.left > 0);
+      assert.deepEqual(work(ix.db), before, 'its tool calls are still due');
+      assert.equal(asks(ix.db).at(-1), 'One more', 'its asks are read all the same');
+    } finally {
+      ix.close();
+    }
+    assert.ok(fs.existsSync(claim), 'a build was started for them');
+    // A listing's reader, past its interval for them: caught up, since it shows none of them, and a build is started.
+    add('And another');
+    fs.rmSync(claim, { force: true });
+    const listing = core.catchUp(o.db, { budgetMs: 10000, inlineBytes: 1 << 20, workRefreshMs: 1 });
+    assert.deepEqual([listing.caughtUp, listing.workLeft], [true, 1], JSON.stringify(listing));
+    assert.deepEqual(work(o.db), before, 'still due');
+    assert.equal(asks(o.db).at(-1), 'And another');
+    const kicked = core.useIndex({ budgetMs: 10000, inlineBytes: 1 << 20, workRefreshMs: 1, kick: true });
+    assert.equal(kicked.catchUp.caughtUp, true);
+    kicked.close();
+    assert.ok(fs.existsSync(claim), 'a build was started for them');
+  } finally {
+    o.close();
+  }
+  // Positive control: a reader with room for them reads them inline.
+  const whole = caughtUp();
+  try {
+    assert.notDeepEqual(work(whole.db), before);
+    assert.equal(whole.catchUp.workLeft, undefined);
+  } finally {
+    whole.close();
+  }
+});
 
 // A catch-up that found nothing to do still took the lease and wrote its time, so every reader's PRAGMA data_version
 // moved on every catch-up by any process, and could not say that the index had changed.
@@ -1983,6 +2452,73 @@ test('index: a reader that finds another catching up answers at once, not caught
   whole.close();
 });
 
+// A build's last step (compactRecords) writes this machine's record base in one write transaction: 3.7 s on 521 synthetic
+// sessions. A listing that found the build holding the lease still asked for the write lock (tryLease), waited out that
+// transaction, and was refused the lease after it: 2.5-3.6 s instead of the old way's answer at once.
+test('index: a reader that finds another process holding the lease does not wait out its write transaction', { skip }, async (t) => {
+  const f = indexFixture(t, core);
+  f.claude('fixture-held', f.work, [ask('One'), reply('h1', [text('x')])]);
+  withIndex(() => {});
+  const holder = core.openIndex();
+  assert.ok(core.tryLease(holder.db, Date.now(), 'another-process'));
+  holder.db.prepare('UPDATE lease SET pid = ? WHERE id = 1').run(process.ppid);
+  const locked = path.join(f.dir, 'locked');
+  const writer = cp.spawn(process.execPath, ['-e', `const { DatabaseSync } = require('node:sqlite'); const d = new DatabaseSync(${JSON.stringify(core.indexFile())});
+d.exec('BEGIN IMMEDIATE'); require('fs').writeFileSync(${JSON.stringify(locked)}, ''); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000); d.exec('COMMIT');`], { env: process.env });
+  const ended = new Promise((resolve) => writer.on('close', resolve));
+  try {
+    while (!fs.existsSync(locked)) await new Promise((resolve) => setTimeout(resolve, 20));
+    const t0 = Date.now();
+    const ix = core.useIndex({});
+    const ms = Date.now() - t0;
+    assert.equal(ix.ok, true, ix.reason);
+    ix.close();
+    assert.deepEqual([ix.catchUp.ran, ix.catchUp.caughtUp], [false, false], 'the holder catches up; this reader answers from what is there');
+    assert.ok(ms < 1500, `answered in ${ms} ms, not after the holder's 3 s transaction`);
+  } finally {
+    await ended;
+    core.releaseLease(holder.db, 'another-process');
+    holder.close();
+  }
+  const after = core.useIndex({});
+  assert.equal(after.catchUp.caughtUp, true, 'positive control: with the lease free, the reader catches up');
+  after.close();
+});
+
+// The usage totals (the status line's `oak usage`, the terminal app's usage bar, read as it paints) take the same lease.
+test('index: a usage read that finds another process holding the lease does not wait out its write transaction', { skip }, async (t) => {
+  const f = indexFixture(t, core);
+  const id = 'fixture-usage-held';
+  const file = f.claude(id, f.work, [ask('One'), reply('u1', [text('x')])]);
+  withIndex(() => {});
+  fs.appendFileSync(file, JSON.stringify({ cwd: f.work, sessionId: id, ...ask('Two') }) + '\n');
+  const holder = core.openIndex();
+  assert.ok(core.tryLease(holder.db, Date.now(), 'another-process'));
+  holder.db.prepare('UPDATE lease SET pid = ? WHERE id = 1').run(process.ppid);
+  const locked = path.join(f.dir, 'locked');
+  const writer = cp.spawn(process.execPath, ['-e', `const { DatabaseSync } = require('node:sqlite'); const d = new DatabaseSync(${JSON.stringify(core.indexFile())});
+d.exec('BEGIN IMMEDIATE'); require('fs').writeFileSync(${JSON.stringify(locked)}, ''); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000); d.exec('COMMIT');`], { env: process.env });
+  const ended = new Promise((resolve) => writer.on('close', resolve));
+  const o = core.openIndex();
+  try {
+    while (!fs.existsSync(locked)) await new Promise((resolve) => setTimeout(resolve, 20));
+    const t0 = Date.now();
+    const r = core.catchUpUsage(o.db, { session: id, transcript: file });
+    const ms = Date.now() - t0;
+    assert.equal(r.ran, false, 'the holder catches up; this read takes what is there');
+    assert.ok(ms < 1500, `answered in ${ms} ms, not after the holder's 3 s transaction`);
+  } finally {
+    await ended;
+    core.releaseLease(holder.db, 'another-process');
+    holder.close();
+  }
+  try {
+    assert.equal(core.catchUpUsage(o.db, { session: id, transcript: file }).ran, true, 'positive control: with the lease free, it reads the new line');
+  } finally {
+    o.close();
+  }
+});
+
 // Opening the index took the write lock to check its schema, so every reader waited out another process's write
 // transaction (a catch-up's) before it could even read.
 test('index: opening the index never waits for another process\'s write transaction', { skip }, async (t) => {
@@ -2349,9 +2885,16 @@ test('parity: the core tests that list, search or rank sessions hold with the in
 // converter's lock window; the index must not certify the missing output or an Auto-review title read from it.
 test('index: overlapping listings retry an unfinished Codex conversion and its dependent title', { skip }, async (t) => {
   const { worker, race } = require('./fixtures/listing-write-race.cjs');
+  // Stopped, and gone, before the fixture removes its home (hooks run in the order they are added): Windows refuses to
+  // remove the index a worker holds open, and a failing hook skips the later ones, so a live worker would hang the file.
+  const workers = [];
+  t.after(() => Promise.all(workers.map((w) => new Promise((done) => {
+    if (w.child.exitCode !== null || w.child.signalCode !== null) return done();
+    w.child.once('exit', done);
+    w.child.kill();
+  }))));
   const f = indexFixture(t, core);
-  const workers = [worker(), worker(), worker()];
-  t.after(() => { for (const w of workers) w.child.kill(); });
+  workers.push(worker(), worker(), worker());
   for (const mode of ['missing', 'review']) {
     const dir = path.join(f.dir, mode);
     fs.mkdirSync(dir);
@@ -2366,15 +2909,24 @@ test('index: overlapping listings retry an unfinished Codex conversion and its d
 
 test('index: overlapping listings of a just-written Claude transcript recover its complete title', { skip }, async (t) => {
   const { worker, race } = require('./fixtures/listing-write-race.cjs');
+  // Stopped, and gone, before the fixture removes its home (hooks run in the order they are added): Windows refuses to
+  // remove the index a worker holds open, and a failing hook skips the later ones, so a live worker would hang the file.
+  const workers = [];
+  t.after(() => Promise.all(workers.map((w) => new Promise((done) => {
+    if (w.child.exitCode !== null || w.child.signalCode !== null) return done();
+    w.child.once('exit', done);
+    w.child.kill();
+  }))));
   const f = indexFixture(t, core);
-  const workers = [worker(), worker(), worker()];
-  t.after(() => { for (const w of workers) w.child.kill(); });
+  workers.push(worker(), worker(), worker());
   const r = await race(f.dir, 'claude', workers);
   assert.equal(r.after.caught.caughtUp, true, JSON.stringify(r.after.caught));
   assert.equal(r.after.rows.find(r => r.id === '0199a000-0000-7000-8000-00000000c0de')?.title, 'Fix the synthetic exporter');
 });
 
-test('index: a transcript appended during its listing stays due until the next catch-up', { skip }, (t) => {
+// Appended after the catch-up listed it, before its facts are read: they are read as the file then is, stamped with the
+// stat taken just before that read. The session was a failure until the next catch-up, and the index not caught up.
+test('index: a transcript appended after a catch-up listed it is indexed as its listing then reads it, with no failure', { skip }, (t) => {
   const f = indexFixture(t, core);
   const id = 'fixture-changing-claude';
   const file = f.claude(id, f.work, [ask('The initial synthetic task')]);
@@ -2398,8 +2950,9 @@ test('index: a transcript appended during its listing stays due until the next c
     assert.ok(ix.ok);
     try {
       assert.ok(changed);
-      assert.equal(ix.catchUp.caughtUp, false);
-      assert.equal(one(ix.db, 'SELECT COUNT(*) AS n FROM sessions').n, 0);
+      assert.deepEqual(ix.catchUp.problems, []);
+      assert.equal(ix.catchUp.caughtUp, true);
+      assert.equal(one(ix.db, 'SELECT title FROM sessions WHERE session_id = ?', id)?.title, 'The completed synthetic task');
     } finally { ix.close(); }
   } finally { fs.openSync = open; fs.readSync = read; }
   withIndex(db => assert.equal(core.indexedSessionMeta(db, f.work).sessions.find(r => r.id === id)?.title, 'The completed synthetic task'));

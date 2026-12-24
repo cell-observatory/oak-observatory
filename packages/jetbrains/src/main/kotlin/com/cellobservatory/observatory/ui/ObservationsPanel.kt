@@ -10,6 +10,7 @@ import com.cellobservatory.observatory.services.ObserveCache
 import com.intellij.icons.AllIcons
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.DefaultActionGroup
@@ -207,7 +208,7 @@ class ObservationsPanel(private val project: Project) : SimpleToolWindowPanel(tr
         val session = session() ?: return
         val edit = selectedEdit() ?: return ReviewOps.notify(project, "Select an edit to undo (expand a run to its rows)")
         val rec = ObservatoryService.getInstance(project).log().find { it.id == edit.id }
-            ?: return ReviewOps.notify(project, "Edit #${edit.id} is no longer in the store")
+            ?: return ReviewOps.notify(project, "Edit #${edit.id} is no longer in the tracelet")
         ReviewOps.undoOrRedo(project, session, rec, redo = false)
     }
 
@@ -250,21 +251,21 @@ class ObservationsPanel(private val project: Project) : SimpleToolWindowPanel(tr
 
     private fun buildToolbar(): JComponent {
         val group = DefaultActionGroup(
-            action("Accept All Edits", NavTint.ACCEPT_ALL) { withSession { s -> ReviewOps.keepAll(project, s) } },
-            action("Reject All Edits", NavTint.REVERT_ALL) {
+            action("Accept All Edits", NavTint.ACCEPT_ALL, decides = true) { withSession { s -> ReviewOps.keepAll(project, s) } },
+            action("Reject All Edits", NavTint.REVERT_ALL, decides = true) {
                 withSession { s -> ReviewOps.undoAll(project, s, service().log(), "this session") }
             },
-            action("Clear Resolved Edits", NavTint.CLEAR) {
+            action("Clear Resolved Edits", NavTint.CLEAR, decides = true) {
                 withSession { s ->
                     val resolved = service().log().count { !it.pending }
                     if (resolved > 0) ReviewOps.clearResolved(project, s, resolved) else ReviewOps.notify(project, "No resolved edits to clear")
                 }
             },
             action("Install Capture Hooks", AllIcons.Actions.Install) { ReviewOps.installHooks(project) },
-            action("Clean Store…", AllIcons.Vcs.Remove) { ReviewOps.cleanStore(project, tree) },
+            action("Clean Tracelets…", AllIcons.Vcs.Remove, decides = true) { ReviewOps.cleanStore(project, tree) },
             action("Switch Session", AllIcons.Vcs.Branch) { ReviewOps.chooseSession(project, tree) },
             // Opt-in `claude -p` recap (spends tokens): regenerate, then repaint the recap row with it.
-            action("Refresh Recap", Icons.Star) {
+            action("Refresh Recap", Icons.Star, decides = true) {
                 withSession { s -> ReviewOps.refreshRecap(project, s) { text -> freshRecap = text; repaintTree() } }
             },
             action("Refresh", AllIcons.Actions.Refresh) { service().sweepIgnoredThen { service().observations(force = true); service().refresh(force = true) } },
@@ -276,19 +277,22 @@ class ObservationsPanel(private val project: Project) : SimpleToolWindowPanel(tr
     }
 
     private fun buildPopupGroup() = DefaultActionGroup(
-        action("Keep", NavTint.KEEP) { keepSelected() },
-        action("Undo", NavTint.UNDO) { undoSelected() },
+        action("Keep", NavTint.KEEP, decides = true) { keepSelected() },
+        action("Undo", NavTint.UNDO, decides = true) { undoSelected() },
         action("Open File at Edit", AllIcons.Actions.EditSource) { selectedEdit()?.let { openEdit(it.id) } },
         action("Show Diff", AllIcons.Actions.Diff) { selectedEdit()?.let { diffEdit(it.id) } },
         action("Chat About This Edit", AllIcons.General.Balloon) { selectedEdit()?.let { chatEdit(it.id) } },
         // Opt-in `claude -p` deep analysis (spends tokens): open the result as a markdown tab.
-        action("Analyze Edit with Claude", Icons.Star) {
+        action("Analyze Edit with Claude", Icons.Star, decides = true) {
             selectedEdit()?.let { e -> withSession { s -> ReviewOps.analyzeEdit(project, s, e.id) } }
         },
     )
 
-    private fun action(text: String, icon: javax.swing.Icon, run: () -> Unit): AnAction =
+    /** [decides]: a verb that decides the session, disabled on a fetched copy (ReviewOps.presentDecision). */
+    private fun action(text: String, icon: javax.swing.Icon, decides: Boolean = false, run: () -> Unit): AnAction =
         object : AnAction(text, null, icon), DumbAware {
+            override fun getActionUpdateThread() = ActionUpdateThread.BGT
+            override fun update(e: AnActionEvent) { if (decides) ReviewOps.presentDecision(e, true, null, project) }
             override fun actionPerformed(e: AnActionEvent) = run()
         }
 

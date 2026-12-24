@@ -9,7 +9,7 @@
 [![Pages](https://github.com/cell-observatory/oak-observatory/actions/workflows/pages.yml/badge.svg)](https://github.com/cell-observatory/oak-observatory/actions/workflows/pages.yml)
 [![Release](https://github.com/cell-observatory/oak-observatory/actions/workflows/release.yml/badge.svg)](https://github.com/cell-observatory/oak-observatory/actions/workflows/release.yml)
 [![Dependabot](https://img.shields.io/badge/dependabot-enabled-025E8C?logo=dependabot&logoColor=white)](https://github.com/cell-observatory/oak-observatory/blob/main/.github/dependabot.yml)
-[![Version](https://img.shields.io/badge/version-v0.12.1-blue)](https://github.com/cell-observatory/oak-observatory/releases/latest)
+[![Version](https://img.shields.io/badge/version-v0.13.0-blue)](https://github.com/cell-observatory/oak-observatory/releases/latest)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/cell-observatory/oak-observatory/blob/main/LICENSE)
 
 **[🔬 Live showcase →](https://cell-observatory.github.io/oak-observatory/)** &nbsp;·&nbsp; **[Interactive demo →](https://cell-observatory.github.io/oak-observatory/showcase.html#demo)** &nbsp;·&nbsp; [Changelog](CHANGELOG.md)
@@ -27,7 +27,7 @@ per-change keep/undo, but it is standalone, shareable, and git-free.
 
 <a id="the-observatory"></a>
 
-![The observatory in VS Code: the Observatory Traces sidebar (Review · File History), the editor with the inline lens and the compact review bar, the Observatory Dashboards bottom panel (Overview · Stats), the Observatory Timeline panel (Feed · Prompts · Observations · Actions) with its session selector and Group tabs toggle, and the microscope scoreboard in the status bar](docs/media/layout.png)
+![The observatory in VS Code as it first opens: the Observatory Traces sidebar with Review open and File History folded, the editor with the inline lens and the compact review bar, the Observatory Dashboards bottom panel with the Overview grouped (Sessions, Workers and Processes side by side, Tasks and Workflows folded to rails, the change map beside them) and Stats folded, the Observatory Timeline (Feed · Prompts · Observations · Actions) as the next panel tab, and the microscope scoreboard in the status bar](docs/media/layout.png)
 
 Run several agents from briefs with `oak agent start --brief <file>`, here or with `--machine <saved-label>`.
 `oak agent list` tracks those agents and their workers, and `oak agent wait` waits for completion or a blocked turn.
@@ -62,7 +62,7 @@ end is not review. OAK keeps you **in the loop on every edit**, deciding one cha
   says who is waiting. On macOS, when OAK runs in iTerm2, Ghostty, WezTerm or kitty, the
   terminal posts the notification under its own name, and clicking it brings the terminal forward.
 - **Any surface** — the CLI, the terminal app, the VS Code extension and the JetBrains plugin read and
-  write the same store, so terminal and editor stay in sync, including over Remote-SSH and in
+  write the same tracelets, so terminal and editor stay in sync, including over Remote-SSH and in
   devcontainers where the agent runs on another host.
 - **Usage at a glance** — the Usage bars show your Claude plan's 5-hour and weekly usage and your Codex rate
   limits, read on each machine for itself; where this machine has no current reading of your Claude
@@ -132,7 +132,7 @@ Every edit is recorded automatically. Review it in the terminal app's **Review**
 homepage, nothing to install. In your editor, run **Start Demo Mode** from the VS Code command palette or JetBrains Find Action, use
 the buttons at the end of the Overview's nav bar, or click **Try the demo** in an empty panel. It replays a scripted
 session through the real pipeline in an isolated `demo-*` session and an `observatory-demo/` folder it
-creates in the current directory, then walks you through every panel. In the terminal the same replay is
+creates in the current directory, then walks you through the review panels. In the terminal the same replay is
 `oak demo`, and `oak demo --tour` prints the tour as prose. Starting it
 again resets it; **Exit Demo Mode** (or `oak demo --clean`) removes every trace.
 
@@ -152,6 +152,41 @@ take effect on a fresh session — after installing, tell me to quit you, run
 > Verify anytime with `oak doctor`. Update by re-running the one-liner or `oak update`.
 > Full install options (Windows, build-from-source, per-editor, teams) are in [Install](#install) below;
 > remote/SSH/devcontainer setup is in **[docs/REMOTE.md](docs/REMOTE.md)**.
+
+### A session's tracelet
+
+OAK keeps one tracelet per session: its edit log, the file versions those edits wrote, OAK's own logs of the
+session and its sync state, in the tracelets folder (`~/.claude/oak/`; `oak tracelet` prints it and
+`oak tracelet --move <dir>` moves it). `oak tracelet --session <id>` shows one in sections, each in time order:
+activity, edits, logs, versions and sync. `--section <name>` shows one of them, `--limit <n>` the newest n entries
+of each (200 by default), and `--json` all of it.
+
+In either editor, **Show Tracelet** opens these sections, with controls to open the session trace,
+export it, or open its folder. In the terminal Observatory, press `T` or click **↗ tracelet**.
+The views refresh while visible and label a fetched copy with its source machine.
+
+OAK 0.13.0 renames the default folders to `~/.claude/oak/`, `oak-index/` and `oak-move/`.
+It leaves links at the old names so older processes keep working. A tracelets folder you moved stays
+where it is. If Windows cannot rename an open folder, OAK keeps using it and retries on a later start.
+See [the upgrade guide](https://cell-observatory.github.io/oak-observatory/install.html#upgrading-to-0-13-0) for project preferences and conflicting folders.
+
+### Share a session trace
+
+Run `oak export --session <id> --preview` to review the size, section counts, omissions and masked
+flags for likely secrets. Run `oak export --session <id> --out trace.json` to save it. The trace
+retains the flagged text and lists any diffs or sections omitted to fit the 64 MiB limit.
+
+A recipient can run `oak open trace.json` to see the file totals. Use `--edit N` for an edit's diff,
+`--prompts` or `--actions` for those sections, or `--json` for the full viewer payload. Opening a
+trace reads the given JSON file and operates independently of the local tracelets. Use
+`oak tui --open trace.json` or `:open trace.json` in the terminal app for a read-only viewer with a Diff pane.
+From Observatory or Review, `:export` previews and saves the selected session’s trace, and `:summary`
+saves its Markdown review summary. Both let you edit the destination before saving.
+
+In VS Code and JetBrains, **Export Trace** shows the same preview and saves the trace to a file you
+choose; for a saved machine's session, the preview and the file come from that machine. **Open Trace File…**
+shows a trace file read-only, as plain text: its header, likely secrets, files with each edit's diff, prompts
+and actions.
 
 ## The terminal app
 
@@ -191,6 +226,9 @@ tab, or from OAK's own tabs when herdr's prefix is `ctrl+q`; pressed once on the
 after the two seconds OAK waits for the second, or before the next key you press there. `:` opens the palette (every
 command, and find anything); `?` lists every key from your own keymap.
 
+From herdr, `F2` pins the focused pane's session in Observatory and `F3` opens its Review, like prefix then
+`M` or `V`. A shell pane with no session leaves the selected tab's session unchanged.
+
 **herdr.** OAK uses **herdr** as its required terminal backend. **Install oak, get herdr**: the
 installers install the version pinned in `herdr.lock` (currently 0.9.5), verify its checksum, install
 the Claude and Codex integrations, and link OAK’s herdr plugin. A newer installed herdr is preserved.
@@ -218,6 +256,29 @@ whenever it is missing, and OAK types the monitor's command only into the monito
 herdr's server restarts, so OAK's herdr plugin starts the monitor again as the server starts, wherever
 the installers, `oak update` or `oak doctor --fix` linked it ([herdr tab](https://cell-observatory.github.io/oak-observatory/tui-herdr.html#tab-names-and-the-btop-tab)).
 
+**Session docs.** On Linux and macOS, OAK's herdr plugin opens session files beside the agent.
+The Observatory's **Docs** view offers the same tabs beside the pinned conversation.
+The list starts with **Tracelet**, then **Session**, **Pending edits**, **Usage** and **Agents**.
+Git workspaces add **Changes**, **Commits & edits**, **Worktrees**, **CI** and **PRs**.
+Files, subagents and Codex side chats follow. Git and GitHub rows only read; CI and PRs need a signed-in `gh`.
+
+Docs discovers files written, read or cited by the session, including Markdown written through shell commands.
+It renders Markdown, local images, math and supported Mermaid diagrams, colors source code and diffs, and
+shows line numbers for text in wide panes. Drag to select and copy text, or use Shift+arrows and Ctrl+C.
+`e` opens a file in your terminal editor; `oak docs open <path>[:L[-M]]` opens one beside the current agent.
+In herdr, `prefix+f` opens a path selected in copy mode, or offers paths from the screen and the session.
+
+The herdr pane opens automatically for Markdown in an agent pane at least 120 columns wide.
+`oak docs auto-open off` disables that behavior; **Show session docs** opens it manually.
+`›` hides it to a rail and `‹` restores it, keeping its tabs across an update.
+The Observatory view follows the pinned session and uses OAK's pane controls instead.
+
+In **Tracelet**, `t` opens the session trace read-only: files, edit diffs, masked secret flags, prompts and actions.
+In that trace, `r` rebuilds it, `x` previews and exports it, and `o` opens the tracelet folder.
+`v` shows raw JSON in herdr; use `V` in Observatory's Docs, where `v` opens the view picker.
+An exported trace file opens in the same reader. The session docs pane is separate from the editors'
+**Show Tracelet** and **Open Trace File…** commands. See [Session docs](https://cell-observatory.github.io/oak-observatory/tui-herdr.html#session-docs) for keys, rendering limits and platform support.
+
 **Other machines.** From a plain terminal, `oak attach [machine]` hands the terminal to herdr the way
 `tmux attach` does (detach with `ctrl+b` then `q`), `oak agent start --kind claude|codex [--machine <label>]`
 starts an agent in a herdr pane (on a remote it provisions herdr, copies OAK to `~/.local/lib/oak`,
@@ -225,8 +286,8 @@ puts `~/.local/bin` on the remote's PATH and installs the capture hooks there), 
 <label> <ssh-target>` does that provisioning alone. An `oak` already on the remote's PATH that it did not
 put there is left as it is. Where it copied OAK, `oak update` leaves the copied CLI alone, and re-running
 `oak machine add` updates it. Scripts use `--machine <label>` on the
-review and conversation verbs
-([docs/REMOTE.md](docs/REMOTE.md)). Observatory reads a remote conversation, its metadata and edit
+review and conversation verbs and every other read of one session, `export` included
+([docs/REMOTE.md](docs/REMOTE.md)); any other verb given `--machine` exits 2. Observatory reads a remote conversation, its metadata and edit
 previews on the owning machine, with throttled refreshes and visible connection errors. Local sync
 mirrors never supply those reads. `oak sessions --json --machine build-box` reads one saved machine's
 captured sessions: from the local database, saying how fresh they are, when `oak sync` read that machine in the
@@ -259,7 +320,10 @@ the close wait up to 10 seconds for Git to list a repository's worktrees, and sa
 Git's reason, instead of finding none.
 
 **Agents from a brief.** `oak agent start --kind claude|codex --brief <file> [--machine <label>]` starts an agent in
-its own herdr tab, labelled from the brief's `# Title`, here or on a saved machine, and hands it the brief.
+its own herdr tab, labelled from the brief's `# Title`, here or on a saved machine, and hands it the brief. The agent
+never waits for you: OAK trusts its folder in its CLI's own configuration first, starts Claude Code in auto mode
+(`dontAsk` where auto mode is unavailable) and Codex with approval never, and fails the start, saying why, if a prompt
+still shows.
 `oak agent list` tracks every such agent with a state OAK derives itself (starting, working, waiting, blocked,
 errored, done, gone) and when it began; `oak agent wait <id…> --until done|blocked|any` returns once that is reached,
 and `oak agent close <id…>` closes the tabs and keeps the rows
@@ -290,6 +354,10 @@ each message of the account once across the machines whose usage the local datab
 
 ## In the editors
 
+Review opens first; File History and Stats start folded. Overview groups Sessions, Workers and
+Processes beside the change map, with Tasks and Workflows folded to rails. Timeline starts grouped
+with Feed widest. Your saved layout choices stay in place.
+
 Both editors retain Review, Overview, and the **Feed**, which reads the
 conversation. The editors' **Review** tab lists the session's pending changes — scoped to one ask when
 a prompt is selected — and opens them in the editor: one unit's net diff per row, or everything listed
@@ -299,15 +367,15 @@ comments, and quote actions prepare a draft and ask for an explicit send. If its
 pane, the clipboard draft remains available. Comments are marked sent only after an acknowledged
 submission. The herdr jump (`↗ herdr`, `t`) and live machine → workspace → pane → session tree are
 TUI-only. Editors read transcripts and submit replies through herdr via `oak prompt`; herdr's **Open in
-OAK** action requires an attached `oak` terminal. Overview → Sessions in VS Code and JetBrains lists
-sessions on the workspace's machine, grouped by project with this workspace first; each row shows its
-title, tokens, duration, model and edit count, and remote editor windows list sessions on their remote
-host.
+OAK** action requires an attached `oak` terminal. Overview → Sessions in VS Code and JetBrains merges
+sessions from every machine, newest activity first, with machine badges on remote rows. Each row shows
+its title, tokens, duration, model and edit count. Remote editor windows read their own host as the
+local machine. Fetched copies remain readable offline, with decisions disabled.
 
 ## The local database and `oak sync`
 
-Each machine keeps a local database of its sessions: one SQLite file in `~/.claude/claude-observatory-index/`, beside the
-store's configuration and never inside the store. It holds each session, every prompt and the answer to it, edit metadata
+Each machine keeps a local database of its sessions: one SQLite file in `~/.claude/oak-index/`, beside the
+tracelets folder's configuration and never inside it. It holds each session, every prompt and the answer to it, edit metadata
 (never file contents), tool calls, workers, raised hands, review comments, plans, memories and skills, and the usage of
 every message. OAK builds it from this machine's files with the SQLite built into Node.js and catches it up as each
 command reads, and, once `oak sync` has run there, in the background as the capture hooks record, at most once a
@@ -316,7 +384,7 @@ minute and at once when a hook raised, changed or lowered a hand; the hooks neve
 the files, and `OAK_INDEX=off` makes OAK read the files instead. The other machines' raised hands, which only the database
 holds, are read from it as it stands, caught up or not: `oak inbox` lists them and `oak notify --watch` announces them.
 The database also keeps what a session did after its files are gone, as its archive. Only a deliberate delete forgets a
-session: `oak sessions --delete`, and `oak demo --clean` and `oak uninstall --purge-store` for the sessions they remove.
+session: `oak sessions --delete`, and `oak demo --clean` and `oak uninstall --purge-tracelets` for the sessions they remove.
 It grows with the text of the prompts and answers, not with tool output: on a
 synthetic machine whose 398 MB of transcripts held 38 MB of prompts and answers, the database took 123 MB.
 
@@ -338,7 +406,8 @@ oak query readings --kind five                # each machine's 5-hour shares, ne
 writes another's files. Claude Code's auto memory, plans, skills, agents and commands are kept on every machine and
 merged three ways; changes to the same lines keep both copies, as a sync conflict for you to resolve. Each session's transcript or rollout and its OAK
 snapshots stay on the machine that made it and on one backup, and any other machine fetches one with
-`oak sync fetch <session>`. Each machine's record log, what its local database derives of its own sessions, is kept on
+`oak sync fetch <session>`, which the review, diff, export and conversation commands then read here, read-only, with
+its machine offline; VS Code and JetBrains label its views as a copy from that machine and refuse decisions on it. Each machine's record log, what its local database derives of its own sessions, is kept on
 every machine. Every machine's database therefore lists and searches every machine's sessions and counts their usage,
 each message once, and `oak inbox` lists the sessions waiting on you on every machine. The backup is a saved machine or a folder every machine reaches, such as a network share. Into a
 backup folder, each machine writes its own files encrypted with a key the folder never holds (`oak sync setup`). The terminal app,
@@ -372,7 +441,7 @@ dist/*
 ```
 
 **One mode, and it is the sharp one.** There is no "hide but keep" — anything a rule matches simply
-never enters the store. That makes this the one file in the product where a typo costs data rather
+never enters the tracelets. That makes this the one file in the product where a typo costs data rather
 than visibility, which is why `ignore --check` names the rule that decided and why the linter below
 reports a rule that can never fire. A rule you add later also applies to what is already recorded:
 the matching edits are dropped on the next capture, and the count is reported.
@@ -449,6 +518,9 @@ leaves alone: that machine's row names the `oak machine add` that updates it. `o
 plan and one result table, leaves what is already current alone, and exits non-zero when anything it
 found could not be updated. `--here` stops at this machine, `--check` prints the plan without
 installing, and `--json` returns it as data.
+Without a token, GitHub allows 60 release-list reads an hour per IP address, which machines that share
+one address use up together; with `GH_TOKEN` or `GITHUB_TOKEN` set, the CLI and the VS Code extension send
+that token with their release-list reads. Each saved machine reads the list itself, with its own token if it has one.
 It never replaces a status line that is not OAK's, and it leaves an extension a marketplace installed
 to that marketplace on the stable channel. It also leaves alone a CLI linked to a source checkout
 (`npm link`, `npm i -g ./packages/cli` or `./install.sh`), on this machine and on a saved machine:
@@ -501,9 +573,10 @@ updates follow it from then on). Beyond that, each surface can keep **itself** c
 
 **Platforms:** herdr is required on every platform and ships for Linux and macOS on x86_64 and arm64,
 and Windows on x86_64 only; Windows-on-ARM has no herdr build. Windows support for herdr-backed pane
-listing, replies and agent start is untested in this release. `oak machine add` can also save a Windows remote whose SSH login shell is Git Bash, MSYS2 or Cygwin,
-with herdr and OAK already installed there; it installs neither binary on Windows. See
-[remote setup](docs/REMOTE.md) for the shell requirements and quoting diagnostic.
+listing, replies and agent start is untested in this release. `oak machine add` can also save a Windows remote whose
+SSH login shell is Windows OpenSSH's default, cmd.exe, or PowerShell, with Node.js 24 or newer, herdr and OAK already
+installed there; it installs none of them on Windows. herdr does not support a Git Bash, MSYS2 or Cygwin login shell,
+and `oak machine add` refuses one. See [remote setup](docs/REMOTE.md) for the shell requirements and quoting diagnostic.
 On **Linux**, npm compiles node-pty, the helper the terminal app's herdr tab runs herdr in, while it
 installs OAK. That needs `python3`, `make` and a C++ compiler (`g++`, or whatever `$CXX` names;
 `build-essential` on Debian and Ubuntu), an npm prefix with no space in its path, and, under npm 12,
@@ -523,7 +596,9 @@ from a session in the Claude desktop app: the app's MSIX package keeps what an i
 `oak install-extensions --check` (with or without `--json`) still run there.
 `oak doctor` warns about a copy left under `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\npm`
 and says how to remove it. Windows does not let a running `herdr.exe` be replaced, so `oak update` and
-`oak doctor --fix` move the old one aside and delete it on a later run, once nothing runs it. `oak update`
+`oak doctor --fix` move the old one aside and delete it on a later run, once nothing runs it. They install herdr in
+`%USERPROFILE%\.local\bin\herdr` and put that folder on your user PATH, where herdr on another machine looks for it
+when it saves this one; terminals opened afterwards find `herdr` too. `oak update`
 checks the terminal helper in a short-lived process of its own, which it ends after 15 s; over SSH, or
 without an interactive console, it skips that check and says so, and `oak doctor` in a terminal runs it.
 The **bundled status line**
@@ -538,7 +613,7 @@ names Git Bash and the script by their Windows paths, in a form that Git Bash an
 Inside a WSL distro, `oak install-extensions` skips the Windows editor it reaches through
 interop: install OAK on Windows for that editor, and a window connected to WSL runs the extension from
 the distro's editor server. Windows paths are canonicalized
-for drive-letter case everywhere (capture, lookups, both editors); a store written by v0.8.9 or earlier
+for drive-letter case everywhere (capture, lookups, both editors); a tracelet written by v0.8.9 or earlier
 may hold phantom `+N −0` / `+0 −N` edit pairs from that bug — they heal on read, and
 `oak clean --phantoms` removes them for good (#43).
 
@@ -613,7 +688,7 @@ afterward, add the [plugin repository](packages/jetbrains/README.md#auto-updates
 Both editors also review sessions on saved machines from a local window: task decisions run on the owning machine, conversation search labels each machine's hits, and keyboard edit/file navigation opens remote patches. Review's reply box sends directly to the selected session's agent and keeps refused drafts. See [remote editor behavior](docs/REMOTE.md).
 
 The extension runs on the **remote host** (where the agent, the
-transcripts, and the store live). Full setup — Remote-SSH, JetBrains Gateway/Toolbox, the devcontainer
+transcripts, and the tracelets live). Full setup — Remote-SSH, JetBrains Gateway/Toolbox, the devcontainer
 template, and relocating `CLAUDE_CONFIG_DIR` — is in **[docs/REMOTE.md](docs/REMOTE.md)**.
 
 ## How it works
@@ -621,11 +696,11 @@ template, and relocating `CLAUDE_CONFIG_DIR` — is in **[docs/REMOTE.md](docs/R
 | Piece | What it does |
 | --- | --- |
 | **Capture hook** (`capture`) | PreToolUse snapshots the file before an edit, PostToolUse commits before + after, and PostToolUseFailure does the same for a tool that failed (a Bash command that exits non-zero). Zero-dep, always `exit 0`, never writes to the model context. A missing `oak` never fails the tool call: on macOS and Linux the hook in your user settings does nothing when it finds no `oak` on the PATH, and each Claude Code entry carries `onFailure: "continue"`. Captures `Edit` / `Write` / `MultiEdit` / `NotebookEdit` — and files changed by `Bash` (set `CLAUDE_OBSERVATORY_NO_BASH=1` to opt out). The same command sits on six *attention* events — `Notification`, `PermissionRequest`, `Stop`, `UserPromptSubmit`, `SessionEnd`, `SubagentStop` — recording what each session is waiting on (a permission prompt and its tool, your input, a finished turn). It clears the wait when the agent moves on (an edit or Bash call starts, or the edit or Bash call a permission prompt was for returns), when a prompt answers it, or when the session ends; a permission prompt on any other tool (a web fetch, an MCP call) stays up until one of those, or until the turn ends. A subagent shares its parent's session, so a permission prompt keeps the agent that asked for each of its calls: a call's start lowers only the calls its own agent asked for, a prompt that names no call (one raised by `Notification` alone) is lowered by any call's start, and a subagent's prompts come down when it finishes (`SubagentStop`). It never answers a permission and never writes to stdout. Inside a herdr pane, `Stop` and `UserPromptSubmit` also start a detached `oak __tab-sync`, which renames the session's herdr tab after its title. |
-| **Store** | `~/.claude/claude-observatory/<session_id>/` — `log.jsonl` (append-only) + content-addressed `blobs/`. No network. |
+| **Tracelets** | `~/.claude/oak/<session_id>/` (`claude-observatory/` before 0.13.0) — one tracelet per session: `log.jsonl` (append-only) + content-addressed `blobs/`. `oak tracelet --session <id>` shows one. No network. |
 | **Session resolution** | The active session is the newest transcript **that holds a real conversation**. Local commands (`/effort`, `/model`), interrupted commands, and bridge records write command-only transcript stubs; those never displace the session under review (0.8.4). When the current session has no edits yet, the panels say so honestly and offer a one-click switch to the previous session's work. |
 | **Undo engine** | Position-anchored 3-way line merge (base = the file right after the edit; sides = current on-disk content and the pre-edit content). Later edits to other lines survive; a genuine overlap → clear conflict + per-file restore. Anchoring on line positions (not fuzzy text search) keeps it safe against duplicated content. |
 | **Observations** | Correlates each edit with the agent's real reasoning + to-dos parsed from the session transcript — zero token. |
-| **Front-ends** | The CLI and the terminal app (in-process), the VS Code sidebar (in-process `core`), and the JetBrains plugin (over the CLI + store) — all on the same store + engine. |
+| **Front-ends** | The CLI and the terminal app (in-process), the VS Code sidebar (in-process `core`), and the JetBrains plugin (over the CLI + tracelets) — all on the same tracelets + engine. |
 | **Agent backend** | herdr owns terminals and agents; OAK captures edits with hooks and transcript parsing and renders the conversation from transcripts. |
 | **codex hooks** *(0.10.0)* | `init --codex` installs the same capture for codex ≥0.147.0, whose hook system speaks Claude Code's payload dialect. Shell edits land with real before/after content; codex's rollout file supplies prompts, tokens (with the cache split), model + effort. Installation checks configuration without starting a model; `status` re-checks trust and `integrity --session <id>` reports capture gaps. Sessions retain native IDs and model tags. Current contract and validation limits: [Codex/GPT support](docs/CODEX-SUPPORT.md). |
 
@@ -635,13 +710,14 @@ Architecture deep-dive: **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
 
 One data layer, one backend, three front ends:
 
-- `packages/core` — capture + store + surgical undo + transcript observations + shared installer (pure TS;
+- `packages/core` — capture + tracelets + surgical undo + transcript observations + shared installer (pure TS;
   runtime dependencies are `diff` and `smol-toml`). No model calls, and
   no rendering.
 - `packages/cli` — the `oak` bin: installer, every verb, and the machine-readable
   `--json` surface **all three front ends read**. Bundles the [claude-statusline](https://github.com/cell-observatory/claude-statusline) installer.
-- `packages/herdr-plugin` — OAK's herdr plugin: the **Open in OAK** action and the startup hook that
-  restarts the `btop` monitor (see its [README](packages/herdr-plugin/README.md)).
+- `packages/herdr-plugin` — OAK's herdr plugin: the **Open in OAK** action; on Linux and macOS, the session docs pane and the
+  trace file viewer, with their actions, focus hook and `file://` link handler; and the startup hook that restarts the
+  `btop` monitor (see its [README](packages/herdr-plugin/README.md)).
 
 …and the three front ends over it:
 
@@ -691,7 +767,7 @@ Adjacent work that informed the design is credited in the
   rather than being swept into a neighboring task. `task-keep`, `task-undo`, and `task-clear` act on that
   strict span and on nothing else.
 - Capture and observability cost **zero extra model tokens**, with no telemetry or model calls
-  of OAK's own. Local views read transcripts and the local store. **Saved herdr machines (automatic)**:
+  of OAK's own. Local views read transcripts and the local tracelets. **Saved herdr machines (automatic)**:
   the terminal Observatory requests per-machine snapshots over herdr’s SSH tunnel, and over SSH reads
   each machine's session list (from the local database instead while `oak sync` keeps that machine's records
   current here and nothing there may be running) and, for a session running there, its conversation, edit
@@ -700,7 +776,7 @@ Adjacent work that informed the design is credited in the
   machine), and over herdr's tunnel it keeps each machine's `btop` tab and renames the tabs that
   machine's OAK cannot name. VS Code and JetBrains read each saved machine's session list
   over the same SSH path, and reviewing one of those sessions runs that machine's `oak` there. Both editors share
-  these background reads across their session selectors and worker lists, and also list other machines' synced records from the local database. Edit stores and transcripts
+  these background reads across their session selectors and worker lists, and also list other machines' synced records from the local database. Tracelets and transcripts
   remain on their source machine unless `oak sync` copies
   them. **oak sync (once you run it)**: `oak sync now` pulls over SSH, from the saved machines, the memory,
   plans, skills, agents, commands, sessions, OAK edit logs and record logs this machine keeps, and with a backup folder set

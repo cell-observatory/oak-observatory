@@ -5,14 +5,13 @@
   <description><![CDATA[
     Per-edit <b>Keep / Undo</b> for Claude Code and Codex, with a log of captured file changes.
     Capture runs in local hooks, outside the model loop, without git or extra model tokens.<br/><br/>
-    Requires the <code>oak</code> CLI on this machine (the plugin drives it for all
-    store mutations) and the capture hooks installed via <code>oak init</code>.
+    Requires the <code>oak</code> CLI on this machine (the plugin drives it for every
+    change to a session's tracelet) and the capture hooks installed via <code>oak init</code>.
     Works in every JetBrains IDE; on Remote Development the plugin installs on the host.
   ]]></description>
 
   <!-- Platform-only: loads in PyCharm CE/Pro, IntelliJ, WebStorm, … no Python APIs used. -->
   <depends>com.intellij.modules.platform</depends>
-  <depends optional="true" config-file="oak-terminal.xml">org.jetbrains.plugins.terminal</depends>
   <extensions defaultExtensionNs="com.intellij">
     <!-- Stripe icons need explicit 13x13 size + palette hex colors (the IDE recolors known hex
          values per theme; `currentColor` is not supported by the platform SVG icon loader). -->
@@ -172,13 +171,25 @@
               class="com.cellobservatory.observatory.actions.ExportReviewSummaryAction"
               text="OAK: Export Review Summary"
               description="Export a shareable markdown review summary (kept/reverted per file)"/>
+      <action id="ClaudeObservatory.ExportTrace"
+              class="com.cellobservatory.observatory.actions.ExportTraceAction"
+              text="OAK: Export Trace…"
+              description="Preview the full session trace — counts, size, likely secrets — then save it as JSON"/>
+      <action id="ClaudeObservatory.ShowTracelet"
+              class="com.cellobservatory.observatory.actions.ShowTraceletAction"
+              text="OAK: Show Tracelet"
+              description="The session's tracelet: its activity, edits, logs, file versions and sync state, read-only, with its trace and folder"/>
+      <action id="ClaudeObservatory.OpenTraceFile"
+              class="com.cellobservatory.observatory.actions.OpenTraceFileAction"
+              text="OAK: Open Trace File…"
+              description="Open a session trace someone exported, read-only (oak open)"/>
       <action id="ClaudeObservatory.SwitchSession"
               class="com.cellobservatory.observatory.actions.SwitchSessionAction"
               text="OAK: Switch Session"
               description="Pick which capture session the observatory shows"/>
       <action id="ClaudeObservatory.CleanStore"
               class="com.cellobservatory.observatory.actions.CleanStoreAction"
-              text="OAK: Clean Store…"
+              text="OAK: Clean Tracelets…"
               description="Garbage-collect orphaned blobs, or drop the whole session"/>
       <action id="ClaudeObservatory.InstallHooks"
               class="com.cellobservatory.observatory.actions.InstallHooksAction"
@@ -224,7 +235,7 @@
       <action id="ClaudeObservatory.StartTour"
               class="com.cellobservatory.observatory.actions.StartTourAction"
               text="OAK: Guided Tour"
-              description="Walk every panel of the observatory, step by step"/>
+              description="Walk the review panels and their controls, step by step"/>
       <action id="ClaudeObservatory.TourNext"
               class="com.cellobservatory.observatory.actions.TourNextAction"
               text="OAK: Guided Tour — Next Step"
@@ -242,6 +253,15 @@
               icon="AllIcons.Actions.Cancel"
               text="OAK: Exit Demo Mode"
               description="Leave demo mode and remove every trace: both sessions, the demo folder, and the report written outside the workspace"/>
+    </group>
+    <!-- The session's tracelet and the trace's share actions where a menu reader finds them: Tools > OAK, and
+         (ObservatoryToolWindowFactory) the Traces window's options menu, as VS Code puts them in its Review view's menu. -->
+    <group id="ClaudeObservatory.TraceMenu" text="OAK" popup="true">
+      <reference ref="ClaudeObservatory.ShowTracelet"/>
+      <reference ref="ClaudeObservatory.ExportTrace"/>
+      <reference ref="ClaudeObservatory.ExportSummary"/>
+      <reference ref="ClaudeObservatory.OpenTraceFile"/>
+      <add-to-group group-id="ToolsMenu" anchor="last"/>
     </group>
   </actions>
 </idea-plugin>

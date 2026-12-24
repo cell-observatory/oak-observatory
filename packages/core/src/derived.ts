@@ -23,8 +23,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { isSafeSessionId, logPath, readLog, rootDir } from './store';
 
-/** Bump when a stored SHAPE changes; entries of another version are ignored, never migrated. */
-const DERIVED_VERSION = 1;
+/** Bump when a stored SHAPE changes, or what it means; entries of another version are ignored, never migrated. */
+// 2: a line diff past its bound keeps the lines both sides share (line-diff.ts); the units split before it merged edits
+// that never touched the same line (2026-12-21).
+const DERIVED_VERSION = 2;
 
 function derivedPath(session: string, name: string): string | null {
   // `isSafeSessionId` is the same gate the map cache uses: a session id reaches this from a payload,
@@ -101,7 +103,9 @@ export function fileMark(p: string): string {
 // `hops` (2026-09-16): one record's diff shape + scope name + pure-block bytes, keyed by its blob
 // pair — the units split re-derived every one of them per cold pass (measured 15 s on an 8,745-record
 // session, on every poll while the agent worked).
-const STORE_VERSION = { deltas: 1, flags: 1, hops: 1 } as const;
+// 2, all three (2026-12-21): what they held of a pair past the diff's bound read every line between its first and last
+// change as replaced (line-diff.ts), and no key here would ever have asked for it again.
+export const STORE_VERSION = { deltas: 2, flags: 2, hops: 2 } as const;
 export type ContentStore = keyof typeof STORE_VERSION;
 
 type Slot = { map: Map<string, unknown>; dirty: boolean };

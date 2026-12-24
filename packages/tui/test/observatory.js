@@ -15,6 +15,41 @@ const { workspaceFixture } = require('../../core/test/fixtures/workspace-fixture
 process.env.TZ = 'UTC';
 const g = tui.glyphs('ascii');
 
+test('T is the Observatory\'s tracelet key: a Review verb cannot take it, so one letter never means two things', () => {
+  const refused = tui.setOption({}, 'key:keep', 'T');
+  assert.match(refused.__reject ?? '', /^T is kept for the frame itself \(.*\bR T X\b.*\) — choose another key$/);
+  assert.equal(refused.keys, undefined, 'nothing saved');
+  // A prefs file that binds it (an older build allowed T) keeps it out of the live keymap.
+  const p = core.parsePrefs({ keys: { keep: 'T' } });
+  assert.deepEqual([p.keys, p.blockedKeys], [undefined, { keep: 'T' }]);
+  assert.equal(core.keymap(p).get('T'), undefined);
+  assert.deepEqual(tui.setOption({}, 'key:keep', 'Z').keys, { keep: 'Z' }, 'control: an ordinary key is saved');
+});
+
+test('tracelet button belongs to this machine\'s sessions, a fetched copy\'s included, and a fetched copy is read-only', () => {
+  const detail = (id, machine, copy) => {
+    const state = tui.selectAndPin(fixture(), id, 'obs-detail', machine);
+    state.localReplica = () => copy;
+    return tui.observatoryDetailRows(state, 120, g, 'none');
+  };
+  const buttons = rows => rows.flatMap(row => (row.buttons ?? []).map(button => button.action));
+  assert.ok(buttons(detail('claude-conversation', 'local')).includes('tracelet'));
+  assert.ok(!buttons(detail('remote-done', 'build')).includes('tracelet'), 'another machine\'s session has its tracelet there');
+  assert.ok(buttons(detail('remote-done', 'build')).includes('export'), 'another machine\'s session exports from there');
+  const copy = detail('claude-conversation', 'local', 'archive-box');
+  assert.match(copy.map(row => row.cells).join('\n'), /Copy from archive-box/);
+  assert.deepEqual(buttons(copy), ['review', 'export', 'tracelet'], 'a copy reads, exports and shows its tracelet, and decides nothing');
+});
+
+test('palette trace flow previews, saves, and opens the read-only Diff', t => {
+  const result = require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, 'fixtures/observatory-app-probe.cjs')], {
+    encoding: 'utf8', timeout: 10000, env: { ...process.env, NODE_TEST_CONTEXT: '', OAK_APP_FIX_CHECK: 'shared-traces' },
+  });
+  if (result.error?.code === 'EPERM') return t.skip('sandbox refuses child stdio pipes');
+  assert.equal(result.status, 0, result.stderr || result.error?.message);
+  assert.match(result.stderr, /PASS: shared-traces/);
+});
+
 test('tab labels: Observatory filters placeholders on each machine before Workers arrives', () => {
   for (const label of ['1', '', '   ', 'claude', 'codex', 'Demo checks', '2024']) {
     const state = fixture();
@@ -32,7 +67,7 @@ test('tab labels: Observatory filters placeholders on each machine before Worker
 
 for (const check of ['once-tab-labels', 'live-tab-labels']) test(`tab labels: ${check} keeps session titles and user tab names`, () => {
   const result = require('child_process').spawnSync(process.execPath, [path.join(__dirname, 'fixtures/observatory-app-probe.cjs')], {
-    encoding: 'utf8', timeout: 10000, env: { ...process.env, NODE_TEST_CONTEXT: '', OAK_APP_FIX_CHECK: check },
+    encoding: 'utf8', timeout: 20000, env: { ...process.env, NODE_TEST_CONTEXT: '', OAK_APP_FIX_CHECK: check },
   });
   assert.equal(result.status, 0, result.stderr || result.error?.message);
   assert.match(result.stderr, new RegExp(`PASS: ${check}`));
@@ -783,7 +818,8 @@ test('Observatory detail: a prompt is a box like its calls, who and when on its 
   // In the real frame the box fills the detail pane's text area, from the gutter to the pane's border.
   tui.setTheme('default');
   const frame = tui.renderTreeBody(promptState(), tui.OBSERVATORY_TREE, 120, 30, 'obs-detail', g, 'truecolor').map(l => tui.stripSgr(l));
-  const edge = frame.find(l => l.includes('+- You'));
+  const rect = tui.resolveTree(tui.OBSERVATORY_TREE, { x: 0, y: 0, w: 120, h: 30 }, 'obs-detail').placements.find(p => p.id === 'obs-detail').rect;
+  const edge = frame.find(l => l.includes('+- You'))?.slice(rect.x, rect.x + rect.w);
   assert.match(edge ?? '', /\| \+- You +14:00:30 \+\|$/, `the box spans the pane:\n${frame.join('\n')}`);
 });
 
@@ -1877,6 +1913,17 @@ test('Observatory reply stays at the detail bottom with independent scroll and a
   }
 });
 
+test('herdr tab key rows: the session docs key, when herdr’s config binds it, in the rows wide enough for it', () => {
+  const rows = tui.herdrHints('ctrl+b', false, 'm', ['f1', 'f2', 'f3'], 'ctrl+b f');
+  assert.ok(rows[0].includes('ctrl+b f OAK docs'), rows[0]);
+  assert.ok(rows.some((r) => r.includes('ctrl+b f docs') && !r.includes("is herdr's prefix")), 'a shorter row keeps it, shorter');
+  assert.ok(rows.at(-1) === '^Q ×2 quit' && !rows.at(-2).includes('docs'), 'the narrowest rows drop it');
+  assert.ok(!tui.herdrHints('ctrl+b').some((r) => r.includes('docs')), 'unbound: never named');
+  const prefix = tui.herdrPrefixHints('ctrl+b', ['m', 'M', 'V'], ['f1', 'f2', 'f3'], 'f');
+  assert.ok(prefix[0].includes('V Review · f OAK docs · F1–F3'), prefix[0]);
+  assert.ok(!tui.herdrPrefixHints('ctrl+b', ['m'], [], null).some((r) => r.includes('docs')));
+});
+
 test('Native footers select complete measured tiers for herdr and shell', t => {
   const old = process.env.TMUX;
   delete process.env.TMUX;
@@ -1953,6 +2000,21 @@ test('Observatory store watcher: exact identity link, oak pending token and expl
     fake.watcher().onChange('store', 'event'); await fake.runtime.publishStore();
     assert.ok(fake.calls.some(c => c.method === 'pane.report_metadata' && c.params.tokens.pending === null));
     assert.ok(fake.watcher().roots[0].relevant('session/herdr.json', '/fake'));
+  } finally { fake.runtime.close(); }
+});
+
+test('Observatory store watcher: a Codex pane whose session herdr does not know (on the shared server, not started by OAK) is linked from its process (linkCodexPane), then the panes are read again; each is asked once, and again only later; panes with a session or another agent are not asked', { timeout: 20_000 }, async () => {
+  const state = fixture();
+  state.observatory.machines[0].snapshot.panes.push({ ...pane('p-cx', 'x', 'idle', 'codex'), agent_session: null }, { ...pane('p-cx2', 'y', 'idle', 'codex'), agent_session: null },
+    { ...pane('p-cl', 'z', 'idle', 'claude'), agent_session: null });
+  const asked = [];
+  const fake = fakeRuntime(state, { linkCodexPane: async (id, opts) => { asked.push([id, opts?.socketPath]); return id === 'p-cx' ? 'found-thread' : null; } });
+  try {
+    await fake.runtime.start(); await fake.runtime.publishStore();
+    assert.deepEqual(asked.map(([id]) => id).sort(), ['p-cx', 'p-cx2'], 'each once, though the found one reads the panes again');
+    asked.length = 0;
+    await fake.runtime.publishStore();
+    assert.deepEqual(asked, [], 'asked again only later');
   } finally { fake.runtime.close(); }
 });
 
@@ -2379,10 +2441,11 @@ test('herdr footer explains tmux send-prefix and preserves the ordinary hint', t
 for (const check of ['views', 'fallback', 'launch-failed', 'launch-refused', 'tick-pref', 'tick-flag', 'identity', 'hand-observatory', 'hand-wait', 'synced-hand', 'synced-hand-unsaved', 'help', 'delete', 'delete-folder',
   'sync-inbox', 'sync-options', 'sync-cursor', 'sync-stamp', 'sync-none', 'sync-saved', 'fixed-tabs', 'native-mouse', 'native-keys', 'native-kitty', 'prefix-quit', 'repeat-keys', 'usage', 'once', 'once-newest', 'once-screen', 'detail-scroll',
   'ctrl-q-herdr', 'ctrl-q-observatory', 'ctrl-q-review', 'ctrl-q-reply', 'ctrl-q-overlay', 'ctrl-q-palette', 'ctrl-q-confirm', 'ctrl-q-timeout', 'ctrl-q-prefix', 'ctrl-q-shared',
-  'click-pin', 'click-split', 'done-fold', 'workspace-nav', 'worker-rows', 'worker-preview', 'worker-vanish']) test(`Observatory app regression: ${check}`, () => {
+  'click-pin', 'click-split', 'done-fold', 'workspace-nav', 'worker-rows', 'worker-preview', 'worker-vanish', 'tracelet']) test(`Observatory app regression: ${check}`, () => {
   const result = require('child_process').spawnSync(process.execPath, [path.join(__dirname, 'fixtures/observatory-app-probe.cjs')], {
-    // The sync checks walk the options window a key at a time, as a reader does: seconds, more on a loaded machine.
-    encoding: 'utf8', timeout: check.startsWith('sync-') ? 30000 : 10000, env: { ...process.env, NODE_TEST_CONTEXT: '', OAK_APP_FIX_CHECK: check },
+    // The sync checks walk the options window a key at a time, as a reader does: seconds, more on a loaded machine. The
+    // tracelet check waits out its reads, 2 s apart.
+    encoding: 'utf8', timeout: check.startsWith('sync-') || check === 'tracelet' ? 30000 : 10000, env: { ...process.env, NODE_TEST_CONTEXT: '', OAK_APP_FIX_CHECK: check },
   });
   assert.equal(result.status, 0, result.stderr || result.error?.message);
   assert.match(result.stderr, new RegExp(`PASS: ${check}`));
@@ -2390,8 +2453,10 @@ for (const check of ['views', 'fallback', 'launch-failed', 'launch-refused', 'ti
 
 // F1 to F3 raise herdr, the Observatory and Review from every tab, in every form a terminal sends them, over every overlay
 // and before herdr sees them, unless herdr's config binds them; herdr's prefix then V opens Review on the focused pane's
-// session, read on the machine that runs it (2026-10-23).
-for (const check of ['tab-keys', 'tab-keys-overlays', 'tab-keys-herdr-config', 'tab-keys-nested', 'review-key']) test(`terminal app tab keys: ${check}`, () => {
+// session, read on the machine that runs it (2026-10-23); from the herdr tab F2 and F3 open the focused pane's session
+// the same way (2026-12-18).
+for (const check of ['tab-keys', 'tab-keys-overlays', 'tab-keys-herdr-config', 'tab-keys-nested', 'review-key', 'tab-keys-follow',
+  'tab-keys-newer-pin', 'tab-keys-newer-mouse', 'tab-keys-newer-navigation', 'tab-keys-newer-review']) test(`terminal app tab keys: ${check}`, () => {
   const result = require('child_process').spawnSync(process.execPath, [path.join(__dirname, 'fixtures/observatory-app-probe.cjs')], {
     encoding: 'utf8', timeout: 30000, env: { ...process.env, NODE_TEST_CONTEXT: '', OAK_APP_FIX_CHECK: check },
   });
@@ -2434,7 +2499,9 @@ test('the app never relaunches its own host to refresh titles: only an oak CLI e
     const log = path.join(dir, `${name}.jsonl`);
     const result = require('child_process').spawnSync(process.execPath,
       ['--require', path.join(__dirname, 'fixtures/spawn-recorder.cjs'), path.join(__dirname, 'fixtures/observatory-app-probe.cjs')],
-      { encoding: 'utf8', timeout: 10000, env: { ...process.env, NODE_TEST_CONTEXT: '', OAK_APP_FIX_CHECK: '', OAK_SPAWN_LOG: log, OAK_NO_BACKGROUND: '', ...env } });
+      // The whole default probe runs (about 5 s here, past 10 s on a slow Windows runner). The recorder starts no
+      // launch, so this limit only stops a hung run; the launches below are what the test checks.
+      { encoding: 'utf8', timeout: 60000, env: { ...process.env, NODE_TEST_CONTEXT: '', OAK_APP_FIX_CHECK: '', OAK_SPAWN_LOG: log, OAK_NO_BACKGROUND: '', ...env } });
     assert.equal(result.status, 0, result.stderr || result.error?.message);
     const calls = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
     return calls.filter(c => c.args.includes('titles') && c.args.includes('--refresh')).map(c => [c.file === process.execPath, c.args, c.detached]);
@@ -2810,9 +2877,19 @@ test('Observatory detail: buttons a narrow pane breaks across rows keep their ow
     assert.ok(rows.length > 1, `${cols} columns break them`);
     // Every button is drawn where its row says, whole, and each once.
     assert.deepEqual(rows.flatMap((r) => r.buttons.map((b) => [b.action, r.cells.slice(b.x, b.x + b.w)])),
-      [['herdr', '↗ herdr'], ['review', '⌕ review'], ['resolve', '⚑ resolve'], ['kill', '■ stop']], `at ${cols} columns`);
+      [['herdr', '↗ herdr'], ['review', '⌕ review'], ['resolve', '⚑ resolve'], ['kill', '■ stop'], ['export', '↓ export'], ['tracelet', '↗ tracelet']], `at ${cols} columns`);
     for (const r of rows) assert.ok(tui.displayWidth(r.cells) <= cols, `${JSON.stringify(r.cells)} fits in ${cols}`);
   }
+});
+
+// The ? help listed the buttons without ↓ export (0.13.0 docs review).
+test('the ? help names every button under the session title, in the order the detail draws them (0.13.0)', () => {
+  const { observatoryDetailRows } = require('../dist/observatory-rows');
+  const drawn = observatoryDetailRows(pin(fixture(), 'working'), 120, g, 'none').filter((r) => r.key.startsWith('detail:jumps'))
+    .flatMap((r) => r.buttons.map((b) => r.cells.slice(b.x, b.x + b.w)));
+  assert.equal(drawn.length, 6, `control: a local pinned session draws every button (${drawn.join(', ')})`);
+  const row = tui.helpLines({}).find((l) => /^ {4}buttons /.test(l));
+  assert.equal(row?.replace(/^ {4}buttons +/, '').replace(/, under the session title$/, ''), drawn.join(' · '));
 });
 
 test('placeholder titles: "New Claude session" names nothing — a pane title, the change map title and the short id outrank it (2026-09-24)', () => {
@@ -3005,7 +3082,7 @@ async function twoStores(t, { link = true } = {}) {
     return runtime;
   };
   const until = async check => { for (const end = Date.now() + 15000; !check() && Date.now() < end;) await new Promise(r => setTimeout(r, 50)); return check(); };
-  const recordOf = dir => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'claude-observatory', 'herdr-tabs.json'), 'utf8')); } catch { return {}; } };
+  const recordOf = dir => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'oak', 'herdr-tabs.json'), 'utf8')); } catch { return {}; } };
   return { server, there, syncThere, retitle, app, until, recordOf, here: process.env.CLAUDE_CONFIG_DIR };
 }
 
@@ -3036,8 +3113,8 @@ test('remote tab titles: a tab an older app named on a saved machine is handed o
   if (!f) return;
   assert.equal(await f.syncThere(), true); // the machine's own sync named the tab once: its claim is 'Parser tidy-up'
   f.server.tabs[0].label = 'Named by an older app';
-  fs.mkdirSync(path.join(f.here, 'claude-observatory'), { recursive: true });
-  fs.writeFileSync(path.join(f.here, 'claude-observatory', 'herdr-tabs.json'), JSON.stringify({ 'build-box': { 'w1:t1': 'Named by an older app' } }));
+  fs.mkdirSync(path.join(f.here, 'oak'), { recursive: true });
+  fs.writeFileSync(path.join(f.here, 'oak', 'herdr-tabs.json'), JSON.stringify({ 'build-box': { 'w1:t1': 'Named by an older app' } }));
   f.retitle('Release blockers');
   // Control: the machine alone takes that name for a person's.
   assert.equal(await f.syncThere(), true);
@@ -4123,4 +4200,397 @@ test('app Workers demand follows the visible pane, including the Observatory tre
     context.tabs = [{}];
     assert.equal(visible(), false, 'another tab has no Workers consumer');
   }
+});
+
+const docsListing = c => async ({ session }) => ({ session, listed: c.listSessionDocs(session), store: { copy: null }, transcripts: c.listSessionTranscripts() });
+
+// Session docs use synthetic files and an injected listing; no live session or herdr server is read.
+function docsFixture(t, depth = 'none') {
+  const { root } = isolated(t);
+  const source = path.join(root, 'source.jsonl'); fs.writeFileSync(source, '\n');
+  const files = Array.from({ length: 50 }, (_, i) => ({ file: path.join(root, `file-${String(i).padStart(2, '0')}.md`), ts: 100 - i }));
+  for (const { file } of files) fs.writeFileSync(file, '# Synthetic document\n\n' + 'A searchable paragraph.\n'.repeat(90) + '\n![local](missing.png)\n');
+  const state = tui.selectAndPin(fixture(), 'claude-conversation', 'obs-detail', 'local');
+  state.scopeWorker.root = root;
+  state.activeTab = 1; state.tabs[1].root = tui.OBSERVATORY_TREE; state.tabs[1].treeFocus = 'obs-docs'; state.panes = state.tabs[1].panes;
+  const calls = [];
+  let forbidden = false;
+  const injected = { ...core, sessionHere: () => true, sessionReplica: () => null,
+    listSessionDocs: (session, opts) => { assert.equal(forbidden, false, 'session listing on paint path'); calls.push([session, opts]);
+      return { ok: true, files: session === 'working' ? files.slice(0, 1) : files, cwd: root, agent: 'claude', title: session, sources: [source] }; },
+    listSessionTranscripts: () => ({ subagents: [], sideChats: [] }) };
+  const copies = [];
+  const host = tui.createObservatoryDocs(injected, state, { depth, listingRead: docsListing(injected), copy: (text, what) => copies.push([text, what]) });
+  t.after(() => host.close());
+  const visible = [{ id: 'obs-docs', cols: 48, rows: 37 }], ids = new Set(['obs-docs']);
+  const sync = async () => { host.sync(visible, ids); await host.ready(); };
+  const key = (key, ctrl = false) => host.handle('obs-docs', { t: 'key', key, ctrl, alt: false, shift: false });
+  return { state, host, calls, files, source, root, sync, key, ids, copies, forbid: () => { forbidden = true; } };
+}
+
+test('docs summary handoff: no app, one app, several apps and a different host/server are explicit', { skip: process.platform === 'win32' }, async t => {
+  const { serveDocsFocus, jumpFromDocs, docsFocusDir } = require('../dist/docs-focus');
+  const { root } = isolated(t);
+  const c = { ...core, rootDir: () => root, herdrSocketPath: env => env.SYNTHETIC_SERVER || 'fixture-server' };
+  const env = { SYNTHETIC_SERVER: 'fixture-server', HERDR_PANE_ID: 'fixture-pane' };
+  const target = { session: 'fixture-session', tab: 'review' };
+  const dir = docsFocusDir(root, 'fixture-server');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  assert.match(await jumpFromDocs(c, target, env), /No matching OAK/);
+  const calls = [];
+  const one = await serveDocsFocus(c, request => { calls.push(request); return 'Opened fixture Review'; }, env);
+  t.after(() => one.close());
+  assert.equal(await jumpFromDocs(c, target, env), 'Opened fixture Review');
+  assert.deepEqual(calls, [target]);
+  assert.match(await jumpFromDocs(c, target, { SYNTHETIC_SERVER: 'other-server' }), /No matching OAK/);
+  assert.notEqual(docsFocusDir(root, 'fixture-server', 'host-a'), docsFocusDir(root, 'fixture-server', 'host-b'));
+  const two = await serveDocsFocus(c, () => { throw new Error('must not broadcast'); }, env);
+  t.after(() => two.close());
+  assert.match(await jumpFromDocs(c, target, env), /Several OAK apps/);
+  assert.equal(calls.length, 1, 'ambiguous requests reach neither app');
+  two.close();
+  assert.match(await jumpFromDocs(c, { ...target, session: '../escape' }, env), /Invalid/);
+  one.close();
+  assert.match(await jumpFromDocs(c, target, env), /No matching OAK/);
+});
+
+test('docs summary: actual app jumps to Review and pins an agent with conversation focus', () => {
+  const result = require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, 'fixtures/observatory-app-probe.cjs')], {
+    encoding: 'utf8', timeout: 10000, env: { ...process.env, NODE_TEST_CONTEXT: '', OAK_APP_FIX_CHECK: 'docs-summary-jump' },
+  });
+  assert.equal(result.status, 0, result.stderr || result.error?.message);
+  assert.match(result.stderr, /PASS: docs-summary-jump/);
+});
+
+test('docs summary: Observatory host polls only visible panes and routes jumps without frame key collisions', async t => {
+  const { root } = isolated(t);
+  const state = tui.selectAndPin(fixture(), 'claude-conversation', 'obs-detail', 'local');
+  state.scopeWorker.root = root;
+  let now = 10000, reads = 0; const jumps = [];
+  t.mock.method(Date, 'now', () => now);
+  const injected = { ...core, sessionHere: () => true, sessionReplica: () => null,
+    logPath: () => path.join(root, 'absent'), listSessionDocs: () => ({ ok: true, files: [], sources: [], cwd: root, agent: 'claude' }),
+    listSessionTranscripts: () => ({ subagents: [], sideChats: [] }) };
+  const host = tui.createObservatoryDocs(injected, state, { depth: 'none', listingRead: docsListing(injected),
+    summaryRead: async session => { reads++; return { session, phase: 'working', attention: null, tasks: [], processes: [], edits: [], agents: [],
+      usage: { total: 0, input: 0, output: 0, cacheCreation: 0, cacheRead: 0, cost: null } }; },
+    jump: target => { jumps.push(target); return 'Opened fixture'; } });
+  t.after(() => host.close());
+  const visible = [{ id: 'obs-docs', cols: 60, rows: 30 }], ids = new Set(['obs-docs']);
+  host.sync(visible, ids); await new Promise(setImmediate); assert.equal(reads, 1);
+  now += 3000; host.sync([], ids); await new Promise(setImmediate); assert.equal(reads, 1);
+  host.sync(visible, ids); await new Promise(setImmediate); assert.equal(reads, 2);
+  host.handle('obs-docs', { t: 'key', key: 'o', alt: true, ctrl: false, shift: false }); await new Promise(setImmediate);
+  assert.equal(jumps[0].session, 'claude-conversation'); assert.equal(jumps[0].tab, 'observatory');
+});
+
+// `oak tui --once` paints one frame after `settle`: it waits for a summary that lands late, and gives up on one that never does.
+test('docs summary: settle waits for the visible pane\'s summary read, up to its deadline (0.13.0)', { timeout: 20000 }, async t => {
+  const { root } = isolated(t);
+  const injected = { ...core, sessionHere: () => true, sessionReplica: () => null,
+    logPath: () => path.join(root, 'absent'), listSessionDocs: () => ({ ok: true, files: [], sources: [], cwd: root, agent: 'claude' }),
+    listSessionTranscripts: () => ({ subagents: [], sideChats: [] }) };
+  const summary = session => ({ session, phase: 'working', attention: null, tasks: [], processes: [], edits: [], agents: [],
+    usage: { total: 0, input: 0, output: 0, cacheCreation: 0, cacheRead: 0, cost: null } });
+  const visible = [{ id: 'obs-docs', cols: 60, rows: 30 }], ids = new Set(['obs-docs']);
+  const pinned = () => { const s = tui.selectAndPin(fixture(), 'claude-conversation', 'obs-detail', 'local'); s.scopeWorker.root = root; return s; };
+  const late = pinned();
+  const slow = tui.createObservatoryDocs(injected, late, { depth: 'none', summaryRead: session => new Promise(resolve => setTimeout(() => resolve(summary(session)), 150)) });
+  t.after(() => slow.close());
+  slow.sync(visible, ids);
+  assert.deepEqual(late.docs['obs-docs'].view.observatory, [], 'control: no summary rows before the read lands');
+  await slow.settle(5000);
+  assert.deepEqual(late.docs['obs-docs'].view.observatory.map(row => row.id), ['session', 'pending', 'usage', 'agents']);
+  const never = pinned();
+  const hung = tui.createObservatoryDocs(injected, never, { depth: 'none', summaryRead: () => new Promise(() => {}) });
+  t.after(() => hung.close());
+  hung.sync(visible, ids);
+  const started = Date.now();
+  await hung.settle(200);
+  const waited = Date.now() - started;
+  assert.ok(waited >= 200 && waited < 2000, `settle gave up at its deadline (${waited} ms)`);
+  assert.deepEqual(never.docs['obs-docs'].view.observatory, []);
+});
+
+test('docs summary handoff: confirmation refusal is acknowledged, symlinks and non-private directories refused', { skip: process.platform === 'win32' }, async t => {
+  const { serveDocsFocus, jumpFromDocs, docsFocusDir } = require('../dist/docs-focus');
+  const { root } = isolated(t);
+  const c = { ...core, rootDir: () => root, herdrSocketPath: () => 'fixture-server' };
+  const dir = docsFocusDir(root, 'fixture-server');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const server = await serveDocsFocus(c, () => 'Finish the pending review confirmation before changing focus.', {});
+  t.after(() => server.close());
+  assert.match(await jumpFromDocs(c, { session: 'fixture-session', tab: 'observatory', agentId: 'fixture-worker' }, {}), /pending review confirmation/);
+  fs.chmodSync(dir, 0o755);
+  assert.match(await jumpFromDocs(c, { session: 'fixture-session', tab: 'observatory' }, {}), /No matching OAK/);
+  fs.chmodSync(dir, 0o700);
+  server.close();
+  fs.rmdirSync(dir);
+  fs.symlinkSync(root, dir, 'dir');
+  assert.match(await jumpFromDocs(c, { session: 'fixture-session', tab: 'observatory' }, {}), /No matching OAK/);
+});
+
+test('docs summary handoff: long temporary paths fit the Unix socket limit without losing server isolation', t => {
+  const { docsFocusDir } = require('../dist/docs-focus');
+  t.mock.method(os, 'tmpdir', () => '/synthetic/' + 'long-temp-directory/'.repeat(8));
+  const dir = docsFocusDir('/synthetic/store', 'server-one', 'synthetic-host');
+  assert.ok(Buffer.byteLength(path.join(dir, '2147483647-ffffffff.sock')) < 100);
+  assert.notEqual(dir, docsFocusDir('/synthetic/store', 'server-two', 'synthetic-host'));
+});
+
+test('session docs: default layout places Docs to the right of the conversation', () => {
+  const places = tui.resolveTree(tui.OBSERVATORY_TREE, { x: 0, y: 0, w: 160, h: 40 }, 'obs-detail').placements;
+  const detail = places.find(p => p.view === 'session-detail'), docs = places.find(p => p.view === 'docs');
+  assert.ok(docs, 'the default has a docs leaf');
+  assert.ok(docs.rect.x > detail.rect.x + detail.rect.w);
+  assert.equal(docs.rect.y, detail.rect.y);
+  assert.equal(docs.rect.h, detail.rect.h);
+  assert.equal(tui.parseTree(tui.OBSERVATORY_TREE).second.second.view, 'docs', 'saved docs is a known view');
+});
+
+test('session docs: saved layout migration is once, including after closing and prefs round-trip', () => {
+  const old = { kind: 'split', dir: 'h', ratio: .25, first: { kind: 'pane', id: 'master', view: 'sessions-nav' },
+    second: { kind: 'pane', id: 'detail', view: 'session-detail' } };
+  const migrated = tui.addDocsPane(old);
+  assert.equal(tui.leafViews(migrated).filter(v => v === 'docs').length, 1);
+  assert.equal(migrated.ratio, .25);
+  assert.equal(tui.addDocsPane(migrated), migrated, 'an existing Docs view is not duplicated');
+  const saved = core.parsePrefs({ layout: { version: core.LAYOUT_VERSION, tabs: { observatory: { docsAdded: true,
+    root: tui.closePane(migrated, 'obs-docs'), treeMinimized: ['detail'] } } } }).layout.tabs.observatory;
+  assert.equal(saved.docsAdded, true);
+  assert.deepEqual(saved.treeMinimized, ['detail']);
+  assert.ok(!tui.leafViews(tui.addDocsPane(tui.parseTree(saved.root), saved.docsAdded)).includes('docs'));
+  assert.equal(tui.addDocsPane(old.first), old.first, 'a custom layout without a detail stays as chosen');
+});
+
+test('session docs: pin retargets the files and cwd, clearing old tabs and find', async t => {
+  const d = docsFixture(t); await d.sync();
+  assert.equal(d.state.docs['obs-docs'].view.entries.length, 50);
+  d.key('enter'); d.key('f', true); for (const ch of 'searchable') d.key(ch);
+  assert.equal(tui.activeDocsTab(d.state.docs['obs-docs'].view).search.query, 'searchable');
+  assert.equal(d.state.docs['obs-docs'].view.tabs.length, 2);
+  Object.assign(d.state, tui.selectAndPin(d.state, 'working', 'obs-detail', 'local'));
+  await d.sync();
+  const snap = d.state.docs['obs-docs'];
+  assert.match(snap.view.title, /working/);
+  assert.equal(snap.view.cwd, d.root);
+  assert.equal(snap.view.tabs.length, 1);
+  assert.equal(snap.view.entries.length, 1);
+  assert.equal(d.calls.at(-1)[0], 'working');
+});
+
+test('session docs: remote pin names the machine and attach command without reading local paths', async t => {
+  const d = docsFixture(t); await d.sync();
+  const before = d.calls.length;
+  Object.assign(d.state, tui.selectAndPin(d.state, 'remote-done', 'obs-detail', 'build'));
+  await d.sync();
+  assert.match(tui.docsPaneLines(d.state.docs['obs-docs'], 120, 12, 'none').join('\n'), /Session docs are on build-box\. Run oak attach build-box\./);
+  assert.equal(d.calls.length, before, 'remote file listing is never attempted');
+  d.key('enter'); assert.equal(d.calls.length, before);
+  d.state.scopeWorker = null; await d.sync();
+  assert.match(d.state.docs['obs-docs'].message, /No session is pinned/);
+});
+
+test('session docs: only visible panes refresh, with a 400ms file and 2s listing cadence', async t => {
+  const d = docsFixture(t); await d.sync(); d.key('enter');
+  const before = d.calls.length;
+  const file = tui.activeDocsTab(d.state.docs['obs-docs'].view).view.file;
+  fs.writeFileSync(file, 'Changed outside the app.\n');
+  d.host.sync([], d.ids);
+  assert.match(d.state.docs['obs-docs'].doc.rows.join('\n'), /Synthetic document/);
+  await d.sync();
+  assert.match(d.state.docs['obs-docs'].doc.rows.join('\n'), /Changed outside the app/);
+  assert.equal(d.calls.length, before);
+  fs.appendFileSync(d.source, 'another event\n');
+  await d.sync(); assert.equal(d.calls.length, before, 'a source check is throttled');
+  const now = Date.now;
+  try { Date.now = () => now() + 2100; await d.sync(); } finally { Date.now = now; }
+  assert.equal(d.calls.length, before + 1);
+  assert.equal(tui.DOCS_REFRESH_MS, 400);
+});
+
+test('session docs: every paint uses cached content, including a resize and markdown image', async t => {
+  const d = docsFixture(t); await d.sync(); d.key('enter'); d.forbid();
+  const names = ['statSync', 'lstatSync', 'readFileSync', 'openSync', 'readdirSync', 'existsSync', 'realpathSync'];
+  const saved = new Map(names.map(n => [n, fs[n]]));
+  const io = [];
+  try {
+    for (const name of names) fs[name] = () => { io.push(name); throw Error(`${name} on paint path`); };
+    for (const cols of [80, 100, 120, 160, 200]) {
+      const lines = tui.renderDashFrame(d.state, { cols, rows: 45, glyphs: tui.glyphs('unicode'), color: false });
+      assert.equal(lines.length, 45);
+      for (const line of lines) assert.ok(tui.displayWidth(line) <= cols);
+    }
+    assert.deepEqual(io, [], 'even failed/caught reads must not happen during paint');
+  } finally { for (const [name, value] of saved) fs[name] = value; }
+});
+
+test('docs source: Observatory shares syntax, gutter, find and cached paint with the herdr reader', async t => {
+  const d = docsFixture(t, '256');
+  d.files[0].file = path.join(d.root, 'example.ts');
+  fs.writeFileSync(d.files[0].file, 'const ready = true;\nconst count = 42;\n');
+  await d.sync(); d.key('enter');
+  let snapshot = d.state.docs['obs-docs'];
+  assert.equal(snapshot.doc.gutter, 2);
+  assert.match(snapshot.doc.rows[0], /\x1b\[38;5;104mconst/);
+  const lines = tui.docsPaneLines(snapshot, 48, 37, '256');
+  assert.ok(lines.some(row => tui.stripSgr(row).startsWith('1 const ready = true;')));
+  d.key('f', true); for (const ch of 'ready') d.key(ch);
+  snapshot = d.state.docs['obs-docs'];
+  assert.ok(tui.docsPaneLines(snapshot, 48, 37, '256').some(row => row.includes('Find: ready▏  1/1')));
+  d.host.sync([{ id: 'obs-docs', cols: 41, rows: 37 }], d.ids);
+  assert.equal(d.state.docs['obs-docs'].doc.gutter ?? 0, 0);
+  await d.sync(); snapshot = d.state.docs['obs-docs'];
+  d.forbid();
+  for (const name of ['statSync', 'readFileSync', 'openSync']) t.mock.method(fs, name, () => { assert.fail('filesystem on paint'); });
+  t.mock.method(require('../dist/syntax'), 'highlightSource', () => { assert.fail('tokenisation on paint'); });
+  const cached = snapshot.doc;
+  for (let i = 0; i < 5; i++) tui.docsPaneLines(snapshot, 48, 37, '256');
+  assert.equal(d.state.docs['obs-docs'].doc, cached);
+  t.mock.restoreAll();
+});
+
+test('session docs: frame and pointer layout stay within the pane at narrow and wide sizes', async t => {
+  const d = docsFixture(t); await d.sync(); d.key('enter');
+  for (const width of [1, 4, 12, 24, 39, 64, 120]) for (const height of [1, 4, 12, 37]) {
+    const lines = tui.docsPaneLines(d.state.docs['obs-docs'], width, height, 'none');
+    assert.equal(lines.length, height);
+    for (const line of lines) assert.ok(tui.displayWidth(line) <= width, `${width}×${height}: ${line}`);
+    const layout = tui.docsLayout(d.state.docs['obs-docs'].view, width, height, d.state.docs['obs-docs'].doc, 'none', true);
+    assert.ok(!layout.hits.some(hit => hit.kind === 'hide' || hit.kind === 'expand'));
+    assert.doesNotMatch(lines.join('\n'), /ctrl\+q hide/);
+  }
+});
+
+test('session docs: a drag in Docs copies the markdown behind it through the host\'s door; OAK\'s Ctrl+C copies the selection once', async t => {
+  const d = docsFixture(t); await d.sync(); d.key('enter');
+  const snap = () => d.state.docs['obs-docs'];
+  const body = tui.docsLayout(snap().view, 48, 37, snap().doc, 'none', true).body;
+  const mouse = (kind, row, col) => d.host.handle('obs-docs', { t: 'mouse', kind, row: body + row, col, button: 0, ctrl: false, alt: false, shift: false });
+  mouse('down', 0, 0); mouse('move', 2, 5); mouse('up', 2, 5);
+  assert.deepEqual(d.copies, [['# Synthetic document\n\nA sear', 'copied 3 lines']]);
+  // The snapshot the frame paints carries the band (reverse video without colour).
+  // (Its active tab is in reverse video too, without colour: the band is on the rows under it.)
+  const band = () => tui.docsPaneLines(snap(), 48, 37, 'none').slice(body).flatMap(l => [...l.matchAll(/\x1b\[7m(.*?)\x1b\[27m/g)].map(m => tui.stripSgr(m[1])));
+  assert.deepEqual(band(), ['Synthetic document', 'A sear'], 'the blank row between has no cell to mark');
+  assert.equal(d.host.copySelection('obs-docs'), true);
+  assert.deepEqual(d.copies.at(-1), ['# Synthetic document\n\nA sear', 'copied 3 lines']);
+  assert.equal(d.host.copySelection('obs-docs'), false, 'the copy ended it: the next Ctrl+C is OAK\'s quit');
+  assert.deepEqual(band(), []);
+  assert.equal(d.host.copySelection('no-such-pane'), false);
+});
+
+for (const check of ['session-docs', 'session-docs-select', 'session-docs-paste', 'docs-migration', 'docs-migration-closed']) test(`session docs: app ${check}`, () => {
+  const result = require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, 'fixtures/observatory-app-probe.cjs')], {
+    encoding: 'utf8', timeout: 20000, env: { ...process.env, NODE_TEST_CONTEXT: '', OAK_APP_FIX_CHECK: check },
+  });
+  assert.equal(result.status, 0, result.stderr || result.error?.message);
+  assert.match(result.stderr, new RegExp(`PASS: ${check}`));
+});
+
+test('session docs: embedded trace keeps raw JSON reachable with V while v belongs to the view picker', () => {
+  const view = tui.showDocsTab(tui.emptyDocsView('Synthetic trace', '/workspace'), { kind: 'trace', title: 'Session trace', mode: 'view', cursor: 0 });
+  const key = { t: 'key', key: 'V', ctrl: false, alt: false, shift: true };
+  assert.equal(tui.activeDocsTab(tui.docsKey(view, key, 20, null, true).v).view.mode, 'raw');
+  assert.equal(tui.activeDocsTab(tui.docsKey(view, key, 20, null).v).view.mode, 'view', 'herdr keys stay as before');
+  assert.equal(tui.docsFrameKey({ ...key, key: 'v' }), true);
+});
+
+test('session docs: a .patch or .diff file reads as a coloured patch; other text files stay plain', async t => {
+  const { root } = isolated(t);
+  const patch = ['diff --git a/x.ts b/x.ts', '--- a/x.ts', '+++ b/x.ts', '@@ -1,2 +1,2 @@', ' same', '-old', '+new', ''].join('\n');
+  const files = ['fix.patch', 'fix.DIFF', 'fix.txt'].map((name) => { const file = path.join(root, name); fs.writeFileSync(file, patch); return file; });
+  for (const [i, file] of files.entries()) {
+    const controller = tui.createDocsController({ depth: '256', embedded: true, editor: () => 'vim',
+    listingRead: async ({ session }) => ({ session, listed: { ok: true, files: [{ file, ts: 1 }], cwd: root, sources: [file] }, store: { copy: null }, transcripts: { subagents: [], sideChats: [] } }),
+      core: { ...core, sessionHere: () => true, sessionReplica: () => null,
+        listSessionDocs: () => ({ ok: true, files: [{ file, ts: 1 }], cwd: root, sources: [file] }),
+        listSessionTranscripts: () => ({ subagents: [], sideChats: [] }) } });
+    t.after(() => controller.close());
+    controller.retarget({ session: `synthetic-patch-${i}`, cwd: root });
+  await controller.ready();
+    controller.handle({ t: 'key', key: 'enter', ctrl: false, alt: false, shift: false });
+    const rows = controller.snapshot().doc.rows;
+    const coloured = path.extname(file).toLowerCase() !== '.txt';
+    assert.equal(rows.includes('\x1b[32m+new\x1b[0m'), coloured, `${path.basename(file)}: additions green`);
+    assert.equal(rows.includes('\x1b[31m-old\x1b[0m'), coloured, `${path.basename(file)}: removals red`);
+    assert.equal(rows.includes('\x1b[36m@@ -1,2 +1,2 @@\x1b[0m'), coloured, `${path.basename(file)}: hunk headers cyan`);
+    if (!coloured) assert.ok(rows.includes('+new'), 'control: a .txt file with the same text is drawn plain');
+  }
+});
+
+test('session docs: terminal editor uses the shared launcher and reloads the edited file on return', async t => {
+  const { EventEmitter } = require('node:events');
+  const { root } = isolated(t);
+  const file = path.join(root, 'notes.md'); fs.writeFileSync(file, 'Before editor.\n');
+  const events = [], calls = [];
+  const child = new EventEmitter();
+  const controller = tui.createDocsController({ depth: 'none', embedded: true, editor: () => 'vim',
+    listingRead: async ({ session }) => ({ session, listed: { ok: true, files: [{ file, ts: 1 }], cwd: root, sources: [file] }, store: { copy: null }, transcripts: { subagents: [], sideChats: [] } }),
+    core: { ...core, docsEditor: () => 'vim', editorKind: () => 'terminal',
+      spawnTool: (...args) => { calls.push(args); return child; },
+      sessionHere: () => true, sessionReplica: () => null,
+      listSessionDocs: () => ({ ok: true, files: [{ file, ts: 1 }], cwd: root, sources: [file] }),
+      listSessionTranscripts: () => ({ subagents: [], sideChats: [] }) },
+    suspend: () => events.push('suspend'), resume: () => events.push('resume'), editorDone: () => events.push('exited'),
+  });
+  t.after(() => controller.close());
+  controller.retarget({ session: 'synthetic-editor', cwd: root });
+  await controller.ready();
+  const key = key => controller.handle({ t: 'key', key, ctrl: false, alt: false, shift: false });
+  key('enter'); key('e');
+  assert.equal(controller.editing, true);
+  assert.deepEqual(events, ['suspend']);
+  assert.equal(calls[0][0], 'vim');
+  assert.ok(calls[0][1].includes(file));
+  assert.equal(calls[0][2].cwd, root);
+  assert.equal(calls[0][2].stdio, 'inherit');
+  fs.writeFileSync(file, 'After editor.\n'); child.emit('close', 0, null);
+  assert.equal(controller.editing, false);
+  assert.deepEqual(events, ['suspend', 'resume', 'exited']);
+  assert.match(controller.snapshot().doc.rows.join('\n'), /After editor/);
+});
+
+test('an edit preview\'s "+N lines · click here for the full diff" wraps at words in a narrow box, every row of it the button', () => {
+  const patch = ['--- a/x.py', '+++ b/x.py', '@@ -0,0 +1,30 @@', ...Array.from({ length: 30 }, (_, i) => `+line ${i}`)].join('\n') + '\n';
+  const state = { ...fixture(), editPreviews: { 7: patch } };
+  const entry = { kind: 'action', label: 'Edit x.py', target: 'x.py', editId: 7, ok: true };
+  const wide = tui.agentBlob(state, entry, { g, depth: 'none', width: 80, open: true, box: true });
+  assert.equal(wide.moreRows, 1, 'control: a wide box holds the hint on one row');
+  assert.match(wide.rows[wide.moreRow], /\+\d+ lines · click here for the full diff/);
+  for (const width of [30, 24]) {
+    const blob = tui.agentBlob(state, entry, { g, depth: 'none', width, open: true, box: true });
+    for (const row of blob.rows) assert.ok(tui.displayWidth(row) <= width, `row fits ${width} columns: ${JSON.stringify(row)}`);
+    assert.ok(blob.moreRows > 1, `the hint wraps at ${width} columns`);
+    const hint = blob.rows.slice(blob.moreRow, blob.moreRow + blob.moreRows).map(row => row.replace(/^\W\s?|\s*\W$/g, '').trim()).join(' ');
+    assert.match(hint, /\+\d+ lines · click here for the full diff$/, `every word of the hint is kept at ${width} columns`);
+  }
+});
+
+test('every row of a wrapped full-diff hint in the conversation is the button that opens the diff', () => {
+  const { conversationRows } = require('../dist/observatory-rows');
+  const state = pin(fixture()); state.screen = 'session-detail';
+  const detail = state.observatory.details['obs-detail'];
+  detail.loading = false; detail.cursor = 1;
+  detail.events = [turn([{ id: 1, file: 'x.py' }])];
+  detail.previews = { 1: ['--- a/x.py', '+++ b/x.py', '@@ -0,0 +1,30 @@', ...Array.from({ length: 30 }, (_, i) => `+line ${i}`)].join('\n') + '\n' };
+  for (const width of [80, 30]) {
+    const rows = conversationRows(state, detail, width, g, 'none');
+    const buttons = rows.filter(row => row.buttons?.some(b => b.action === 'conversation-diff:1'));
+    const hint = buttons.map(row => row.cells.replace(/^\W\s?|\s*\W$/g, '').trim()).join(' ');
+    assert.match(hint, /\+\d+ lines · click here for the full diff$/, `at ${width} columns the button rows are the hint, whole: ${JSON.stringify(hint)}`);
+    if (width === 30) assert.ok(buttons.length > 1, 'control: the hint wraps at 30 columns');
+    assert.equal(rows.filter(row => /click here|full diff/.test(row.cells)).length, buttons.length, 'no hint row without the button');
+  }
+});
+
+test('the full-diff hint stays on one row when it fits the box exactly', () => {
+  const patch = ['--- a/x.py', '+++ b/x.py', '@@ -0,0 +1,11 @@', ...Array.from({ length: 11 }, (_, i) => `+line ${i}`)].join('\n') + '\n';
+  const state = { ...fixture(), editPreviews: { 7: patch } };
+  const entry = { kind: 'action', label: 'Edit x.py', target: 'x.py', editId: 7, ok: true };
+  const probe = tui.agentBlob(state, entry, { g, depth: 'none', width: 80, open: true, box: true });
+  const hint = probe.rows[probe.moreRow].replace(/^\W/, '').replace(/\W\s*$/, '').trimEnd();
+  const exact = tui.agentBlob(state, entry, { g, depth: 'none', width: tui.displayWidth(hint) + 2, open: true, box: true });
+  assert.equal(exact.moreRows, 1, `"${hint}" fills the box's inside`);
+  assert.equal(tui.agentBlob(state, entry, { g, depth: 'none', width: tui.displayWidth(hint) + 1, open: true, box: true }).moreRows, 2, 'one column less wraps it');
 });

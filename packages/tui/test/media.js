@@ -251,6 +251,57 @@ test('a coloured terminal cell paints one row, never over the row below it', asy
   }
 });
 
+test('every terminal cell is one column wide, whatever font draws its character', async t => {
+  const { frameHtml } = await load('ansi-html.mjs');
+  const { resolveChrome, runChrome } = await load('chrome.mjs');
+  let chrome;
+  try { chrome = resolveChrome(); } catch { return t.skip('no Chrome to lay out the frame'); }
+  // The pages' web font has no box-drawing glyphs, so another font draws them, with an advance of its own: a row of
+  // `─` ran 4.4 cells short of the row above it. Here a local monospace face, scaled, draws only U+2500-257F, and the
+  // page's monospace draws the rest, so the two advances differ on any machine that has one of these fonts.
+  const rows = [
+    '┌──────────────────────────────────────┐',
+    '│ \x1b[1mbold\x1b[0m · \x1b[38;2;76;139;245m▶ working\x1b[0m · 漢字 · ✓ │',
+    '├────────────┬─────────────────────────┤',
+    '│ ASCII only │ 0123456789abcdefghijklm │',
+    '└────────────┴─────────────────────────┘',
+  ];
+  const dir = temp(t), page = path.join(dir, 'cells.html');
+  fs.writeFileSync(page, `<!doctype html><meta charset="utf8"><style>
+@font-face{font-family:Box;src:local("DejaVu Sans Mono"),local("Menlo"),local("Noto Sans Mono"),local("Liberation Mono"),local("Consolas"),local("Courier New");size-adjust:130%;unicode-range:U+2500-257F}
+pre{margin:0;padding:10px;font:16px/1.15 Box,monospace}</style><pre>${frameHtml(rows.join('\n'))}</pre><span id="raw" style="font:16px Box,monospace">─────</span><span id="ref" style="font:16px Box,monospace">00000</span>
+<script>document.fonts.ready.then(() => { const pre = document.querySelector('pre'), box = pre.getBoundingClientRect();
+  const pitch = document.getElementById('ref').getBoundingClientRect().width / 5, raw = document.getElementById('raw').getBoundingClientRect().width / 5;
+  const left = box.left + 10, rg = document.createRange(), cells = []; let row = 0, col = 0;
+  const walk = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) for (let i = 0; i < n.data.length; i++) {
+    const ch = n.data[i];
+    if (ch === '\\n') { row++; col = 0; continue; }
+    rg.setStart(n, i); rg.setEnd(n, i + 1);
+    if (/[\\u2500-\\u257f]/.test(ch)) cells.push([row, col, (rg.getBoundingClientRect().left - left) / pitch - col]);
+    col += /[\\u4e00-\\u9fff]/.test(ch) ? 2 : 1;
+  }
+  document.body.dataset.cells = JSON.stringify({ pitch, raw, height: (box.height - 20) / ${rows.length}, line: parseFloat(getComputedStyle(pre).lineHeight), cells });
+});</script>`);
+  let dom;
+  try {
+    dom = runChrome(chrome, ['--headless', '--disable-extensions', '--disable-gpu', '--no-sandbox', '--ozone-platform=headless', '--virtual-time-budget=5000', '--dump-dom', pathToFileURL(page).href],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 });
+  } catch (error) {
+    if (!/data-cells="[^"]*"/.test(error.stdout ?? '')) throw error;
+    t.diagnostic(`Chrome exited with status ${error.status ?? error.signal} after it wrote the page: ${String(error.stderr ?? '').trim().slice(-500)}`);
+    dom = error.stdout;
+  }
+  const r = JSON.parse(/data-cells="([^"]*)"/.exec(dom)[1].replace(/&quot;/g, '"'));
+  // The control: unboxed, a box-drawing glyph here advances by more than a cell. Without that the check below proves nothing.
+  if (Math.abs(r.raw - r.pitch) < 0.5) return t.skip(`no local font draws a box-drawing glyph wider than a cell (${r.raw}px against ${r.pitch}px)`);
+  assert.equal(r.cells.length, rows.join('').match(/[\u2500-\u257f]/g).length, 'every box-drawing glyph was measured');
+  // A box is exactly 1ch, but Chrome lays boxes out in 1/64 px, so a row of them can come short by up to that much per cell.
+  for (const [row, col, off] of r.cells)
+    assert.ok(Math.abs(off) <= 0.01 + col / 64 / r.pitch, `row ${row}: the glyph in column ${col} is ${off.toFixed(3)} cells off its column`);
+  assert.ok(Math.abs(r.height - r.line) < 0.05, `a row is ${r.height}px tall, not the page's ${r.line}px line`);
+});
+
 test('bootstrap final health check executes oak doctor --fix', t => {
   const script = fs.readFileSync(path.join(scripts, 'bootstrap.sh'), 'utf8');
   const command = script.split('\n').find(line => /^oak doctor\b/.test(line));
@@ -314,10 +365,19 @@ test('the published terminal demo shows the current app, each caption over the f
     [/^▸ prompt 2 /, /Now the tests and the usage docs/],
     [/^▸ prompt 3 /, /Profile it and leave me the report/],
   ];
+  // The conversation is one column beside the Docs view, so a prompt wraps inside it and other columns' text shares
+  // its rows: read the Session box's own cells, row by row, and join its wrapped lines with a space.
+  const conversation = (text) => {
+    const rows = text.split('\n').map(r => Array.from(r));
+    const top = rows.find(r => r.join('').includes('┌─ Session'));
+    if (!top) return '';
+    const left = top.findIndex((c, i) => top.slice(i, i + 10).join('') === '┌─ Session'), right = top.indexOf('┐', left);
+    return rows.map(r => r.slice(left + 1, right).join('').replace(/│/g, ' ')).join(' ').replace(/\s+/g, ' ');
+  };
   // The first beat had no session to draw until it ran, so a frame taken ahead of its beat never shows it.
   assert.match(frames.find(f => !f.herdr && !f.review).cap, shows[0][0], 'the Observatory frames open on the first beat');
   for (const { cap, text } of frames)
-    for (const [caption, effect] of shows) if (caption.test(cap)) assert.match(text, effect, `"${cap}" shows its own beat`);
+    for (const [caption, effect] of shows) if (caption.test(cap)) assert.match(`${text}\n${conversation(text)}`, effect, `"${cap}" shows its own beat`);
 });
 
 test('capture starts an isolated server, seeds identities, dismisses onboarding and cleans up', async t => {

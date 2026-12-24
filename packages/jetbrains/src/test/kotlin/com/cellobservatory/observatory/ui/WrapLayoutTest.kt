@@ -38,4 +38,14 @@ class WrapLayoutTest {
         assertTrue("wrapping increases height ($narrowH > $wideH)", narrowH > wideH)
         assertEquals("two-row height", 24 * 2 + vgap + vgap * 2, narrowH)
     }
+
+    @Test
+    fun `the gap between fragments counts when deciding whether the row fits`() {
+        val p = row(244) // 240 usable pixels: two 120px fragments fit only if their gap is forgotten.
+        p.size = Dimension(244, p.preferredSize.height)
+        p.doLayout()
+        assertEquals("each fragment needs its own line", 24 * 4 + vgap * 5, p.height)
+        assertTrue("the measured height includes the last painted fragment",
+            p.components.all { it.y + it.height <= p.height })
+    }
 }

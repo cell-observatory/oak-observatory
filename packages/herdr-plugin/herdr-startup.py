@@ -11,8 +11,14 @@ OAK's terminal app applies on every refresh (packages/core/src/herdr-tabs.ts):
 - the monitor is typed only into that pane, while its shell holds the terminal's foreground with no
   command running (herdr's pane.process_info), never into anything else.
 
-It restarts; it never creates, renames, labels or closes anything. A missing `btop` tab, one an agent
-has taken over, or one from before OAK labelled the monitor's pane is left to OAK's terminal app.
+It restarts; it never creates, renames or labels anything. A missing `btop` tab, one an agent has taken
+over, or one from before OAK labelled the monitor's pane is left to OAK's terminal app.
+
+It also clears what a restart leaves of the session docs pane (core session-docs.ts). herdr restores that
+pane as a plain shell, no longer OAK's, so this closes a pane only when ALL of these hold: its label is
+the docs pane's title, its cwd is this plugin's root, and its process is a bare shell at its prompt with
+nothing else running (herdr's pane.process_info). Nothing else is ever closed. The docs pane's locks, its
+requests and its "closed by hand" marks name panes of the session before the restart, so they are removed.
 
 Usage: python3 herdr-startup.py [seconds to wait for the shell's prompt, default 30]
 """
@@ -23,6 +29,8 @@ import sys
 import time
 
 BTOP = 'btop'
+# The title of the [[panes]] entry `docs` in herdr-plugin.toml (DOCS_PANE_LABEL in session-docs.ts).
+DOCS_LABEL = 'OAK docs'
 HOME_WORKSPACE = 'home'
 # Identical to MONITOR_LAUNCH in packages/core/src/herdr-tabs.ts; a test compares the two.
 MONITOR_LAUNCH = 'm=$({ command -v btop; command -v bpytop; command -v htop; } 2>/dev/null | grep -m1 "^/"); [ -n "$m" ] && exec "$m"\n'
@@ -85,10 +93,61 @@ def monitor_pane(snapshot):
     return None
 
 
+def docs_panes(snapshot, root):
+    """Restored docs panes: OAK's docs label and the plugin root as cwd. Their process is checked apart."""
+    real = os.path.realpath(root)
+    return [p['pane_id'] for p in snapshot.get('panes') or []
+            if p.get('label') == DOCS_LABEL and p.get('cwd') and os.path.realpath(p['cwd']) == real]
+
+
+def clear_docs_state(state_dir):
+    """Remove the docs pane's locks, requests and hand-close marks: all name panes from before the restart."""
+    docs = os.path.join(state_dir, 'docs')
+    for sub in ('', 'closed'):
+        folder = os.path.join(docs, sub)
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            continue
+        for name in names:
+            if sub == 'closed' or name.endswith('.lock') or '.request' in name or '.lock.' in name:
+                try:
+                    os.remove(os.path.join(folder, name))
+                except OSError:
+                    pass
+
+
+def close_docs_panes(snapshot, deadline):
+    """Close each restored docs pane once its shell is idle; one running anything else is left alone."""
+    root = os.environ.get('HERDR_PLUGIN_ROOT') or os.getcwd()
+    waiting = docs_panes(snapshot, root)
+    while waiting:
+        left = []
+        for pane in waiting:
+            state = foreground(request('pane.process_info', {'pane_id': pane})['process_info'])
+            if state == 'idle':
+                request('pane.close', {'pane_id': pane})
+            elif state == 'busy':
+                left.append(pane)
+        waiting = left
+        if not waiting or time.time() >= deadline:
+            return
+        time.sleep(0.5)
+
+
 def main():
     deadline = time.time() + (float(sys.argv[1]) if len(sys.argv) > 1 else 30.0)
+    if os.environ.get('HERDR_PLUGIN_STATE_DIR'):
+        clear_docs_state(os.environ['HERDR_PLUGIN_STATE_DIR'])
+    snapshot = request('session.snapshot', {})['snapshot']
+    # The docs cleanup must never cost the monitor its restart: a pane closed under it, or any other herdr error,
+    # is one line in `herdr plugin log list`.
+    try:
+        close_docs_panes(snapshot, min(deadline, time.time() + 10.0))
+    except Exception as error:
+        sys.stderr.write('OAK: docs pane cleanup: %s\n' % ' '.join(str(error).split()))
     while True:
-        pane = monitor_pane(request('session.snapshot', {})['snapshot'])
+        pane = monitor_pane(snapshot)
         if pane is None:
             return 0
         state = foreground(request('pane.process_info', {'pane_id': pane})['process_info'])
@@ -98,6 +157,7 @@ def main():
         if state == 'replaced' or time.time() >= deadline:
             return 0
         time.sleep(0.5)
+        snapshot = request('session.snapshot', {})['snapshot']
 
 
 if __name__ == '__main__':

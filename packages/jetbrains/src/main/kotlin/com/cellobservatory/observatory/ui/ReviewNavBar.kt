@@ -165,27 +165,27 @@ class ReviewNavBar(private val project: Project, private val onNavChange: () -> 
         }
 
     fun keepAction(showText: Boolean = true): AnAction =
-        labelAct(showText, "Keep", "Keep This Edit", NavTint.KEEP, ::activeHasPending) {
+        labelAct(showText, "Keep", "Keep This Edit", NavTint.KEEP, ::activeHasPending, decides = true) {
             currentNavRec()?.let { rec -> withSession { s -> ReviewOps.keep(project, s, rec.id) } }
         }
 
     fun undoAction(showText: Boolean = true): AnAction =
-        labelAct(showText, "Undo", "Undo This Edit", NavTint.UNDO, ::activeHasPending) {
+        labelAct(showText, "Undo", "Undo This Edit", NavTint.UNDO, ::activeHasPending, decides = true) {
             currentNavRec()?.let { rec -> withSession { s -> ReviewOps.undoOrRedo(project, s, rec, redo = false) } }
         }
 
     fun acceptFileAction(showText: Boolean = true): AnAction =
-        labelAct(showText, "Accept File", "Accept every pending edit in this file", NavTint.ACCEPT_FILE, ::activeHasPending) {
+        labelAct(showText, "Accept File", "Accept every pending edit in this file", NavTint.ACCEPT_FILE, ::activeHasPending, decides = true) {
             activeFilePath()?.let { f -> withSession { s -> ReviewOps.keepAll(project, s, service.navigationRecords().filter { it.file == fileKey(f) }, File(f).name) } }
         }
 
     fun rejectFileAction(showText: Boolean = true): AnAction =
-        labelAct(showText, "Reject File", "Reject (revert) every pending edit in this file", NavTint.REJECT, ::activeHasPending) {
+        labelAct(showText, "Reject File", "Reject (revert) every pending edit in this file", NavTint.REJECT, ::activeHasPending, decides = true) {
             activeFilePath()?.let { f -> withSession { s -> ReviewOps.undoAll(project, s, service.navigationRecords().filter { it.file == fileKey(f) }, File(f).name, f) } }
         }
 
     fun clearResolvedAction(showText: Boolean = true): AnAction =
-        labelAct(showText, "Clear Resolved", "Clear Resolved Edits", NavTint.CLEAR, ::sessionHasPending) {
+        labelAct(showText, "Clear Resolved", "Clear Resolved Edits", NavTint.CLEAR, ::sessionHasPending, decides = true) {
             withSession { s ->
                 val resolved = service.navigationRecords().count { !it.pending }
                 if (resolved > 0) ReviewOps.clearResolved(project, s, resolved) else ReviewOps.notify(project, "No resolved edits to clear")
@@ -297,12 +297,17 @@ class ReviewNavBar(private val project: Project, private val onNavChange: () -> 
 
     /** Like [iconAct], but when [showText] the SHORT [text] also renders beside the icon (the Overview
      *  title bar — VS Code labels these buttons); the long [description] is the tooltip on both hosts. */
-    private fun labelAct(showText: Boolean, text: String, description: String, icon: Icon, visible: () -> Boolean, run: () -> Unit): AnAction =
+    private fun labelAct(showText: Boolean, text: String, description: String, icon: Icon, visible: () -> Boolean, decides: Boolean = false, run: () -> Unit): AnAction =
         object : AnAction(text, description, icon), DumbAware {
             override fun getActionUpdateThread() = ActionUpdateThread.BGT // nothing here touches the EDT
             @Suppress("OVERRIDE_DEPRECATION") // displayTextInToolbar: still honored; renders the short label
             override fun displayTextInToolbar() = showText
-            override fun update(e: AnActionEvent) { e.presentation.isVisible = visible(); e.presentation.description = description + service.machineSuffix() }
+            override fun update(e: AnActionEvent) {
+                e.presentation.isVisible = visible()
+                // [decides]: a verb that decides the session, disabled on a fetched copy (ReviewOps.presentDecision).
+                if (decides) ReviewOps.presentDecision(e, true, description + service.machineSuffix(), project)
+                else e.presentation.description = description + service.machineSuffix()
+            }
             override fun actionPerformed(e: AnActionEvent) = run()
         }
 
@@ -344,12 +349,12 @@ class ReviewNavBar(private val project: Project, private val onNavChange: () -> 
     )
 
     fun acceptFolderAction(showText: Boolean = true): AnAction =
-        labelAct(showText, "Accept Folder", "Accept every pending edit in this folder", NavTint.ACCEPT_FILE, ::activeInPendingFolder) {
+        labelAct(showText, "Accept Folder", "Accept every pending edit in this folder", NavTint.ACCEPT_FILE, ::activeInPendingFolder, decides = true) {
             currentFolder()?.let { f -> withSession { s -> ReviewOps.keepAll(project, s, pendingInFolder(f), f) } }
         }
 
     fun rejectFolderAction(showText: Boolean = true): AnAction =
-        labelAct(showText, "Reject Folder", "Reject (revert) every pending edit in this folder", NavTint.REJECT, ::activeInPendingFolder) {
+        labelAct(showText, "Reject Folder", "Reject (revert) every pending edit in this folder", NavTint.REJECT, ::activeInPendingFolder, decides = true) {
             currentFolder()?.let { f -> withSession { s -> ReviewOps.undoFolder(project, s, pendingInFolder(f), f) } }
         }
 
@@ -450,12 +455,12 @@ class ReviewNavBar(private val project: Project, private val onNavChange: () -> 
         }
 
     fun acceptPromptAction(showText: Boolean = true): AnAction =
-        labelAct(showText, "Accept Prompt", "Accept every pending edit this prompt produced", NavTint.ACCEPT_ALL, ::hasCurrentPrompt) {
+        labelAct(showText, "Accept Prompt", "Accept every pending edit this prompt produced", NavTint.ACCEPT_ALL, ::hasCurrentPrompt, decides = true) {
             currentPrompt()?.let { r -> withSession { s -> ReviewOps.keepAll(project, s, editsOfPrompt(r), "prompt ${promptLabel(r)}") } }
         }
 
     fun revertPromptAction(showText: Boolean = true): AnAction =
-        labelAct(showText, "Reject Prompt", "Reject (revert) every pending edit this prompt produced", NavTint.REVERT_ALL, ::hasCurrentPrompt) {
+        labelAct(showText, "Reject Prompt", "Reject (revert) every pending edit this prompt produced", NavTint.REVERT_ALL, ::hasCurrentPrompt, decides = true) {
             currentPrompt()?.let { r ->
                 withSession { s -> ReviewOps.undoIds(project, s, editsOfPrompt(r), "prompt #${r.index}", "prompt ${promptLabel(r)}") }
             }
@@ -470,7 +475,7 @@ class ReviewNavBar(private val project: Project, private val onNavChange: () -> 
      * Prompt — the two buttons whose scope it widens from "this ask" to "this ask onward".
      */
     fun rewindPromptAction(showText: Boolean = true): AnAction =
-        labelAct(showText, "Rewind", "Rewind to before this prompt — revert it and every prompt after it", NavTint.REWIND, ::hasCurrentPrompt) {
+        labelAct(showText, "Rewind", "Rewind to before this prompt — revert it and every prompt after it", NavTint.REWIND, ::hasCurrentPrompt, decides = true) {
             currentPrompt()?.let { r -> withSession { s -> ReviewOps.rewindFromPrompt(project, s, r) } }
         }
 

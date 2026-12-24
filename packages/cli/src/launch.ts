@@ -1,8 +1,11 @@
 /**
  * The `oak` bin (built unbundled to dist/index.js). The capture hooks run `oak capture` around every
  * tool call, so that command loads only the capture bundle instead of compiling the whole CLI,
- * terminal app included: 40 ms per hook against 77 ms (measured 2026-09-26). Everything else, and
- * `oak capture --help`, is the full CLI in dist/cli.js. The installed hook command is unchanged.
+ * terminal app included: 40 ms per hook against 77 ms (measured 2026-09-26). `oak docs __open`, which
+ * herdr's focus hook runs, loads only its own bundle the same way (dist/docs-open.js). Everything else, and
+ * `oak capture --help`, is the full CLI in dist/cli.js. The installed hook command is unchanged. The terminal app is
+ * dist/tui.js, which the CLI loads only to run it and hands its own core (scripts/bundle-cli.mjs), so `oak usage` and
+ * the other commands that never draw it do not compile it.
  *
  * Node's compile cache keeps what V8 compiled of either bundle, in this user's cache folder (never the store, and never
  * a folder other users write, as /tmp is), so a start after the first compiles neither bundle again. Node checks each
@@ -35,4 +38,6 @@ if (!old) try {
 } catch {
   /* no cache folder here (a home that cannot be written, or none at all): every start compiles, as before */
 }
-require(capture ? './capture.js' : './cli.js');
+// `oak docs __open`, which herdr's focus hook runs, loads its own bundle the same way (docs-open.ts). An old Node has
+// already exited above for anything but capture.
+require(capture ? './capture.js' : process.argv[2] === 'docs' && process.argv[3] === '__open' ? './docs-open.js' : './cli.js');

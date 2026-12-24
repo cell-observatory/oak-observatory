@@ -692,7 +692,10 @@ function transcriptProvenance(file: string, refreshCwd = true): TranscriptProven
  * (the latest cwd when no record names the folder, and for a file outside a project folder).
  */
 export function isMirroredTranscript(transcriptPath: string, refreshCwd = true): { mirrored: boolean; recordedCwd?: string } {
-  const { cwd: latestCwd, launchCwd, homeCwd } = transcriptProvenance(transcriptPath, refreshCwd);
+  // A compressed Codex rollout is read through its head's session_meta, the cwd a plain one's scan finds in it.
+  const { cwd: latestCwd, launchCwd, homeCwd } = transcriptPath.endsWith('.jsonl.zst')
+    ? { cwd: (require('./codex') as typeof import('./codex')).codexRolloutHead(transcriptPath)?.meta?.cwd, launchCwd: undefined, homeCwd: undefined }
+    : transcriptProvenance(transcriptPath, refreshCwd);
   const recordedCwd = homeCwd ?? latestCwd;
   if (!recordedCwd) return { mirrored: false };
   const parent = path.dirname(transcriptPath);
@@ -762,9 +765,13 @@ export function resolveSessionContinuation(session: string, requestedAgent?: str
   return { agentId: requestedAgent || d.runtime, nativeSessionId: d.nativeSessionId, ...(d.cwd ? { cwd: d.cwd } : {}) };
 }
 
-export function nativeSessionCommand(session: string): { command: string; args: string[]; cwd?: string; error?: string } {
+export function nativeSessionCommand(session: string): { command: string; args: string[]; cwd?: string; error?: string; remote?: string } {
   const d = describeSession(session);
-  if (/^codex(?:-acp)?$/.test(d.runtime)) return { command: 'codex', args: ['resume', d.nativeSessionId], ...(d.cwd ? { cwd: d.cwd } : {}) };
+  if (/^codex(?:-acp)?$/.test(d.runtime)) {
+    // Through the shared Codex server (started when none runs), so the phone can drive it too (`remote`: its socket).
+    const remote = (require('./codex-server') as typeof import('./codex-server')).ensureCodexSharedServer().socket;
+    return { command: 'codex', args: [...(remote ? ['--remote', `unix://${remote}`] : []), 'resume', d.nativeSessionId], ...(d.cwd ? { cwd: d.cwd } : {}), ...(remote ? { remote } : {}) };
+  }
   if (/^claude(?:-acp)?$/.test(d.runtime)) return { command: 'claude', args: ['--resume', d.nativeSessionId], ...(d.cwd ? { cwd: d.cwd } : {}) };
   return { command: '', args: [], error: `Native terminal continuation is unavailable for ${d.runtime}; continue it in Observatory.` };
 }

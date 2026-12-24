@@ -2,7 +2,7 @@
   "name": "oak-observatory-vscode",
   "displayName": "OAK",
   "description": "A running list of every file change Claude Code and Codex make, each with its own Keep / Undo (surgical, git-free) \u2014 built for established and mission-critical codebases.",
-  "version": "0.12.1",
+  "version": "0.13.0",
   "publisher": "cell-observatory",
   "private": true,
   "engines": {
@@ -50,7 +50,8 @@
         {
           "id": "claudeObservatory.fileHistory",
           "name": "File History",
-          "icon": "media/history.svg"
+          "icon": "media/history.svg",
+          "visibility": "collapsed"
         }
       ],
       "claudeObservatoryDock": [
@@ -64,7 +65,8 @@
           "id": "claudeObservatory.stats",
           "name": "Stats",
           "type": "webview",
-          "initialSize": 2
+          "initialSize": 2,
+          "visibility": "collapsed"
         }
       ],
       "claudeObservatoryPrompts": [
@@ -382,8 +384,8 @@
         "icon": "$(split-horizontal)"
       },
       {
-        "command": "claudeObservatory.cleanStore",
-        "title": "Clean store",
+        "command": "claudeObservatory.cleanTracelets",
+        "title": "Clean tracelets…",
         "category": "OAK",
         "icon": "$(database)"
       },
@@ -519,9 +521,20 @@
       },
       {
         "command": "claudeObservatory.exportTrace",
-        "title": "Export full session trace",
+        "title": "Export Trace…",
         "category": "OAK",
         "icon": "$(export)"
+      },
+      {
+        "command": "claudeObservatory.showTracelet",
+        "title": "Show Tracelet",
+        "category": "OAK"
+      },
+      {
+        "command": "claudeObservatory.openTraceFile",
+        "title": "Open Trace File…",
+        "category": "OAK",
+        "icon": "$(go-to-file)"
       },
       {
         "command": "claudeObservatory.doctor",
@@ -670,8 +683,8 @@
         "category": "OAK"
       },
       {
-        "command": "claudeObservatory.storeLocation",
-        "title": "Store location: show or move where the observatory keeps its data",
+        "command": "claudeObservatory.traceletsLocation",
+        "title": "Tracelets folder: show or move where OAK keeps its data",
         "category": "OAK",
         "icon": "$(database)"
       },
@@ -995,7 +1008,7 @@
         {
           "command": "claudeObservatory.addReviewComment",
           "group": "inline",
-          "when": "commentController == claudeObservatoryReview"
+          "when": "commentController == claudeObservatoryReview && !claudeObservatory.copy"
         }
       ],
       "comments/commentThread/title": [
@@ -1031,22 +1044,22 @@
         },
         {
           "command": "claudeObservatory.peekKeep",
-          "when": "commentController == claudeObservatory && commentThread == claudeEdit",
+          "when": "commentController == claudeObservatory && commentThread == claudeEdit && !claudeObservatory.copy",
           "group": "inline@5"
         },
         {
           "command": "claudeObservatory.peekUndo",
-          "when": "commentController == claudeObservatory && commentThread == claudeEdit",
+          "when": "commentController == claudeObservatory && commentThread == claudeEdit && !claudeObservatory.copy",
           "group": "inline@6"
         },
         {
           "command": "claudeObservatory.peekAcceptFile",
-          "when": "commentController == claudeObservatory && commentThread == claudeEdit",
+          "when": "commentController == claudeObservatory && commentThread == claudeEdit && !claudeObservatory.copy",
           "group": "inline@7"
         },
         {
           "command": "claudeObservatory.peekRejectFile",
-          "when": "commentController == claudeObservatory && commentThread == claudeEdit",
+          "when": "commentController == claudeObservatory && commentThread == claudeEdit && !claudeObservatory.copy",
           "group": "inline@8"
         },
         {
@@ -1056,7 +1069,7 @@
         },
         {
           "command": "claudeObservatory.clearResolved",
-          "when": "commentController == claudeObservatory && commentThread == claudeEdit",
+          "when": "commentController == claudeObservatory && commentThread == claudeEdit && !claudeObservatory.copy",
           "group": "inline@10"
         },
         {
@@ -1071,12 +1084,12 @@
         },
         {
           "command": "claudeObservatory.peekKeep",
-          "when": "commentController == claudeObservatory && commentThread == claudeNavBar",
+          "when": "commentController == claudeObservatory && commentThread == claudeNavBar && !claudeObservatory.copy",
           "group": "inline@0"
         },
         {
           "command": "claudeObservatory.peekUndo",
-          "when": "commentController == claudeObservatory && commentThread == claudeNavBar",
+          "when": "commentController == claudeObservatory && commentThread == claudeNavBar && !claudeObservatory.copy",
           "group": "inline@1"
         },
         {
@@ -1121,12 +1134,12 @@
         },
         {
           "command": "claudeObservatory.diffKeep",
-          "when": "commentController == claudeObservatoryDiffBar && commentThread =~ /claudeDiffEdit/",
+          "when": "commentController == claudeObservatoryDiffBar && commentThread =~ /claudeDiffEdit/ && !claudeObservatory.copy",
           "group": "inline@1"
         },
         {
           "command": "claudeObservatory.diffUndo",
-          "when": "commentController == claudeObservatoryDiffBar && commentThread =~ /claudeDiffEdit/",
+          "when": "commentController == claudeObservatoryDiffBar && commentThread =~ /claudeDiffEdit/ && !claudeObservatory.copy",
           "group": "inline@2"
         },
         {
@@ -1143,7 +1156,7 @@
       "view/title": [
         {
           "command": "claudeObservatory.clearCompletedTasks",
-          "when": "view == claudeObservatory.changemap",
+          "when": "view == claudeObservatory.changemap && !claudeObservatory.copy",
           "group": "navigation@0"
         },
         {
@@ -1168,12 +1181,12 @@
         },
         {
           "command": "claudeObservatory.keepOpenFile",
-          "when": "view == claudeObservatory.fileHistory && claudeObservatory.activeFileHasPending",
+          "when": "view == claudeObservatory.fileHistory && claudeObservatory.activeFileHasPending && !claudeObservatory.copy",
           "group": "navigation@3"
         },
         {
           "command": "claudeObservatory.undoOpenFile",
-          "when": "view == claudeObservatory.fileHistory && claudeObservatory.activeFileHasPending",
+          "when": "view == claudeObservatory.fileHistory && claudeObservatory.activeFileHasPending && !claudeObservatory.copy",
           "group": "navigation@4"
         },
         {
@@ -1198,22 +1211,22 @@
         },
         {
           "command": "claudeObservatory.keepAll",
-          "when": "view == claudeObservatory.reviewList && !claudeObservatory.reviewScoped",
+          "when": "view == claudeObservatory.reviewList && !claudeObservatory.reviewScoped && !claudeObservatory.copy",
           "group": "navigation@4"
         },
         {
           "command": "claudeObservatory.undoAll",
-          "when": "view == claudeObservatory.reviewList && !claudeObservatory.reviewScoped",
+          "when": "view == claudeObservatory.reviewList && !claudeObservatory.reviewScoped && !claudeObservatory.copy",
           "group": "navigation@5"
         },
         {
           "command": "claudeObservatory.redoAll",
-          "when": "view == claudeObservatory.reviewList && !claudeObservatory.reviewScoped",
+          "when": "view == claudeObservatory.reviewList && !claudeObservatory.reviewScoped && !claudeObservatory.copy",
           "group": "navigation@6"
         },
         {
           "command": "claudeObservatory.clearResolved",
-          "when": "view == claudeObservatory.reviewList",
+          "when": "view == claudeObservatory.reviewList && !claudeObservatory.copy",
           "group": "navigation@8"
         },
         {
@@ -1232,8 +1245,8 @@
           "group": "navigation@11"
         },
         {
-          "command": "claudeObservatory.cleanStore",
-          "when": "view == claudeObservatory.reviewList",
+          "command": "claudeObservatory.cleanTracelets",
+          "when": "view == claudeObservatory.reviewList && !claudeObservatory.copy",
           "group": "1_export"
         },
         {
@@ -1243,6 +1256,16 @@
         },
         {
           "command": "claudeObservatory.exportTrace",
+          "when": "view == claudeObservatory.reviewList",
+          "group": "1_export"
+        },
+        {
+          "command": "claudeObservatory.showTracelet",
+          "when": "view == claudeObservatory.reviewList",
+          "group": "1_export"
+        },
+        {
+          "command": "claudeObservatory.openTraceFile",
           "when": "view == claudeObservatory.reviewList",
           "group": "1_export"
         },
@@ -1285,17 +1308,17 @@
         },
         {
           "command": "claudeObservatory.navKeep",
-          "when": "claudeObservatory.activeFileHasPending",
+          "when": "claudeObservatory.activeFileHasPending && !claudeObservatory.copy",
           "group": "navigation@3"
         },
         {
           "command": "claudeObservatory.navUndo",
-          "when": "claudeObservatory.activeFileHasPending",
+          "when": "claudeObservatory.activeFileHasPending && !claudeObservatory.copy",
           "group": "navigation@4"
         },
         {
           "command": "claudeObservatory.clearResolved",
-          "when": "claudeObservatory.activeFileHasPending",
+          "when": "claudeObservatory.activeFileHasPending && !claudeObservatory.copy",
           "group": "navigation@5"
         },
         {
@@ -1325,22 +1348,22 @@
         },
         {
           "command": "claudeObservatory.keepOpenFile",
-          "when": "claudeObservatory.activeFileHasPending",
+          "when": "claudeObservatory.activeFileHasPending && !claudeObservatory.copy",
           "group": "navigation@11"
         },
         {
           "command": "claudeObservatory.undoOpenFile",
-          "when": "claudeObservatory.activeFileHasPending",
+          "when": "claudeObservatory.activeFileHasPending && !claudeObservatory.copy",
           "group": "navigation@12"
         },
         {
           "command": "claudeObservatory.diffKeep",
-          "when": "isInDiffEditor && resourceScheme == claude-edit",
+          "when": "isInDiffEditor && resourceScheme == claude-edit && !claudeObservatory.copy",
           "group": "navigation@1"
         },
         {
           "command": "claudeObservatory.diffUndo",
-          "when": "isInDiffEditor && resourceScheme == claude-edit",
+          "when": "isInDiffEditor && resourceScheme == claude-edit && !claudeObservatory.copy",
           "group": "navigation@2"
         },
         {
@@ -1362,12 +1385,12 @@
       "view/item/context": [
         {
           "command": "claudeObservatory.keep",
-          "when": "view == claudeObservatory.fileHistory && viewItem == edit",
+          "when": "view == claudeObservatory.fileHistory && viewItem == edit && !claudeObservatory.copy",
           "group": "inline@1"
         },
         {
           "command": "claudeObservatory.undo",
-          "when": "view == claudeObservatory.fileHistory && viewItem == edit",
+          "when": "view == claudeObservatory.fileHistory && viewItem == edit && !claudeObservatory.copy",
           "group": "inline@2"
         },
         {
@@ -1377,7 +1400,7 @@
         },
         {
           "command": "claudeObservatory.redo",
-          "when": "view == claudeObservatory.fileHistory && viewItem == editUndone",
+          "when": "view == claudeObservatory.fileHistory && viewItem == editUndone && !claudeObservatory.copy",
           "group": "inline@1"
         },
         {
@@ -1488,15 +1511,15 @@
     "vscode:prepublish": "node -e \"require('node:fs').copyFileSync('../../THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_NOTICES.md')\""
   },
   "devDependencies": {
-    "@oak-observatory/core": "0.12.1",
-    "@types/node": "^26.6.6",
+    "@oak-observatory/core": "0.13.0",
+    "@types/node": "^26.6.12",
     "@types/vscode": "^1.85.0",
     "@vscode/codicons": "^0.0.45",
     "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.2",
     "typescript": "^5.9.3",
     "vscode-oniguruma": "^2.0.1",
-    "vscode-textmate": "^9.3.2"
+    "vscode-textmate": "^9.4.1"
   },
   "license": "Apache-2.0",
   "repository": {

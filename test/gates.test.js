@@ -1099,7 +1099,7 @@ test('the database explainer is included in generated navigation, search and rel
   assert.match(guide, /<h1>Database &amp; sync<\/h1>/);
   assert.match(guide, /id="the-local-database"/);
   assert.match(guide, /id="database-versions-and-usage-display"/);
-  assert.match(guide, /database: \/tmp\/obs-demo\/laptop\/\.claude\/claude-observatory-index\/index-v1-/);
+  assert.match(guide, /database: \/tmp\/obs-demo\/laptop\/\.claude\/oak-index\/index-v1-/);
   for (const name of Object.keys(titles)) {
     const html = read(`docs/${name}.html`);
     assert.match(html, /rows? · \d+ ms · the database is current/);
@@ -1130,9 +1130,11 @@ test('the editor demo embed is what its generator makes from the homepage, as th
 
 test('Feed docs and media describe four chronological Timeline tabs and actual consumers', () => {
   const media = read('scripts/render-media.mjs');
-  assert.ok(media.includes("${tlTab('Feed', 0, false)}${tlTab('Prompts', '3 asks', true)}${tlTab('Observations', '9 edits', false)}${tlTab('Actions', '39 tool calls', false)}"));
-  assert.ok(!media.includes("tlTab('Conversation'"));
-  assert.match(media, /feed: '868,590'/);
+  // The Timeline is drawn as 0.13 opens it: one grouped tab over four columns, the last two folded to rails.
+  assert.ok(media.includes('<button class="tl-tab on">Feed · Prompts · Observations · Actions</button>'));
+  assert.match(media, /column\('tl', 'Feed',.*column\('tl', 'Prompts',.*rail\('tl', 'Observations',.*rail\('tl', 'Actions',/);
+  assert.ok(!media.includes("'tl', 'Conversation'"));
+  assert.match(media, /feed: '1048,640'/);
   for (const name of ['feed', 'layout', 'sessions']) {
   const png = fs.readFileSync(path.join(root, 'docs/media', name + '.png'));
   const image = require('pngjs').PNG.sync.read(png);
@@ -1206,19 +1208,19 @@ test('machine and Feed documentation matches shipped behavior', () => {
   }
   assert.match(read('docs/_content/tui-herdr.html'), /sets gruvbox as the default/);
   const media = read('scripts/render-media.mjs');
-  assert.match(media, /layout: '1808,910'/);
+  assert.match(media, /layout: '1808,960'/);
   assert.doesNotMatch(media.slice(media.indexOf("'sessions': scene"), media.indexOf("'feed': scene")), /grouped by workspace|~\/projects\/[^<]+ · \d+ sessions?/);
 });
 
 test('the sync and database documentation says what a purge, the status line, a kept draft and the record log do', () => {
   const cli = read('packages/cli/src/index.ts');
   const flat = file => read(file).replace(/\s+/g, ' ');
-  // `oak uninstall --purge-store` keeps sync/evicted.jsonl while sync has other state, so this machine's inventory lists
+  // `oak uninstall --purge-tracelets` keeps sync/evicted.jsonl while sync has other state, so this machine's inventory lists
   // the purged sessions as cleaned up and the other machines let their copies go, as after any cleanup.
   assert.match(cli, /keep \$\{path\.join\(syncState, 'evicted\.jsonl'\)\} while oak sync runs on another of your machines/);
   for (const file of ['docs/_content/database-and-sync.html', 'SECURITY.md', 'docs/ARCHITECTURE.md', 'CHANGELOG.md']) {
-    assert.doesNotMatch(flat(file), /keep oak sync.s copies of (?:those|the) stores/, file);
-    assert.match(flat(file), /lets? (?:its|their) copies of (?:the|those) stores go, as after any cleanup/, file);
+    assert.doesNotMatch(flat(file), /keep oak sync.s copies of (?:those|the) (?:stores|tracelets)/, file);
+    assert.match(flat(file), /lets? (?:its|their) copies of (?:the|those) (?:stores|tracelets) go, as after any cleanup/, file);
   }
   // A purge applied from another machine's record log, or a base without the session, is forgotten as a delete here is:
   // in every index file in the folder, then a checkpoint (ingest.ts noteForgotten).
@@ -1294,7 +1296,7 @@ test('the docs say where a file, a machine, a hand and a phase come from, as the
   assert.match(arch, /none of which has a hand raised in the last day still up, is listed from the local database/);
   assert.match(agents, /as its records and the files the last run saw there say, and no hand raised there in the last day is still up/);
   // The demo cleanup and an uninstall's purge forget their sessions too; the demo's JSON lists its scratch dirs.
-  assert.match(readme, /Only a deliberate delete forgets a session: `oak sessions --delete`, and `oak demo --clean` and `oak uninstall --purge-store`/);
+  assert.match(readme, /Only a deliberate delete forgets a session: `oak sessions --delete`, and `oak demo --clean` and `oak uninstall --purge-tracelets`/);
   assert.match(read('packages/core/src/demo.ts'), /scratch: string\[\];/);
   assert.match(arch, /`--clean` → `\{ sessions\[\], workspaces\[\], scratch\[\] \}`/);
   // A call with no result under an input wait reads awaiting input (actions.ts).
@@ -1321,7 +1323,8 @@ test('Observations mocks match the rows and Sessions keeps Auto above session ro
   assert.ok(observations.indexOf('${observationsCol}') < observations.indexOf('class="hovercard"'));
   assert.match(rows.at(-1), /⚠/, 'the hover card hangs under the ⚠ row');
   assert.doesNotMatch(rows.at(-1), /×\d/, 'which is a single edit');
-  const sessions = require('node:vm').runInNewContext(media.slice(media.indexOf('const CSS ='), media.indexOf('// per-scene capture box')) + '\nscenes.sessions;');
+  const sessions = require('node:vm').runInNewContext(media.slice(media.indexOf('const CSS ='), media.indexOf('// per-scene capture box')) + '\nscenes.sessions;',
+    { vscodeSrc: (file) => read('packages/vscode/src/' + file) });
   const states = [...sessions.matchAll(/<div class="mt-scope"[^>]*>([^<]+)<\/div>/g)];
   assert.equal(states.length, 2, 'one state line for each remote machine');
   assert.match(states[0][1], /^laptop · read /);
@@ -1337,10 +1340,13 @@ test('Observations mocks match the rows and Sessions keeps Auto above session ro
     ['local', 'build-box', 'local', 'laptop', 'local', 'local'], 'remote rows carry badges in the merged list');
   assert.doesNotMatch(sessions, /grouped by workspace|~\/projects\/[^<]+ · \d+ sessions?/);
   assert.match(sessionRows[1][1], /~\/projects\/training/);
-  assert.doesNotMatch(sessionRows[1][1], /conversation|resolve|🗑/, 'indexed rows offer no local actions');
+  // The row's text, not its markup: the webview's Open workspace window button carries the class mt-resolve. Each
+  // piece after a '<' is a tag, then the text up to the next tag.
+  const shown = (row) => row.split('<').map((piece, i) => (i === 0 ? piece : piece.slice(piece.indexOf('>') + 1))).join('');
+  assert.doesNotMatch(shown(sessionRows[1][1]), /conversation|resolve|🗑/, 'indexed rows offer no local actions');
   assert.match(sessionRows[3][1], /~\/projects\/data-tools/);
-  assert.match(sessionRows[3][1], /resolve/);
-  assert.doesNotMatch(sessionRows[3][1], /conversation|🗑/, 'saved-machine rows offer no local actions');
+  assert.match(shown(sessionRows[3][1]), /resolve/);
+  assert.doesNotMatch(shown(sessionRows[3][1]), /conversation|🗑/, 'saved-machine rows offer no local actions');
   for (const file of ['docs/_content/sessions-agents.html', 'docs/sessions-agents.html', 'docs/showcase.html', 'docs/DEMO.md']) {
     const figure = read(file).split('\n').find(line => line.includes('media/sessions.png'));
     assert.match(figure, /one list.*newest.*machine.*badge/i);
@@ -1380,7 +1386,8 @@ test('check:webview parses the script as it ships, after the template literal re
   const baseline = read('packages/vscode/src/extension.ts');
   const clean = gate(baseline);
   assert.equal(clean.status, 0, clean.stdout);
-  assert.match(clean.stdout, /parsed: 5 {3}failed: 0/, 'control: the unchanged source parses');
+  assert.match(clean.stdout, /TRACELET_SCRIPT/);
+  assert.match(clean.stdout, /parsed: 7 {3}failed: 0/, 'control: the unchanged source parses');
   const opening = 'const TIMELINE_SCRIPT = `';
   assert.equal(baseline.split(opening).length, 2, 'one TIMELINE_SCRIPT literal to plant into');
   const planted = gate(baseline.replace(opening, opening + "\nvar planted = 'it\\'s';"));
@@ -1395,7 +1402,7 @@ test('THIRD_PARTY_NOTICES names the version the lockfile installs for each npm p
   const lock = JSON.parse(read('package-lock.json')).packages;
   // The bundles OAK ships, and the packages each holds: esbuild keeps each bundled module's path in a comment
   // (`// ../../node_modules/diff/lib/index.js`). `npm test` builds them first; a missing one fails, never skips.
-  const holds = new Map(['packages/cli/dist/cli.js', 'packages/cli/dist/capture.js', 'packages/vscode/dist/extension.js'].map((file) => {
+  const holds = new Map(['packages/cli/dist/cli.js', 'packages/cli/dist/tui.js', 'packages/cli/dist/capture.js', 'packages/cli/dist/docs-open.js', 'packages/vscode/dist/extension.js'].map((file) => {
     assert.ok(fs.existsSync(path.join(root, file)), `${file} is not built: run npm run build and npm run build:vscode first`);
     return [file, new Set([...read(file).matchAll(/^\/\/ \S*node_modules\/((?:@[^/\s]+\/)?[^/\s]+)\//gm)].map(([, name]) => name))];
   }));
@@ -1406,6 +1413,8 @@ test('THIRD_PARTY_NOTICES names the version the lockfile installs for each npm p
     listed.add(name);
     const stated = /^- Version: ([^;\s]+);/m.exec(section)?.[1];
     if (name === 'herdr') { assert.equal(stated, undefined, 'herdr.lock pins herdr, which npm never installs'); continue; }
+    // Code ported into OAK's own source, not a package npm installs.
+    if (name === 'OpenAI Codex (ported code)') { assert.equal(stated, undefined, 'ported code has no npm version'); continue; }
     // Every copy the lockfile installs, nested ones included: a notice for one it does not install fails too.
     const installed = [...new Set(Object.entries(lock).filter(([at]) => at === `node_modules/${name}` || at.endsWith(`/node_modules/${name}`)).map(([, entry]) => entry.version))];
     assert.deepEqual(installed, [stated], `THIRD_PARTY_NOTICES.md lists ${name} ${stated}; the lockfile installs ${installed.join(', ') || 'no copy of it'}`);
@@ -1431,8 +1440,12 @@ test('final 0.11 docs: delegated walkthrough includes wait, worker log and integ
   assert.match(guide, /OAK does not merge/);
 });
 test('final 0.11 docs: database schema and derivation versions are current', () => {
-  assert.match(docFlat('docs/ARCHITECTURE.md'), /Schema\*\* \(version 13/);
-  assert.match(docFlat('docs/ARCHITECTURE.md'), /INGEST_VERSION.*5/);
+  // The version the code migrates to, not a number written here: a literal here went stale with the docs it checks.
+  const { SCHEMA_VERSION, INGEST_VERSION } = require(path.join(root, 'packages/core/dist/index.js'));
+  assert.match(docFlat('docs/ARCHITECTURE.md'), new RegExp(`Schema\\*\\* \\(version ${SCHEMA_VERSION},`));
+  assert.match(docFlat('docs/ARCHITECTURE.md'), new RegExp(`\`INGEST_VERSION\` is ${INGEST_VERSION}\\.`));
+  for (const page of ['docs/_content/database-and-sync.html', 'docs/_content/agents-across-machines.html'])
+    assert.match(docFlat(page), new RegExp(`current database schema is ${SCHEMA_VERSION}\\.`), page);
   assert.match(docFlat('docs/_content/database-and-sync.html'), /CLI refuses unsupported Node.js/);
 });
 test('final 0.11 docs: saved-machine editor review is available', () => {

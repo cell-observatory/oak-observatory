@@ -539,6 +539,90 @@ test('herdr regression: on Windows the herdr.exe in use moves aside for the pinn
   assert.deepEqual(fs.readdirSync(path.dirname(exe)).filter((n) => n.includes('.old-')), [], 'a later run deletes the old copy');
 });
 
+test('herdr regression: on Windows the server starts through herdr\'s bridge, which outlives the ssh login, and a failed start is said (2026-12-07)', POSIX, async t => {
+  // An ssh login on Windows runs in a job that ends every process left in it when the connection closes, and a
+  // detached `herdr server` from Node stays in that job: `oak doctor --fix` over ssh said "server started", and the
+  // server was gone with the login. herdr's bridge, given nothing to relay, starts it outside the job and ends.
+  const b = bed();
+  const exe = path.join(b.home, '.local', 'bin', 'herdr', 'herdr.exe');
+  // `read` until EOF: a bridge whose stdin stayed open would hang here until the start's timeout.
+  writeExec(exe, fakeHerdr({ log: b.log }).replace('  server) echo', '  remote-client-bridge) while IFS= read -r _; do :; done; exit "${OAK_TEST_BRIDGE_EXIT:-0}" ;;\n  server) echo'));
+  const spawn = require('../dist/spawn');
+  const real = spawn.spawnToolSync;
+  t.mock.method(spawn, 'spawnToolSync', (file, args, options) => (file === 'powershell.exe' ? { status: 0, stdout: 'present\r\n', stderr: '' } : real(file, args, options)));
+  const sh = (file, args) => {
+    const r = require('child_process').spawnSync(file, args, { encoding: 'utf8', env: { PATH: b.pathDir } });
+    return { status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? '') };
+  };
+  const env = { PATH: [b.pathDir, path.dirname(exe)].join(path.delimiter) };
+  const opts = { platform: 'win32', lock: lockFor(Buffer.alloc(0)), run: sh, env, download: async () => assert.fail('already current') };
+
+  let report = await run(b, opts);
+  assert.equal(report.serverStarted, true, report.warnings.join(' | '));
+  const started = argv(b).filter((l) => /^(server|remote-client-bridge)\b/.test(l));
+  assert.deepEqual(started, ['remote-client-bridge'], 'the bridge starts it, never a `herdr server` of OAK\'s own');
+
+  report = await run(b, { ...opts, env: { ...env, OAK_TEST_BRIDGE_EXIT: '3' } });
+  assert.equal(report.serverStarted, false, 'a start that failed is not reported as started');
+  assert.ok(report.warnings.some((w) => /herdr's server did not start: `herdr remote-client-bridge` exited 3/.test(w)), report.warnings.join(' | '));
+});
+
+test('herdr regression: on Windows a herdr in OAK\'s folder alone goes on the user PATH, where herdr on another machine finds it (2026-12-05)', POSIX, async t => {
+  // herdr on another machine looks for herdr.exe on a Windows host on PATH or as a running server only: with its server
+  // stopped, `herdr machine add` from another machine failed against a host whose herdr sat in this folder alone.
+  const b = bed();
+  const exe = writeExec(path.join(b.home, '.local', 'bin', 'herdr', 'herdr.exe'), fakeHerdr({ log: b.log }));
+  const dir = path.dirname(exe);
+  const spawn = require('../dist/spawn');
+  const real = spawn.spawnToolSync;
+  let asked = [];
+  let answer;
+  t.mock.method(spawn, 'spawnToolSync', (file, args, options) => {
+    if (file !== 'powershell.exe') return real(file, args, options);
+    asked.push([options.env.OAK_DIR, options.env.OAK_ADD]);
+    assert.match(args.at(-1), /HKCU:\\Environment/, 'the user PATH Windows keeps, not this process\'s');
+    return answer;
+  });
+  const sh = (file, args) => {
+    const r = require('child_process').spawnSync(file, args, { encoding: 'utf8', env: { PATH: b.pathDir } });
+    return { status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? '') };
+  };
+  const opts = { platform: 'win32', lock: lockFor(Buffer.alloc(0)), run: sh, spawnDetached: () => {}, download: async () => assert.fail('already current') };
+  const pathNote = (report) => report.warnings.filter((w) => /PATH/.test(w));
+
+  answer = { status: 0, stdout: '\r\nadded\r\n', stderr: '' };
+  let report = await run(b, opts);
+  assert.equal(report.pathAdded, dir);
+  assert.deepEqual(asked, [[dir, '1']]);
+  assert.deepEqual(pathNote(report), []);
+
+  // Already on the user PATH, in a terminal opened before it was: nothing added, nothing said.
+  asked = []; answer = { status: 0, stdout: 'present\r\n', stderr: '' };
+  report = await run(b, opts);
+  assert.equal(report.pathAdded, undefined);
+  assert.deepEqual(asked, [[dir, '1']]);
+  assert.deepEqual(pathNote(report), []);
+
+  // On this process's PATH (in another case: Windows paths ignore case): not asked.
+  asked = [];
+  report = await run(b, { ...opts, env: { PATH: [b.pathDir, dir.toUpperCase()].join(path.delimiter) } });
+  assert.equal(report.pathAdded, undefined);
+  assert.deepEqual(asked, []);
+
+  // Refused: a warning that names the folder and the reason.
+  answer = { status: 1, stdout: '', stderr: 'Requested registry access is not allowed.' };
+  report = await run(b, opts);
+  assert.equal(report.pathAdded, undefined);
+  assert.equal(report.installed, true, 'herdr itself still works here');
+  assert.deepEqual(pathNote(report), [`add ${dir} to your user PATH, so \`herdr\` resolves in a shell and herdr on another machine finds it here: OAK could not (Requested registry access is not allowed.)`]);
+
+  // A herdr on PATH elsewhere is the user's own: not asked.
+  asked = [];
+  writeExec(path.join(b.pathDir, 'herdr.exe'), fakeHerdr({ log: b.log }));
+  report = await run(b, opts);
+  assert.deepEqual(asked, []);
+});
+
 test('herdr regression: on Windows an install that leaves the old herdr.exe fails, and the old one stays usable', POSIX, async t => {
   const b = bed();
   const { exe, opts } = windowsUpgrade(t, b, { brings: false });
@@ -569,18 +653,65 @@ test('herdr regression: POSIX install reports its download and warns only for a 
  *  shape that makes "append a [ui] table" wrong and "insert under the existing header" necessary. */
 const STOCK_CONFIG = 'onboarding = false\n\n[ui.toast]\ndelivery = "system"\n\n[ui.sound]\nenabled = true\n\n[ui]\nstatus_indicators = "symbols"\n\n[theme]\nname = "catppuccin"\nauto_switch = false\n';
 
+// OAK's session docs key, appended where prefix+f is free (planHerdrDocsKey); a file that binds the action already keeps it.
+const DOCS_KEY = { key: 'prefix+f', type: 'plugin_action', command: 'oak.observatory.docs-link', description: "open a path in OAK's session docs" };
+const KEY_BLOCK = (eol = '\n') => [``, `# OAK: open a file path selected in copy mode, or pick one on the pane's screen, in the session docs pane.`, `[[keys.command]]`,
+  `key = "prefix+f"`, `type = "plugin_action"`, `command = "oak.observatory.docs-link"`, `description = "open a path in OAK's session docs"`, ``].join(eol);
+const KEY_PRESENT = '\n[[keys.command]]\nkey = "prefix+alt+d"\ntype = "plugin_action"\ncommand = "oak.observatory.docs-link"\n';
+const withKey = (doc) => ({ ...doc, keys: { ...doc.keys, command: [...(doc.keys?.command ?? []), DOCS_KEY] } });
+const eolOf = (text) => (/\r\n/.test(text) ? '\r\n' : '\n');
+
 async function installed(b, extra = {}) {
   writeExec(b.dest, fakeHerdr({ log: b.log, ...extra }));
   return run(b, { env: { PATH: `${b.pathDir}:${path.dirname(b.dest)}`, OAK_TEST_CONFIG: path.join(b.configDir, 'config.toml') }, lock: lockFor(Buffer.from('unused')) });
 }
 
+test('herdr docs key: not on Windows, where herdr loads no docs action of OAK\'s plugin; the key row shows none there (0.13.0 review)', POSIX, async () => {
+  for (const platform of ['win32', 'linux']) {
+    const b = withPython(bed());
+    const exe = platform === 'win32' ? path.join(b.pathDir, 'herdr.exe') : b.dest;
+    writeExec(exe, fakeHerdr({ log: b.log }));
+    const cfg = path.join(b.configDir, 'config.toml');
+    const report = await run(b, {
+      platform, lock: lockFor(Buffer.alloc(0)),
+      env: { PATH: `${b.pathDir}:${path.dirname(b.dest)}`, OAK_TEST_CONFIG: cfg },
+      run: (file, args) => {
+        const r = require('node:child_process').spawnSync(file, args, { encoding: 'utf8', env: { PATH: b.pathDir, OAK_TEST_CONFIG: cfg } });
+        return { status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? '') };
+      },
+      spawnDetached: () => {},
+    });
+    const text = fs.existsSync(cfg) ? fs.readFileSync(cfg, 'utf8') : '';
+    if (platform === 'win32') {
+      assert.ok(!report.docsKeyConfigured, 'no docs key on Windows');
+      assert.ok(!text.includes('oak.observatory.docs-link'), text);
+      assert.ok(!fs.existsSync(`${cfg}.oak-docs-key`), 'no mark either');
+      assert.equal(report.themeConfigured, true, 'the other defaults still land');
+    } else {
+      assert.equal(report.docsKeyConfigured, true, 'positive control: Linux gets the key');
+      assert.ok(text.includes('oak.observatory.docs-link'), text);
+    }
+  }
+  // A config that binds the key anyway (by hand, or from an older OAK) shows no docs key on Windows.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-docs-key-row-'));
+  try {
+    const file = path.join(dir, 'config.toml');
+    fs.writeFileSync(file, KEY_BLOCK());
+    const env = { HERDR_CONFIG_PATH: file };
+    assert.equal(C.herdrPrefix(env, undefined, 'linux').docs?.afterPrefix, 'f');
+    assert.equal(C.herdrPrefix(env, undefined, 'win32').docs, null);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('herdr sidebar: no config yet → a [ui] table with OAK\'s widths, checked by herdr before it is kept', POSIX, async () => {
   const b = withPython(bed());
   const report = await installed(b);
   const file = path.join(b.configDir, 'config.toml');
-  assert.equal(fs.readFileSync(file, 'utf8'), '[ui]\nsidebar_min_width = 48\nsidebar_max_width = 72\n\n[theme]\nname = "gruvbox"\n');
+  assert.equal(fs.readFileSync(file, 'utf8'), '[ui]\nsidebar_min_width = 48\nsidebar_max_width = 72\n\n[theme]\nname = "gruvbox"\n' + KEY_BLOCK());
   assert.equal(report.sidebarConfigured, true);
   assert.equal(report.themeConfigured, true);
+  assert.equal(report.docsKeyConfigured, true);
+  assert.ok(fs.existsSync(`${file}.oak-docs-key`), 'the binding OAK added is marked at once');
   assert.ok(argv(b).includes('config check'), 'herdr parsed the file it will load');
   assert.ok(!argv(b).includes('server reload-config'), 'no server was running, nothing to reload');
   assert.ok(!fs.readdirSync(b.configDir).some((f) => f.includes('.bak-oak-')), 'nothing existed to back up');
@@ -590,8 +721,18 @@ test('herdr sidebar: no config yet → a [ui] table with OAK\'s widths, checked 
   const again = await installed(b);
   assert.equal(again.sidebarConfigured, false);
   assert.equal(again.themeConfigured, false);
+  assert.equal(again.docsKeyConfigured, undefined);
   assert.equal(fs.readFileSync(file, 'utf8'), before);
   assert.ok(!argv(b).includes('config check'), 'an idempotent run does not recheck');
+  // A binding the person removes stays removed: OAK adds it once.
+  fs.writeFileSync(file, before.replace(KEY_BLOCK(), ''));
+  const removed = await installed(b);
+  assert.equal(removed.docsKeyConfigured, undefined);
+  assert.equal(fs.readFileSync(file, 'utf8'), before.replace(KEY_BLOCK(), ''));
+  // Deleting the mark asks for it again.
+  fs.rmSync(`${file}.oak-docs-key`);
+  assert.equal((await installed(b)).docsKeyConfigured, true);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
 });
 
 test('herdr sidebar: a stock config gains the widths under its existing [ui] header, byte-for-byte otherwise, and a live server reloads', POSIX, async () => {
@@ -604,7 +745,7 @@ test('herdr sidebar: a stock config gains the widths under its existing [ui] hea
   assert.equal(report.themeConfigured, false, 'the stock catppuccin choice wins');
   assert.equal(
     fs.readFileSync(file, 'utf8'),
-    STOCK_CONFIG.replace('[ui]\n', '[ui]\nsidebar_min_width = 48\nsidebar_max_width = 72\n')
+    STOCK_CONFIG.replace('[ui]\n', '[ui]\nsidebar_min_width = 48\nsidebar_max_width = 72\n') + KEY_BLOCK()
   );
   const backup = fs.readdirSync(b.configDir).find((f) => f.startsWith('config.toml.bak-oak-'));
   assert.ok(backup, 'the pre-touch copy sits beside the file');
@@ -614,7 +755,8 @@ test('herdr sidebar: a stock config gains the widths under its existing [ui] hea
 });
 
 test('herdr sidebar: a width the person set — table key or dotted key — is theirs, and the file is not touched', POSIX, async () => {
-  for (const theirs of ['[ui]\nsidebar_width = 30\n\n[theme]\nname = "gruvbox"\n', '[ui]\nsidebar_max_width = 40\n\n[theme]\nname = "catppuccin"\n', 'ui.sidebar_min_width = 20\n\n[theme]\nname = "x"\n']) {
+  // Each binds the docs action already (at another key), so the widths are the only question here.
+  for (const theirs of ['[ui]\nsidebar_width = 30\n\n[theme]\nname = "gruvbox"\n', '[ui]\nsidebar_max_width = 40\n\n[theme]\nname = "catppuccin"\n', 'ui.sidebar_min_width = 20\n\n[theme]\nname = "x"\n'].map((t) => t + KEY_PRESENT)) {
     const b = withPython(bed());
     fs.mkdirSync(b.configDir, { recursive: true });
     const file = path.join(b.configDir, 'config.toml');
@@ -658,7 +800,7 @@ test('herdr theme: a new table goes at the end, preserves other names and subtab
   fs.writeFileSync(file, before, { mode: 0o600 });
   const report = await installed(b, { server: 'running' });
   const after = fs.readFileSync(file, 'utf8');
-  assert.equal(after, before + '\n\n[theme]\n' + THEME_KEY);
+  assert.equal(after, before + '\n\n[theme]\n' + THEME_KEY + KEY_BLOCK());
   assert.equal(parseToml(after).theme.name, 'gruvbox');
   assert.equal(report.themeConfigured, true);
   assert.equal(report.sidebarConfigured, false);
@@ -690,10 +832,10 @@ test('herdr theme: inserts under an existing nameless header, preserving comment
     assert.equal(report.themeConfigured, true, before);
     assert.deepEqual(report.warnings, [], before);
     const after = fs.readFileSync(file, 'utf8');
-    assert.equal(after, prefix + header + (header.endsWith('\n') ? '' : '\n') + THEME_KEY + tail);
-    assert.deepEqual(parseToml(after), {
+    assert.equal(after, prefix + header + (header.endsWith('\n') ? '' : '\n') + THEME_KEY + tail + KEY_BLOCK());
+    assert.deepEqual(parseToml(after), withKey({
       ...parseToml(before), theme: { ...parseToml(before).theme, name: 'gruvbox' },
-    }, 'the theme name is the only semantic change');
+    }), 'the theme name (and the docs key) are the only semantic change');
   }
 });
 
@@ -705,7 +847,7 @@ test('herdr theme: any chosen name is kept, including gruvbox, other themes, quo
     USER_WIDTH + "['theme']\n'name' = 'custom'\n",
     'theme.name = "custom"\n' + USER_WIDTH,
     'theme = { name = "custom" }\n' + USER_WIDTH,
-  ]) {
+  ].map((t) => t + KEY_PRESENT)) {
     const b = withPython(bed());
     const file = path.join(b.configDir, 'config.toml');
     fs.mkdirSync(b.configDir, { recursive: true });
@@ -771,9 +913,9 @@ test('herdr theme: both defaults share exactly one original backup and reload, a
   assert.equal(backups.length, 1);
   assert.equal(fs.readFileSync(path.join(b.configDir, backups[0]), 'utf8'), before);
   assert.equal(fs.statSync(path.join(b.configDir, backups[0])).mode & 0o777, 0o600);
-  assert.deepEqual(parseToml(fs.readFileSync(file, 'utf8')), {
+  assert.deepEqual(parseToml(fs.readFileSync(file, 'utf8')), withKey({
     ui: { sidebar_min_width: 48, sidebar_max_width: 72 }, theme: { name: 'gruvbox' },
-  });
+  }));
   assert.equal(argv(b).filter(a => a === 'server reload-config').length, 1);
   fs.writeFileSync(b.log, '');
   const again = await installed(b, { server: 'running' });
@@ -820,10 +962,10 @@ test('herdr sidebar and theme: a table written as dotted keys or inline gets the
     const report = await installed(b, { server: 'running' });
     assert.deepEqual(report.warnings, [], shape);
     assert.deepEqual([report.sidebarConfigured, report.themeConfigured], [true, true], shape);
-    assert.equal(fs.readFileSync(file, 'utf8'), after, shape);
-    // The two defaults are the only change in what the file means.
+    assert.equal(fs.readFileSync(file, 'utf8'), after + KEY_BLOCK(eolOf(after)), shape);
+    // The two defaults and the docs key are the only change in what the file means.
     const was = before ? parseToml(before) : {};
-    assert.deepEqual(parseToml(after), { ...was, ui: { ...was.ui, sidebar_min_width: 48, sidebar_max_width: 72 }, theme: { ...was.theme, name: 'gruvbox' } }, shape);
+    assert.deepEqual(parseToml(after + KEY_BLOCK(eolOf(after))), withKey({ ...was, ui: { ...was.ui, sidebar_min_width: 48, sidebar_max_width: 72 }, theme: { ...was.theme, name: 'gruvbox' } }), shape);
     assert.equal(argv(b).filter((a) => a === 'server reload-config').length, 1, shape);
   }
   // A width set under another table is not the ui table's: herdr reads no width there.
@@ -850,6 +992,7 @@ test('herdr sidebar and theme: the installed herdr accepts every config the writ
     fs.writeFileSync(file, before);
     C.ensureHerdrSidebarConfig(file);
     C.ensureHerdrThemeConfig(file);
+    assert.equal(C.ensureHerdrDocsKeyConfig(file), 'set', shape);
     const r = check(file);
     assert.ok(r.status === 0 && /config: ok/.test(r.stdout), `${shape}: ${r.stdout}${r.stderr}`);
   }
@@ -872,7 +1015,7 @@ test('herdr sidebar and theme: a byte order mark that opens the file stays first
     assert.deepEqual(report.warnings, [], before);
     assert.equal(report.sidebarConfigured, sidebar, before);
     assert.equal(report.themeConfigured, true, before);
-    assert.equal(fs.readFileSync(file, 'utf8'), after);
+    assert.equal(fs.readFileSync(file, 'utf8'), after + KEY_BLOCK());
     parseToml(fs.readFileSync(file, 'utf8'));
   }
 });
@@ -890,9 +1033,120 @@ test('herdr theme: HERDR_CONFIG_PATH selects the file and a new server starts wi
   });
   assert.equal(report.themeConfigured, true);
   assert.equal(report.serverStarted, true);
-  assert.equal(atSpawn, USER_WIDTH + '\n[theme]\n' + THEME_KEY);
+  assert.equal(atSpawn, USER_WIDTH + '\n[theme]\n' + THEME_KEY + KEY_BLOCK());
   assert.ok(!fs.existsSync(path.join(b.configDir, 'config.toml')));
   assert.ok(!argv(b).includes('server reload-config'));
+});
+
+// --- the session docs key ------------------------------------------------------------------------------
+
+// Widths and theme already set, so the docs key is the only thing the installer can write.
+const SET = '[ui]\nsidebar_max_width = 40\n\n[theme]\nname = "catppuccin"\n';
+const DOCS_KEY_SHAPES = [
+  ['no keys table', SET, { add: SET + KEY_BLOCK() }],
+  ['a [keys] table with a prefix', SET + '[keys]\nprefix = "ctrl+a"\n', { add: SET + '[keys]\nprefix = "ctrl+a"\n' + KEY_BLOCK() }],
+  ['custom commands already there', SET + '[[keys.command]]\nkey = "prefix+alt+g"\ntype = "popup"\ncommand = "lazygit"\n',
+    { add: SET + '[[keys.command]]\nkey = "prefix+alt+g"\ntype = "popup"\ncommand = "lazygit"\n' + KEY_BLOCK() }],
+  ['CRLF line endings', SET.replace(/\n/g, '\r\n') + '[keys]\r\nprefix = "ctrl+a"\r\n', { add: SET.replace(/\n/g, '\r\n') + '[keys]\r\nprefix = "ctrl+a"\r\n' + KEY_BLOCK('\r\n') }],
+  ['no newline at the end', SET + '[keys]\nprefix = "ctrl+a"', { add: SET + '[keys]\nprefix = "ctrl+a"\n' + KEY_BLOCK() }],
+  ['the action bound already, at another key', SET + KEY_PRESENT, { kept: [] }],
+  ['prefix+f bound to a herdr action', SET + '[keys]\nedit_scrollback = "prefix+f"\n', { kept: [/prefix\+f is bound to edit_scrollback in herdr, so OAK left it; bind oak\.observatory\.docs-link to a free key/] }],
+  ['prefix+f bound to a custom command', SET + '[[keys.command]]\nkey = "prefix+f"\ntype = "shell"\ncommand = "true"\n', { kept: [/prefix\+f is bound to a custom command/] }],
+  ['keys written inline', 'keys = { prefix = "ctrl+a" }\n' + SET, { kept: [/did not add its session docs key .*\(`keys` is written inline or as dotted keys\).*\n\[\[keys\.command\]\]\nkey = "prefix\+f"\ntype = "plugin_action"\ncommand = "oak\.observatory\.docs-link"\n/s] }],
+  ['keys written as dotted keys', 'keys.prefix = "ctrl+a"\n' + SET, { kept: [/\(`keys` is written inline or as dotted keys\)/] }],
+  ['keys.command a table, not a list', SET + '[keys.command]\nkey = "prefix+g"\n', { kept: [/\(`keys\.command` is not a list of tables\)/] }],
+  ['keys not a table', 'keys = 3\n' + SET, { kept: [/\(`keys` is not a table\)/] }],
+];
+
+for (const [shape, before, want] of DOCS_KEY_SHAPES) {
+  test(`herdr docs key: ${shape}`, POSIX, async () => {
+    const b = withPython(bed());
+    const file = path.join(b.configDir, 'config.toml');
+    fs.mkdirSync(b.configDir, { recursive: true });
+    fs.writeFileSync(file, before, { mode: 0o600 });
+    const report = await installed(b, { server: 'running' });
+    const after = fs.readFileSync(file, 'utf8');
+    const backups = fs.readdirSync(b.configDir).filter((f) => f.includes('.bak-oak-'));
+    if (want.add) {
+      assert.equal(after, want.add);
+      assert.deepEqual(parseToml(after), withKey(parseToml(before)), 'the binding is the only change in meaning');
+      assert.equal(report.docsKeyConfigured, true);
+      assert.deepEqual(report.warnings, []);
+      assert.equal(backups.length, 1);
+      assert.equal(fs.readFileSync(path.join(b.configDir, backups[0]), 'utf8'), before);
+      assert.deepEqual(argv(b).filter((a) => a === 'config check' || a === 'server reload-config'), ['config check', 'config check', 'server reload-config'],
+        'checked before and after, then the running server reloads its keys');
+      assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    } else {
+      assert.equal(after, before, 'untouched');
+      assert.ok(!report.docsKeyConfigured);
+      assert.equal(backups.length, 0);
+      assert.ok(!argv(b).includes('config check') && !argv(b).includes('server reload-config'));
+      assert.equal(report.warnings.length, want.kept.length, report.warnings.join('\n'));
+      want.kept.forEach((re, i) => assert.match(report.warnings[i], re));
+      // Only a binding that is there is marked: a key OAK could not add is still offered on a later run.
+      assert.equal(fs.existsSync(`${file}.oak-docs-key`), shape === 'the action bound already, at another key');
+    }
+  });
+}
+
+test('herdr docs key: a file herdr refuses as it is gets no key and no extra warning; a rejected key is restored and named', POSIX, async () => {
+  const b = withPython(bed());
+  const file = path.join(b.configDir, 'config.toml');
+  fs.mkdirSync(b.configDir, { recursive: true });
+  fs.writeFileSync(file, SET + '[keys\n');
+  assert.equal(C.planHerdrDocsKey(SET + '[keys\n').kind, 'unparsed');
+  const report = await installed(b, { configCheck: 'bad' });
+  assert.equal(fs.readFileSync(file, 'utf8'), SET + '[keys\n');
+  assert.equal(report.warnings.length, 1, report.warnings.join('\n'));
+  assert.match(report.warnings[0], /rejects .* as it is/);
+  // herdr refuses the binding itself: the file is put back byte for byte, nothing is backed up or reloaded.
+  const c = withPython(bed());
+  const other = path.join(c.configDir, 'config.toml');
+  fs.mkdirSync(c.configDir, { recursive: true });
+  fs.writeFileSync(other, SET);
+  const rejected = await installed(c, { configCheck: 'bad-after', rejectKey: 'oak.observatory.docs-link', server: 'running' });
+  assert.equal(fs.readFileSync(other, 'utf8'), SET);
+  assert.ok(!rejected.docsKeyConfigured);
+  assert.ok(!fs.existsSync(`${other}.oak-docs-key`), 'a rejected binding is not marked: the next run offers it again');
+  assert.ok(rejected.warnings.some((w) => /rejected the session docs key \(prefix\+f\).*restored it; set a \[\[keys\.command\]\] for oak\.observatory\.docs-link yourself/.test(w)), rejected.warnings.join('\n'));
+  assert.ok(!fs.readdirSync(c.configDir).some((f) => f.includes('.bak-oak-')));
+  assert.ok(!argv(c).includes('server reload-config'));
+});
+
+test('herdr docs key: prefix+f is free in the installed herdr\'s defaults, which match OAK\'s table, and herdr accepts each binding OAK writes (live)', POSIX, async (t) => {
+  const bin = process.env.HERDR_BIN || C.findHerdrBin();
+  if (!bin) { t.skip('SKIP LIVE KEY CHECK: no herdr binary'); return; }
+  const box = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-herdr-key-'));
+  tmpDirs.push(box);
+  const env = { PATH: process.env.PATH, HOME: box, XDG_CONFIG_HOME: path.join(box, 'config'), XDG_DATA_HOME: path.join(box, 'data'),
+    XDG_STATE_HOME: path.join(box, 'state'), XDG_CACHE_HOME: path.join(box, 'cache'), XDG_RUNTIME_DIR: path.join(box, 'run'), HERDR_SOCKET_PATH: path.join(box, 'h.sock') };
+  const sp = require('child_process');
+  const defaults = sp.spawnSync(bin, ['--default-config'], { env, encoding: 'utf8', timeout: 20000 });
+  assert.equal(defaults.status, 0, defaults.stderr);
+  // The commented defaults of [keys], written out as if the person had set each: the same bindings as OAK's table.
+  const section = defaults.stdout.slice(defaults.stdout.indexOf('\n[keys]\n'));
+  // Up to the commented custom-command example, whose `key = "prefix+alt+g"` is not one of herdr's actions.
+  const actions = section.slice(0, section.indexOf('# Custom commands'));
+  const lines = [...actions.matchAll(/^# (\w+) = ("prefix\+[^"]*")/gm)].map((m) => `${m[1]} = ${m[2]}`);
+  assert.ok(lines.length > 20, `read herdr's defaults: ${lines.length}`);
+  const explicit = C.herdrPrefixFrom('[keys]\n' + lines.join('\n') + '\n').bound;
+  assert.deepEqual(explicit, C.herdrPrefixFrom('').bound, 'herdr\'s defaults are the ones OAK\'s table holds');
+  assert.equal(explicit.f, undefined, 'prefix+f is unbound by default');
+  assert.ok(!/"prefix\+f"/.test(defaults.stdout));
+  // Control: the check refuses a binding with an unknown type.
+  const check = (file) => sp.spawnSync(bin, ['config', 'check'], { env: { ...env, HERDR_CONFIG_PATH: file }, encoding: 'utf8', timeout: 20000 });
+  const bad = path.join(box, 'bad.toml');
+  fs.writeFileSync(bad, '[[keys.command]]\nkey = "prefix+f"\ntype = "not_a_type"\ncommand = "x"\n');
+  assert.notEqual(check(bad).status === 0 && /config: ok/.test(check(bad).stdout), true, 'herdr refuses an unknown binding type');
+  for (const [shape, before, want] of DOCS_KEY_SHAPES) {
+    if (!want.add) continue;
+    const file = path.join(box, 'config.toml');
+    fs.writeFileSync(file, before);
+    assert.equal(C.ensureHerdrDocsKeyConfig(file), 'set', shape);
+    const r = check(file);
+    assert.ok(r.status === 0 && /config: ok/.test(r.stdout), `${shape}: ${r.stdout}${r.stderr}`);
+  }
 });
 
 // --- the server's leaked session identity -------------------------------------------------------------

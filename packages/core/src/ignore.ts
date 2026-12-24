@@ -91,6 +91,9 @@ export interface IgnoreContext {
   /** Excluded, and therefore never recorded. Pass `isDir` for a directory — a `dist/` rule is
    *  directory-only and will not match the path as a file. */
   ignored(file: string, isDir?: boolean): boolean;
+  /** `ignored` for the entries of one directory, by name: the same answers, with the directory's state looked up once
+   *  instead of each entry's path being resolved and remembered (the Bash tree walk asks this of every file). */
+  ignoredIn(dir: string): (name: string, isDir: boolean) => boolean;
 }
 
 const slash = (p: string): string => p.replace(/\\/g, '/');
@@ -434,6 +437,26 @@ export function ignoreContext(opts?: { home?: string | null; gitignore?: boolean
     return { ignored: !rule.negated, rule, matched: abs };
   }
 
+  function ignoredIn(dir: string): (name: string, isDir: boolean) => boolean {
+    // `decideUncached` of `<dir>/<name>`, minus the per-entry resolve: an entry's name holds no separator, so its
+    // resolved path is this prefix plus the name, and its directory state is this one's. A POSIX name with a backslash
+    // in it is the exception (`slash` turns it into a separator), so it takes the per-path route.
+    const probe = slash(path.resolve(dir, '_'));
+    const prefix = probe.slice(0, -1);
+    let st: DirState | null = null;
+    return (name, isDir) => {
+      if (name.includes('\\')) return decide(path.join(dir, name), isDir).ignored;
+      if (!st) {
+        const cut = probe.lastIndexOf('/');
+        st = stateForDir(cut > 0 ? probe.slice(0, cut) : '/');
+      }
+      if (st.excluded) return true;
+      if (!st.layers.length) return false;
+      const rule = matchAt(prefix + name, isDir, st.layers);
+      return !!rule && !rule.negated;
+    };
+  }
+
   return {
     get files() {
       return [...files].sort();
@@ -458,6 +481,7 @@ export function ignoreContext(opts?: { home?: string | null; gitignore?: boolean
     },
     decide,
     ignored: (f, isDir) => decide(f, isDir).ignored,
+    ignoredIn,
   };
 }
 

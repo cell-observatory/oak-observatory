@@ -75,6 +75,70 @@ class DemoTourDriveTest : ObservatoryPlatformTestCase() {
         assertFalse("the tour ended after its last step", tour.running)
     }
 
+    /** Run [cond] on the EDT until it holds, letting the CLI runs and their invokeLater callbacks land meanwhile. */
+    private fun waitFor(what: String, timeoutMs: Long = 60_000, cond: () -> Boolean) {
+        val app = ApplicationManager.getApplication()
+        val until = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < until) {
+            var ok = false
+            if (app.isDispatchThread) {
+                com.intellij.testFramework.PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+                ok = cond()
+            } else app.invokeAndWait { ok = cond() }
+            if (ok) return
+            Thread.sleep(50)
+        }
+        fail("timed out waiting for $what")
+    }
+
+    /** The 0.13.0 trace stops against a real demo: the tracelet and the saved trace open and close with their steps, and
+     *  the export writes only into the demo's scratch folder, which `demo --clean` (Exit Demo) removes. */
+    fun testTheTraceStopsActOnTheDemoAndCleanUp() {
+        if (!cliOnPath()) {
+            println("SKIPPED DemoTourDriveTest: `oak` is not on PATH in this environment")
+            return
+        }
+        val replay = ProcessBuilder("oak", "demo", "--fast", "--no-fleet").directory(work).redirectErrorStream(true).start()
+        val said = replay.inputStream.bufferedReader().readText()
+        assertEquals("the replay ran: $said", 0, replay.waitFor())
+        val demo = ObservatoryCli.demoSessionFrom(said)
+        assertNotNull("the replay named its session: $said", demo)
+        ObservatoryService.getInstance(project).demoSessionOverride = demo
+        val steps = ObservatoryCli.demoTour(work.absolutePath, essentials = false)
+        val ids = steps.map { it.id }
+        val tour = TourController.getInstance(project)
+        val app = ApplicationManager.getApplication()
+        fun goTo(id: String) = app.invokeAndWait {
+            tour.driveForTest(steps)
+            repeat(ids.indexOf(id)) { tour.next() }
+        }
+        goTo("tracelet")
+        waitFor("the tracelet stop") { tour.autoStateForTest() != "waiting" }
+        app.invokeAndWait { assertEquals("satisfied", tour.autoStateForTest()) }
+        val traceletWindow = tour.dialogsForTest().single()
+        assertTrue("it shows the tracelet window", traceletWindow is com.cellobservatory.observatory.ui.TraceletDialog)
+        app.invokeAndWait { tour.next() }
+        assertTrue("moving on closes it", traceletWindow.isDisposed)
+
+        val file = com.cellobservatory.observatory.core.ClaudePaths.demoTracePath(demo!!)!!.toFile()
+        assertFalse(file.exists())
+        goTo("export-trace")
+        waitFor("the export stop") { tour.autoStateForTest() != "waiting" }
+        app.invokeAndWait { assertEquals("satisfied", tour.autoStateForTest()) }
+        assertTrue("the trace is saved in the demo's scratch folder", file.isFile && file.readText().contains("\"oak-trace\""))
+        app.invokeAndWait { tour.next() } // the open stop
+        waitFor("the open stop") { tour.autoStateForTest() != "waiting" }
+        app.invokeAndWait { assertEquals("satisfied", tour.autoStateForTest()) }
+        val traceWindow = tour.dialogsForTest().single()
+        assertTrue("it shows the trace file read-only", traceWindow is com.cellobservatory.observatory.ui.TraceFileDialog)
+        app.invokeAndWait { tour.stop() }
+        assertTrue("ending the tour closes it", traceWindow.isDisposed)
+
+        val clean = ProcessBuilder("oak", "demo", "--clean").directory(work).start()
+        clean.waitFor()
+        assertFalse("Exit Demo removes the saved trace", file.exists())
+    }
+
     /** The demo's own contract: a replay leaves a demo session, and `--clean` removes every trace. */
     fun testDemoReplayAndCleanupAreCompleteFromInsideTheIde() {
         if (!cliOnPath()) {

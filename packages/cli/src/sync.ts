@@ -21,6 +21,9 @@ export interface SyncCliDeps {
   sshReason(stderr: string): string;
   stopSignals: readonly (readonly [NodeJS.Signals, number])[];
   endBySignal(sig: NodeJS.Signals, n: number): void;
+  /** After a POSIX command to `target` failed with `code`: whether the machine was just found to be a Windows host (and
+   *  recorded), as index.ts asks it. */
+  foundWindows(target: string, stderr: string, code: number | null): Promise<boolean>;
   fail(msg: string): never;
   emitJson(v: unknown): void;
   c: Record<'dim' | 'bold' | 'green' | 'red' | 'yellow' | 'cyan', (s: string) => string>;
@@ -55,12 +58,21 @@ function judgeFailure(code: number | null, stderr: string, verb: string, deps: S
 }
 
 /** Start a saved machine's hidden sync command over OAK's own ssh as the usage readings reach it (herdr's target,
- *  MACHINE_PATH, never an interactive shell, `ControlMaster=no` so it never becomes a shared connection's master). */
+ *  MACHINE_PATH, never an interactive shell, `ControlMaster=no` so it never becomes a shared connection's master). On a
+ *  Windows host it runs through the Node bootstrap (core machine-shell.ts), whose request line comes first on stdin,
+ *  before what the caller writes there (a fetch's request). */
 function sshSync(target: string, verb: string, user: string, deps: SyncCliDeps, stdin: boolean, publish = false): ChildProcess {
-  const remote = core().remoteShellCommand(`env PATH="${core().MACHINE_PATH}" CLAUDE_OBSERVATORY_NO_UPDATE_CHECK=1 oak ${verb}${verb === '__sync-inventory' ? ` --json${publish ? ' --publish' : ''}` : ''} --user ${quote(user)}`);
+  const windows = core().machinePlatform(target) === 'windows';
+  const remote = windows ? core().windowsOakCommand() : core().remoteShellCommand(`env PATH="${core().MACHINE_PATH}" CLAUDE_OBSERVATORY_NO_UPDATE_CHECK=1 oak ${verb}${verb === '__sync-inventory' ? ` --json${publish ? ' --publish' : ''}` : ''} --user ${quote(user)}`);
   const child = core().spawnTool('ssh', ['-T', ...deps.sshOpts, '-o', 'ControlMaster=no', target, remote], {
-    stdio: [stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'], direct: true, windowsHide: true, env: core().machineSshEnv(),
+    stdio: [stdin || windows ? 'pipe' : 'ignore', 'pipe', 'pipe'], direct: true, windowsHide: true, env: core().machineSshEnv(),
   });
+  if (windows) {
+    const argv = [verb, ...(verb === '__sync-inventory' ? ['--json', ...(publish ? ['--publish'] : [])] : []), '--user', user];
+    child.stdin?.on('error', () => { /* ssh closed first: its exit says why */ });
+    child.stdin?.write(core().windowsOakRequest({ steps: [{ argv }], env: { CLAUDE_OBSERVATORY_NO_UPDATE_CHECK: '1' } }));
+    if (!stdin) child.stdin?.end();
+  }
   running.add(child);
   child.on('close', () => running.delete(child));
   return child;
@@ -69,9 +81,21 @@ function sshSync(target: string, verb: string, user: string, deps: SyncCliDeps, 
 /** One saved machine's `oak __sync-inventory --json --user <name>`: its stdout, or why there is none (ssh's own
  *  reason when it could not connect, no answer within SYNC_ASK_MS, no `oak` there, or an OAK from before the verb).
  *  `publish` (a run, never a plan): that machine catches its index up first, so its record log holds what it has. An OAK
- *  from before the flag ignores it. */
+ *  from before the flag ignores it. A machine with no record whose POSIX command failed may be a Windows host: asked
+ *  once (deps.foundWindows), then asked again through the bootstrap. */
 function sshInventory(target: string, user: string, deps: SyncCliDeps, publish: boolean): Promise<{ text: string } | SyncAskFailure> {
-  return new Promise((resolve) => {
+  return askInventory(target, user, deps, publish).then(({ answer, stderr, code }) => (healable(answer)
+    ? deps.foundWindows(target, stderr, code).then((found) => (found ? askInventory(target, user, deps, publish).then((r) => r.answer) : answer))
+    : answer));
+}
+
+/** A failure a Windows host's login gives OAK's POSIX command: cmd.exe's exit 255, PowerShell's 1. */
+const healable = (answer: { text: string } | SyncAskFailure): boolean => 'status' in answer && (answer.status === 'unreachable' || answer.status === 'failed');
+
+function askInventory(target: string, user: string, deps: SyncCliDeps, publish: boolean): Promise<{ answer: { text: string } | SyncAskFailure; stderr: string; code: number | null }> {
+  let err = Buffer.alloc(0);
+  let ended: number | null = null;
+  return new Promise<{ text: string } | SyncAskFailure>((resolve) => {
     let child: ChildProcess;
     try {
       child = sshSync(target, '__sync-inventory', user, deps, false, publish);
@@ -81,7 +105,6 @@ function sshInventory(target: string, user: string, deps: SyncCliDeps, publish: 
     }
     const out: Buffer[] = [];
     let size = 0;
-    let err = Buffer.alloc(0);
     child.stdout?.on('data', (d: Buffer) => {
       size += d.length;
       if (size <= SYNC_INVENTORY_MAX) out.push(d);
@@ -102,6 +125,7 @@ function sshInventory(target: string, user: string, deps: SyncCliDeps, publish: 
       resolve(answer);
     };
     const judge = (code: number | null): { text: string } | SyncAskFailure => {
+      ended = code;
       const failed = judgeFailure(code, err.toString('utf8'), '__sync-inventory', deps);
       if (failed) return failed;
       return size > SYNC_INVENTORY_MAX ? { status: 'failed', detail: `its answer was larger than ${SYNC_INVENTORY_MAX / 1024 / 1024} MB` } : { text: Buffer.concat(out).toString('utf8') };
@@ -115,7 +139,7 @@ function sshInventory(target: string, user: string, deps: SyncCliDeps, publish: 
     // A process ssh left behind may hold its stdout open: what it wrote is judged once its pipes have had a second.
     child.on('exit', (code: number | null) => { if (!settled) drain = setTimeout(() => settle(judge(code)), 1000); });
     child.on('close', (code: number | null) => settle(judge(code)));
-  });
+  }).then((answer) => ({ answer, stderr: err.toString('utf8'), code: ended }));
 }
 
 /** One saved machine's `oak __sync-fetch --user <name>`, the request on its stdin: its stdout as it streams, and how
@@ -550,7 +574,10 @@ async function keyFromMachine(label: string, deps: SyncCliDeps): Promise<Buffer>
   if (!m) deps.fail(`no saved machine "${label}" — see \`oak machine list\``);
   if (!m.target || m.target.startsWith('-')) deps.fail(`${label}'s ssh target is not one OAK runs`);
   const user = userOrFail(deps);
-  const answer = await new Promise<{ text: string } | SyncAskFailure>((resolve) => {
+  let err = Buffer.alloc(0);
+  let ended: number | null = null;
+  const ask = (): Promise<{ text: string } | SyncAskFailure> => new Promise<{ text: string } | SyncAskFailure>((resolve) => {
+    err = Buffer.alloc(0);
     let child: ChildProcess;
     try {
       child = sshSync(m.target, '__sync-key', user, deps, false);
@@ -560,7 +587,6 @@ async function keyFromMachine(label: string, deps: SyncCliDeps): Promise<Buffer>
     }
     const out: Buffer[] = [];
     let size = 0;
-    let err = Buffer.alloc(0);
     // Read up to SYNC_KEY_ANSWER_MAX and no further: an answer past it is refused at once, not read until the timeout.
     child.stdout?.on('data', (d: Buffer) => {
       size += d.length;
@@ -579,9 +605,13 @@ async function keyFromMachine(label: string, deps: SyncCliDeps): Promise<Buffer>
     child.on('error', (e: Error) => { clearTimeout(timer); resolve({ status: 'unreachable', detail: e.message }); });
     child.on('close', (code: number | null) => {
       clearTimeout(timer);
+      ended = code;
       resolve(judgeFailure(code, err.toString('utf8'), '__sync-key', deps) ?? { text: Buffer.concat(out).toString('utf8') });
     });
   });
+  // A machine with no record whose POSIX command failed may be a Windows host: asked once, then asked again.
+  let answer = await ask();
+  if (healable(answer) && await deps.foundWindows(m.target, err.toString('utf8'), ended)) answer = await ask();
   if (!('text' in answer)) deps.fail(`could not read the backup key from ${label}: ${statusLine(answer)}`);
   let o: { syncKey?: number; key?: string | null; shared?: boolean };
   try {

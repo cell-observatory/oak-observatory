@@ -4,7 +4,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-phase2-app-'));
 process.env.HOME = home; process.env.CLAUDE_CONFIG_DIR = path.join(home, '.claude'); process.env.CODEX_HOME = path.join(home, '.codex');
 // herdr too: every call this probe makes is faked, and anything that slips past a fake meets a socket that
 // does not exist — never the person's live server, which a probe run from a herdr pane otherwise names.
-for (const key of ['HERDR_PANE_ID', 'HERDR_TAB_ID', 'HERDR_WORKSPACE_ID', 'HERDR_ENV', 'HERDR_BIN_PATH', 'HERDR_SESSION']) delete process.env[key];
+for (const key of Object.keys(process.env).filter(k => k.startsWith('HERDR_'))) delete process.env[key];
 process.env.HERDR_SOCKET_PATH = path.join(home, 'no-herdr.sock'); process.env.XDG_CONFIG_HOME = path.join(home, '.config');
 const realCore = require(repo + '/packages/core/dist');
 const tui = require(repo + '/packages/tui/dist');
@@ -33,6 +33,16 @@ const prompts = [], forwarded = [], viewRequests = [], starts = [], deleted = []
 // Each CLI verb the app ran through its backend, and its answer: none, unless a sync check sets sync's state, which
 // `oak sync status --json` answers; the sync verbs answer as the CLI does.
 const cliRuns = [];
+// The tracelet check's reads (when each began) and its answer, which turns into a copy's partway through.
+const traceletReads = [];
+let traceletCopyOf = null;
+const traceletAnswer = () => ({ session: 'claude-conversation', dir: '/fixture/tracelet', limit: 200,
+  ...(traceletCopyOf ? { source: { kind: 'replica', machine: traceletCopyOf, host: 'abc123abc123' } } : {}), sections: {
+    activity: { entries: [{ ts: 1, kind: 'prompt', label: '#0', promptText: 'Synthetic ask' }], total: 1, truncated: 0 },
+    edits: { entries: [{ id: 3, ts: 2, tool: 'Edit', file: '/workspace/example.txt', status: 'pending' }], total: 1, truncated: 0 },
+    logs: { entries: [], total: 0, truncated: 0 },
+    versions: { entries: [{ ts: 2, file: '/workspace/example.txt', hash: 'ef'.repeat(32), size: 5, edit: 3 }], total: 1, truncated: 0 },
+    sync: { copy: traceletCopyOf ? { machine: traceletCopyOf, host: 'abc123abc123' } : null, generation: null, generationMarked: false, lastSyncMs: null } } });
 // The conflict's copy, on disk for the inbox check, whose first way out opens it.
 const conflictCopy = process.env.OAK_APP_FIX_CHECK === 'sync-inbox' ? path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'oak-probe-sync-')), 'm.md') : null;
 if (conflictCopy) fs.writeFileSync(conflictCopy, 'one\nright\n');
@@ -154,6 +164,8 @@ const tool = (name, { exit = 0, hold = false, missing = false, exits = false } =
 };
 // A copy too large for OSC 52 goes to the system's tools only on a terminal of this machine, which these checks decide.
 if (check?.startsWith('copy-')) for (const k of ['SSH_CONNECTION', 'SSH_TTY', 'WSL_DISTRO_NAME', 'WSLENV']) delete process.env[k];
+// The app reads the clipboard's reach once, at start: a run over ssh would otherwise take Ctrl+V for the remote hint.
+if (check === 'session-docs-paste') for (const k of ['TMUX', 'SSH_CONNECTION', 'SSH_TTY', 'WSL_DISTRO_NAME', 'WSLENV']) delete process.env[k];
 if (check?.startsWith('copy-remote')) process.env.SSH_CONNECTION = '192.0.2.1 50000 192.0.2.2 22';
 // A keep fails here as one the store refuses does (copy-remote-ready).
 const keepFailed = 'keep failed: the store is locked by another oak process';
@@ -163,6 +175,34 @@ backend.createBackend = () => ({ close() {}, watcherMode: () => 'native', update
   // `oak sync now` in the sync-options check runs until it is stopped, as an hour-long run does: its signal answers it.
   run: async (args, machine, opts) => {
     cliRuns.push(args);
+    if (check === 'tracelet') {
+      // `oak tracelet --session <id> --json`, as a session's own reads, or as a copy's once the check says it is one.
+      if (args[0] === 'tracelet') { traceletReads.push(Date.now()); return JSON.stringify(traceletAnswer()); }
+      if (args[0] === 'open') return JSON.stringify({ source: { kind: 'session-store', title: 'Fixture session', store: '/fixture/tracelet', replica: null, exportedAt: '2026-01-01', tool: 'oak-fixture' },
+        files: [], edits: [], prompts: [{ index: 0, text: 'Synthetic ask' }], actions: [], secrets: [], errors: [] });
+      if (args[0] === 'export' && args.includes('--preview')) return JSON.stringify({ counts: { edits: 1 }, sizeBytes: 64, dropped: [], errors: [], secrets: [] });
+    }
+    if (check === 'shared-traces' || check === 'shared-traces-open') {
+      if (args[0] === 'export' && args.includes('--preview')) return JSON.stringify({
+        counts: { edits: 1 }, sizeBytes: 421, dropped: ['size limit: synthetic section'], errors: [],
+        secrets: [{ kind: 'api-key', section: 'prompts', index: 0, field: 'text', preview: 'sk-…' }],
+      });
+      if (args[0] === 'export') {
+        fs.writeFileSync(args[args.indexOf('--out') + 1], '{"format":"oak-trace"}');
+        return '';
+      }
+      if (args[0] === 'summary') return '# Synthetic review summary\n';
+      if (args[0] === 'open') {
+        if (args[1].endsWith('refused.json')) throw new Error('oak: invalid JSON in trace file');
+        return JSON.stringify({
+          source: { kind: 'trace-file', title: 'Shared fixture', path: args[1], exportedAt: '2026-01-01', tool: 'oak-fixture' },
+          files: [{ path: 'example.txt', added: 1, removed: 1, edits: [12] }],
+          edits: [{ n: 12, op: 'modify', added: 1, removed: 1, diff: '@@ -1 +1 @@\n-old\n+new\x1b[31m' }],
+          prompts: [{ index: 0, text: 'Synthetic ask' }], actions: [{ tool: 'Read', target: 'example.txt' }],
+          secrets: [{ kind: 'api-key', section: 'prompts', index: 0, field: 'text', preview: 'sk-…' }], errors: [],
+        });
+      }
+    }
     if (check === 'sync-options' && args.join(' ') === 'sync now' && !cliRuns.some(a => a.join(' ') === 'sync now' && a !== args)) {
       return new Promise((resolve) => opts?.signal?.addEventListener('abort', () => resolve('cancelled')));
     }
@@ -170,14 +210,26 @@ backend.createBackend = () => ({ close() {}, watcherMode: () => 'native', update
   },
   ...(check === 'copy-remote-ready' ? { mutate: async () => ({ ok: false, json: null, err: keepFailed }) } : {}),
   // The conversation search the palette's last row runs (`oak search`): one hit.
-  ...(check === 'tab-keys-overlays' ? { run: async (args) => args[0] === 'search' ? JSON.stringify({ hits: [{ session: 'working', title: 'Run checks',
+  ...(check === 'tab-keys-overlays' ? { run: async (args, machine) => args[0] === 'search' ? JSON.stringify({ hits: machine ? [] : [{ session: 'working', title: 'Run checks',
     agent: 'claude', ts: Date.now(), prompt: 'Run checks', snippet: 'the checks', where: 'prompt' }] }) : '' } : {}) });
 // Every interval the app starts, by its period: the poll's comes from `--tick` or the saved preference.
 const intervals = [];
 // A Claude Code session's identity in the app's own environment: the herdr tab's client must not carry it.
 if (check === 'identity') Object.assign(process.env, { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'fixture-session', CLAUDE_CODE_USE_BEDROCK: '1' });
 if (check?.startsWith('tick-')) { const every = global.setInterval; global.setInterval = (fn, ms, ...rest) => { intervals.push(ms); return every(fn, ms, ...rest); }; }
-const core = { ...realCore, takeAgentSetupNotice: () => null, readPrefs: () => ({ color: 'none', glyphs: 'ascii', layout: { active: 'observatory' }, ...(check === 'tick-pref' ? { refreshSeconds: 5 } : {}) }), writePrefs: p => saves.push(p),
+const docsFile = path.join(home, 'session-notes.md');
+if (check?.startsWith('session-docs')) fs.writeFileSync(docsFile, '# Synthetic session notes\n\n' + 'Search this paragraph.\n'.repeat(100));
+const docsReads = [];
+let docsPrefix = 'ctrl+b';
+const docsLayout = { kind: 'split', dir: 'h', ratio: .3, first: { kind: 'pane', id: 'obs-sessions', view: 'sessions-nav' },
+  second: { kind: 'pane', id: 'obs-detail', view: 'session-detail' } };
+const core = { ...realCore, takeAgentSetupNotice: () => null, readPrefs: () => ({ color: 'none', glyphs: 'ascii', layout: { active: 'observatory', ...(check?.startsWith('docs-migration') ? { version: realCore.LAYOUT_VERSION, tabs: { observatory: { root: docsLayout, docsAdded: check.endsWith('closed') } } } : {}) }, ...(check === 'tick-pref' ? { refreshSeconds: 5 } : {}) }), writePrefs: p => saves.push(p),
+  ...(check?.startsWith('session-docs') ? {
+    herdrPrefix: () => realCore.herdrPrefixFrom(`[keys]\nprefix = ${JSON.stringify(docsPrefix)}`),
+    listSessionDocs(session) { docsReads.push(session); return { ok: true, title: session, agent: 'claude', cwd: home,
+      files: [{ file: docsFile, ts: 1 }], sources: [docsFile] }; },
+    listSessionTranscripts: () => ({ subagents: [], sideChats: [] }), sessionHere: () => true, sessionReplica: () => null,
+  } : {}),
   findHerdrBin: () => check === 'fallback' ? null : '/fake/herdr',
   herdrInstallPath: (userHome, platform) => { assert.equal(userHome, os.homedir()); assert.equal(platform, process.platform); return '/fixture/herdr.exe'; },
   startAgentSession: (kind, cwd) => { starts.push({ kind, cwd }); throw Error('outer tabs must not start agents'); },
@@ -269,26 +321,233 @@ const bands = () => {
     if (open < 0) continue;
     const text = plain(line.slice(open + 4, line.indexOf('\x1b[27m', open)));
     const from = textwidth.displayWidth(plain(line.slice(0, open))) + 1;
+    // Docs' selected tab/list row uses inverse video too; it is not a drag-selection band.
+    const tab = state?.tabs[state.activeTab];
+    const docs = tab?.root && tui.resolveZoomedTree(tab.root, { x: 0, y: 0, w: process.stdout.columns, h: process.stdout.rows - 4 },
+      tab.treeFocus, tab.treeZoom).placements.filter(p => p.view === 'docs');
+    if (docs && docs.some(p => from - 1 >= p.rect.x && from - 1 < p.rect.x + p.rect.w)) continue;
     out[Number(row)] = { from, to: from + textwidth.displayWidth(text) - 1, text: text.trimEnd() };
   }
   return out;
 };
 /** Where `text` is painted, 1-based as the mouse reports it, on the first row where it starts at a 0-based column `where` accepts. */
 const at = (text, where = () => true) => {
-  const row = lastFrame.findIndex(line => { const c = line.indexOf(text); return c >= 0 && where(c); });
-  assert.ok(row >= 0, `"${text}" is painted:\n${lastFrame.join('\n')}`);
-  return { row: row + 1, col: lastFrame[row].indexOf(text) + 1 };
+  const lines = lastFrame.map(line => tui.stripSgr(line));
+  const row = lines.findIndex(line => { const c = line.indexOf(text); return c >= 0 && where(textwidth.displayWidth(line.slice(0, c))); });
+  assert.ok(row >= 0, `"${text}" is painted:\n${lines.join('\n')}`);
+  return { row: row + 1, col: textwidth.displayWidth(lines[row].slice(0, lines[row].indexOf(text))) + 1 };
 };
 const masterCols = Math.floor(140 * 0.3); // the Observatory master's width at 140 columns; the conversation starts past it
+const serveWorker = backend.createServeWorker;
+backend.createServeWorker = (...args) => {
+  const worker = serveWorker(...args);
+  return { ...worker, request(views, args) {
+    if (check?.startsWith('session-docs') && views.includes('docs-list')) {
+      const session = args[args.indexOf('--session') + 1];
+      return Promise.resolve(JSON.stringify({ 'docs-list': { session, listed: core.listSessionDocs(session),
+        store: { copy: null }, transcripts: core.listSessionTranscripts() } }));
+    }
+    return worker.request(views, args);
+  } };
+};
 (async () => {
   tui.runTui(core, ['--session','claude-conversation','--no-server', ...(check?.startsWith('once') ? ['--once'] : []), ...(check === 'fixed-tabs' ? ['--native', 'unused-command'] : []),
     ...(check === 'tick-flag' ? ['--tick', '7'] : []), ...(check === 'sync-stamp' ? ['--tick', '1'] : [])], () => 'claude-conversation');
+  // Until the first frame: `--once` paints once its Docs reads settle, which a loaded machine can take well past one wait.
   await wait();
+  for (const end = Date.now() + 10000; !state && Date.now() < end;) await wait();
   assert.equal(active(), 'observatory'); assert.equal(spawns.length, 0, 'lazy native startup');
   if (check) {
-    if (check?.endsWith('tab-labels')) {
-      const master = lastFrame.map(line => line.slice(0, masterCols)).join('\n');
-      assert.match(master, /Fix the demo/);
+    if (check === 'docs-summary-jump') {
+      await key('d');
+      await key('\x1b[17~');
+      const view = state.docs['obs-docs'].view;
+      view.observatory.push({ id: 'pending', label: 'Pending edits · 1 in 1 files', lines: [], items: [],
+        jump: { session: 'claude-conversation', tab: 'review' } });
+      view.cursor = tui.chooserItems(view).findIndex(i => i.kind === 'summary');
+      await key('\x1bo');
+      assert.equal(active(), 'review'); assert.equal(state.session, 'claude-conversation');
+      await key('\x1b[12~'); // F2, then focus Docs again.
+      await key('\x1b[17~');
+      const docs = state.docs['obs-docs'].view;
+      docs.observatory[0].jump.tab = 'observatory';
+      docs.observatory[0].jump.agentId = 'fixture-worker';
+      docs.cursor = tui.chooserItems(docs).findIndex(i => i.kind === 'summary');
+      await key('\x1bo');
+      assert.equal(active(), 'observatory');
+      assert.equal(state.scopeWorker.session, 'claude-conversation');
+      assert.equal(state.scopeWorker.agentId, 'fixture-worker');
+      assert.equal(state.tabs[state.activeTab].treeFocus, 'obs-detail', 'the conversation takes focus');
+      fs.writeSync(2, `PASS: ${check}\n`); process.emit('exit', 0); return;
+    }
+    if (check === 'session-docs') {
+      const doc = () => state.docs['obs-docs'];
+      assert.match(doc().message, /No session is pinned/);
+      await key('d');
+      assert.equal(docsReads.at(-1), 'claude-conversation');
+      await key('\x1b[17~'); // F6 focuses Docs.
+      assert.equal(state.tabs[state.activeTab].treeFocus, 'obs-docs');
+      await key('\r');
+      assert.equal(tui.activeDocsTab(doc().view).view.kind, 'file');
+      await key('j'); assert.ok(tui.activeDocsTab(doc().view).scroll > 0);
+      docsPrefix = 'ctrl+f'; await key('\x06');
+      assert.equal(tui.activeDocsTab(doc().view).search, undefined, 'configured herdr prefix wins over find');
+      assert.match(state.status, /herdr prefix/); docsPrefix = 'ctrl+b';
+      await key('\x06'); await key('paragraph'); // ctrl+f find
+      assert.equal(tui.activeDocsTab(doc().view).search.query, 'paragraph');
+      const tree = JSON.stringify(state.tabs[state.activeTab].root);
+      await key('.m[');
+      assert.equal(tui.activeDocsTab(doc().view).search.query, 'paragraph.m[', 'typing in find: printable keys are its text');
+      assert.equal(JSON.stringify(state.tabs[state.activeTab].root), tree, 'no pane command ran');
+      assert.ok(!state.tabs[state.activeTab].treeMinimized?.has('obs-docs'));
+      await key('\x1bOQ'); assert.equal(active(), 'observatory', 'F2 still OAK\'s while typing');
+      await key('\x1b'); await key('c');
+      assert.equal(copied().at(-1), docsFile, 'copy path reaches the shared controller');
+      const plus = at(' + ', c => c > 100);
+      await mouse(0, plus); await mouse(0, plus, true);
+      assert.equal(tui.activeDocsTab(doc().view).view.kind, 'chooser', 'the mouse reaches the pane-local tab strip');
+      // The list filters as you type: `m`, `v`, `.` and `-` are its text once typing starts, not OAK's pane commands.
+      await key('notes.m-v');
+      assert.equal(doc().view.filter, 'notes.m-v');
+      assert.ok(!state.overlay && !state.tabs[state.activeTab].treeMinimized?.has('obs-docs'), 'no view picker, no minimize');
+      await key('\x7f'.repeat(4));
+      assert.equal(doc().view.filter, 'notes');
+      await key('\x1b'); assert.equal(doc().view.filter, '');
+      await key(':'); assert.ok(state.overlay, 'with no filter typed, : is still the palette'); await key('\x1b');
+      await key('\r');
+      const root = state.tabs[state.activeTab].root;
+      await key('>'); assert.notDeepEqual(state.tabs[state.activeTab].root, root, 'OAK resizes instead of hiding Docs');
+      await key(':'); assert.ok(state.overlay, 'the palette wins'); await key('\x1b');
+      await key('v'); assert.match(state.overlay.title, /what should this pane show/); await key('\x1b');
+      await key('m'); assert.ok(state.tabs[state.activeTab].treeMinimized.has('obs-docs'));
+      await key('m'); assert.ok(!state.tabs[state.activeTab].treeMinimized.has('obs-docs'));
+      docsPrefix = 'f3'; await key('\x1bOR'); assert.equal(active(), 'review', 'F3 wins even when herdr uses it as its prefix'); docsPrefix = 'ctrl+b';
+      await key('\x1bOQ'); await key('\t'); assert.equal(active(), 'review', 'Tab changes the OAK tab');
+      await key('\x1bOQ'); await key('\x1bOS'); // master
+      await key('\x1b[B');
+      const first = doc().view.title;
+      await new Promise(r => setTimeout(r, 500));
+      assert.equal(doc().view.title, first, 'moving the master cursor does not move the pinned docs');
+      await key('d'); assert.equal(docsReads.at(-1), state.scopeWorker.session, 'a new pin retargets docs');
+      // The Observatory's own filter takes every typed character, window keys included.
+      await key('\x1b[15~'); const before = JSON.stringify(state.tabs[state.activeTab].root);
+      await key('/'); await key('zm.<_[');
+      assert.equal(state.filter, 'zm.<_[', 'the filter takes z, m, ., <, _ and [ as text');
+      assert.equal(JSON.stringify(state.tabs[state.activeTab].root), before, 'no window command ran');
+      assert.ok(!state.tabs[state.activeTab].treeZoom && !state.tabs[state.activeTab].treeMinimized?.size, 'nothing zoomed or minimized');
+      await key('\x1b');
+      await key('\x1b[17~'); await key('\x11');
+      assert.match(state.status, /press ctrl\+q again to exit/);
+      assert.ok(!doc().view.collapsed, 'quit is not a docs hide');
+    } else if (check === 'session-docs-paste') {
+      const doc = () => state.docs['obs-docs'];
+      const paste = text => key('\x1b[200~' + text + '\x1b[201~');
+      let clipboard = '', reads = 0;
+      clipTools[pasteTool] = () => {
+        reads++;
+        const { EventEmitter } = require('events'), child = new EventEmitter(); child.stdout = new EventEmitter();
+        queueMicrotask(() => { child.stdout.emit('data', Buffer.from(clipboard)); child.emit('exit', 0); });
+        return child;
+      };
+      await key('d'); await key('\x1b[17~'); await key('\r'); await key('\x06');
+      await paste('Search\tthis');
+      assert.equal(tui.activeDocsTab(doc().view).search.query, 'Search this');
+      clipboard = ' paragraph'; await key('\x16');
+      assert.equal(tui.activeDocsTab(doc().view).search.query, 'Search this paragraph');
+      await key('\x1b');
+      const before = tui.activeDocsTab(doc().view), asked = reads;
+      await paste('>exT\r\x03'); await key('\x16');
+      assert.deepEqual(tui.activeDocsTab(doc().view), before, 'paste cannot run document commands');
+      assert.equal(reads, asked, 'Ctrl+V without a text field never reads the clipboard');
+      const plus = at(' + ', c => c > 100);
+      await mouse(0, plus); await mouse(0, plus, true);
+      await paste('session'); clipboard = '-notes'; await key('\x16');
+      assert.equal(doc().view.filter, 'session-notes');
+      // The export field uses the same insertion door, and Enter is never synthesized from pasted newlines.
+      doc().view.save = { file: '', lines: [], scroll: 0, overwrites: false };
+      await paste('saved'); clipboard = '.json'; await key('\x16');
+      assert.equal(doc().view.save.file, 'saved.json');
+      assert.ok(!cliRuns.some(args => args[0] === 'export' && args.includes('--out')));
+    } else if (check === 'session-docs-select') {
+      delete process.env.TMUX; // inside tmux the copy goes through `tmux load-buffer`; this reads the escape
+      const doc = () => state.docs['obs-docs'];
+      await key('d'); await key('\x1b[17~'); await key('\r'); // pin, F6 focuses Docs, open the file
+      assert.equal(tui.activeDocsTab(doc().view).view.kind, 'file');
+      // A drag from the heading's first cell to the paragraph two rows down, let go far left over another pane: Docs
+      // keeps the motion and the release, held to its own text (the release's column is its first).
+      const head = at('Synthetic session notes');
+      await mouse(0, head);
+      await mouse(32, { row: head.row + 2, col: head.col + 5 });
+      await mouse(0, { row: head.row + 2, col: 3 }, true);
+      assert.equal(copied().at(-1), '# Synthetic session notes\n\nS', 'the markdown behind the selection');
+      assert.equal(state.toast?.text, 'copied 3 lines');
+      // OAK's Ctrl+C copies the Docs selection (and ends it) before it is OAK's quit.
+      const n = copied().length;
+      await key('\x03');
+      assert.equal(copied().length, n + 1);
+      assert.equal(copied().at(-1), '# Synthetic session notes\n\nS');
+      assert.doesNotMatch(state.status, /again to exit/);
+      // Shift+arrows reach Docs (no OAK key takes them) and select from the page's top left; Esc reaches it and clears.
+      await key('\x1b[1;2B');
+      assert.deepEqual(tui.activeDocsTab(doc().view).select?.head, { row: 1, col: 0 });
+      await key('\x1b');
+      assert.equal(tui.activeDocsTab(doc().view).select, undefined);
+      assert.equal(tui.activeDocsTab(doc().view).view.kind, 'file', 'Esc was spent on the selection');
+      await key('\x03');
+      assert.equal(copied().length, n + 1, 'nothing left to copy');
+      assert.match(state.status, /press ctrl\+c again to exit/);
+    } else if (check === 'docs-migration' || check === 'docs-migration-closed') {
+      const tab = state.tabs[state.activeTab];
+      assert.equal(tui.leafViews(tab.root).includes('docs'), check === 'docs-migration');
+      if (check === 'docs-migration') {
+        assert.equal(saves.length, 0, 'starting OAK writes no prefs');
+        await key('\x1b[17~'); await key(':close pane'); await key('\r');
+        assert.ok(!tui.leafViews(tab.root).includes('docs'));
+        const parsed = realCore.parsePrefs(saves.at(-1)).layout.tabs.observatory;
+        assert.equal(parsed.docsAdded, true);
+        assert.ok(!tui.leafViews(tui.addDocsPane(tui.parseTree(parsed.root), parsed.docsAdded)).includes('docs'));
+      }
+    } else if (check === 'shared-traces' || check === 'shared-traces-open') {
+      const file = path.join(home, 'edited trace.json');
+      await key('\x1bOR');
+      if (check === 'shared-traces') {
+        // A real key sequence through the palette and to the backend, with only the CLI transport faked.
+        await key(':export\r');
+        assert.match(state.overlay?.title ?? '', /Export preview/);
+        assert.match(state.overlay?.head ?? '', /oak-trace-claude-c\.json/);
+        assert.match(lastFrame.join('\n'), /Likely secret · api-key · prompts\[0\]\.text · sk-…/);
+        assert.equal(cliRuns.filter(args => args[0] === 'export').length, 1);
+        await key('\x1b');
+        assert.equal(cliRuns.filter(args => args[0] === 'export').length, 1, 'cancelling kept the preview read-only');
+        await key(':export\r');
+        await key('\x15' + `\x1b[200~${file}\x1b[201~` + '\r');
+        assert.match(state.status, /wrote .*edited trace\.json/);
+        assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).format, 'oak-trace');
+        await key(':summary\r');
+        const summary = path.join(home, 'summary.md');
+        await key('\x15' + `\x1b[200~${summary}\x1b[201~` + '\r');
+        assert.equal(fs.readFileSync(summary, 'utf8'), '# Synthetic review summary\n');
+        assert.deepEqual(cliRuns.find(args => args[0] === 'summary'), ['summary', '--session', 'claude-conversation', '--markdown']);
+      }
+      await key(`:open ${file}\r`);
+      assert.match(lastFrame.join('\n'), /Read from a file[\s\S]*oak-fixture[\s\S]*example\.txt[\s\S]*Synthetic ask[\s\S]*Actions/);
+      const edit = state.overlay.lines.findIndex(line => line.includes('#12'));
+      await key('\x1b[B'.repeat(edit) + '\r');
+      assert.match(state.overlay?.title ?? '', /Diff · edit #12 · Read-only/);
+      assert.match(state.overlay?.lines.join('\n') ?? '', /new/);
+      await key('au');
+      assert.equal(state.confirm, null, 'decisions cannot escape the file viewer');
+      await key('\x1b');
+      assert.match(state.overlay?.title ?? '', /Read from a file/);
+      await key('\x1b');
+      await key(':open refused.json\r');
+      assert.match(state.status, /oak: invalid JSON in trace file/);
+    } else if (check?.endsWith('tab-labels')) {
+      // A loaded runner may still show "connecting…" here: wait for the sessions to paint before reading them.
+      const read = () => lastFrame.map(line => line.slice(0, masterCols)).join('\n');
+      for (const deadline = Date.now() + 8000; Date.now() < deadline && !(/Fix the demo/.test(read()) && /My checks/.test(read()));) await wait();
+      const master = read();
+      assert.match(master, /Fix the demo/, `the sessions did not paint:\n${master}`);
       assert.match(master, /My checks/);
       assert.match(master, /Waiting for prompt/);
       assert.match(master, /Remote review/);
@@ -714,15 +973,15 @@ const masterCols = Math.floor(140 * 0.3); // the Observatory master's width at 1
       await key('n'); assert.equal(state.confirm, null); await key('\x1b');
       // An options entry and the help's filter close with their text too, empty or not.
       await key(F.review); await key('o'); await key('\x1b[B'); await key('\r');
-      assert.match(state.overlay?.title ?? '', /^Store: _ +— +enter saves · esc cancels$/, 'control: the store entry is open, empty');
+      assert.match(state.overlay?.title ?? '', /^Tracelets folder: _ +— +enter saves · esc cancels$/, 'control: the tracelets folder entry is open, empty');
       await key(F.observatory); assert.equal(active(), 'observatory'); assert.equal(state.overlay, null, 'the empty entry closed');
       await key(F.review); await key('o'); await key('\x1b[B'); await key('\r');
-      await key('x'); assert.match(state.overlay?.title ?? '', /^Store: x_ /, 'control: the entry holds x');
+      await key('x'); assert.match(state.overlay?.title ?? '', /^Tracelets folder: x_ /, 'control: the entry holds x');
       await key(F.observatory);
       assert.equal(active(), 'observatory'); assert.equal(state.overlay, null, 'the entry closed, its text typed');
       assert.doesNotMatch(lastFrame.join('\n'), /options {2}— {2}↑↓ move/, 'and the options with it');
       await key(F.review); await key('o'); await key('\x1b[B'); await key('\r');
-      assert.match(state.overlay?.title ?? '', /^Store: _ /, 'opened again, the entry is empty: the x went with it, unsaved');
+      assert.match(state.overlay?.title ?? '', /^Tracelets folder: _ /, 'opened again, the entry is empty: the x went with it, unsaved');
       await key('\x1b'); await key('\x1b'); assert.doesNotMatch(lastFrame.join('\n'), /options {2}— {2}↑↓ move/, 'control: esc, esc closed them');
       await key('?'); await key('/'); await key('e'); assert.match(state.overlay?.title ?? '', /\/e_ filters/, "control: the help's filter holds e");
       await key(F.observatory);
@@ -736,7 +995,7 @@ const masterCols = Math.floor(140 * 0.3); // the Observatory master's width at 1
       await key('?'); assert.match(state.overlay?.title ?? '', /esc or \? to close/, 'the key after it is Review\'s'); await key('\x1b');
       state.views.sessions.sessions[1].attention = null;
       await key(':'); await key('zqxj'); await key('\r'); await wait();
-      assert.match(state.overlay?.title ?? '', /1 matching ask/, 'control: the search results are open');
+      assert.match(state.overlay?.title ?? '', /1 matching session/, 'control: the search results are open');
       await key(F.observatory); assert.equal(active(), 'observatory'); assert.equal(state.overlay, null, 'the results closed');
       await key('?'); assert.match(state.overlay?.title ?? '', /esc or \? to close/, 'the key after them is the Observatory\'s'); await key('\x1b');
       // The reply box keeps its draft, and its focus, across the tabs.
@@ -826,6 +1085,83 @@ const masterCols = Math.floor(140 * 0.3); // the Observatory master's width at 1
       assert.ok(state.views, 'and the Observatory its views');
       assert.match(state.status, /^answer the pending question first/);
       state.confirm = null;
+    } else if (check?.startsWith('tab-keys-newer-')) {
+      const F1 = '\x1bOP', F2 = '\x1bOQ', F3 = '\x1bOR';
+      await key('d');
+      const pinned = () => state.observatory.details['obs-detail'].selection.session;
+      const review = () => state.tabs.find(t => t.id === 'review').session;
+      assert.equal(pinned(), 'claude-conversation');
+      await key(F1);
+      currentPane = data.observatory.machines[1].snapshot.panes[0];
+      let release; paneGate = new Promise(resolve => { release = resolve; });
+      await key(check === 'tab-keys-newer-review' ? F3 : F2);
+      assert.equal(active(), check === 'tab-keys-newer-review' ? 'review' : 'observatory');
+      if (check === 'tab-keys-newer-pin') await key('d');
+      else if (check === 'tab-keys-newer-mouse') {
+        const title = at('Fix the demo', c => c < masterCols);
+        await mouse(0, title); await mouse(0, title, true);
+      } else await key('\x1b[B');
+      const chosen = [pinned(), review(), state.scopeWorker?.session];
+      assert.notEqual(review(), 'remote-done', 'the newer choice is different from the delayed pane');
+      release(); paneGate = null; await wait(); await wait();
+      assert.deepEqual([pinned(), review(), state.scopeWorker?.session], chosen, 'newer explicit pin or navigation wins');
+    } else if (check === 'tab-keys-follow') {
+      // From the herdr tab, F2 and F3 raise the Observatory and Review at once and then show the session in herdr's focused
+      // pane, as herdr's prefix then M and V do: on the machine that runs it. A shell (no session) leaves each tab as it
+      // was; so does a tab key pressed before herdr answers, and an answer that comes after a later press's; from another
+      // tab they only switch.
+      const F1 = '\x1bOP', F2 = '\x1bOQ', F3 = '\x1bOR';
+      const local = data.observatory.machines[0], remote = data.observatory.machines[1];
+      const working = local.snapshot.panes[1], remoteDone = remote.snapshot.panes[0];
+      const pinned = () => state.scopeWorker?.session ?? null;
+      const review = () => state.tabs.find(t => t.id === 'review').session;
+      await key(F1);
+      currentPane = working;
+      await key(F2); await wait();
+      assert.equal(active(), 'observatory');
+      assert.deepEqual([pinned(), state.scopeWorker.machineId], ['working', local.id]);
+      // F3 on another pane: Review on its session, read where it runs; the pin stays.
+      currentPane = remoteDone;
+      await key(F1); await key(F3); await wait();
+      assert.equal(active(), 'review');
+      assert.deepEqual([review(), state.session, state.reviewMachine?.label], ['remote-done', 'remote-done', 'build-box']);
+      assert.equal(pinned(), 'working');
+      await key(F1); await key(F2); await wait();
+      assert.deepEqual([pinned(), state.scopeWorker.machineId], ['remote-done', remote.id]);
+      currentPane = working;
+      await key(F1); await key(F3); await wait();
+      assert.deepEqual([review(), state.session, state.reviewMachine], ['working', 'working', undefined], 'a pane on this machine is reviewed here');
+      // herdr's prefix then M pins on the machine that runs the session too (it used to pin this machine's empty copy).
+      currentPane = remoteDone;
+      await key(F1); await key('\x02M'); await wait();
+      assert.deepEqual([pinned(), state.scopeWorker.machineId], ['remote-done', remote.id]);
+      // A shell: each tab as it was.
+      currentPane = { ...local.snapshot.panes[2], agent_session: null };
+      await key(F1); await key(F2); await wait();
+      assert.deepEqual([active(), pinned()], ['observatory', 'remote-done']);
+      await key(F1); await key(F3); await wait();
+      assert.deepEqual([active(), review()], ['review', 'remote-done'], 'Review followed the last pin (prefix then M)');
+      // herdr answers after another tab key: nothing moves.
+      currentPane = working;
+      await key(F1); let release; paneGate = new Promise(resolve => { release = resolve; });
+      await key(F2); assert.equal(active(), 'observatory', 'raised at once, before herdr answers');
+      await key(F1);
+      release(); paneGate = null; await wait(); await wait();
+      assert.deepEqual([active(), pinned()], ['herdr', 'remote-done']);
+      // Two F2s: the first's answer, arriving after the second's, is not used.
+      let releaseFirst; paneGate = new Promise(resolve => { releaseFirst = resolve; });
+      await key(F2); await key(F1); paneGate = null;
+      currentPane = remoteDone;
+      await key(F2); await wait();
+      assert.equal(pinned(), 'remote-done');
+      currentPane = working; // what the first press is answered
+      releaseFirst(); await wait(); await wait();
+      assert.equal(pinned(), 'remote-done', 'the later press wins');
+      // From another tab, F2 and F3 only switch: herdr is not asked.
+      const asked = requests.filter(r => r.method === 'pane.current').length;
+      await key(F3); await wait(); await key(F2); await wait();
+      assert.equal(requests.filter(r => r.method === 'pane.current').length, asked);
+      assert.deepEqual([pinned(), review()], ['remote-done', 'remote-done']);
     } else if (check === 'fixed-tabs') {
       assert.deepEqual(state.tabs.map(tab => tab.id), ['herdr', 'observatory', 'review']);
       assert.doesNotMatch(lastFrame[0], /\+/);
@@ -834,13 +1170,73 @@ const masterCols = Math.floor(140 * 0.3); // the Observatory master's width at 1
       await key(`\x1b[<0;${col};1M`);
       assert.equal(state.overlay, null, 'blank strip cells do not start agents');
       assert.equal(starts.length, 0);
+    } else if (check === 'tracelet') {
+      const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+      const runs = verb => cliRuns.filter(a => a[0] === verb);
+      // T: the selected session's tracelet over the Observatory, in its five sections, read by the CLI.
+      await key('T');
+      assert.match(state.overlay?.title ?? '', /^Tracelet · .+ · read \d\d:\d\d:\d\d · t trace · x export · o folder · esc closes$/, state.overlay?.title);
+      const text = () => state.overlay.lines.join('\n');
+      const heads = ['Activity · 1', 'Edits · 1', 'Logs · 0', 'File versions · 1', 'Sync'].map(h => text().indexOf(h));
+      assert.ok(heads.every((at, i) => at >= 0 && (i === 0 || at > heads[i - 1])), `the five sections, in order:\n${text()}`);
+      assert.match(text(), /#3 {2}Edit {2}pending {2}\/workspace\/example\.txt/);
+      assert.match(lastFrame.join('\n'), /Tracelet · [\s\S]*Activity · 1[\s\S]*Synthetic ask/, 'drawn over the Observatory');
+      assert.deepEqual(runs('tracelet'), [['tracelet', '--session', 'claude-conversation', '--json']]);
+      // Shown, it is read again, never sooner than 2 s after the last read began; a change is drawn, a copy says whose.
+      traceletCopyOf = 'build-box';
+      await sleep(4600);
+      const gaps = traceletReads.slice(1).map((at, i) => at - traceletReads[i]);
+      assert.ok(gaps.length >= 2 && gaps.every(gap => gap >= 1990 && gap < 3000), `read every 2 s or a little more: ${gaps.join(', ')} ms apart`);
+      assert.match(state.overlay?.title ?? '', /^Tracelet · .+ · copy from build-box · read /);
+      assert.match(text(), /A copy oak sync fetched from build-box/);
+      // A decision key does nothing behind it.
+      await key('a'); assert.equal(state.confirm, null, 'no keep from under the tracelet');
+      assert.match(state.overlay?.title ?? '', /^Tracelet · /);
+      // o: its folder's path, said (this machine holds no folder for the fixture's session).
+      await key('o');
+      assert.equal(state.status, `tracelet folder does not exist: ${realCore.storeDir('claude-conversation')}`);
+      assert.match(state.overlay?.title ?? '', /^Tracelet · /, 'o leaves the tracelet open');
+      // An overlay that lands on its own (an answer the app was waiting for) takes its place: the tracelet is not read
+      // again, and a read under way is not drawn over it.
+      state.overlay = { title: 'Another overlay', lines: ['synthetic'], scroll: 0 };
+      const landed = traceletReads.length;
+      await sleep(2600);
+      assert.equal(traceletReads.length, landed, 'no read once an overlay landed in its place');
+      assert.equal(state.overlay?.title, 'Another overlay');
+      await key('\x1b');
+      await key('T');
+      // x: the export's preview takes its place; from then on it is not read.
+      await key('x');
+      assert.match(state.overlay?.title ?? '', /Export preview/);
+      assert.deepEqual(runs('export').at(-1), ['export', '--session', 'claude-conversation', '--preview', '--json']);
+      const reads = traceletReads.length;
+      await sleep(2600);
+      assert.equal(traceletReads.length, reads, 'no read once another overlay took its place');
+      await key('\x1b');
+      // t: the session's trace, built as `oak open --session` builds it.
+      await key('T');
+      await key('t');
+      assert.deepEqual(runs('open').at(-1), ['open', '--session', 'claude-conversation', '--json']);
+      assert.match(state.overlay?.title ?? '', /Built from the session's tracelet · Fixture session/);
+      // Esc closes, and closed it is not read.
+      await key('\x1b'); assert.equal(state.overlay, null);
+      await key('T'); await key('\x1b'); assert.equal(state.overlay, null);
+      const closed = traceletReads.length;
+      await sleep(2600);
+      assert.equal(traceletReads.length, closed, 'no read once closed');
+      // Another machine's session has its tracelet there: said, and nothing read.
+      state.scopeWorker = { session: 'remote-done', machineId: 'build', label: 'Remote review' };
+      await key('T');
+      assert.equal(state.overlay, null);
+      assert.match(state.status, /Remote review is on build-box: its tracelet is read there \(oak tracelet --session remote-done\)/);
+      assert.equal(runs('tracelet').some(a => a.includes('remote-done')), false);
     } else if (check === 'help') {
       await key('?');
       const help = state.overlay.lines.join('\n');
       assert.match(help, /herdr's tab bar starts agents/);
       assert.match(help, /ctrl\+q twice.*every tab/);
       assert.doesNotMatch(help, /1-9|\+ starts/);
-      assert.match(help, /options \(editor, display, store, sync, keys\)/);
+      assert.match(help, /options \(editor, display, tracelets, sync, keys\)/);
       assert.doesNotMatch(help, /store, machines/);
     } else if (check === 'delete') {
       // ^D in the session picker names the edits still pending review that the purge takes for good, and
