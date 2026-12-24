@@ -8454,6 +8454,22 @@ test('graphemes: a character ends after its accents, its skin tone, the emoji jo
   }
 });
 
+// A paste capped at 512 KB is capped in bytes of UTF-8: a CJK clipboard of 921,600 bytes and 307,200 UTF-16 units passed a
+// cap that counted units (0.13.0 release review, round 3).
+test('graphemeHeadBytes: the longest head that ends where a character does and fits the bytes', () => {
+  for (const s of ['plain ascii', 'aé漢字👩🏽\u200d💻!', 'ab1\ufe0f\u20e3cd', '漢'.repeat(9), '🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}x']) {
+    const chars = core.graphemes(s);
+    for (let max = 0; max <= Buffer.byteLength(s) + 1; max++) {
+      let fit = 0, bytes = 0;
+      while (fit < chars.length && bytes + Buffer.byteLength(chars[fit]) <= max) bytes += Buffer.byteLength(chars[fit++]);
+      assert.equal(core.graphemeHeadBytes(s, max), chars.slice(0, fit).join(''), `${JSON.stringify(s)} in ${max} bytes`);
+    }
+  }
+  const cjk = '漢'.repeat(300 * 1024);
+  const head = core.graphemeHeadBytes(cjk, 512 * 1024);
+  assert.equal(Buffer.byteLength(head), Math.floor(512 * 1024 / 3) * 3);
+});
+
 test('graphemes: a title, an ask, an excerpt and an action are cut where a character ends (the session picker showed 👨\u200d👩\u200d�…)', () => {
   freshHome();
   delete process.env.CLAUDE_CONFIG_DIR;

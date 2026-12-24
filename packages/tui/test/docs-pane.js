@@ -10,7 +10,7 @@ const { stripSgr, displayWidth } = require('../dist/textwidth');
 
 const key = (k, mods = {}) => ({ t: 'key', key: k, ctrl: false, alt: false, shift: false, ...mods });
 
-for (const check of ['reuse-focus', 'reuse-tick', 'reuse-transient', 'reuse-editing', 'retarget-order', 'retarget-aba', 'retarget-close', 'bounded-refresh', 'paste', 'paste-cap', 'paste-end']) {
+for (const check of ['reuse-focus', 'reuse-tick', 'reuse-transient', 'reuse-editing', 'retarget-order', 'retarget-aba', 'retarget-close', 'bounded-refresh', 'paste', 'paste-cap', 'paste-end', 'probe-idle', 'probe-paste', 'probe-editor', 'restore-transcript']) {
   test(`docs host regression: ${check}`, () => {
     const result = require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, 'fixtures/docs-pane-probe.cjs'), check],
       { encoding: 'utf8', timeout: 10000 });

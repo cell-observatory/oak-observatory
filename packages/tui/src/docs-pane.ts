@@ -314,6 +314,8 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
       refuseUpdate(`OAK was updated, but this pane could not start its new version (${firstLine(String((e as Error).message || e))}): close it with herdr's close-pane key and open it again.`);
     }
   };
+  // What a restart would cut short: the editor, a save prompt, the file picker, a trace build or a clipboard read.
+  const busy = (): boolean => !!(docs.editing || docs.state.save || docs.state.picker || docs.building || pasting);
   const restartIfUpdated = (): void => {
     if (!o.cli || !startStamp || probing || Date.now() - lastUpdateCheck < UPDATE_CHECK_MS) return;
     lastUpdateCheck = Date.now();
@@ -321,7 +323,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
     const settled = stamp === seenStamp;
     seenStamp = stamp;
     if (!stamp || stamp === startStamp || stamp === refusedStamp || !settled) return;
-    if (docs.editing || docs.state.save || docs.state.picker || docs.building || pasting) return;
+    if (busy()) return;
     probing = true;
     // The new version loads the terminal app this pane would run: `--version` alone loads only the CLI's bundle.
     const probe = cliRun(['docs', '__pane', '--check'], 64 * 1024, (r) => {
@@ -329,6 +331,8 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
       probing = false;
       if (ended || cliStamp(o.cli!) !== stamp) return;
       if (r.code !== 0) return refuseUpdate(`OAK was updated, but its new version did not start (${firstLine(r.stderr) || `exit ${r.code ?? 'on a signal'}`}): this pane keeps the version it started with.`);
+      // Begun while the new version was checked: the update waits for a later tick, as it does for one begun before.
+      if (busy()) return;
       restart();
     });
     const timer = setTimeout(() => probe?.kill(), 15000);
@@ -468,7 +472,7 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
       let child;
       try { child = core.spawnTool(file, [...args], { stdio: ['ignore', 'pipe', 'ignore'] }); }
       catch { return read(i + 1); }
-      let text = '', settled = false;
+      let text = '', bytes = 0, settled = false;
       const finish = (code: number | null): void => {
         if (settled) return;
         settled = true;
@@ -485,10 +489,11 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
       child.stdout!.on('data', (part: string) => {
         if (settled) return;
         text += part;
+        bytes += Buffer.byteLength(part); // whole characters: the stream decodes UTF-8
         // As the Observatory does: the first 512 KB, cut where a character ends, and said.
-        if (text.length > PASTE_MAX) {
+        if (bytes > PASTE_MAX) {
           settled = true; cancelPaste = null; pasting = false; clearTimeout(timer); child.kill();
-          if (!ended && owner === agent) docs.paste(core.graphemeHead(text, PASTE_MAX));
+          if (!ended && owner === agent) docs.paste(core.graphemeHeadBytes(text, PASTE_MAX));
           say(`Pasted the first ${PASTE_MAX / 1024} KB; the clipboard held more.`);
         }
       });

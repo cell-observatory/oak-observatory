@@ -12,6 +12,11 @@ const real = require(path.join(repo, 'packages/core/dist'));
 const view = require(path.join(repo, 'packages/tui/dist/docs-view'));
 const controllers = require(path.join(repo, 'packages/tui/dist/docs-controller'));
 const mode = process.argv[2];
+// The update cases: the pane's CLI, its update check answered by hand, and a restart that is counted, not run.
+const updating = mode.startsWith('probe-');
+const cli = path.join(dir, 'cli-entry.js'); fs.writeFileSync(cli, '// first');
+let probeDone, probes = 0, restarts = 0;
+process.execve = () => { restarts++; throw new Error('synthetic execve'); };
 const sessions = { A: 'alpha', B: 'beta', C: 'gamma' };
 const terminals = { A: 'term-A', B: 'term-B', C: 'term-C' };
 for (const name of ['alpha', 'beta', 'gamma']) fs.writeFileSync(path.join(dir, name + '.md'), '# Synthetic ' + name + '\nneedle λ\n');
@@ -60,6 +65,10 @@ Module._load = function(name, ...rest) {
     // The file list comes from the pane's views worker; here it is the synthetic core's listing, answered at once.
     docs = controllers.createDocsController({ ...o, core, listingRead: async target => ({ session: target.session,
       listed: core.listSessionDocs(target.session), store: null, transcripts: core.listSessionTranscripts(target.session) }) });
+    if (updating) docs.cliRun = (args, cap, done) => {
+      assert.deepEqual(args, ['docs', '__pane', '--check']); probes++; probeDone = done;
+      return { kill() { done({ code: null, stdout: '', stderr: 'synthetic timeout', truncated: false }); } };
+    };
     const retarget = docs.retarget;
     docs.retarget = (...args) => { targets.push(args[0]); return retarget(...args); };
     Object.defineProperty(docs, 'editing', { get: () => editing });
@@ -92,7 +101,13 @@ const key = async text => { process.stdin.emit('data', text); await flush(); };
 const paste = text => key('\x1b[200~' + text + '\x1b[201~');
 const title = () => docs.state.title.split(' · ')[1];
 (async () => {
-  await require(path.join(repo, 'packages/tui/dist/docs-pane')).runDocsPane({ env: {
+  if (mode === 'restore-transcript') {
+    // What a hidden pane or one an update restarted left: a subagent's transcript tab, active, kept by its title.
+    const tabs = require(path.join(repo, 'packages/tui/dist/docs-pane')).savedTabsFile(path.join(dir, 'state'), 'alpha');
+    fs.mkdirSync(path.dirname(tabs), { recursive: true });
+    fs.writeFileSync(tabs, JSON.stringify({ tabs: [{ view: { kind: 'transcript', id: 'child-1', title: 'Synthetic child' }, scroll: 0 }], active: 1, byHand: [] }));
+  }
+  await require(path.join(repo, 'packages/tui/dist/docs-pane')).runDocsPane({ ...(updating ? { cli } : {}), env: {
     HOME: dir, HERDR_PANE_ID: 'docs', OAK_DOCS_AGENT: 'A', HERDR_PLUGIN_STATE_DIR: path.join(dir, 'state'),
   } });
   await flush();
@@ -204,6 +219,11 @@ const title = () => docs.state.title.split(' · ')[1];
     clipboard = 'x'.repeat(600 * 1024); await key('\x16'); await flush();
     assert.equal(docs.state.filter.length, 512 * 1024);
     assert.match(docs.state.message, /Pasted the first 512 KB; the clipboard held more/);
+    // In bytes: 307,200 CJK characters are 921,600 bytes of UTF-8, fewer than 512 Ki UTF-16 units.
+    docs.state = { ...docs.state, filter: '', message: '' };
+    clipboard = '漢'.repeat(300 * 1024); await key('\x16'); await flush();
+    assert.equal(Buffer.byteLength(docs.state.filter), Math.floor(512 * 1024 / 3) * 3, 'the first 512 KB of UTF-8');
+    assert.match(docs.state.message, /Pasted the first 512 KB; the clipboard held more/);
   } else if (mode === 'paste-end') {
     docs.state = { ...docs.state, active: 0 };
     hang = true; await key('\x16');
@@ -211,6 +231,37 @@ const title = () => docs.state.title.split(' · ')[1];
     await key('\x03');
     assert.ok(exits >= 1, 'control: the pane ended');
     assert.equal(lastChild.killed, true, 'a pane that ends stops its clipboard read');
+  } else if (mode === 'restore-transcript') {
+    // The pane reopens the tab before the session's transcripts are listed: by the title it was saved with.
+    const tab = docs.state.tabs[docs.state.active];
+    assert.equal(tab?.view.kind, 'transcript', `the saved transcript tab is back and active: ${JSON.stringify(docs.state.tabs.map(t => t.view))}`);
+    assert.equal(tab.view.id, 'child-1');
+    assert.equal(tab.view.title, 'Synthetic child');
+  } else if (mode === 'probe-idle' || mode === 'probe-paste' || mode === 'probe-editor') {
+    // OAK is updated; the pane checks the new version, and something begins before the check answers.
+    docs.state = { ...docs.state, active: 0 };
+    fs.writeFileSync(cli, '// the second version, of another length');
+    await tick(2400); await tick(2400);
+    assert.equal(probes, 1, 'control: the new version is being checked');
+    if (mode === 'probe-paste') { hang = true; await key('\x16'); assert.ok(lastChild && !lastChild.killed, 'control: the clipboard read is under way'); }
+    if (mode === 'probe-editor') editing = true;
+    probeDone({ code: 0, stdout: '', stderr: '', truncated: false });
+    await flush();
+    if (mode === 'probe-idle') assert.equal(restarts, 1, 'control: an idle pane starts the new version');
+    else {
+      assert.equal(restarts, 0, 'what began during the check holds the restart off');
+      if (mode === 'probe-paste') {
+        assert.equal(lastChild.killed, false, 'the clipboard read goes on');
+        lastChild.stdout.end('needle'); lastChild.emit('close', 0); await flush();
+        assert.equal(docs.state.filter, 'needle', 'and its paste lands');
+      } else editing = false;
+      // Once idle, a later tick checks again and starts the new version.
+      await tick(2400); await tick(2400);
+      assert.equal(probes, 2, 'checked again once idle');
+      probeDone({ code: 0, stdout: '', stderr: '', truncated: false });
+      await flush();
+      assert.equal(restarts, 1, 'then restarts');
+    }
   } else assert.fail('unknown probe ' + mode);
   docs.close();
   fs.writeSync(2, `PASS: ${mode}\n`);
