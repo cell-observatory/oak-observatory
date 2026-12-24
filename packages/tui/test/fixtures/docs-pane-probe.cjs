@@ -89,6 +89,8 @@ process.stdin.pause = () => {};
 let exits = 0;
 const exit = process.exit;
 process.exit = code => { assert.equal(code, 0); exits++; };
+// A restart moves into the CLI's folder, which is in `dir`: Windows does not remove a process's working folder.
+const cleanup = () => { process.chdir(os.tmpdir()); fs.rmSync(dir, { recursive: true, force: true }); };
 const hold = (pane, n) => {
   let release;
   const gate = { promise: new Promise(resolve => { release = resolve; }), release: () => release(), started: false };
@@ -265,6 +267,6 @@ const title = () => docs.state.title.split(' · ')[1];
   } else assert.fail('unknown probe ' + mode);
   docs.close();
   fs.writeSync(2, `PASS: ${mode}\n`);
-  fs.rmSync(dir, { recursive: true, force: true });
+  cleanup();
   exit(0);
-})().catch(error => { fs.writeSync(2, String(error.stack) + '\n'); fs.rmSync(dir, { recursive: true, force: true }); exit(1); });
+})().catch(error => { fs.writeSync(2, String(error.stack) + '\n'); cleanup(); exit(1); });
