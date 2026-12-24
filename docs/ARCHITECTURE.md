@@ -672,7 +672,7 @@ ExperimentalWarning as `node:sqlite` loads, which would land on the terminal app
 dropped while the module loads. Where the database is unavailable (no `node:sqlite`, no FTS5, or `OAK_INDEX=off`), every
 reader lists the way it did before the database existed.
 
-**Schema** (version 14, `PRAGMA user_version`). Ordinary tables are STRICT. Session records carry the source machine
+**Schema** (version 15, `PRAGMA user_version`). Ordinary tables are STRICT. Session records carry the source machine
 (machineHostTag), so a session id can repeat across machines; usage messages are deduplicated by message id. Times are epoch milliseconds; every field a query filters or
 sorts on is a typed column with an index; text is searched through FTS5, and a row's whole record rides beside its
 columns for display only.
@@ -713,6 +713,12 @@ writes nothing to that file. So does one that finds facts derived by a newer `IN
 deriving them again would only be undone by the newer OAK, and the two would take turns on every read. Either reads the
 files as before, and `oak doctor` names the update. A change none can make raises the format in the file's name, and a
 new file is built.
+
+Version 14 derives the line counts, review units and workflow-run counts of each session this machine captured that
+holds edits again from its snapshots, once: an earlier OAK counted every line between a large edit's first and last
+change as replaced and merged the edits made there into one unit (`line-diff.ts`). Version 15 reads every other
+machine's record log again, once, where that machine's edits are marked cleared: a 0.13.0 pre-release could mark a
+pulled session's edits cleared after it cleaned that session's store here, and their machine's log gives them back.
 
 **Derivation version.** `INGEST_VERSION` is 9. Session listing facts use the source stamps taken just before their read. If an agent appends while they are read, the facts are published at those stamps and the next catch-up reads the additions. A source that disappears, or a Codex conversion still in progress, is deferred and reported. Upgrading to version 5 derives older facts again, including prompt cursors whose source files have not changed. Version 6 starts file paths at the current worktree's root and keeps a native child session's parent. Claude Code continues a session resumed after its workspace moved in a new project folder that starts with a copy of the old history; in version 7 such a session is read from its most recently written transcript, with its latest recorded working directory. Version 8 uses the recorded working directory that the session's project folder names instead of the latest one, so a session that changes directory with `cd` stays under the workspace it was started in. Version 9 labels project folders under the home directory with `~/` when no working directory was recorded. Each upgrade derives every session's facts again once.
 
