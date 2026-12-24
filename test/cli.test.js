@@ -4828,6 +4828,54 @@ test('CLI update: the installed CLI\'s setup step failing is a failed row and a 
   assert.equal(setupRow(quiet.stdout), 'set up by the installed CLI, which reports no detail — `oak doctor` checks it');
 });
 
+test('CLI update: a setup manifest this release cannot read is the user\'s row, and the update goes on', { skip: process.platform === 'win32' && 'POSIX fakes' }, async t => {
+  // One a newer OAK wrote: here a preference in a file this release does not own. Planning the update threw on it,
+  // so the update ended before it installed the CLI that can read it.
+  const b = fixture(t);
+  const env = b.env;
+  env.CLAUDE_OBSERVATORY_NO_UPDATE_CHECK = '1';
+  env.TMPDIR = path.join(b.home, 'tmp');
+  fs.mkdirSync(env.TMPDIR);
+  fs.mkdirSync(env.CLAUDE_CONFIG_DIR, { recursive: true });
+  const manifest = path.join(env.CLAUDE_CONFIG_DIR, 'oak-agent-setup.json');
+  const foreign = JSON.stringify({ version: 1, entries: [{ path: path.join(env.CLAUDE_CONFIG_DIR, 'someday', 'prefs.json'), part: 'claude.effort', value: '"xhigh"', before: null, created: false }] });
+  fs.writeFileSync(manifest, foreign);
+  const pin = JSON.parse(fs.readFileSync(path.join(root, 'herdr.lock'), 'utf8')).version;
+  const prefix = path.join(b.home, 'prefix');
+  const pkg = path.join(prefix, 'lib', 'node_modules', 'oak-observatory');
+  fs.mkdirSync(path.join(pkg, 'dist'), { recursive: true });
+  fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: 'oak-observatory', version: '9.9.9', bin: { oak: 'dist/index.js' } }));
+  // The installed release sets itself up and reports nothing.
+  fs.writeFileSync(path.join(pkg, 'dist', 'index.js'), 'process.exit(0);\n');
+  const bin = path.join(b.home, 'bin');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'npm'), `#!/bin/sh\ncase "$1" in ls) exit 1 ;; exec) echo "${prefix}" ;; esac\nexit 0\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'herdr'), `#!/bin/sh\ncase "$*" in --version) echo "herdr ${pin}" ;; "integration status") printf 'claude: current (v1)\\ncodex: current (v1)\\n' ;; esac\nexit 0\n`, { mode: 0o755 });
+  env.PATH = bin + path.delimiter + env.PATH;
+  const sha = 'sha256:' + require('crypto').createHash('sha256').update('tgz').digest('hex');
+  const srv = require('http').createServer((req, res) => {
+    const base = `http://127.0.0.1:${srv.address().port}`;
+    res.end(req.url.startsWith('/releases')
+      ? JSON.stringify([{ tag_name: 'v9.9.9', prerelease: false, assets: [{ name: 'oak-observatory-9.9.9.tgz', browser_download_url: `${base}/a/x.tgz`, digest: sha }] }])
+      : 'tgz');
+  });
+  t.after(() => srv.close());
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  env.CLAUDE_OBSERVATORY_RELEASES_API = `http://127.0.0.1:${srv.address().port}`;
+  const update = (version, args) => new Promise((resolve) => cp.execFile(process.execPath, [installedCliAt(version), 'update', '--here', '--cli-only', ...args], { env, cwd: b.home, encoding: 'utf8', timeout: 60000 },
+    (err, stdout, stderr) => resolve({ status: err ? (err.code ?? 1) : 0, stdout, stderr })));
+  const detail = `${manifest} names content outside its setup scope; left unchanged — run \`oak agent setup --check\``;
+  // An older CLI installs the release, which reads the manifest itself.
+  const stale = await update('9.9.8', []);
+  assert.equal(stale.status, 0, stale.stdout + stale.stderr);
+  assert.match(stale.stdout, /updated the CLI 9\.9\.8 → 9\.9\.9/);
+  // A current one names it as the user's to settle, and still plans the rest.
+  const plan = JSON.parse((await update('9.9.9', ['--json'])).stdout);
+  assert.deepEqual(plan.components.find((c) => c.id === 'agent-setup'), { id: 'agent-setup', label: 'Agent delegation guidance', state: 'manual', detail });
+  assert.ok(plan.components.some((c) => c.id === 'hooks'), JSON.stringify(plan.components));
+  assert.equal(fs.readFileSync(manifest, 'utf8'), foreign, 'the manifest is left as it was');
+});
+
 test('CLI update: saved machines that share an ssh target are asked and updated once, and each row shows the answer', { skip: process.platform === 'win32' && 'POSIX fakes' }, async t => {
   // One host saved twice (a machine per herdr session there): two updates at once on one home would race.
   const f = updateFixture(t);
