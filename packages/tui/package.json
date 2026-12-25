@@ -13,7 +13,7 @@
     "@oak-observatory/core": "0.14.0-dev.0",
     "@xterm/headless": "^6.0.0",
     "diff": "^9.0.0",
-    "markdown-it": "^15.0.3",
+    "markdown-it": "^15.2.0",
     "markdown-it-footnote": "^4.0.0"
   },
   "license": "Apache-2.0"
