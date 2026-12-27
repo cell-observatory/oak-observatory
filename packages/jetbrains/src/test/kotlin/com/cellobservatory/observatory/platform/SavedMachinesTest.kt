@@ -20,7 +20,7 @@ class SavedMachinesTest : ObservatoryPlatformTestCase() {
         ClaudePaths.configDirOverride = dir.toPath()
         oldBin = ObservatorySettings.instance.state.observatoryBin
         oldActive = ObservatorySettings.instance.state.overviewActiveOnly
-        val oak = File(dir, "oak").apply {
+        val oak = File(dir, "oak-stub").apply {
             writeText("""#!/bin/sh
 printf '%s\n' "${'$'}*" >> '${dir.path}/calls'
 case "${'$'}1 ${'$'}2" in

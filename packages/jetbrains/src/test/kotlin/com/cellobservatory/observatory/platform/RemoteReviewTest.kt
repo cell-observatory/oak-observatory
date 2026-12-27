@@ -20,7 +20,7 @@ class RemoteReviewTest : ObservatoryPlatformTestCase() {
         dir = Files.createTempDirectory("oak-remote-review").toFile()
         ClaudePaths.configDirOverride = dir.toPath()
         oldBin = ObservatorySettings.instance.state.observatoryBin
-        ObservatorySettings.instance.state.observatoryBin = File(dir, "oak").apply {
+        ObservatorySettings.instance.state.observatoryBin = File(dir, "oak-stub").apply {
             writeText("""#!/bin/sh
 printf '%s | deadline=%s\n' "${'$'}*" "${'$'}OAK_MACHINE_TIMEOUT_MS" >> '${dir.path}/calls'
 case "${'$'}1" in
@@ -54,7 +54,7 @@ esac
         val units = (1..3000).joinToString(",") { """{"id":$it,"members":[$it],"file":"/remote/f$it.ts","rel":"f$it.ts","tool":"Edit","status":"pending","ts":1,"added":1,"removed":0}""" }
         val files = (1..3000).joinToString(",") { """{"file":"/remote/f$it.ts","rel":"f$it.ts","classes":[],"loose":[{"id":$it,"file":"/remote/f$it.ts","tool":"Edit","status":"pending","ts":1,"added":1,"removed":0,"beforeBlob":null,"afterBlob":null}]}""" }
         File(dir, "payload").writeText("""{"review":{"session":"same-id","units":[$units],"ids":[${(1..3000).joinToString(",")}],"summary":{"units":3000,"pending":3000}},"tree":{"folders":[],"files":[$files]},"timeline":{"edits":[$units]}}""")
-        File(dir, "oak").writeText("""#!/bin/sh
+        File(dir, "oak-stub").writeText("""#!/bin/sh
 printf '%s\n' "${'$'}*" >> '${dir.path}/calls'
 [ "${'$'}1" = diff ] && { echo 'synthetic patch unavailable' >&2; exit 1; }
 [ -f '${dir.path}/fail' ] && { echo 'ssh: Connection refused' >&2; exit 255; }
@@ -156,7 +156,7 @@ esac
         assertTrue(asked.toString(), asked.all { "on lab-a" in it })
         assertEquals("LOCAL MUST STAY", file.readText())
         // A failed patch read exercises the opening guard without opening a modal viewer in this headless IDE.
-        File(dir, "oak").writeText("""#!/bin/sh
+        File(dir, "oak-stub").writeText("""#!/bin/sh
 printf '%s\n' "${'$'}*" >> '${dir.path}/calls'
 echo 'remote patch unavailable' >&2
 exit 1
