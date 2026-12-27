@@ -25,6 +25,7 @@ Before starting work, and before editing a file other agents may touch, check re
 When another active agent has pending edits to a file you are about to edit, OAK adds a note to your context; coordinate before editing.
 Post a fact others should know with oak finding add "<text>" [--path <file>], for example that a file is generated or tests need a build step.
 The parent sends a running agent a message with oak agent tell <id> <text>. A delegated agent that needs its parent raises a hand instead.
+A message after the report reopens the work: do it, then write the report again. Only a report written after the message ends the work.
 The parent can use oak agent start … --after <id…> to start work once those agents are done.
 
 ## Hand-off and tracking
@@ -56,7 +57,7 @@ Agents you start never wait for the user. OAK trusts each agent's folder in its 
 1. Run oak agent start --kind ${kind} --brief <file> --worktree. Save the returned id, worktree and output paths. Flags override the model and effort saved by oak agent setup. If the start fails, read its reason, fix the cause and start the agent again.
 2. Run oak agent wait <id> --until any in the background using the harness's background execution facility, so it returns when an agent is done or needs attention. When one is blocked or waiting, read its tab or log, answer it with oak agent tell, and wait again.
 3. Read report.md in the returned output folder and inspect changes.diff.
-4. Review the changes in OAK, including the tests and anything not verified.
+4. Review the changes in OAK, including the tests and anything not verified. For more work, send it to the done agent with oak agent tell while its tab is open. OAK lists it as working again until it writes its report again. Wait again and return to step 3.
 5. Merge the reviewed changes into the parent branch. The delegated agent leaves them uncommitted; the parent applies the reviewed diff and commits following the project's own rules.
 6. Run oak agent close <id>. Add --remove-worktree only after the changes are merged and the worktree is clean.
 7. Run oak agent list --all and check the round's cost.

@@ -85,6 +85,18 @@ test('delegated: derivation — done outranks gone outranks blocked; starting un
   assert.equal(core.deriveDelegatedState(rec, { ...e, session: 's', hand: { kind: 'input', ts: 1 }, turnError: { message: 'x', ts: 2 } }, 5000).state, 'blocked', 'a hand outranks the error');
 });
 
+test('delegated: derivation after a tell reopened a done agent — a report from before the reopen is not the end, one written since is; since is never before the reopen', () => {
+  const rec = { state: 'working', since: 3000, startedMs: 1000, reopens: [{ at: 3000, endedMs: 2000 }] };
+  const e = { session: 's', report: null, hand: null, turn: null, native: null, alive: null, lastActiveMs: null };
+  const old = { mtimeMs: 2000, size: 9 };
+  assert.equal(core.delegatedWorkFrom(rec), 3000, 'its work begins at the reopen');
+  assert.equal(core.delegatedWorkFrom({ startedMs: 1000 }), 1000, 'never reopened: at its start');
+  assert.deepEqual(core.deriveDelegatedState(rec, { ...e, report: old, turn: 'ended', lastActiveMs: 2500 }, 5000), { state: 'waiting', since: 3000 }, 'its old report ends nothing');
+  assert.deepEqual(core.deriveDelegatedState(rec, { ...e, report: old, alive: false }, 5000), { state: 'gone', since: 5000 }, 'ended with no new report: gone');
+  assert.deepEqual(core.deriveDelegatedState(rec, { ...e, report: { mtimeMs: 4000, size: 9 }, turn: 'ended' }, 5000), { state: 'done', since: 4000 }, 'a report since: done');
+  assert.deepEqual(core.deriveDelegatedState({ ...rec, reopens: [{ at: 1500, endedMs: 1200 }, { at: 3000, endedMs: 2000 }] }, { ...e, report: old, turn: 'ended' }, 5000).state, 'waiting', 'the last reopen counts');
+});
+
 test('delegated: a Claude agent through every state, from its own transcript, hands, process and report', (t) => {
   const f = indexFixture(t, core);
   const agent = liveAgent(t, 'claude');
@@ -615,6 +627,85 @@ test('delegated: tell — the brief sent by hand to a row that waited at its fol
   assert.deepEqual([core.readDelegated('bt1').state, core.readDelegated('bt1').error], ['starting', undefined], 'and so it is recorded');
 });
 
+test('delegated: tell — a done agent whose CLI still runs in its pane takes more scope and works again from the tell; its report from before no longer ends it, one written since does; a refresh that read before the tell cannot put it back to done', { skip: process.platform === 'win32' && 'a POSIX stub for claude agents' }, async (t) => {
+  const f = indexFixture(t, core);
+  claudeAgents(t, f);
+  const agent = liveAgent(t, 'claude');
+  const brief = { type: 'user', timestamp: new Date().toISOString(), message: { role: 'user', content: 'brief' } };
+  f.claude('s-rd1', f.work, [brief, said(1)]);
+  const rec = record(f, { id: 'rd1', session: 's-rd1', pane: 'p9', herdrName: 'oak-rd1', pid: agent.pid, state: 'working' });
+  fs.writeFileSync(rec.report, 'First report.\n');
+  const written = (Date.now() - 30_000) / 1000;
+  fs.utimesSync(rec.report, written, written);
+  const done = stateOf('rd1');
+  assert.deepEqual([done.state, done.endedMs], ['done', Math.round(written * 1000)], 'control: its report made it done');
+  const stale = core.readDelegated('rd1');
+  const composer = [`${'─'.repeat(56)} builder ─`, '❯ ', '─'.repeat(64), '  ? for shortcuts'].join('\n');
+  const fake = await fakeHerdr(t, {
+    'pane.process_info': ({ pane_id }) => ({ type: 'pane_process_info', process_info: cliIn('claude', agent.pid)(0, pane_id) }),
+    'pane.read': () => ({ type: 'pane_read', read: { pane_id: 'p9', text: composer, format: 'text', source: 'visible' } }),
+    'agent.prompt': () => ({ type: 'agent_prompted', agent: {} }), 'agent.send_keys': () => ({ type: 'ok' }),
+  });
+  if (!fake) return;
+  fake.snapshot = { panes: [{ pane_id: 'p9', agent: 'claude', agent_status: 'idle', agent_session: null }] };
+  const before = Date.now();
+  const told = await core.tellDelegatedAgent('rd1', 'More scope.', 'tester', { socketPath: fake.socketPath });
+  assert.deepEqual(typed(fake), [['agent.prompt', { target: 'oak-rd1', text: 'More scope.' }], ['agent.send_keys', { target: 'oak-rd1', keys: ['Enter'] }]], 'into its composer, as for a working agent');
+  const at = told.lastMessageMs;
+  assert.ok(at >= before);
+  assert.deepEqual([told.state, told.since, told.endedMs, told.reopens], ['working', at, null, [{ at, endedMs: done.endedMs }]], 'working from the tell; when it was first done is kept');
+  assert.deepEqual(core.readDelegated('rd1').reopens, told.reopens, 'and so it is recorded');
+  // A refresh that read the record before the tell, writing it back after: the reopen stands, and the message too.
+  core.writeDelegated(stale);
+  const kept = core.readDelegated('rd1');
+  assert.deepEqual([kept.state, kept.since, kept.endedMs, kept.reopens, kept.messages.map((m) => m.text)], ['working', at, null, told.reopens, ['More scope.']]);
+  // It takes the message up: a turn at work, its old report still there.
+  const more = { type: 'user', timestamp: new Date().toISOString(), message: { role: 'user', content: 'More scope.' } };
+  f.claude('s-rd1', f.work, [brief, said(1), more, tool('c2')]);
+  assert.equal(stateOf('rd1').state, 'working');
+  // Its turn ends with no new report: waiting, not done, and since no earlier than the tell.
+  f.claude('s-rd1', f.work, [brief, said(1), more, tool('c2'), result('c2'), said(3)]);
+  const waiting = stateOf('rd1');
+  assert.equal(waiting.state, 'waiting', 'the report from before the tell is not the end of this work');
+  assert.ok(waiting.since >= at, `since ${waiting.since} is not before the tell at ${at}`);
+  assert.equal(core.listDelegated({ native: noNative }).find((r) => r.id === 'rd1').state, 'waiting', 'the list follows it');
+  // A report written since ends it again, as before; its history keeps when it was first done.
+  await new Promise((r) => setTimeout(r, 50));
+  fs.writeFileSync(rec.report, 'Second report.\n');
+  const again = stateOf('rd1');
+  assert.equal(again.state, 'done');
+  assert.ok(again.since > at);
+  assert.equal(again.endedMs, again.since);
+  assert.deepEqual(core.readDelegated('rd1').reopens, [{ at, endedMs: done.endedMs }]);
+});
+
+test('delegated: tell — gone, closed, queued and a saved machine\'s done agents are refused as before; a done agent whose pane or CLI has ended is refused, saying so; nothing typed, nothing reopened', { skip: process.platform === 'win32' && 'a POSIX stub for claude agents' }, async (t) => {
+  const f = indexFixture(t, core);
+  claudeAgents(t, f);
+  const fake = await fakeHerdr(t, {
+    'pane.process_info': ({ pane_id }) => ({ type: 'pane_process_info', process_info: processInfo.idle(pane_id) }),
+    'pane.read': () => ({ type: 'pane_read', read: { pane_id: 'p9', text: '? for shortcuts', format: 'text', source: 'visible' } }),
+    'agent.prompt': () => ({ type: 'agent_prompted', agent: {} }), 'agent.send_keys': () => ({ type: 'ok' }),
+  });
+  if (!fake) return;
+  fake.snapshot = { panes: [{ pane_id: 'p9', agent: 'claude', agent_status: 'idle', agent_session: null }] };
+  const cases = [
+    [{ id: 'gn', state: 'gone', pane: 'p9' }, 'gn is gone; cannot tell it'],
+    [{ id: 'cl', state: 'done', pane: 'p9', closedMs: Date.now() }, 'cl is closed; cannot tell it'],
+    [{ id: 'qd', state: 'queued', pane: null }, 'qd is queued; cannot tell it'],
+    [{ id: 'rm', state: 'done', machine: 'build-box' }, 'rm is done; cannot tell it'],
+    [{ id: 'np', state: 'done', pane: 'p-closed' }, 'np is done, and its pane no longer exists; cannot tell it'],
+    [{ id: 'sh', state: 'done', pane: 'p9' }, 'sh is done, and claude no longer runs in its pane; cannot tell it'],
+  ];
+  for (const [over] of cases) record(f, over);
+  for (const [over, why] of cases) {
+    await assert.rejects(core.tellDelegatedAgent(over.id, 'More scope.', 'tester', { socketPath: fake.socketPath }), (e) => e.message === why, `${over.id}: ${why}`);
+    const after = core.readDelegated(over.id);
+    assert.deepEqual([after.state, after.reopens, after.messages], [over.state, undefined, undefined], `${over.id} unchanged`);
+  }
+  assert.deepEqual(typed(fake), []);
+});
+
 test('delegated: start — a composer that shows before herdr names the agent still gets the brief, once herdr does (2026-11-20)', async (t) => {
   // Claude Code 2.1.329 drew its composer before herdr's hooks made the agent an active named agent, and the start
   // failed on the brief with "agent oak-… is not an active named agent".
@@ -794,6 +885,25 @@ test('delegated: close — the tab closed in herdr, the row kept, closed and gon
   assert.equal(typeof core.readDelegated('x1').closedMs, 'number');
   assert.equal(core.listDelegated({ native: () => new Map() }).length, 0, 'closed rows leave the list…');
   assert.equal(core.listDelegated({ all: true, native: () => new Map() }).length, 1, '…and stay under all');
+});
+
+test('delegated: close — an agent a tell reopened is gone when closed before it writes its report again, done when it has; when it was first done stays in its record', async (t) => {
+  const f = indexFixture(t, core);
+  const fake = await fakeHerdr(t, { 'tab.close': () => ({ type: 'ok' }) });
+  if (!fake) return;
+  const now = Date.now(), reopens = [{ at: now - 10_000, endedMs: now - 20_000 }];
+  for (const [id, mtime] of [['ro1', now - 20_000], ['ro2', now - 5_000]]) {
+    const out = path.join(f.dir, `${id}-out`);
+    fs.mkdirSync(out, { recursive: true });
+    const rec = record(f, { id, out, report: path.join(out, 'report.md'), session: `s-${id}`, tab: `t-${id}`, state: 'working', since: now - 10_000, reopens });
+    fs.writeFileSync(rec.report, 'Report.\n');
+    fs.utimesSync(rec.report, mtime / 1000, mtime / 1000);
+  }
+  const unfinished = await core.closeDelegatedAgent('ro1', { socketPath: fake.socketPath });
+  assert.deepEqual([unfinished.state, unfinished.reopens], ['gone', reopens], 'its report from before the reopen is not the end of this work');
+  const finished = await core.closeDelegatedAgent('ro2', { socketPath: fake.socketPath });
+  assert.deepEqual([finished.state, finished.since, finished.reopens], ['done', now - 5_000, reopens], 'the report written since is');
+  assert.deepEqual(fake.calls('tab.close'), [{ tab_id: 't-ro1' }, { tab_id: 't-ro2' }]);
 });
 
 test('delegated: the index mirrors the records, publishes them in the record log, and `oak query delegated` lists them with their workers', { skip: skipIndex }, (t) => {

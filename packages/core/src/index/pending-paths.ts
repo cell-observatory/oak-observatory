@@ -6,6 +6,14 @@ import { pendingPathsFile, pendingSourceStamp, HEADS_UP_MAX_AGE_MS, HEADS_UP_MAX
 import { storeDir, logPath } from '../store';
 import { delegatedDir } from '../delegated-link';
 
+/** When a local agent's current work began, from its record (delegated.ts delegatedWorkFrom): its start, or the tell that
+ *  last reopened it. Read only for an agent whose report is there. */
+function reopenedFrom(id: string, startedMs: number): number {
+  const delegated = require('../delegated') as typeof import('../delegated');
+  const rec = delegated.readDelegated(id);
+  return rec ? delegated.delegatedWorkFrom(rec) : startedMs;
+}
+
 export function publishPendingPaths(db: DatabaseSync, now: number): void {
   const file = pendingPathsFile(), tmp = `${file}.${process.pid}.tmp`;
   try {
@@ -32,7 +40,8 @@ export function publishPendingPaths(db: DatabaseSync, now: number): void {
       const a = agents.find(a => a.machine_id === r.machine && a.session_id === r.session);
       if (a && (['done', 'gone', 'errored', 'queued'].includes(a.state) || a.ended_ms !== null || a.closed_ms !== null)) continue;
       if (r.local && a?.report) {
-        try { const report = fs.statSync(a.report); if (report.isFile() && report.size > 0 && report.mtimeMs >= a.started_ms) continue; } catch { /* no report */ }
+        // A report from before a tell reopened the agent (its record says when) ended the work before, not this.
+        try { const report = fs.statSync(a.report); if (report.isFile() && report.size > 0 && report.mtimeMs >= a.started_ms && report.mtimeMs >= reopenedFrom(a.id, a.started_ms)) continue; } catch { /* no report */ }
       }
       const observed = Math.min(now, r.activity, r.local ? now : r.published ?? 0);
       if (now - observed > HEADS_UP_MAX_AGE_MS || r.activity > now || (!r.local && r.published > now)) continue;

@@ -9,7 +9,8 @@
  *
  * The state is never herdr's `agent_status` (it said `unknown` for Codex agents that had finished and for one still
  * working). It comes from what OAK reads already (deriveDelegatedState):
- * - done: the report the agent was told to write exists, written since it started;
+ * - done: the report the agent was told to write exists, written since it started, or since `oak agent tell` last
+ *   reopened it (a done agent told more scope works again: its report before then ended the work before);
  * - gone: its process or its pane ended without that report;
  * - blocked: its session's raised hand (a permission prompt, a question, a wait for input), or for a Codex thread the
  *   shared server has loaded, the server's own word that it waits on an approval or an answer;
@@ -67,8 +68,11 @@ export interface DelegatedAgent {
   /** The delegated agent or session that started it. */
   parent: string | null;
   startedMs: number;
-  /** When it reached done or gone. */
+  /** When it reached done or gone; null again while a tell has reopened it. */
   endedMs: number | null;
+  /** Each time `oak agent tell` reopened it once it was done: when, and when the work before had ended. The first one's
+   *  `endedMs` is when it was first done; a report counts as the end only when written since the last one. */
+  reopens?: { at: number; endedMs: number | null }[];
   /** When `oak agent close` closed its tab; the row stays. */
   closedMs: number | null;
   state: DelegatedState;
@@ -168,6 +172,12 @@ export function writeDelegated(rec: DelegatedAgent): void {
   withFileMutation(recordPath(rec.id), () => {
     // A refresh may have read before a tell finished. Keep every delivered message in the record.
     const previous = readDelegated(rec.id);
+    // One that read before a tell reopened it would put back the done the reopen ended.
+    if (previous && (previous.reopens?.length ?? 0) > (rec.reopens?.length ?? 0)) {
+      Object.assign(rec, { state: previous.state, since: previous.since, endedMs: previous.endedMs, reopens: previous.reopens });
+      if (previous.error === undefined) delete rec.error;
+      else rec.error = previous.error;
+    }
     if (previous?.closedMs != null) {
       rec.closedMs = previous.closedMs;
       if (rec.state !== 'done') Object.assign(rec, { state: previous.state === 'done' ? 'done' : 'gone',
@@ -207,17 +217,23 @@ const HAND_BLOCKS = new Set(['permission', 'question', 'input']);
 const TERMINAL = new Set<DelegatedState>(['done', 'gone']);
 export const isTerminalDelegated = (s: DelegatedState): boolean => TERMINAL.has(s);
 
+/** When its current work began: its start, or the tell that last reopened it. Only a report written since ends it. */
+export function delegatedWorkFrom(rec: Pick<DelegatedAgent, 'startedMs' | 'reopens'>): number {
+  return Math.max(rec.startedMs, rec.reopens?.[rec.reopens.length - 1]?.at ?? 0);
+}
+
 /** The state the evidence shows, and when it began: the evidence's own time where it has one (the report's write, the
- *  hand's), the previous `since` while the state holds, else `now`. Done and gone are final. */
-export function deriveDelegatedState(rec: Pick<DelegatedAgent, 'state' | 'since' | 'startedMs'>, e: DelegatedEvidence, now: number): { state: DelegatedState; since: number; error?: string } {
+ *  hand's), the previous `since` while the state holds, else `now`. Done and gone are final; only a tell reopens done. */
+export function deriveDelegatedState(rec: Pick<DelegatedAgent, 'state' | 'since' | 'startedMs' | 'reopens'>, e: DelegatedEvidence, now: number): { state: DelegatedState; since: number; error?: string } {
+  const from = delegatedWorkFrom(rec);
   const keep = (state: DelegatedState, at?: number | null): { state: DelegatedState; since: number } =>
-    ({ state, since: rec.state === state ? rec.since : Math.round(Math.min(now, Math.max(rec.startedMs, at ?? now))) });
+    ({ state, since: rec.state === state ? rec.since : Math.round(Math.min(now, Math.max(from, at ?? now))) });
   if (TERMINAL.has(rec.state)) return { state: rec.state, since: rec.since };
   if (rec.state === 'queued') return { state: rec.state, since: rec.since };
   // A report is the end of the work once the turn that wrote it has ended (or the agent has): one still being written
   // read as done, so `oak agent wait` and `--after` went on and a parent closing on done cut it off (2026-12-07). With
   // no word on the turn at all, the report is all there is.
-  if (e.report && e.report.size > 0 && e.report.mtimeMs >= rec.startedMs) {
+  if (e.report && e.report.size > 0 && e.report.mtimeMs >= from) {
     const busy = e.alive !== false && (e.native === 'busy' || (e.native !== 'idle' && e.hand?.kind !== 'idle-done' && e.turn === 'open'));
     if (!busy) return keep('done', e.report.mtimeMs);
   }
@@ -725,13 +741,19 @@ export function validateDelegatedMessage(text: string): void {
   if (/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(text)) throw new Error('agent tell: control characters are not allowed (only tabs and newlines)');
 }
 
+/** A recipient no tell reaches: gone, closed, queued, or done on a saved machine (a done agent here takes more scope
+ *  while its chatbox runs). */
+const untellable = (rec: DelegatedAgent): boolean =>
+  rec.state === 'gone' || (rec.state === 'done' && !!rec.machine) || rec.closedMs != null || rec.state === 'queued';
+
 /** Check every recipient before touching a composer. A shell, a trust prompt or a question is never a chatbox. A blocked
- *  row (a raised hand, or a folder-trust prompt it waited at) takes a message once its screen shows the composer. */
+ *  row (a raised hand, or a folder-trust prompt it waited at) takes a message once its screen shows the composer. A done
+ *  agent takes one while its pane is there and its CLI still runs in it; the tell reopens it (tellDelegatedAgent). */
 export async function checkDelegatedTell(ids: readonly string[], opts: HerdrOptions = {}): Promise<DelegatedAgent[]> {
   const records = ids.map(id => {
     const rec = readDelegated(id);
     if (!rec) throw new Error(`no delegated agent "${id}" (oak agent list shows them)`);
-    if (isTerminalDelegated(rec.state) || rec.closedMs != null || rec.state === 'queued') throw new Error(`${id} is ${rec.closedMs != null ? 'closed' : rec.state}; cannot tell it`);
+    if (untellable(rec)) throw new Error(`${id} is ${rec.closedMs != null ? 'closed' : rec.state}; cannot tell it`);
     if (rec.machine) throw new Error(`${id} runs on ${rec.machine}`);
     return rec;
   });
@@ -739,12 +761,14 @@ export async function checkDelegatedTell(ids: readonly string[], opts: HerdrOpti
   const snapshot = await herdr.herdrSnapshot(opts);
   refreshDelegated({ records, herdr: new Map([['local', paneEvidence(snapshot)]]) });
   for (const rec of records) {
-    if (isTerminalDelegated(rec.state) || rec.closedMs != null || rec.state === 'queued') throw new Error(`${rec.id} is ${rec.closedMs != null ? 'closed' : rec.state}; cannot tell it`);
+    if (untellable(rec)) throw new Error(`${rec.id} is ${rec.closedMs != null ? 'closed' : rec.state}; cannot tell it`);
     if (!rec.pane || !rec.herdrName) throw new Error(`${rec.id} has no running chatbox`);
+    // A done agent whose chatbox has ended stays done: said as done, not as gone.
+    const ended = (why: string) => new Error(rec.state === 'done' ? `${rec.id} is done, and ${why}; cannot tell it` : `${rec.id} is gone; ${why}`);
     const pane = snapshot.panes.find(p => p.pane_id === rec.pane);
-    if (!pane) throw new Error(`${rec.id} is gone; its pane no longer exists`);
+    if (!pane) throw ended('its pane no longer exists');
     const info = await herdr.herdrRequest('pane.process_info', { pane_id: rec.pane }, opts);
-    if (agentPid(info.process_info, rec.kind) === null) throw new Error(`${rec.id} is gone; ${rec.kind} no longer runs in its pane`);
+    if (agentPid(info.process_info, rec.kind) === null) throw ended(`${rec.kind} no longer runs in its pane`);
     const screen = (await herdr.herdrRequest('pane.read', { pane_id: rec.pane, source: 'visible', format: 'text', strip_ansi: true }, opts)).read.text;
     // A working agent takes the message: its composer stays on screen, and Claude Code queues what is typed there. The
     // text would answer a prompt, or be lost, only where something else holds the screen. A blocked row alone does not
@@ -774,6 +798,12 @@ export async function tellDelegatedAgent(id: string, text: string, from: string,
   latest.lastMessageMs = at;
   // The brief, sent to a row an older OAK left blocked at a folder-trust prompt that someone answered: the wait is over.
   if (latest.state === 'blocked' && !latest.session) { Object.assign(latest, { state: 'starting', since: at }); delete latest.error; }
+  // More scope for a done agent reopens it: it works from now, and only a report written since ends it again.
+  if (latest.state === 'done' && latest.closedMs == null) {
+    latest.reopens = [...(latest.reopens ?? []), { at, endedMs: latest.endedMs ?? latest.since }];
+    Object.assign(latest, { state: 'working', since: at, endedMs: null });
+    delete latest.error;
+  }
   try { writeDelegated(latest); }
   catch (e) { throw new Error(`${id}: message sent, but its record could not be saved: ${String((e as Error).message || e)}`); }
   return latest;
@@ -1262,7 +1292,7 @@ export function delegatedFromRow(row: Record<string, unknown>): DelegatedAgent {
 /** Take what a saved machine says of an agent started there from here (its own row, from its `oak agent list --json` or
  *  from this machine's index) into the row here, and write it. Closed is this machine's to say as well. */
 export function applyRemoteDelegated(rec: DelegatedAgent, there: Partial<DelegatedRow> & DelegatedAgent, via: 'index' | 'ssh', now = Date.now()): DelegatedAgent {
-  for (const k of ['state', 'since', 'endedMs', 'session', 'model', 'effort', 'workspace', 'tab', 'pane', 'title', 'lastMessageMs', 'messages'] as const) {
+  for (const k of ['state', 'since', 'endedMs', 'session', 'model', 'effort', 'workspace', 'tab', 'pane', 'title', 'lastMessageMs', 'messages', 'reopens'] as const) {
     if (there[k] !== undefined && there[k] !== null) (rec as unknown as Record<string, unknown>)[k] = there[k];
   }
   if (there.closedMs !== null && there.closedMs !== undefined) rec.closedMs ??= there.closedMs;
