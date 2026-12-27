@@ -85,6 +85,7 @@ import {
   resolveLayout,
   renderRichDiff,
   reverseVisibleSpan,
+  underlineVisibleSpan,
   rowsFor,
   selectedText,
   charCount,
@@ -2042,9 +2043,11 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       const clip = textDrag?.moved ? dragClip(textDrag) : state.selSpan?.clip;
       shown = lines.map((line, r) => {
         const cols = r < a.row || r > b.row ? null : spanCols(r, a, b, clip);
-        // The OSC-11-derived selection colour where the terminal answered (truecolor only);
-        // reverse video everywhere else — the depth that cannot mix keeps the depth-proof mark.
-        return cols ? reverseVisibleSpan(line, cols[0], cols[1], colorDepth === 'truecolor' && selSgr ? selSgr : undefined) : line;
+        // No colour uses combining underlines: visible without SGR, in the same cells as the copy.
+        // Otherwise use the terminal's selection colour where it answered, or reverse video.
+        if (!cols) return line;
+        return colorDepth === 'none' ? underlineVisibleSpan(line, cols[0], cols[1])
+          : reverseVisibleSpan(line, cols[0], cols[1], colorDepth === 'truecolor' && selSgr ? selSgr : undefined);
       });
     }
     // Home, then clear each line as it is written. Never \x1b[2J: erasing the whole screen before

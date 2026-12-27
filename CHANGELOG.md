@@ -50,6 +50,11 @@ the release notes.
   test pointed the extension at a CLI path that did not exist, the extension then ran the `oak` on `PATH`, and that
   `oak update` installed into npm's default global folder. The test now runs a fake CLI, and the suite gives npm a
   temporary global folder of its own.
+- With `--no-color`, a mouse-drag text selection in the terminal app (Docs, Review, the Observatory and the bottom rows)
+  is visible again: each selected character carries a combining low line, which takes no cell and writes no escape
+  sequence. The copied text is unchanged.
+- The Docs pane wraps a long tab name, the Find line and the Observatory or Review link onto more rows instead of
+  cutting them with an ellipsis.
 
 ## [0.13.0] — 2026-12-24
 

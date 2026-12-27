@@ -317,15 +317,14 @@ const bands = () => {
   }
   const out = {};
   for (const [row, line] of Object.entries(screen)) {
-    const open = line.indexOf('\x1b[7m');
-    if (open < 0) continue;
-    const text = plain(line.slice(open + 4, line.indexOf('\x1b[27m', open)));
-    const from = textwidth.displayWidth(plain(line.slice(0, open))) + 1;
-    // Docs' selected tab/list row uses inverse video too; it is not a drag-selection band.
-    const tab = state?.tabs[state.activeTab];
-    const docs = tab?.root && tui.resolveZoomedTree(tab.root, { x: 0, y: 0, w: process.stdout.columns, h: process.stdout.rows - 4 },
-      tab.treeFocus, tab.treeZoom).placements.filter(p => p.view === 'docs');
-    if (docs && docs.some(p => from - 1 >= p.rect.x && from - 1 < p.rect.x + p.rect.w)) continue;
+    assert.doesNotMatch(line, /\x1b\[[0-9;:]*m/, 'no-color selections emit no SGR');
+    const chars = [...new Intl.Segmenter().segment(plain(line))].map(s => s.segment);
+    const start = chars.findIndex(s => s.endsWith('\u0332'));
+    if (start < 0) continue;
+    let end = start;
+    while (end < chars.length && chars[end].endsWith('\u0332')) end++;
+    const text = chars.slice(start, end).map(s => s.slice(0, -1)).join('');
+    const from = textwidth.displayWidth(chars.slice(0, start).join('')) + 1;
     out[Number(row)] = { from, to: from + textwidth.displayWidth(text) - 1, text: text.trimEnd() };
   }
   return out;
