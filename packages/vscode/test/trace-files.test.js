@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 const cp = require('node:child_process');
+const crypto = require('node:crypto');
 const ts = require('typescript');
 
 const root = path.resolve(__dirname, '../../..');
@@ -37,7 +38,7 @@ function load(names, sandbox) {
   vm.runInNewContext(ts.transpile(`${code}\nglobalThis.__x = { ${names.join(', ')} };`, { target: ts.ScriptTarget.ES2022 }), sandbox);
   return sandbox.__x;
 }
-const EXPORT = ['TRACE_EXPORT_DEADLINE_MS', 'SUMMARY_DEADLINE_MS', 'oakWithProgress', 'oakFailure', 'exportSummary', 'exportTrace', 'writeTraceFile', 'confirmTracePreview'];
+const EXPORT = ['TRACE_EXPORT_DEADLINE_MS', 'SUMMARY_DEADLINE_MS', 'oakWithProgress', 'oakFailure', 'exportSummary', 'exportTrace', 'partialTraceFile', 'confirmTracePreview'];
 const OPEN = ['oakFailure', 'traceFileDiffs', 'TRACE_FILE_SCHEME', 'traceFileViews', 'openTraceFile', 'openTraceFileAt', 'showTraceFileView', 'escHtml', 'TRACE_FILE_SCRIPT', 'traceFileHtml', 'getNonce'];
 
 /** A `vscode` that records what the code asked of it. `pick` chooses the confirm list's row; `saveTo` answers the save
@@ -98,7 +99,7 @@ function realOak(env, log) {
     });
   };
 }
-const sandbox = (vscode, extra) => ({ vscode, core, fs, path, process, console, ...extra });
+const sandbox = (vscode, extra) => ({ vscode, core, crypto, fs, path, process, console, ...extra });
 const saveRow = (items) => items.find((i) => i.act === 'save');
 const cancelRow = (items) => items.find((i) => i.act === 'cancel');
 
@@ -146,7 +147,7 @@ test('VS Code export: a saved machine\'s session is previewed and saved from tha
   const log = [];
   const { vscode, calls } = mockVscode({ pick: saveRow, saveTo: out });
   const x = load(EXPORT, sandbox(vscode, { runOak: realOak(m.env, log), currentSession: () => 'remote-trace', currentMachine: () => 'build-box', workspaceRoot: () => ws }));
-  await x.exportTrace('9.9.9');
+  await x.exportTrace();
   assert.deepEqual(calls.errors, []);
   assert.deepEqual(JSON.parse(JSON.stringify(log)), [
     { args: ['export', '--preview', '--json', '--session', 'remote-trace', '--machine', 'build-box'], timeoutMs: 615000, cancellable: true },
@@ -187,7 +188,7 @@ test('VS Code export: a failure is shown as a failure, a Cancel saves nothing, a
     const out = path.join(home, 'never.json');
     const { vscode, calls } = mockVscode({ pick: saveRow, saveTo: out });
     const x = load(EXPORT, sandbox(vscode, { runOak: realOak(m.env, []), currentSession: () => 'no-such-session', currentMachine: () => 'build-box', workspaceRoot: () => ws }));
-    await x.exportTrace('9.9.9');
+    await x.exportTrace();
     assert.equal(calls.errors.length, 1);
     assert.match(calls.errors[0], /could not build the session trace on build-box — .*no session no-such-session/);
     assert.equal(calls.picks.length + calls.saveDialogs.length, 0);
@@ -201,7 +202,7 @@ test('VS Code export: a failure is shown as a failure, a Cancel saves nothing, a
     const log = [];
     const { vscode, calls } = mockVscode({ pick: cancelRow, saveTo: path.join(home, 'cancelled.json') });
     const x = load(EXPORT, sandbox(vscode, { runOak: realOak(m.env, log), currentSession: () => 'remote-trace', currentMachine: () => 'build-box', workspaceRoot: () => ws }));
-    await x.exportTrace('9.9.9');
+    await x.exportTrace();
     assert.equal(calls.picks.length, 1);
     assert.equal(calls.saveDialogs.length, 0);
     assert.equal(log.length, 1, 'only the preview ran');
@@ -212,21 +213,32 @@ test('VS Code export: a failure is shown as a failure, a Cancel saves nothing, a
     const { vscode, calls } = mockVscode({ pick: saveRow, saveTo: path.join(home, 'stopped.json') });
     const runOak = (_args, opts) => { opts.cancel.cancel(); return Promise.resolve({ code: null, stdout: '', stderr: 'killed' }); };
     const x = load(EXPORT, sandbox(vscode, { runOak, currentSession: () => 'remote-trace', currentMachine: () => 'build-box', workspaceRoot: () => ws }));
-    await x.exportTrace('9.9.9');
+    await x.exportTrace();
     assert.deepEqual(calls.errors, []);
     assert.equal(calls.picks.length + calls.saveDialogs.length, 0);
   }
 });
 
-test('VS Code export: this machine\'s session is built once here, previewed as the CLI previews it, and that trace is saved', { timeout: 120000 }, async () => {
+test('VS Code export: this machine\'s session is built and written by the CLI, never in the extension host, and previewed as the CLI previews it', { timeout: 120000 }, async () => {
   localSession('local-flagged', `token = "${'ghp_' + 'q'.repeat(36)}"\n`);
   const out = path.join(home, 'saved-local.json');
   const log = [];
   const { vscode, calls } = mockVscode({ pick: saveRow, saveTo: out });
-  const x = load(EXPORT, sandbox(vscode, { runOak: realOak(process.env, log), currentSession: () => 'local-flagged', currentMachine: () => undefined, workspaceRoot: () => ws }));
-  await x.exportTrace('9.9.9');
+  // A build in the extension host holds up every extension until it ends (seconds, for a large session).
+  const builtHere = [];
+  const watched = { ...core };
+  for (const f of ['buildSessionTrace', 'tracePreview', 'traceJsonChunks']) watched[f] = (...a) => { builtHere.push(f); return core[f](...a); };
+  const x = load(EXPORT, sandbox(vscode, { core: watched, runOak: realOak(process.env, log), currentSession: () => 'local-flagged', currentMachine: () => undefined, workspaceRoot: () => ws }));
+  await x.exportTrace();
   assert.deepEqual(calls.errors, []);
-  assert.equal(log.length, 0, 'no CLI run: the trace is built in this process');
+  assert.deepEqual(builtHere, [], 'nothing of the trace is built in the extension host');
+  const partial = log[1]?.args[2];
+  assert.deepEqual(JSON.parse(JSON.stringify(log)), [
+    { args: ['export', '--preview', '--json', '--session', 'local-flagged'], timeoutMs: 615000, cancellable: true },
+    { args: ['export', '--out', partial, '--session', 'local-flagged'], timeoutMs: 615000, cancellable: true },
+  ], 'the CLI previews it, then writes it');
+  assert.ok(path.dirname(partial) === home && /^\.saved-local\.json\.oak-\d+-[0-9a-f]{8}\.partial$/.test(path.basename(partial)), `written beside the file, then renamed over it: ${partial}`);
+  assert.ok(calls.progress.length === 2 && calls.progress.every((p) => p.cancellable), 'each wait shows progress with a Cancel');
   const cliPreview = JSON.parse(cp.execFileSync(process.execPath, [cli, 'export', '--preview', '--json', '--session', 'local-flagged'], { cwd: ws, encoding: 'utf8' }));
   const shown = calls.picks[0].items;
   for (const [k, v] of Object.entries(cliPreview.counts))
@@ -236,7 +248,7 @@ test('VS Code export: this machine\'s session is built once here, previewed as t
   assert.ok(flags.length >= 1, 'control: the fixture holds a flagged token');
   const saved = JSON.parse(fs.readFileSync(out, 'utf8'));
   assert.equal(saved.format, 'oak-trace');
-  assert.equal(saved.tool, 'oak 9.9.9');
+  assert.equal(saved.edits.length, 1);
   assert.deepEqual(saved.secrets, JSON.parse(JSON.stringify(cliPreview.secrets)), 'the saved trace is the previewed one');
   assert.ok(!fs.readdirSync(home).some((f) => f.includes('.partial')), 'no partial file is left');
 
@@ -244,12 +256,34 @@ test('VS Code export: this machine\'s session is built once here, previewed as t
   localSession('local-plain', 'b\n');
   const { vscode: v2, calls: c2 } = mockVscode({ pick: saveRow, saveTo: path.join(home, 'plain.json') });
   const y = load(EXPORT, sandbox(v2, { runOak: realOak(process.env, []), currentSession: () => 'local-plain', currentMachine: () => undefined, workspaceRoot: () => ws }));
-  await y.exportTrace('9.9.9');
+  await y.exportTrace();
   assert.equal(c2.picks.length, 1);
   assert.doesNotMatch(c2.picks[0].title, /secret/);
   assert.ok(!c2.picks[0].items.some((i) => /warning/.test(i.label)));
   assert.equal(c2.saveDialogs.length, 1);
   assert.ok(fs.existsSync(path.join(home, 'plain.json')));
+});
+
+test('VS Code export: a save of this machine\'s session that is cancelled or fails keeps the file it would have replaced', { timeout: 60000 }, async () => {
+  localSession('local-stopped', 'b\n');
+  const run = realOak(process.env, []);
+  for (const [name, save, said] of [
+    ['cancelled', (args, opts) => { fs.writeFileSync(args[2], '{"format": "oak-tr'); opts.cancel.cancel(); return Promise.resolve({ code: null, stdout: '', stderr: 'killed' }); },
+      { infos: /stopped — no trace was saved to .*kept-cancelled\.json/ }],
+    ['failed', (args) => { fs.writeFileSync(args[2], '{"format": "oak-tr'); return Promise.resolve({ code: 1, stdout: '', stderr: 'oak: ENOSPC: no space left on device, write' }); },
+      { errors: /the session trace was not saved to .*kept-failed\.json — ENOSPC: no space left on device/ }],
+  ]) {
+    const out = path.join(home, `kept-${name}.json`);
+    fs.writeFileSync(out, 'an earlier trace');
+    const { vscode, calls } = mockVscode({ pick: saveRow, saveTo: out });
+    const runOak = (args, opts) => (args.includes('--out') ? save(args, opts) : run(args, opts));
+    const x = load(EXPORT, sandbox(vscode, { runOak, currentSession: () => 'local-stopped', currentMachine: () => undefined, workspaceRoot: () => ws }));
+    await x.exportTrace();
+    assert.equal(fs.readFileSync(out, 'utf8'), 'an earlier trace', `${name}: the file is as it was`);
+    assert.deepEqual(fs.readdirSync(home).filter((f) => f.includes('.partial')), [], `${name}: no partial file is left`);
+    assert.match(calls.infos.join('\n'), said.infos ?? /^$/, name);
+    assert.match(calls.errors.join('\n'), said.errors ?? /^$/, name);
+  }
 });
 
 /** A trace someone sent: synthetic, with a fake key, escape sequences, and markup where text belongs. */
@@ -375,7 +409,7 @@ test('Show Tracelet follows a fetched copy through refresh, folder, live trace a
   const x = load([...new Set([...OPEN, ...EXPORT, 'showTracelet', 'traceletBody', 'TRACELET_SCRIPT', 'revealStoreFolder'])],
     sandbox(vscode, { runOak: realOak(process.env, log), workspaceRoot: () => ws, currentSession: () => 'other',
       currentMachine: () => 'elsewhere', setTimeout(f, ms) { assert.ok(ms >= 3000); tick = f; return 1; }, clearTimeout() { tick = null; } }));
-  x.showTracelet(id, '1.0');
+  x.showTracelet(id);
   const panel = calls.panels[0];
   panel.webview.postMessage = async m => updates.push(m);
   const main = {}, buttons = {}, messages = [];

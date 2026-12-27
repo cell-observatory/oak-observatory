@@ -180,7 +180,7 @@ export function traceSizeBytes(trace: SessionTrace): number {
   return bytes;
 }
 
-/** What a trace holds before it is saved (`oak export --preview --json`, and VS Code's export of a session here): each
+/** What a trace holds before it is saved (`oak export --preview --json`, which every surface's export reads): each
  *  section's count, null where it could not be built; the size it is written at; what the size limit left out; the likely
  *  secrets; and every error. */
 export interface TracePreview {

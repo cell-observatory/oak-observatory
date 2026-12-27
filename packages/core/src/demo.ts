@@ -95,6 +95,13 @@ function scratchRoot(): string {
   return path.join(oakFolder('data'), SCRATCH_DIR);
 }
 
+/** The folder that holds every demo session's scratch folder: the report the scenario writes outside the workspace, and
+ *  the trace the guided tour saves. Exit Demo closes editors open under it before `cleanDemo` removes it, as it does for
+ *  the demo workspace: a tab saved after the folder is gone writes the file back where nothing cleans it up. */
+export function demoScratchRoot(): string {
+  return scratchRoot();
+}
+
 /**
  * Where the guided tour saves a demo session's trace: inside that session's scratch dir, so `cleanDemo` (Exit Demo)
  * removes it with the dir, and no save dialog is needed. Null for any session that is not a demo, or whose scratch dir

@@ -111,12 +111,16 @@ object ClaudePaths {
 
     fun storeDir(sessionId: String): Path = rootDir().resolve(sessionId)
 
+    /** The folder of every demo session's scratch folder, as core's demoScratchRoot builds it: Exit Demo closes editors
+     *  open under it before the cleanup removes it. */
+    fun demoScratchRoot(): Path = oakDir().resolve(".demo-scratch")
+
     /** Where the guided tour saves a demo session's trace, as core's demoTracePath builds it: inside that session's scratch
      *  folder under [oakDir], which Exit Demo (`demo --clean`) removes. Null for a session that is not a demo, or whose
      *  scratch folder lacks the marker that cleanup is gated on, since a file written there would outlive Exit Demo. */
     fun demoTracePath(sessionId: String): Path? {
         if (!ObservatoryCli.isDemoSession(sessionId)) return null
-        val dir = oakDir().resolve(".demo-scratch").resolve(sessionId)
+        val dir = demoScratchRoot().resolve(sessionId)
         return if (java.nio.file.Files.exists(dir.resolve(".observatory-demo"))) dir.resolve("oak-trace-$sessionId.json") else null
     }
 

@@ -1023,7 +1023,9 @@ object ReviewOps {
     }
 
     /** The guided tour's Export Trace: [session] (a demo's) saved straight to [target] in the demo's scratch folder, with no
-     *  preview dialog and no save dialog, as [saveTrace] saves an export; [onDone] says whether it was saved. */
+     *  preview dialog and no save dialog, as [saveTrace] saves an export; [onDone] says whether it was saved. Its
+     *  notification has no Open, as in VS Code: Exit Demo removes that folder, and an editor left open on the file would
+     *  write it there again, where nothing removes it. The tour's next step shows the file read-only. */
     fun exportDemoTrace(project: Project, session: String, target: File, onDone: (Boolean) -> Unit) {
         if (!ObservatoryCli.isDemoSession(session)) return onDone(false)
         saveTrace(project, session, null, target, null, onDone)
@@ -1042,13 +1044,15 @@ object ReviewOps {
                 // The second run builds the trace again: a session still running may have gained a flag since the preview.
                 val flagged = r.stderr.lines().count { it.contains("likely secret:") }
                 val more = preview != null && flagged > preview.secrets.size
-                NotificationGroupManager.getInstance().getNotificationGroup("OAK").createNotification(
+                val saved = NotificationGroupManager.getInstance().getNotificationGroup("OAK").createNotification(
                     "Saved the session trace$from to ${target.path}." +
                         (if (more) " The session ran on after the preview: the saved trace holds $flagged likely secrets, ${preview?.secrets?.size} when previewed." else ""),
                     if (more) NotificationType.WARNING else NotificationType.INFORMATION,
-                ).addAction(com.intellij.notification.NotificationAction.createSimpleExpiring("Open") {
+                )
+                if (preview != null) saved.addAction(com.intellij.notification.NotificationAction.createSimpleExpiring("Open") {
                     LocalFileSystem.getInstance().refreshAndFindFileByPath(target.path)?.let { FileEditorManager.getInstance(project).openFile(it, true) }
-                }).notify(project)
+                })
+                saved.notify(project)
             }
         }
     }
@@ -1894,11 +1898,10 @@ object ReviewOps {
         // Close the demo's files FIRST. The tour deliberately opens one, and a buffer saved after the
         // folder is deleted recreates a file inside it — taking the `.observatory-demo` sentinel's tree
         // with it, so nothing may ever delete that folder again. Nothing in a demo file is worth keeping.
-        val ws = root?.let { File(it, "observatory-demo").path }
-        if (ws != null) {
-            val fem = FileEditorManager.getInstance(project)
-            fem.openFiles.filter { it.path.startsWith(ws + File.separator) }.forEach { fem.closeFile(it) }
-        }
+        // The demo's scratch folder too: the scenario's report and the tour's saved trace live there, outside the workspace.
+        val dirs = listOfNotNull(root?.let { File(it, "observatory-demo").path }, com.cellobservatory.observatory.core.ClaudePaths.demoScratchRoot().toString())
+        val fem = FileEditorManager.getInstance(project)
+        fem.openFiles.filter { f -> dirs.any { f.path.startsWith(it + File.separator) } }.forEach { fem.closeFile(it) }
         runBg(project, "Removing the demo…") {
             val r = ObservatoryCli.demoClean(root)
             ApplicationManager.getApplication().invokeLater {

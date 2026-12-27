@@ -6233,7 +6233,7 @@ async function cmdExport(args: string[]): Promise<void> {
   if (args.includes('--out') && !out) fail('`export --out <file>` requires a value');
   const trace = core.buildSessionTrace(process.cwd(), session, { root, toolVersion: version() });
   if (args.includes('--preview')) {
-    // One definition, shared with VS Code's export of a session here, so both previews say the same.
+    // One definition for this text and the JSON the editors' and the terminal app's previews are drawn from.
     const preview = core.tracePreview(trace);
     const { counts, sizeBytes, errors, secrets } = preview;
     if (args.includes('--json')) emitJson(preview);
@@ -6247,11 +6247,21 @@ async function cmdExport(args: string[]): Promise<void> {
     return;
   }
   if (out) {
-    const fd = fs.openSync(out, 'w');
+    // Whole or not at all, as `--machine` writes it: an editor's Cancel kills this run, and one stopped part-way used to
+    // leave a half-written trace where the file was. The trace goes to a hidden file beside it (beside the file a link
+    // names, so the link stays one), renamed over it once every byte is down.
+    const dest = fs.existsSync(out) ? fs.realpathSync(out) : path.resolve(out);
+    const partial = path.join(path.dirname(dest), `.${path.basename(dest)}.oak-${process.pid}-${require('crypto').randomBytes(4).toString('hex')}.partial`);
     try {
-      for (const chunk of core.traceJsonChunks(trace)) fs.writeFileSync(fd, chunk);
+      const fd = fs.openSync(partial, 'w');
+      try {
+        for (const chunk of core.traceJsonChunks(trace)) fs.writeFileSync(fd, chunk);
+      } finally {
+        fs.closeSync(fd);
+      }
+      fs.renameSync(partial, dest);
     } finally {
-      fs.closeSync(fd);
+      fs.rmSync(partial, { force: true });
     }
     process.stdout.write(
       c.green('✓ ') +
