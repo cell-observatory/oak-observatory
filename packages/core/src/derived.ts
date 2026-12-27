@@ -26,13 +26,32 @@ import { isSafeSessionId, logPath, readLog, rootDir } from './store';
 /** Bump when a stored SHAPE changes, or what it means; entries of another version are ignored, never migrated. */
 // 2: a line diff past its bound keeps the lines both sides share (line-diff.ts); the units split before it merged edits
 // that never touched the same line (2026-12-21).
-const DERIVED_VERSION = 2;
+export const DERIVED_VERSION = 2;
 
-function derivedPath(session: string, name: string): string | null {
+/** Where a derived answer of `version` is kept. The version is in the NAME as well as in the file (prompts.ts does the
+ *  same), so an older OAK still running beside this one (an editor not yet reloaded) keeps its own file: under one name,
+ *  each took the other's version for a miss, computed the answer again and wrote its own over it, at every read. */
+function derivedPath(session: string, name: string, version: number): string | null {
   // `isSafeSessionId` is the same gate the map cache uses: a session id reaches this from a payload,
   // and a path segment is not the place to find that out.
   if (!isSafeSessionId(session) || !/^[a-z0-9-]+$/.test(name)) return null;
-  return path.join(rootDir(), 'changemap-cache', session, `${name}.json`);
+  return path.join(rootDir(), 'changemap-cache', session, `${name}-v${version}.json`);
+}
+
+/** A derived file of `version`, parsed, or null: under its own name, else under the name it had before the version was in
+ *  it, where 0.13.0 wrote this version too, so an update from that release keeps its answers. */
+export function readDerived(session: string, name: string, version: number): Record<string, unknown> | null {
+  const file = derivedPath(session, name, version);
+  if (!file) return null;
+  for (const f of [file, path.join(path.dirname(file), `${name}.json`)]) {
+    try {
+      const j = JSON.parse(fs.readFileSync(f, 'utf8')) as Record<string, unknown> | null;
+      if (j && typeof j === 'object' && j.version === version) return j;
+    } catch {
+      /* absent, truncated or unreadable */
+    }
+  }
+  return null;
 }
 
 /**
@@ -43,14 +62,11 @@ function derivedPath(session: string, name: string): string | null {
  * the transcript's bytes (a transcript grows with each message, not each ask).
  */
 export function persisted<T>(session: string, name: string, stamp: string, compute: () => T, valid?: (value: unknown) => boolean): T {
-  const file = derivedPath(session, name);
+  const file = derivedPath(session, name, DERIVED_VERSION);
   if (!file) return compute();
-  try {
-    const j = JSON.parse(fs.readFileSync(file, 'utf8')) as { version?: number; stamp?: string; value?: unknown };
-    if (j && j.version === DERIVED_VERSION && j.stamp === stamp && j.value !== undefined && (!valid || valid(j.value))) return j.value as T;
-  } catch {
-    /* absent, truncated or from another version — recompute */
-  }
+  // Absent, truncated or of another version: recompute.
+  const j = readDerived(session, name, DERIVED_VERSION);
+  if (j && j.stamp === stamp && j.value !== undefined && (!valid || valid(j.value))) return j.value as T;
   const value = compute();
   // A DROPPED SESSION IS NEVER RESURRECTED. `clean --drop` removes the store and its derived caches
   // together — deliberately, because these files hold the session's own content — and any read that
@@ -143,15 +159,9 @@ function slotOf(session: string, name: ContentStore): Slot {
   const hit = stores.get(k);
   if (hit) return hit;
   const entry: Slot = { map: new Map<string, unknown>(), dirty: false };
-  const file = derivedPath(session, name);
-  if (file) {
-    try {
-      const j = JSON.parse(fs.readFileSync(file, 'utf8')) as { version?: number; pairs?: Record<string, unknown> };
-      if (j && j.version === STORE_VERSION[name] && j.pairs) for (const [kk, v] of Object.entries(j.pairs)) entry.map.set(kk, v);
-    } catch {
-      /* absent or unreadable — recompute */
-    }
-  }
+  // Absent or unreadable: recompute.
+  const pairs = readDerived(session, name, STORE_VERSION[name])?.pairs;
+  if (pairs && typeof pairs === 'object') for (const [kk, v] of Object.entries(pairs)) entry.map.set(kk, v);
   stores.set(k, entry);
   return entry;
 }
@@ -222,7 +232,7 @@ function armExitFlush(session: string): void {
  */
 export function flushContent(session: string, name: ContentStore, live: Set<string>): void {
   const e = stores.get(slotKey(session, name));
-  const file = derivedPath(session, name);
+  const file = derivedPath(session, name, STORE_VERSION[name]);
   if (!e || !file) return;
   if (!fs.existsSync(logPath(session))) {
     stores.delete(slotKey(session, name));

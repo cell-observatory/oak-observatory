@@ -1650,14 +1650,16 @@ test('bounded diff: what an earlier build cached of a pair past the bound is wor
     fs.writeFileSync(to, JSON.stringify(old(value)));
     planted.push(path.basename(to));
   };
-  const pairs = (name, coarse) => plant(path.join(cache, name), path.join(cache, name), (v) => ({ version: 1, pairs: Object.fromEntries(Object.entries(v.pairs).map(([k, x]) => [k, coarse(x)])) }));
-  pairs('deltas.json', () => [2991, 2991]);
-  pairs('flags.json', () => ({ todoFlag: true, todoStep: true, debug: true, secret: true, removed: 2991 }));
-  pairs('hops.json', (hop) => ({ ...hop, a: [0, 3000], b: [0, 3000], k: [] }));
-  plant(path.join(cache, 'units-pending.json'), path.join(cache, 'units-pending.json'), (v) => ({ ...v, version: 1, value: [{ ...v.value[0], recordIds: [1, 2, 3] }] }));
+  // An earlier build wrote these under the name before the version was in it.
+  const ours = (name) => fs.readdirSync(cache).find((n) => new RegExp(`^${name}-v\\d+\\.json$`).test(n));
+  const pairs = (name, coarse) => plant(path.join(cache, ours(name)), path.join(cache, `${name}.json`), (v) => ({ version: 1, pairs: Object.fromEntries(Object.entries(v.pairs).map(([k, x]) => [k, coarse(x)])) }));
+  pairs('deltas', () => [2991, 2991]);
+  pairs('flags', () => ({ todoFlag: true, todoStep: true, debug: true, secret: true, removed: 2991 }));
+  pairs('hops', (hop) => ({ ...hop, a: [0, 3000], b: [0, 3000], k: [] }));
+  plant(path.join(cache, ours('units-pending')), path.join(cache, 'units-pending.json'), (v) => ({ ...v, version: 1, value: [{ ...v.value[0], recordIds: [1, 2, 3] }] }));
   plant(path.join(cache, 'placements.json'), path.join(cache, 'placements.json'), (v) => ({ version: 1, entries: Object.fromEntries(Object.entries(v.entries).map(([k, x]) => [k, x.map(() => null)])) }));
   const prompts = fs.readdirSync(cache).find((n) => n.startsWith(`prompts-v${core.PROMPTS_CACHE_VERSION}-`));
-  plant(path.join(cache, prompts), path.join(cache, prompts.replace(/-v\d+-/, '-v5-')), (v) => ({ version: 1, stamp: v.stamp.replace(/^\d+/, '5'), value: v.value.map((p) => ({ ...p, added: 2991 })) }));
+  plant(path.join(cache, prompts), path.join(cache, prompts.replace(/-v\d+-/, '-v5-').replace(/-v\d+\.json$/, '.json')), (v) => ({ version: 1, stamp: v.stamp.replace(/^\d+/, '5'), value: v.value.map((p) => ({ ...p, added: 2991 })) }));
   const mapName = (v) => require('crypto').createHash('sha256').update(`map v${v} p ${cwd} ${S} ${cwd}`).digest('hex').slice(0, 16) + '.json';
   plant(path.join(cache, mapName(core.MAP_CACHE_VERSION)), path.join(cache, mapName(10)), (v) => ({ stamp: v.stamp.replace(/^\d+/, '10'), map: { ...v.map, summary: { ...v.map.summary, units: 1, added: 2991 } } }));
   const sidecar = path.join(core.rootDir(), 'session-meta', `${S}.json`);
@@ -2202,6 +2204,53 @@ test('units: a later edit reclaims lines a NON-ADJACENT earlier edit produced', 
   assert.deepEqual(core.groupMembers(S, 3), [1, 2, 3], 'membership resolves from any member');
 });
 
+// 0.13.0 bumped the derived answers' versions under the same file names, so an older build still running beside it (an
+// editor not yet reloaded) took each of this build's files for a miss and wrote its own over it, and this build did the
+// same back: both recomputed at every read. Each version now keeps its own file. A fresh process for the content stores,
+// which a process reads once.
+test('derived: an older build running beside this one keeps its own files, and neither recomputes the other\'s', () => {
+  const home = freshHome();
+  delete process.env.CLAUDE_CONFIG_DIR;
+  const S = 'u-beside';
+  threeEditsAroundOne(S, path.join(tmpWork(), 'f.ts'));
+  const env = { ...process.env, HOME: home, USERPROFILE: home };
+  delete env.CLAUDE_CONFIG_DIR;
+  const units = () => {
+    const r = cp.spawnSync(process.execPath, ['-e', `const c=require(${JSON.stringify(path.resolve(__dirname, '../dist/index.js'))});process.stdout.write(JSON.stringify(c.reviewUnits(${JSON.stringify(S)},'pending')))`],
+      { env, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  const dir = path.join(core.rootDir(), 'changemap-cache', S);
+  const first = units();
+  const ours = fs.readdirSync(dir).filter((n) => /^(units-pending|hops)/.test(n)).sort();
+  assert.equal(ours.length, 2, `control: this build kept its hops and the unit split (${ours})`);
+  const read = (names) => names.map((n) => fs.readFileSync(path.join(dir, n), 'utf8'));
+  const written = () => fs.statSync(path.join(dir, ours[0])).mtimeMs; // its hops: a flush writes them only when it learned one
+  const hops = written();
+  // What 0.12.1 writes, by the names it reads.
+  const theirs = { 'units-pending.json': { version: 1, stamp: 'older', value: [] }, 'hops.json': { version: 1, pairs: {} } };
+  for (const [n, v] of Object.entries(theirs)) fs.writeFileSync(path.join(dir, n), JSON.stringify(v));
+  const later = new Date(Date.now() + 5000);
+  fs.utimesSync(core.logPath(S), later, later); // this build's unit split must be read again, from the hops it kept
+  assert.deepEqual(units(), first);
+  assert.deepEqual(read(Object.keys(theirs)).map((t) => JSON.parse(t)), Object.values(theirs), 'the older build\'s files are left as it wrote them');
+  assert.equal(written(), hops, 'and this build\'s hops were read, not worked out again and written');
+
+  // One answer, in process: the older build's entry under the same key is not a miss for this one.
+  let computed = 0;
+  const compute = () => (computed++, 'answer');
+  assert.equal(core.persisted(S, 'probe', 'stamp', compute), 'answer');
+  fs.writeFileSync(path.join(dir, 'probe.json'), JSON.stringify({ version: 1, stamp: 'stamp', value: 'older' }));
+  assert.equal(core.persisted(S, 'probe', 'stamp', compute), 'answer');
+  assert.equal(computed, 1, 'worked out once');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'probe.json'), 'utf8')).value, 'older', 'and not written over the older build\'s');
+  // 0.13.0 wrote this version by the name before the version was in it: an update from it keeps its answers.
+  fs.writeFileSync(path.join(dir, 'kept.json'), JSON.stringify({ version: core.DERIVED_VERSION, stamp: 'stamp', value: 'from 0.13.0' }));
+  assert.equal(core.persisted(S, 'kept', 'stamp', compute), 'from 0.13.0', 'an update from 0.13.0 keeps its answers');
+  assert.equal(computed, 1, 'not worked out again');
+});
+
 test('units: a hop persists across processes — a new edit costs its own diff, not every blob in the session (perf, 2026-09-16)', () => {
   // On a live session of thousands of records, `oak sessions --json` took seconds on EVERY poll
   // while the agent worked — each new record invalidated the units cache and the recompute re-read
@@ -2227,7 +2276,7 @@ test('units: a hop persists across processes — a new edit costs its own diff, 
   };
   const first = inChild();
   assert.equal(first.length, 1, 'the fixture merges into ONE unit (its two line-10 edits)');
-  const hopsFile = path.join(core.rootDir(), 'changemap-cache', S, 'hops.json');
+  const hopsFile = path.join(core.rootDir(), 'changemap-cache', S, `hops-v${core.STORE_VERSION.hops}.json`);
   const hops = JSON.parse(fs.readFileSync(hopsFile, 'utf8'));
   assert.equal(Object.keys(hops.pairs).length, 3, 'one persisted hop per record, written by the process that derived it');
   // The blobs go away, and the units cache is invalidated the way a new record invalidates it.
@@ -2256,7 +2305,7 @@ test('counts: a collapsed unit\'s synthetic pair persists — the display pair i
   assert.equal(core.sessionCounts(S).edits, 1, 'one display unit');
   const log = core.readLog(S);
   const synthetic = core.pairKeyOf(log[0].beforeBlob, log[log.length - 1].afterBlob);
-  const st = JSON.parse(fs.readFileSync(path.join(core.rootDir(), 'changemap-cache', S, 'deltas.json'), 'utf8')).pairs;
+  const st = JSON.parse(fs.readFileSync(path.join(core.rootDir(), 'changemap-cache', S, `deltas-v${core.STORE_VERSION.deltas}.json`), 'utf8')).pairs;
   assert.ok(synthetic in st, 'the synthetic (first.before, last.after) pair survives the flush');
 });
 
@@ -15000,7 +15049,7 @@ test('observe: session line deltas are cached per blob PAIR, so a wrong total ca
 
   let c = core.sessionCounts(S);
   assert.deepEqual({ added: c.added, removed: c.removed }, full(), 'the first pass matches a full sum');
-  const cacheFile = path.join(core.rootDir(), 'changemap-cache', S, 'deltas.json');
+  const cacheFile = path.join(core.rootDir(), 'changemap-cache', S, `deltas-v${core.STORE_VERSION.deltas}.json`);
   assert.ok(fs.existsSync(cacheFile), 'the per-blob-pair delta cache was written');
 
   add('a\nb\nc\n', 'a\nb\nc\nd\n');
@@ -15106,12 +15155,13 @@ test('changemap: the GC reclaims cache payloads from a superseded version, and s
   const left = fs.readdirSync(dir).sort();
   const facts = left.filter((f) => /^transcript-facts-v\d+-[a-f0-9]{64}\.json$/.test(f));
   assert.deepEqual(facts, [factsName], 'the live transcript facts survive, the superseded generation does not');
-  const prompts = left.filter((f) => /^prompts-v\d+-[a-f0-9]+\.json$/.test(f));
+  const prompts = left.filter((f) => new RegExp(`^prompts-v\\d+-[a-f0-9]{16}-v${core.DERIVED_VERSION}\\.json$`).test(f));
   assert.equal(prompts.length, 1, 'the prompt projection survives the map sweep');
   // The sibling caches are content-keyed with their own version fields — a name-based sweep must not
   // touch them, or the GC would silently delete the caches this release exists to add.
   // …including the two 2026-09-16 stores: the per-record hops and the transcript's ask-scan cursor.
-  assert.deepEqual(left, [live[0], ...facts, ...prompts, 'asks-v5.json', 'deltas.json', 'hops.json', 'placements.json', 'units-pending.json', 'units-kept.json', 'units-undone.json'].sort(),
+  assert.deepEqual(left, [live[0], ...facts, ...prompts, 'asks-v5.json', 'deltas.json', `hops-v${core.STORE_VERSION.hops}.json`, 'placements.json',
+    ...['pending', 'kept', 'undone'].map((st) => `units-${st}-v${core.DERIVED_VERSION}.json`)].sort(),
     'the live map and every sibling cache survive');
   assert.equal(core.pruneStaleMaps(S).removed, 0, 'a second sweep finds nothing (it is not re-reaping)');
   assert.deepEqual(core.pruneStaleMaps('noSuchSession'), { removed: 0, bytes: 0 }, 'a session with no cache is not an error');
@@ -16235,7 +16285,7 @@ test('derived: the RISK-FLAG inputs are kept per blob pair — the change map\'s
 
   // The file is written where the session\'s other derived copies live, so dropping the session reaps
   // it too, and it survives into the next process.
-  const file = path.join(core.rootDir(), 'changemap-cache', S, 'flags.json');
+  const file = path.join(core.rootDir(), 'changemap-cache', S, `flags-v${core.STORE_VERSION.flags}.json`);
   core.flushContent(S, 'flags', new Set([keyOf(a), keyOf(b)]));
   assert.ok(fs.existsSync(file), 'the flag store reached disk');
   const kept = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -16399,7 +16449,7 @@ test('observe: the delta cache drops entries for records that are gone (0.9.0)',
   const a = seedEdit(S, '/w/a.ts', 'a\n', 'a\nb\n');
   seedEdit(S, '/w/b.ts', 'p\n', 'p\nq\n');
   core.sessionCounts(S);
-  const pairs = () => Object.keys(JSON.parse(fs.readFileSync(path.join(core.rootDir(), 'changemap-cache', S, 'deltas.json'), 'utf8')).pairs).length;
+  const pairs = () => Object.keys(JSON.parse(fs.readFileSync(path.join(core.rootDir(), 'changemap-cache', S, `deltas-v${core.STORE_VERSION.deltas}.json`), 'utf8')).pairs).length;
   assert.equal(pairs(), 2, 'both blob pairs cached');
   core.setStatus(S, a, 'kept');
   core.clearResolved(S);
@@ -16557,7 +16607,7 @@ test('cli: clean takes the caches an earlier version left — usage cursors and 
     return { n, v: Number(name.exec(n)[1]) };
   };
   const asks = live(cache, /^asks-v(\d+)\.json$/);
-  const prompts = live(cache, /^prompts-v(\d+)-[0-9a-f]{16}\.json$/);
+  const prompts = live(cache, new RegExp(`^prompts-v(\\d+)-[0-9a-f]{16}-v${core.DERIVED_VERSION}\\.json$`));
   const facts = live(cache, /^transcript-facts-v(\d+)-[0-9a-f]{64}\.json$/);
   const cursor = live(cursors, /^[0-9a-f]{16}\.v(\d+)\.json$/);
   const stats = live(root, /^stats-cache-v(\d+)\.json$/);
@@ -16572,6 +16622,9 @@ test('cli: clean takes the caches an earlier version left — usage cursors and 
     path.join(cache, `asks-v${asks.v - 1}.json`),
     path.join(cache, `prompts-v${prompts.v - 1}-${'a'.repeat(16)}.json`),
     path.join(cache, `transcript-facts-v${facts.v - 1}-${'0'.repeat(64)}.json`),
+    // derived.ts's files, by the names they had before its version was in them (0.13.0 and earlier).
+    path.join(cache, `prompts-v${prompts.v}-${'c'.repeat(16)}.json`),
+    ...['units-pending', 'units-kept', 'deltas', 'flags', 'hops'].map((n) => path.join(cache, `${n}.json`)),
     path.join(ghost, `asks-v${asks.v - 1}.json`),
     path.join(cursors, `${key}.json`),
     path.join(cursors, `${key}.v${cursor.v - 1}.json`),
@@ -16584,7 +16637,7 @@ test('cli: clean takes the caches an earlier version left — usage cursors and 
   // earlier version kept among the caches, which a person wrote.
   const kept = [
     path.join(cache, `asks-v${asks.v + 1}.json`),
-    path.join(cache, `prompts-v${prompts.v + 1}-${'b'.repeat(16)}.json`),
+    path.join(cache, `prompts-v${prompts.v + 1}-${'b'.repeat(16)}-v${core.DERIVED_VERSION}.json`),
     path.join(cache, 'comments.json'),
     path.join(ghost, `asks-v${asks.v}.json`),
     path.join(cursors, `${key}.v${cursor.v + 1}.json`),

@@ -14,6 +14,17 @@ the release notes.
   servers without it since 0.13.0, and the row finds one started some other way. It names no environment values.
 
 ### Fixed
+- A session pulled from another machine with `oak sync` and resumed here shows each edit once. That machine's records
+  replaced the edits this machine recorded under the same numbers, and the ones that arrived while this machine held
+  the session's store never showed; once that store is cleaned, every edit of both machines is listed once.
+- An OAK 0.12.1 still running beside this version (an editor not yet reloaded) no longer starts an index build that
+  cannot open the index each time this version lifts the backoff it left. Measured with 0.12.1: 8 such builds in 8
+  rounds before, none after.
+- A Codex rollout rewritten in place and longer than before is read again from the start, so its status and prompt no
+  longer come from the text it replaced. A rollout that only grew is still read from where the last read stopped.
+- An older OAK running beside this version no longer makes every read recompute the review units, line counts, risk
+  flags and prompt list (about 0.4 s for a 1,200-edit session, at each switch): each version keeps its own cache
+  files, and `oak clean` removes the ones earlier versions left.
 - The Docs pane honors `oak tui --no-color`: the active tab, the `+` button and the cursor show as text markers instead
   of reverse video, and the pane writes no styling escapes.
 - An idle Docs pane no longer catches up the whole index on every poll after the system clock steps back. Measured on

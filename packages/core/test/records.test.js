@@ -2949,10 +2949,12 @@ test('status line: with the account\'s totals from `oak usage` it reads no trans
   a.transcript('s-later', [userAsk('later', 60), turn('later', 30, { input_tokens: 70_000, output_tokens: 0 })]);
   const cli = path.resolve(__dirname, '../../cli/dist/index.js');
   const state = (m) => JSON.parse(fs.readFileSync(path.join(m.home, '.claude', 'statusline-usage.json'), 'utf8'));
+  // No background children, whatever the runner sets: `oak usage` read as any other reader kicks a detached month
+  // refresh, a render of the status line that rewrites its state while this test removes and reads it.
   const render = (m, extra = {}, rateLimits = limits) => {
     const bin = path.join(m.home, 'bin');
     const env = { ...process.env, HOME: m.home, USERPROFILE: m.home, CLAUDE_CONFIG_DIR: path.join(m.home, '.claude'), CODEX_HOME: path.join(m.home, '.codex'),
-      OAK_MACHINE_LABEL: m.name, PATH: [bin, '/usr/bin', '/bin', '/usr/local/bin'].join(path.delimiter), ...extra };
+      OAK_MACHINE_LABEL: m.name, OAK_NO_BACKGROUND: '1', PATH: [bin, '/usr/bin', '/bin', '/usr/local/bin'].join(path.delimiter), ...extra };
     if (!fs.existsSync(bin)) {
       fs.mkdirSync(bin);
       fs.writeFileSync(path.join(bin, 'oak'), `#!/bin/sh\nexec "${process.execPath}" "${cli}" "$@"\n`, { mode: 0o755 });
@@ -2976,7 +2978,7 @@ test('status line: with the account\'s totals from `oak usage` it reads no trans
   assert.deepEqual([last.five_meas, last.week_meas], [1010 + 505, 1010 + 505], 'a\'s own turns (the message both hold was a\'s first)');
   // Between two of its scans a render takes no totals, so the status line's own `oak usage` read opens no index for it.
   const usage = (extra) => JSON.parse(cp.execFileSync(process.execPath, [cli, 'usage', '--session', 's-a', '--json'], { cwd: a.work, encoding: 'utf8',
-    env: { ...process.env, HOME: a.home, USERPROFILE: a.home, CLAUDE_CONFIG_DIR: path.join(a.home, '.claude'), CODEX_HOME: path.join(a.home, '.codex'), ...extra } }));
+    env: { ...process.env, HOME: a.home, USERPROFILE: a.home, CLAUDE_CONFIG_DIR: path.join(a.home, '.claude'), CODEX_HOME: path.join(a.home, '.codex'), OAK_NO_BACKGROUND: '1', ...extra } }));
   assert.equal(usage({ OAK_STATUSLINE: '1' }).usageTotals, null, 'a render between scans');
   assert.equal(typeof usage({}).usageTotals, 'object', 'any other reader');
   // Two machines of one account calibrate one budget from the same shares.

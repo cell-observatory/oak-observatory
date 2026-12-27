@@ -1190,14 +1190,20 @@ function editRow(machine: string, id: string, rec: EditRecord, root: { key: stri
  * kept and marked cleared, never deleted: the index keeps what a session did after the session is cleaned up.
  */
 function writeEdits(r: Run, machine: string, id: string, records: EditRecord[] | null, root: { key: string | null; root: string | null }): void {
-  const have = new Map<number, { json: string; cleared: number | null; uid: string | null; ts: number; file: string; synced: number | null }>();
+  const have = new Map<number, { json: string; cleared: number | null; uid: string | null; ts: number; file: string }>();
   let lowest = 0;
   for (const row of r.db.prepare('SELECT id, uid, ts, file, record, cleared_ms, synced_ms FROM edits WHERE machine_id = ? AND session_id = ?').all(machine, id) as { id: number; uid: string | null; ts: number; file: string; record: string; cleared_ms: number | null; synced_ms: number | null }[]) {
-    have.set(row.id, { json: row.record, cleared: row.cleared_ms, uid: row.uid, ts: row.ts, file: row.file, synced: row.synced_ms });
     lowest = Math.min(lowest, row.id);
+    // What another machine's record log brought (a session pulled here and resumed here, filed under that machine) is that
+    // machine's, and stays as its log says: this store neither clears it nor keeps it as an earlier store of its own.
+    if (row.synced_ms !== null) continue;
+    have.set(row.id, { json: row.record, cleared: row.cleared_ms, uid: row.uid, ts: row.ts, file: row.file });
   }
   const up = r.db.prepare(upsertSql('edits', ['machine_id', 'session_id', 'id'], EDIT_COLS));
   const rekey = r.db.prepare('UPDATE edits SET id = ?, cleared_ms = coalesce(cleared_ms, ?) WHERE machine_id = ? AND session_id = ? AND id = ?');
+  // Such a row under an id this store gives (that machine numbers its edits from 1 too) gives way to this store's record;
+  // that machine's log gives it back once this store is gone (below).
+  const giveWay = machine === r.me ? null : r.db.prepare('DELETE FROM edits WHERE machine_id = ? AND session_id = ? AND id = ? AND synced_ms IS NOT NULL');
   begin(r);
   const live = new Set<number>();
   for (const rec of records ?? []) {
@@ -1215,6 +1221,7 @@ function writeEdits(r: Run, machine: string, id: string, records: EditRecord[] |
     }
     const row = editRow(machine, id, rec, root);
     if (prev && prev.cleared === null && prev.json === row.record) continue;
+    if (!prev) giveWay?.run(machine, id, rec.id);
     const values = fitRow(r.db, 'edits', EDIT_COLS, EDIT_COLS.map((c) => row[c] ?? null));
     up.run(...values);
     pubValues(r, 'edits', machine, EDIT_COLS, values);
@@ -1222,15 +1229,38 @@ function writeEdits(r: Run, machine: string, id: string, records: EditRecord[] |
     if (r.txRows >= TX_ROWS) { commit(r); keepLease(r); begin(r); }
   }
   const clear = r.db.prepare('UPDATE edits SET cleared_ms = ? WHERE machine_id = ? AND session_id = ? AND id = ? AND cleared_ms IS NULL');
-  // Another machine's session whose store here is gone: what that machine's record log brought is that machine's, and
-  // stays as its log says; only what this machine recorded goes with the store.
-  const keepSynced = records === null && machine !== r.me;
+  let cleared = 0;
   for (const [eid, prev] of have) {
-    if (live.has(eid) || prev.cleared !== null || (keepSynced && prev.synced !== null)) continue;
+    if (live.has(eid) || prev.cleared !== null) continue;
     clear.run(r.now, machine, id, eid);
     pubStored(r, 'edits', machine, { session_id: id, id: eid });
     count(r);
+    cleared++;
   }
+  // This machine's store of another machine's session is gone: that machine's records of the session, passed over while
+  // the store was here (applyRecord), are applied by reading its log again from its start, at the next catch-up. Its
+  // edits then take their ids back, and this machine's cleared ones move out of their way.
+  if (records === null && machine !== r.me && cleared) {
+    // What the store gave beside its edits (review units, operations, capture gaps) names ids and keys that machine's
+    // records use too, and its edits are about to leave those ids: it goes with the store, so those records take them.
+    for (const [table, scope] of [['units', 'rep_id > 0'], ['edit_ops', 'seq >= 0'], ['capture_gaps', 'seq >= 0']] as const) {
+      r.db.prepare(`DELETE FROM ${table} WHERE machine_id = ? AND session_id = ? AND ${scope} AND synced_ms IS NULL`).run(machine, id);
+    }
+    r.db.prepare('DELETE FROM ingest_state WHERE source = ?').run(`records:${machine}`);
+  }
+}
+
+/** Another machine's edit record whose key holds an edit this machine recorded (a session pulled here and resumed here,
+ *  filed under that machine, numbers its own edits from 1 too), which a record never replaces. Once this machine's store
+ *  of the session is gone (its edit cleared), the edit moves below every id, as an earlier store's edits do (writeEdits),
+ *  and the record takes its id: true. While the store is here, the record waits for it to go: false. */
+function moveOwnEdit(r: Run, host: string, row: Record<string, unknown>): boolean {
+  const mine = r.db.prepare('SELECT cleared_ms FROM edits WHERE machine_id = ? AND session_id = ? AND id = ? AND synced_ms IS NULL')
+    .get(host, row.session_id as string, row.id as number) as { cleared_ms: number | null } | undefined;
+  if (!mine || mine.cleared_ms === null) return false;
+  const low = (r.db.prepare('SELECT min(id) AS n FROM edits WHERE machine_id = ? AND session_id = ?').get(host, row.session_id as string) as { n: number | null }).n ?? 0;
+  r.db.prepare('UPDATE edits SET id = ? WHERE machine_id = ? AND session_id = ? AND id = ?').run(Math.min(0, low) - 1, host, row.session_id as string, row.id as number);
+  return true;
 }
 
 /**
@@ -2146,8 +2176,9 @@ function recordUpsert(db: DatabaseSync, table: string, given: string[], own = fa
   // A machine's log holds its bill days in the order it wrote them, and its latest stands; a usage pull can arrive out of
   // order, so it never puts an older one over a newer.
   if (table === 'account_bill_days' && pull) sql += ' WHERE excluded.updated_ms >= account_bill_days.updated_ms';
-  // Another machine's hand never replaces one this machine raised on the same row (applyRecord).
-  if (table === 'attention' && !own) sql += ' WHERE attention.synced_ms IS NOT NULL';
+  // Another machine's records never replace a row this machine recorded under the same key: a hand it raised, or a row
+  // its own store of the session gave (applyRecord).
+  if (!own && (table === 'attention' || STORE_TABLES.has(table))) sql += ` WHERE ${table}.synced_ms IS NOT NULL`;
   hit = { cols, stmt: db.prepare(sql) };
   byKey.set(k, hit);
   return hit;
@@ -2200,8 +2231,9 @@ function applyRecord(r: Run, host: string, own: boolean, rec: Record<string, unk
   if (!own && CONVERSATION_TABLES.has(t) && typeof session === 'string' && pulled().has(session)) return;
   if (!own && STORE_TABLES.has(t) && typeof session === 'string' && pulled().has(session) && storeHere(r, session)) return;
   // A hand this machine raised itself (a session pulled here and resumed here, filed under the machine it came from) is
-  // this machine's to lower: another machine's records of that session's hand never touch it (`synced_ms` null).
-  const theirs = !own && t === 'attention' ? ' AND synced_ms IS NOT NULL' : '';
+  // this machine's to lower: another machine's records of that session's hand never touch it (`synced_ms` null). So are
+  // the rows this machine's store of that session gave: another machine's records of its own store never remove them.
+  const theirs = !own && (t === 'attention' || STORE_TABLES.has(t)) ? ' AND synced_ms IS NOT NULL' : '';
   if (typeof rec.clear === 'string') {
     r.db.prepare(`DELETE FROM ${t} WHERE machine_id = ? AND session_id = ?${theirs}`).run(host, rec.clear);
   } else if (rec.d && typeof rec.d === 'object') {
@@ -2218,7 +2250,10 @@ function applyRecord(r: Run, host: string, own: boolean, rec: Record<string, unk
     // A session's `updated_ms` is when this index wrote its row; a bill day's is when its user set it, which ranks it.
     const values = cols.map((c) => (c === 'seq' && seq !== null ? seq : c === 'machine_id' ? host : c === 'synced_ms' ? (own ? null : r.now) : c === 'updated_ms' && t === 'sessions' ? r.now
       : c === 'listed' ? (own ? row.listed ?? 0 : 0) : c === 'origin' && !own ? 'synced' : c === 'ran' && t === 'usage_messages' ? recordRan(row) : row[c]));
-    stmt.run(...fitRow(r.db, t, cols, values));
+    const fitted = fitRow(r.db, t, cols, values);
+    // Nothing written: a row this machine recorded holds the key (recordUpsert). An edit of its own moves out of the way
+    // once its store here is gone.
+    if (Number(stmt.run(...fitted).changes) === 0 && t === 'edits' && !own && moveOwnEdit(r, host, row)) stmt.run(...fitted);
   } else return;
   count(r);
 }

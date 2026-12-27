@@ -475,10 +475,20 @@ test('index build lock: a backoff an older OAK wrote is lifted once this OAK ope
     assert.ok(ix.ok, ix.reason);
     ix.close();
   };
-  // Lifted: dated now, not removed, so a kick of either version waits a minute, as after any build started (removed, a
-  // 0.12.1 hook started another doomed build at once for each lift); a kick for a moved hand goes ahead.
+  // An older OAK's kick, as 0.12.1's kickIndexBuild decides it from the claim's date alone: held within a minute of it, and
+  // one for a moved hand only while it is dated more than a second ahead (a backoff).
+  const olderStarts = (now) => {
+    const age = Date.now() - fs.statSync(claim).mtimeMs;
+    return !(age < 60_000 && age > -3_600_000 - 60_000 && (!now || age < -1000));
+  };
+  // Lifted: not removed (removed, a 0.12.1 hook started another doomed build at once for each lift), and dated 30 s
+  // ahead, so that an older OAK's kicks wait, one for a moved hand too (dated now, a 0.12.1 hook that moved a hand started
+  // a doomed build after every lift). This OAK's kicks count from the lift: a kick waits its minute, as after any build
+  // started, and one for a moved hand goes ahead.
   const lifted = (what) => {
-    assert.ok(Math.abs(fs.statSync(claim).mtimeMs - Date.now()) < 5000, `${what}: dated now, not an hour ahead`);
+    const ahead = fs.statSync(claim).mtimeMs - Date.now();
+    assert.ok(ahead > 20_000 && ahead <= 30_000, `${what}: dated 30 s ahead, not an hour (${Math.round(ahead)} ms)`);
+    assert.deepEqual([olderStarts(false), olderStarts(true)], [false, false], `${what}: an older OAK's kicks wait, one for a moved hand too`);
     assert.equal(core.kickIndexBuild(stub), false, `${what}: a kick then waits its minute`);
     assert.equal(core.kickIndexBuild(stub, { now: true }), true, `${what}: one for a moved hand goes ahead`);
   };
@@ -495,6 +505,18 @@ test('index build lock: a backoff an older OAK wrote is lifted once this OAK ope
   backoff('4242');
   assert.ok(core.indexedUsageTotals({ fiveReset: null, weekReset: null }), 'control: the readout read the index');
   lifted('lifted once the status line\'s readout opened the index');
+  // A minute after the lift, this OAK's kick goes ahead, though the claim's date is not a minute old yet.
+  fs.writeFileSync(claim, `4242 lifted ${Date.now() - 65_000}`);
+  const then = new Date(Date.now() - 35_000);
+  fs.utimesSync(claim, then, then);
+  assert.equal(olderStarts(false), false, 'control: an older OAK\'s kick still waits for the claim\'s minute');
+  assert.equal(core.kickIndexBuild(stub), true, 'this OAK\'s goes a minute after the lift');
+  // A lifted backoff is not lifted again: it stays dated as it was.
+  backoff('4242');
+  opened();
+  const once = fs.statSync(claim).mtimeMs;
+  opened();
+  assert.equal(fs.statSync(claim).mtimeMs, once, 'lifted once');
   // A kick's own claim, dated ahead by a file server's clock, is no backoff: it stays as it is.
   fs.writeFileSync(claim, `4242 ${Date.now()} 0.5`);
   const ahead = new Date(Date.now() + 5000);
@@ -511,8 +533,8 @@ test('index build lock: a backoff an older OAK wrote is lifted once this OAK ope
   assert.equal(core.kickIndexBuild(stub), false, 'and a newer one\'s');
   const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
   const pids = () => (fs.existsSync(started) ? fs.readFileSync(started, 'utf8').split('\n').filter(Boolean).map(Number) : []);
-  for (let i = 0; i < 200 && (pids().length < 3 || pids().some(alive)); i++) await new Promise((done) => setTimeout(done, 50));
-  assert.equal(pids().length, 3, 'the three kicks that start a build each started one');
+  for (let i = 0; i < 200 && (pids().length < 4 || pids().some(alive)); i++) await new Promise((done) => setTimeout(done, 50));
+  assert.equal(pids().length, 4, 'the four kicks that start a build each started one');
   assert.ok(!pids().some(alive), 'and each has ended');
 });
 

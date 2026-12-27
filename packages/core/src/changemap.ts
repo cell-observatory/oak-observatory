@@ -1245,11 +1245,13 @@ export function pruneStaleMaps(session: string): { removed: number; bytes: numbe
 
 /**
  * `oak clean`'s sweep of one session's derived caches: `pruneStaleMaps`, and the other caches here whose NAME carries
- * their version — the asks scan (`asks-v<N>.json`) and the prompts projection (`prompts-v<N>-<key>.json`) — of a version
- * older than the one this build writes, which nothing in it reads. This build's own are live, and a newer version's are a
- * newer build's. Never on the read path, where `pruneStaleMaps` also runs: an older build still running beside this one
- * (an editor window not yet reloaded) reads and writes the version before, and taking it at every read made that build
- * rebuild it at every read. What such a build writes again, the next clean takes again.
+ * their version — the asks scan (`asks-v<N>.json`) and the prompts projection (`prompts-v<N>-<key>-v<M>.json`) — of a
+ * version older than the one this build writes, which nothing in it reads. This build's own are live, and a newer
+ * version's are a newer build's. The derived.ts files by the names they had before their version was in them
+ * (`units-pending.json`, `deltas.json`, `prompts-v<N>-<key>.json`) are older too. Never on the read path, where
+ * `pruneStaleMaps` also runs: an older build still running beside this one (an editor window not yet reloaded) reads and
+ * writes the version before, and taking it at every read made that build rebuild it at every read. What such a build
+ * writes again, the next clean takes again.
  */
 export function pruneSupersededCaches(session: string): { removed: number; bytes: number } {
   const out = pruneStaleMaps(session);
@@ -1263,10 +1265,10 @@ export function pruneSupersededCaches(session: string): { removed: number; bytes
   }
   const versioned: [RegExp, number][] = [
     [/^asks-v(\d+)\.json$/, ASKS_CACHE_VERSION],
-    [/^prompts-v(\d+)-[0-9a-f]{16}\.json$/, PROMPTS_CACHE_VERSION],
+    [/^prompts-v(\d+)-[0-9a-f]{16}(?:-v\d+)?\.json$/, PROMPTS_CACHE_VERSION],
   ];
   for (const n of names) {
-    const older = versioned.some(([name, live]) => {
+    const older = /^(?:units-[a-z]+|deltas|flags|hops|prompts-v\d+-[0-9a-f]{16})\.json$/.test(n) || versioned.some(([name, live]) => {
       const m = name.exec(n);
       return m !== null && Number(m[1]) < live;
     });

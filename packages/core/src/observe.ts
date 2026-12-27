@@ -13,7 +13,7 @@ import { EditRecord, EditStatus, readLog, blobText as storeBlobText, logPath, ma
 import { lineDelta, plainTitle } from './format';
 import { spawnToolSync } from './spawn';
 import { graphemeHead } from './graphemes';
-import { contentGet, contentNote, flushPairDeltas, pairDelta, pairKeyOf, derivedInventory, STORE_VERSION } from './derived';
+import { contentGet, contentNote, flushPairDeltas, pairDelta, pairKeyOf, derivedInventory, readDerived, STORE_VERSION } from './derived';
 import { projectDir, resolveSessionId, listWorkspaces, claudeSessionTranscript, isBridgePointer, isMirroredTranscript, workspaceLabel, SESSION_BUSY_MS } from './session';
 import { readAttention, readTabLink, captureMutex } from './capture';
 import { claudeConfigDir, canonPath } from './paths';
@@ -1714,18 +1714,10 @@ export function reapSessionCaches(opts: { all?: boolean } = {}): { sessions: num
  * Lives beside the session's other derived copies so dropping a session reaps it too.
  */
 function deltaCache(sessionId: string): { get(r: EditRecord): { added: number; removed: number }; flush(): void; complete(): boolean } {
-  const file = isSafeSessionId(sessionId)
-    ? path.join(rootDir(), 'changemap-cache', sessionId, 'deltas.json')
-    : null;
   const map = new Map<string, [number, number]>();
-  if (file) {
-    try {
-      const j = JSON.parse(fs.readFileSync(file, 'utf8')) as { version?: number; pairs?: Record<string, [number, number]> };
-      if (j && j.version === STORE_VERSION.deltas && j.pairs) for (const [k, v] of Object.entries(j.pairs)) map.set(k, v);
-    } catch {
-      /* absent or unreadable — recompute */
-    }
-  }
+  // Absent or unreadable: recompute.
+  const pairs = readDerived(sessionId, 'deltas', STORE_VERSION.deltas)?.pairs as Record<string, [number, number]> | undefined;
+  if (pairs && typeof pairs === 'object') for (const [k, v] of Object.entries(pairs)) map.set(k, v);
   const keep = new Map<string, [number, number]>();
   let dirty = false;
   let complete = true; // false once any record's blobs could not be read
