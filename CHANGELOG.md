@@ -8,7 +8,20 @@ the release notes.
 
 ## [Unreleased]
 
+### Added
+- `oak doctor` reports whether the shared Codex server carries a herdr pane identity (`HERDR_PANE_ID`). A server
+  started from a herdr pane keeps that pane's identity for every remote session it runs; OAK has started its own
+  servers without it since 0.13.0, and the row finds one started some other way. It names no environment values.
+
 ### Fixed
+- The Docs pane honors `oak tui --no-color`: the active tab, the `+` button and the cursor show as text markers instead
+  of reverse video, and the pane writes no styling escapes.
+- An idle Docs pane no longer catches up the whole index on every poll after the system clock steps back. Measured on
+  2,000 sessions with the clock an hour back, its worker used 4.3% of a core before and 0.8% after; a new write in the
+  session is still listed at the next poll.
+- Docs auto-open (F2 and F3 focus) keeps finding Markdown files a session wrote from the shell after its transcript
+  grows. It used to drop every such file until the next full listing; each file is still checked against its recorded
+  write and against other sessions' writes.
 - `oak update` goes on when OAK's agent-setup record names a file this release does not own, as a record written by
   a newer OAK can. It used to stop there with an error before installing the release that reads the record. The
   **Agent delegation guidance** row now names the record and `oak agent setup --check`.

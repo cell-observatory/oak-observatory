@@ -967,7 +967,7 @@ test('CLI init: a codex config.toml that begins with a byte order mark keeps it 
   assert.deepEqual(fs.readFileSync(wired.cfg), original, 'uninstall leaves config.toml as it was before init, the mark first');
 });
 
-function doctor(b, { platform = process.platform, report, spawn, binary = '/fake/herdr', identity, loginScope, version, desktopCopy = null, bundledStatusline = false, dirname = path.join(root, 'packages/cli/dist'), userPath = 'present', userPathAsked = [] } = {}) {
+function doctor(b, { platform = process.platform, report, spawn, binary = '/fake/herdr', identity, loginScope, version, codexEnvironment, desktopCopy = null, bundledStatusline = false, dirname = path.join(root, 'packages/cli/dist'), userPath = 'present', userPathAsked = [] } = {}) {
   let output = '';
   const native = [];
   let exitCode;
@@ -997,6 +997,7 @@ function doctor(b, { platform = process.platform, report, spawn, binary = '/fake
     diagnoseSync: () => [],
     diagnoseIndex: () => ({ id: 'index', label: 'Local database', level: 'ok', detail: 'fixture' }),
     diagnoseCodexQuota: () => null,
+    diagnoseCodexServer: () => codexEnvironment ?? ({ id: 'codex-server-env', label: 'shared Codex server environment', level: 'ok', detail: 'no shared Codex server found' }),
     diagnoseGitBash: () => null,
     statuslineInstalled: () => bundledStatusline,
     bashPath: () => 'git-bash.exe',
@@ -5759,4 +5760,14 @@ test('CLI __index-build: a dead build\'s lock is broken and the build runs; a li
   assert.equal(late.status, 0, late.stderr);
   assert.equal(f.passes(late.pid), 1, 'a lock past its horizon is broken');
   assert.equal(fs.existsSync(f.lock), false);
+});
+
+
+test('CLI doctor: includes the shared Codex server environment warning, even without herdr installed', async t => {
+  const b = fixture(t);
+  const row = { id: 'codex-server-env', label: 'shared Codex server environment', level: 'warn', detail: 'HERDR_PANE_ID is inherited', fix: 'restart outside the pane' };
+  for (const binary of [null, '/fake/herdr']) {
+    const report = JSON.parse((await doctor(b, { binary, codexEnvironment: row }).run(['--json'])).output);
+    assert.deepEqual(report.checks.find(c => c.id === row.id), row);
+  }
 });

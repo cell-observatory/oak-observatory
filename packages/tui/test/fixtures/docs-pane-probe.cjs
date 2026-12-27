@@ -102,6 +102,10 @@ const tick = async ms => { now += ms; pulse(); await flush(); };
 const key = async text => { process.stdin.emit('data', text); await flush(); };
 const paste = text => key('\x1b[200~' + text + '\x1b[201~');
 const title = () => docs.state.title.split(' · ')[1];
+const clipboardReader = require(path.join(repo, 'packages/tui/dist/clipboard'));
+const readClipboard = clipboardReader.readClipboard;
+let sharedReads = 0;
+clipboardReader.readClipboard = (...args) => { sharedReads++; return readClipboard(...args); };
 (async () => {
   if (mode === 'restore-transcript') {
     // What a hidden pane or one an update restarted left: a subagent's transcript tab, active, kept by its title.
@@ -265,6 +269,7 @@ const title = () => docs.state.title.split(' · ')[1];
       assert.equal(restarts, 1, 'then restarts');
     }
   } else assert.fail('unknown probe ' + mode);
+  if (['paste', 'paste-cap', 'paste-end', 'probe-paste'].includes(mode)) assert.ok(sharedReads > 0, 'Docs uses the shared clipboard reader');
   docs.close();
   fs.writeSync(2, `PASS: ${mode}\n`);
   cleanup();

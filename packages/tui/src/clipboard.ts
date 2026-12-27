@@ -4,7 +4,70 @@
  * local terminal, and a loud refusal where none can work (frame.ts clipboardPlan decides; this runs it).
  */
 import type { ChildProcess, SpawnOptions } from 'child_process';
+import { StringDecoder } from 'string_decoder';
+import { graphemeHeadBytes } from '@oak-observatory/core';
 import { clipboardPlan } from './frame';
+
+/** A runaway clipboard must not wrap megabytes into a prompt on every paint. */
+export const PASTE_MAX = 512 * 1024;
+export interface ClipboardPaste { text: string; cut: boolean }
+
+/** The cap is bytes of UTF-8, ending on a whole character, for tool reads and terminal replies alike. */
+export function clipboardPaste(text: string): ClipboardPaste {
+  const cut = Buffer.byteLength(text) > PASTE_MAX;
+  return { text: cut ? graphemeHeadBytes(text, PASTE_MAX) : text, cut };
+}
+
+/** Try the clipboard tools in order, decoding split UTF-8 reads together. The host keeps its paste destination and
+ *  messages. Docs stops a stalled read after two seconds and delivers at the cap; the app waits for the tool's exit. */
+export function readClipboard(tools: readonly (readonly [string, readonly string[]])[], o: {
+  spawn: ClipboardOptions['spawn'];
+  done(result: ClipboardPaste | null): void;
+  alive?: () => boolean;
+  timeoutMs?: number;
+  stopAtLimit?: boolean;
+  finishOn?: 'exit' | 'close';
+}): () => void {
+  let cancelled = false;
+  let stop: (() => void) | null = null;
+  const read = (i: number): void => {
+    if (cancelled) return;
+    if (o.alive?.() === false || i >= tools.length) return o.done(null);
+    const [file, args] = tools[i];
+    let child: ChildProcess;
+    try { child = o.spawn(file, args, { stdio: ['ignore', 'pipe', 'ignore'] }); }
+    catch { return read(i + 1); }
+    let text = '', bytes = 0, settled = false;
+    const utf8 = new StringDecoder('utf8');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (code: number | null): void => {
+      if (settled || cancelled) return;
+      settled = true;
+      clearTimeout(timer);
+      stop = null;
+      if (code !== 0) return read(i + 1);
+      o.done(clipboardPaste(text + utf8.end()));
+    };
+    if (o.timeoutMs) timer = setTimeout(() => { finish(null); child.kill(); }, o.timeoutMs);
+    stop = () => { settled = true; clearTimeout(timer); child.kill(); };
+    child.stdout!.on('data', (part: Buffer) => {
+      if (settled || cancelled) return;
+      if (text.length <= PASTE_MAX) {
+        const decoded = utf8.write(part);
+        text += decoded; bytes += Buffer.byteLength(decoded);
+      }
+      if (o.stopAtLimit && bytes > PASTE_MAX) {
+        const result = clipboardPaste(text);
+        stop?.(); stop = null;
+        o.done(result);
+      }
+    });
+    child.on('error', () => finish(null));
+    child.on(o.finishOn ?? 'close', finish);
+  };
+  read(0);
+  return () => { cancelled = true; stop?.(); stop = null; };
+}
 
 /** Whether this terminal's clipboard is somewhere OSC 52 can't be beaten: over SSH/WSL the native tools write the REMOTE
  *  machine's clipboard — the wrong one — so the escape stays the only honest path there and oversize stays a refusal. */

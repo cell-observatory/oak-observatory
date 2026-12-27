@@ -1144,6 +1144,7 @@ async function cmdDoctor(args: string[]): Promise<void> {
   checks.push(loginShellOakCheck());
   checks.push(...await core.diagnoseHerdrPane());
   checks.push(core.diagnoseRemoteTitles());
+  checks.push(core.diagnoseCodexServer());
   const codexQuota = core.diagnoseCodexQuota();
   if (codexQuota) checks.push(codexQuota);
   const desktopCopy = core.diagnoseDesktopAppCopy();
@@ -9516,7 +9517,7 @@ function usage(): void {
       `  doctor [--json] [--fix]\n` +
       `                       diagnose setup (hooks, PATH, the \`oak\` a login shell runs, config dir,\n` +
       `                       session, status line and, on Windows, the Git Bash it runs with, herdr,\n` +
-      `                       the herdr server's environment) with fixes;\n` +
+      `                       the herdr and shared Codex servers' environments) with fixes;\n` +
       `                       --markdown (--md) emits the report as Markdown; --fix installs the pinned\n` +
       `                       herdr, its claude + codex integrations and OAK's plugin, sets missing\n` +
       `                       sidebar widths and theme defaults (gruvbox), starts its server, repairs\n` +
@@ -9849,7 +9850,8 @@ function usage(): void {
       `                       Ctrl+q twice quits OAK on every tab (repeat within two seconds); when\n` +
       `                       herdr's prefix is ctrl+q, the herdr tab passes it to herdr and OAK quits\n` +
       `                       from its own tabs.\n` +
-      `                       ? lists keys; Options rebinds them. --once prints one frame.\n\n` +
+      `                       ? lists keys; Options rebinds them. --once prints one frame.\n` +
+      `                       --no-color disables SGR styling in OAK's panes; selection uses text markers.\n\n` +
       `machine-readable (for front-ends/scripts; list/status/sessions/keep/undo/redo also take --json):\n` +
       `  blob <sha>           raw blob bytes to stdout\n` +
       `  tree [--root <d>] [--filter <q>]   folder→file→class→edit view-model as JSON (both editors)\n` +

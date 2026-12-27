@@ -723,13 +723,17 @@ test('app: backspace in the filter, the picker, the palette, the help search, th
 
 // ^V cut a clipboard past its half-MB cap at a UTF-16 index, so the paste could end in half of an emoji's surrogate pair,
 // and decoded each read of the clipboard tool apart, so a character whose bytes two reads split came out as U+FFFDs.
-test('app: ^V cuts a paste past its cap where a character ends, and decodes a character two reads split', async () => {
+test('app: ^V uses the shared clipboard reader, cuts a paste past its cap where a character ends, and decodes a character two reads split', async () => {
+  const clipboard = require('../dist/clipboard');
+  let sharedReads = 0;
   const { PassThrough } = require('node:stream');
   const paste = (chunks) => new Promise((resolve) => {
     const child = Object.assign(new EventEmitter(), { stdout: new PassThrough() });
     const state = {};
     appPart('pasteFromClipboard', { takesPaste: () => true, state, schedulePaint() {}, keyForAction: () => '/', REMOTE_CLIPBOARD: false,
-      PASTE_MAX: 512 * 1024, pastePlan: () => ({ via: 'tools', tools: [['fixture-paste', []]] }), charCount: tui.charCount, StringDecoder: require('node:string_decoder').StringDecoder,
+      PASTE_MAX: 512 * 1024, pastePlan: () => ({ via: 'tools', tools: [['fixture-paste', []]] }), charCount: tui.charCount,
+      readClipboard: (...args) => { sharedReads++; return clipboard.readClipboard(...args); }, clipboardPaste: clipboard.clipboardPaste,
+      StringDecoder: require('node:string_decoder').StringDecoder,
       routePaste: (text) => setImmediate(() => resolve({ text, status: state.status })),
       core: { spawnTool: () => child, graphemeHead: require('../../core/dist').graphemeHead, graphemeHeadBytes: require('../../core/dist').graphemeHeadBytes } })();
     for (const c of chunks) child.stdout.write(c);
@@ -747,6 +751,7 @@ test('app: ^V cuts a paste past its cap where a character ends, and decodes a ch
   const bytes = Buffer.from('ab\u{1F600}cd');
   const split = await paste([bytes.subarray(0, 3), bytes.subarray(3)]);
   assert.deepEqual(split, { text: 'ab\u{1F600}cd', status: 'pasted 5 chars' }, 'an emoji two reads split arrives whole');
+  assert.equal(sharedReads, 3, 'every Observatory paste uses the shared reader');
 });
 
 test('app: y on the anonymous outside-workspace Map row says why it copies nothing, as e does', () => {

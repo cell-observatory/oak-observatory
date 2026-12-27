@@ -581,7 +581,7 @@ test('docs pane: tabs are reused, switch with keys, keep their scroll and close 
   assert.deepEqual(v.tabs.map((tab) => tab.view.title), ['Files', 'second.md']);
   v = fileView(v, '/w/a-very-long-file-name.md');
   const narrow = tui.docsLayout(v, 18, 14, doc, 'none');
-  assert.match(stripSgr(narrow.lines[0]), /^ a-very… × {3}\+ {2}›$/, 'the active tab, cut to fit before + and ›');
+  assert.match(stripSgr(narrow.lines[0]), /^\[a-very… ×\] {2}\+ {2}›$/, 'the active tab, cut to fit before + and ›');
   assert.ok(narrow.hits.some((h) => h.kind === 'close' && h.index === v.active));
 });
 
@@ -1177,9 +1177,9 @@ test('docs pane: a trace tab moves a cursor over its lines, opens an edit\'s dif
   assert.equal(tab().view.mode, 'view');
   for (let i = 0; i < 6; i++) press('j');
   assert.equal(tab().view.cursor, 6);
-  // The cursor's line is drawn inverse.
+  // Without colour, the cursor uses the line's leading space.
   const lines = tui.docsFrame(v, 80, 16, doc, 'none');
-  assert.ok(lines.some((l) => l.includes('\x1b[7m  #4 modify')), lines.join('\n'));
+  assert.ok(lines.some((l) => l.startsWith('› #4 modify')), lines.join('\n'));
   press('enter');
   assert.deepEqual([tab().view.mode, tab().view.edit, tab().scroll], ['diff', 4, 0]);
   assert.match(frame(require('../dist/docs-diff').renderDocsDiff('-a\n+b', 80, 'none')), /Diff · edit #4 · read-only[\s\S]*j\/k scroll · ctrl\+f find · esc back/);
@@ -1287,7 +1287,7 @@ test('docs pane: the Tracelet tab scrolls as a file does; t opens the trace, x e
   let v = tui.showDocsTab({ ...view_(), store: { copy: 'build-box' } }, { kind: 'tracelet', title: 'Tracelet' }, 'tracelet');
   const press = (k, mods) => { const r = tui.docsKey(v, key(k, mods), 10, doc); v = r.v; return r.effect; };
   const frame = () => tui.docsFrame(v, 120, 16, doc, 'none').map((l) => stripSgr(l).trimEnd()).join('\n');
-  assert.match(frame(), /^ Tracelet × +\+ {2}›\n/);
+  assert.match(frame(), /^\[Tracelet ×\] +\+ {2}›\n/);
   assert.match(frame(), /\nTracelet · copy from build-box · read 12:00:00\n\/h\/\.claude\/oak\/s-fixture\n\nActivity · 3/);
   assert.match(frame(), /j\/k scroll · t trace · x export trace · o folder · ctrl\+f find · q list/);
   assert.deepEqual(press('t'), { t: 'trace' });
@@ -1599,8 +1599,8 @@ setInterval(() => {
   await type('j'.repeat(7));
   // The keys are read when their file goes, and drawn a moment later: wait for the frame (a loaded runner lags).
   const lastFrame = () => fs.readFileSync(output, 'utf8').split('\x1b[1;1H').at(-1);
-  for (let i = 0; i < 250 && !/\x1b\[7m {2}#7 modify/.test(lastFrame()); i++) await new Promise((resolve) => setTimeout(resolve, 40));
-  assert.match(lastFrame(), /\x1b\[7m {2}#7 modify/);
+  for (let i = 0; i < 250 && !/› #7 modify/.test(lastFrame()); i++) await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.match(lastFrame(), /› #7 modify/);
   await type('\r');
   await seen('Diff · edit #7 · read-only', '-old', '+new');
   assert.doesNotMatch(screen(), /x export/, 'a diff offers no keep, undo or export');
@@ -1661,7 +1661,7 @@ test('docs pane: the tab bar is Codex\'s: the tabs from the left, the active one
   const bar = stripSgr(layout.lines[0]);
   // › is one cell in from the row's end (a character in the last column is erased by the row's erase-to-end), and the
   // last cell clicks it too; + is before it, and the tabs stop before both.
-  assert.equal(bar, ` plan.md ×  todo.md ×${' '.repeat(14)}+  ›`);
+  assert.equal(bar, ` plan.md × [todo.md ×]${' '.repeat(13)}+  ›`);
   assert.equal(displayWidth(bar), 39);
   const at = (kind, index) => layout.hits.find((h) => h.kind === kind && h.index === index);
   assert.deepEqual([at('hide', 0).from, at('hide', 0).to], [37, 40]);
@@ -1674,7 +1674,7 @@ test('docs pane: the tab bar is Codex\'s: the tabs from the left, the active one
   assert.deepEqual(tui.docsKey(v, key('>'), 10, null).effect, { t: 'hide' }, '> hides it too');
   assert.deepEqual(tui.docsKey(v, key('q', { ctrl: true }), 10, null).effect, null, 'not ctrl+q: OAK takes it to quit');
   // OAK's colours (glyphs.ts): the active tab on the theme's selection grey, the list's + on the coral, in the panel's ink,
-  // while the list is shown, as OAK's own active tab; inverse video where there is no colour.
+  // while the list is shown, as OAK's own active tab; brackets where there is no colour.
   const colour = tui.docsFrame(v, 40, 12, null, '256')[0];
   assert.match(colour, /\x1b\[48;5;238m todo\.md × \x1b\[49m/);
   assert.doesNotMatch(colour, /\x1b\[48;5;173;38;5;234m/);
@@ -1682,7 +1682,7 @@ test('docs pane: the tab bar is Codex\'s: the tabs from the left, the active one
   assert.match(tui.docsFrame({ ...v, active: 0 }, 40, 12, null, 'truecolor')[0], /\x1b\[48;2;204;120;92;38;2;26;29;36m \+ /);
   assert.match(tui.docsFrame({ ...v, active: 0 }, 40, 12, null, '16')[0], /\x1b\[30;43m \+ /);
   for (const depth of ['16', '256', 'truecolor']) assert.doesNotMatch(tui.docsFrame({ ...v, active: 0 }, 40, 12, null, depth).join('\n'), /\x1b\[[0-9;]*(?:4[46]|48;5;39)m/, `${depth}: no blue`);
-  assert.match(tui.docsFrame({ ...v, active: 0 }, 40, 12, null, 'none')[0], /\x1b\[7m \+ \x1b\[27m/);
+  assert.match(tui.docsFrame({ ...v, active: 0 }, 40, 12, null, 'none')[0], /\[\+\]/);
   // The list's selected row is a bar across the pane but its last column.
   const list = tui.docsFrame({ ...v, active: 0 }, 40, 12, null, '256');
   const selected = list.find((l) => stripSgr(l).startsWith('› '));
@@ -1703,14 +1703,14 @@ test('docs pane: hidden, the pane is a rail: ‹ and its tabs\' names bring it b
   assert.equal(rows[2].trim(), 'plan.md');
   const name = rows.slice(3).filter((r) => r.trim() && r.trim() !== '< show');
   assert.ok(name.length > 1, 'a long name wraps');
-  assert.equal(name.map((r) => r.trim()).join(''), path.basename(long), 'whole, never cut');
+  assert.equal(name.map((r) => r.replace(/^›/, '').trim()).join(''), path.basename(long), 'whole, never cut');
   assert.equal(rows.at(-1).trim(), '< show');
   for (const cols of [4, 7, 13, 25]) for (const depth of ['none', '256']) for (const l of tui.docsFrame(v, cols, 10, null, depth)) {
     assert.ok(displayWidth(stripSgr(l)) <= cols - 1, `${cols}/${depth}: the last column stays empty: ${JSON.stringify(l)}`);
   }
   // The active tab's name on the theme's selection grey.
   const colour = tui.docsFrame(v, 13, 10, null, '256');
-  assert.ok(colour.slice(3).some((l) => l.includes('\x1b[48;5;238m') && stripSgr(l).includes(name[0].trim())));
+  assert.ok(colour.slice(3).some((l) => l.includes('\x1b[48;5;238m') && stripSgr(l).includes(name[0].replace(/^›/, '').trim())));
   assert.ok(!colour[2].includes('\x1b[48;5;238m'), 'the other tab is not shaded');
   const at = (kind, row) => layout.hits.find((h) => h.kind === kind && (row === undefined || h.row === row));
   const click = (row, col) => tui.docsMouse(v, { t: 'mouse', kind: 'down', button: 0, row, col, ctrl: false, alt: false, shift: false }, layout, null);
@@ -1943,7 +1943,7 @@ setInterval(() => {
   assert.deepEqual(logged(), [{ pane_id: 'w1:p1', direction: 'right', amount: 1 }]);
   assert.equal(ratio(), 0.9);
   assert.equal(first.pane.exitCode, null, 'the pane stays');
-  assert.deepEqual(first.screen().slice(2, 4).map((r) => r.trim()), ['a.txt', 'b.txt'], 'its tabs\' names');
+  assert.deepEqual(first.screen().slice(2, 4).map((r) => r.replace(/^›/, '').trim()), ['a.txt', 'b.txt'], 'its tabs\' names');
   await first.type('jx\x03');
   await wait(200);
   assert.ok(rail(first.screen()) && logged().length === 1, 'other keys, ctrl+c among them, are not read on the rail');
@@ -1979,7 +1979,7 @@ setInterval(() => {
   // A pane started on the rail (as a new version of OAK starts after `oak update`) shows it with its tabs, and widens
   // back to where the split was before it was hidden.
   const second = start('frames-2', { OAK_DOCS_RAIL: JSON.stringify({ split: 'split_0_root', ratio: 0.5 }) });
-  await second.until('the rail, with the tabs back', () => rail(second.screen()) && second.screen().slice(2, 4).map((r) => r.trim()).join(' ') === 'a.txt b.txt');
+  await second.until('the rail, with the tabs back', () => rail(second.screen()) && second.screen().slice(2, 4).map((r) => r.replace(/^›/, '').trim()).join(' ') === 'a.txt b.txt');
   await second.type('\x1b[<0;2;1M\x1b[<0;2;1m');
   await second.until('the pane is back', () => widened(second.screen()));
   assert.ok(Math.abs(ratio() - 0.5) < 1e-9, `back to 0.5: ${ratio()}`);
@@ -2159,4 +2159,20 @@ net.createConnection = () => {
   await until('the pane says it has no session', () => shell.screen().replace(/\s/g, '').includes(NONE.replace(/\s/g, '')), shell.screen);
   assert.ok(!shell.requests().some((q) => q.method === 'pane.process_info' && q.params.pane_id === 'w1:p1'));
   shell.pane.kill();
+});
+
+
+test('docs pane: no-color keeps active buttons and cursor markers without SGR in lists, tabs, documents or the rail', () => {
+  const listed = view(['/w/docs/plan.md']);
+  const opened = fileView(listed, '/w/docs/plan.md');
+  const doc = { rows: ['\x1b[1mA document\x1b[0m'], src: [0], text: ['A document'] };
+  for (const v of [listed, { ...listed, hover: 'item:0' }, opened, { ...opened, collapsed: true }]) {
+    const layout = tui.docsLayout(v, 40, 12, doc, 'none');
+    assert.doesNotMatch(layout.lines.join('\n'), /\x1b\[[0-9;:]*m/);
+    assert.ok(layout.lines.every(line => displayWidth(line) <= 40));
+  }
+  const lines = tui.docsFrame(listed, 40, 12, null, 'none');
+  assert.match(lines[0], /\[\+\]/);
+  assert.ok(lines.some(line => line.startsWith('› ')), 'the chooser cursor remains visible');
+  assert.match(tui.docsFrame(opened, 40, 12, doc, 'none')[0], /\[plan.md ×\]/);
 });

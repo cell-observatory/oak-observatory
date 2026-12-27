@@ -262,6 +262,8 @@ oak agent start --kind codex</code></pre>
 
 <p>The local database records a growing session from the snapshot taken when its read starts, then reads additions on the next catch-up. A disappearing source is still reported. Codex rollouts compressed as <code>.jsonl.zst</code> remain readable; when both forms exist, OAK reads the plain file. Integrity and <code>oak doctor</code> report unreadable compressed rollouts.</p>
 
+<p>A shared server keeps the environment it was started with. OAK removes the starting pane’s identity when it starts the server. <code>oak doctor</code> checks a running server for <code>HERDR_PANE_ID</code>, which can make every remote session’s hooks refer to that pane. Finish the server’s active sessions before restarting it from a terminal outside herdr. Where the server’s environment cannot be read, the check says it was not inspected.</p>
+
     </div>
     <nav class="prevnext"><a class="pn prev" href="claude-code.html"><span class="pn-d">← Previous</span><span class="pn-t">Claude Code</span></a><a class="pn next" href="models.html"><span class="pn-d">Next →</span><span class="pn-t">Models</span></a></nav>
     <footer class="foot">

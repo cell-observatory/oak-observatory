@@ -125,6 +125,79 @@ for (const back of [0, 3600e3]) test(`session docs: a file the session writes af
   assert.ok(list().includes(wrote), 'the captured write is listed');
 });
 
+test('session docs: unchanged polls settle after a backward clock step, and older-dated writes still catch up', { skip }, t => {
+  const f = indexFixture(t, core);
+  const first = put(f, 'first.md');
+  const transcript = f.claude(SESSION, f.work, [ask('Inspect synthetic files', 0), reply('links', [{ type: 'text', text: '[first](first.md)' }], 1)]);
+  const api = require('../dist/index/api'), use = api.useIndex;
+  let catchUps = 0;
+  t.mock.method(api, 'useIndex', (...args) => { catchUps++; return use(...args); });
+  const list = () => { const r = core.listSessionDocs(SESSION, { catchUp: true, budgetMs: 5000 }); assert.ok(r.ok, r.reason); return r; };
+  assert.deepEqual(list().files.map(d => d.file), [first]);
+  const real = Date.now;
+  t.mock.method(Date, 'now', () => real() - 3600e3);
+  list();
+  const settled = catchUps;
+  for (let i = 0; i < 5; i++) {
+    const r = list();
+    assert.deepEqual(r.files.map(d => d.file), [first]);
+    assert.equal(catchUps, settled, 'unchanged polls do not catch up for the length of the clock step');
+    assert.equal(r.indexBehind, false, 'the completed catch-up stays current on the stepped-back clock');
+  }
+  for (const name of ['second.md', 'third.md']) {
+    const file = put(f, name), at = new Date(Date.now());
+    core.ensureStore(SESSION);
+    core.appendLog(SESSION, { ts: Date.now(), tool: 'Write', file, beforeBlob: null, afterBlob: core.writeBlob(SESSION, Buffer.from('# doc\n')), status: 'pending' });
+    fs.utimesSync(core.logPath(SESSION), at, at);
+    assert.ok(fs.statSync(core.logPath(SESSION)).mtimeMs < fs.statSync(transcript).mtimeMs,
+      'the unchanged transcript remains the newest source: its maximum mtime cannot identify this write');
+    const before = catchUps;
+    assert.ok(list().files.some(d => d.file === file), 'a write on the older clock is listed at the next poll');
+    assert.equal(catchUps, before + 1);
+    assert.equal(list().indexBehind, false);
+    assert.equal(catchUps, before + 1, 'the new write settles too');
+  }
+});
+
+test('session docs: periodic catch-up finds an arriving record after a backward clock step with unchanged session sources', { skip }, t => {
+  const f = indexFixture(t, core);
+  const first = put(f, 'first.md'), childDoc = put(f, 'child.md');
+  const transcript = f.claude(SESSION, f.work, [ask('Inspect synthetic files', 0), reply('links', [{ type: 'text', text: '[first](first.md)' }], 1)]);
+  caughtUp().close();
+  // Start with an existing session and a due periodic gate, so this reader remembers its unchanged sources.
+  let monotonic = Math.ceil(performance.now()) + 30_000, wall = Date.now();
+  t.mock.method(performance, 'now', () => monotonic);
+  t.mock.method(Date, 'now', () => wall);
+  const api = require('../dist/index/api'), use = api.useIndex;
+  let catchUps = 0;
+  t.mock.method(api, 'useIndex', (...args) => { catchUps++; return use(...args); });
+  const list = () => { const r = core.listSessionDocs(SESSION, { catchUp: true, budgetMs: 5000 }); assert.ok(r.ok, r.reason); return r.files.map(d => d.file); };
+  assert.deepEqual(list(), [first]);
+  assert.equal(catchUps, 1, 'the first listing catches up and remembers the source stamps');
+  const settled = catchUps;
+  wall -= 3600e3;
+  assert.deepEqual(list(), [first]);
+  assert.equal(catchUps, settled, 'the backward step alone does not change any remembered source');
+  const before = fs.statSync(transcript);
+  // A record arriving outside the three session sources, as a restored log can: only catch-up reads it.
+  const { RecordWriter } = require('../dist/index/records');
+  const host = core.machineHostTag(), writer = new RecordWriter(new Set([host]));
+  writer.row(host, 'actions', { session_id: SESSION, seq: 99, ts: Date.now(), tool: 'Write', category: 'edit',
+    target: childDoc, path_abs: childDoc, is_error: 0 });
+  writer.flush();
+  // Both clocks advance by the elapsed time. The wall clock remains behind its value at the last catch-up.
+  monotonic += 29_999; wall += 29_999;
+  assert.deepEqual(list(), [first]);
+  assert.equal(catchUps, settled, 'the periodic gate has not expired');
+  monotonic += 1; wall += 1;
+  const periodic = list();
+  assert.equal(catchUps, settled + 1, 'the periodic gate expires after 30 seconds despite the backward clock step');
+  assert.ok(periodic.includes(childDoc), 'the periodic catch-up lists the arriving write despite the backward clock step');
+  assert.equal(fs.statSync(transcript).mtimeMs, before.mtimeMs);
+  assert.equal(fs.statSync(transcript).size, before.size);
+  assert.equal(fs.existsSync(core.logPath(SESSION)), false, 'no captured edit moved the session log');
+});
+
 test('session docs: patch results appended after their calls retain write evidence', { skip }, t => {
   const f = indexFixture(t, core), file = put(f, 'from-patch.txt');
   const transcript = f.rollout(SESSION, f.work, [
@@ -841,7 +914,7 @@ test('session docs: the public open command splits beside its own agent and queu
   const input = path.join(root, 'input');
   const fd = fs.openSync(output, 'w');
   const pane = spawn(process.execPath, [...cliArgs, '__pane'], {
-    env: { ...env, ...split.params.env, HERDR_PANE_ID: 'w1:p2', FIXTURE_INPUT: input },
+    env: { ...env, ...split.params.env, HERDR_PANE_ID: 'w1:p2', FIXTURE_INPUT: input, NO_COLOR: '1' },
     stdio: ['ignore', fd, fd],
   });
   const exited = once(pane, 'exit');
@@ -860,8 +933,11 @@ test('session docs: the public open command splits beside its own agent and queu
   await open('docs/plan.md:2-3');
   const plan = path.join(cwd, 'docs/plan.md');
   fs.writeFileSync(plan, `before\nnew cited line\nlast cited line\n${'x '.repeat(36)}alpha butter\n`);
-  await seen('\x1b[4mnew cited line\x1b[24m');
-  await seen('\x1b[4mlast cited line\x1b[24m');
+  // The requested range is in the opener's payload above. With no colour, its text is plain; only the host's row resets remain.
+  await seen('new cited line');
+  await seen('last cited line');
+  const styles = [...fs.readFileSync(output, 'utf8').matchAll(/\x1b\[([0-9;:]*)m/g)].map(m => m[1]);
+  assert.ok(styles.every(style => style === '0'), 'no SGR decoration in the no-colour pane');
   fs.writeFileSync(input, '\x06alpha butter');
   await seen('Find: alpha butter▏  1/1');
   await run('git', ['init', '-q'], { cwd });
@@ -961,7 +1037,42 @@ for (const agent of ['claude', 'codex']) test(`session docs: ${agent} shell writ
   stampDoc(named, 20);
   assert.ok(!focus().files.some(d => d.file === named), 'a cached path still has to match the discovered write');
   fs.appendFileSync(transcript, '\n');
-  assert.deepEqual(focus().files, [], 'changing the transcript invalidates the focus cache');
+  const stale = focus();
+  assert.deepEqual(stale.files.map(d => d.file).sort(), [generated, deep].sort(), 'a transcript append keeps unchanged cached writes available on focus');
+  assert.equal(stale.behind, true, 'stale positives cannot establish that the session has no other markdown');
+  // A different session claimed a formerly inferred write after the cache was saved. The focus check asks the index
+  // again, and a cached file removed or replaced by a directory is no longer a document.
+  f.store('0d0c0000-0000-4000-8000-000000000007', f.work, [['sub/out/report.md', null, '# claimed', Date.parse(docTimestamp(5))]]);
+  caughtUp().close();
+  fs.unlinkSync(deep);
+  fs.mkdirSync(deep);
+  const conversation = require('../dist/conversation'), discovery = require('../dist/docs-discovery');
+  t.mock.method(conversation, 'conversationEvents', () => assert.fail('focus must not read the transcript'));
+  t.mock.method(discovery, 'discoverDocs', () => assert.fail('focus must not scan working folders'));
+  assert.deepEqual(focus().files, [], 'stale positives still check modification time, regular files and other sessions\' writes');
+  assert.equal(focus().behind, true, 'an empty stale cache cannot seed the no-markdown shortcut');
+});
+
+test('session docs: stale focus discoveries stay incomplete even after another reader catches up the index', { skip: skip || POSIX.skip }, t => {
+  const f = indexFixture(t, core);
+  process.env.HERDR_PLUGIN_STATE_DIR = path.join(f.dir, 'plugin-state');
+  const file = stampDoc(put(f, 'note.md'), 4);
+  const transcript = f.claude(SESSION, f.work, [ask('Write a note', 0),
+    call('sh', 'Bash', { command: 'printf note > note.md' }, 3), bashResult('sh', 5, 'done')]);
+  caughtUp().close();
+  const listed = core.listSessionDocs(SESSION);
+  assert.equal(listed.ok, true); assert.equal(listed.behind, false);
+  assert.deepEqual(listed.files.map(d => d.file), [file]);
+  fs.appendFileSync(transcript, '\n');
+  caughtUp().close();
+  const focus = () => core.listSessionDocs(SESSION, { markdownOnly: true });
+  const stale = focus();
+  assert.equal(stale.indexBehind, false, 'the index itself is current');
+  assert.deepEqual(stale.files.map(d => d.file), [file], 'an unchanged cached write can still open on focus');
+  assert.equal(stale.behind, true, 'a stale discovery is incomplete even with a current index');
+  fs.unlinkSync(file);
+  assert.deepEqual(focus().files, []);
+  assert.equal(focus().behind, true, 'no positives remain, but this is still no proof of no markdown');
 });
 
 test('session docs: in a repository git finds a script\'s markdown at any depth, ignored folders are walked, build and broad folders are not', { skip: skip || POSIX.skip }, (t) => {

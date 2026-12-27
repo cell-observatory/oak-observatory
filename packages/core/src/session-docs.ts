@@ -188,16 +188,21 @@ export type DocsListing =
  *  so again. */
 let listingCaughtUpAt = -Infinity;
 const LISTING_CATCH_UP_MS = 30_000;
+// Source stamps seen before this process's last completed catch-up, scoped by the session's store path. A clock step
+// can leave unchanged files newer than caught_up_ms, and a new write older than another source's unchanged mtime.
+const listingSources = new Map<string, string>();
 
 /** Whether `session` is missing from the index, or one of its own files changed after the index last caught up. */
-function sessionChanged(db: DatabaseSync, session: string, getMeta: typeof import('./index/db').getMeta): boolean {
+function sessionChange(db: DatabaseSync, session: string, getMeta: typeof import('./index/db').getMeta): { key: string; stamp: string; changed: boolean } | null {
   const meta = db.prepare(`SELECT transcript_path, rollout_path FROM sessions WHERE session_id = ? AND machine_id IN (SELECT machine_id FROM machines WHERE is_self = 1)`).get(session) as
     { transcript_path: string | null; rollout_path: string | null } | undefined;
-  if (!meta) return true;
-  const sources = [meta.transcript_path, meta.rollout_path, logPath(session)].filter((file): file is string => !!file);
+  if (!meta) return null;
+  const key = logPath(session);
+  const sources = [meta.transcript_path, meta.rollout_path, key].filter((file): file is string => !!file);
+  const stamp = stampsOf(sources), previous = listingSources.get(key);
   const caughtUp = Number(getMeta(db, 'caught_up_ms') ?? 0);
   // A catch-up dated after now: the clock has stepped back since, and a file it dates looks older than that catch-up.
-  return caughtUp > Date.now() || newestChange(sources) > caughtUp;
+  return { key, stamp, changed: previous !== undefined ? stamp !== previous : caughtUp > Date.now() || newestChange(sources) > caughtUp };
 }
 
 /** The newest change to any of `files`, ms. */
@@ -217,13 +222,22 @@ export function listSessionDocs(session: string, opts: { catchUp?: boolean; budg
   const { openIndexReadOnly, getMeta } = require('./index/db') as typeof import('./index/db');
   type Opened = ReturnType<typeof openIndexReadOnly> | ReturnType<typeof import('./index/api').useIndex>;
   let opened: Opened = openIndexReadOnly();
+  const change = opened.ok ? sessionChange(opened.db, session, getMeta) : null;
   // An idle Docs pane lists its session every few seconds, and a catch-up walks every source on the machine: catch up
   // when the index cannot be read as it is, when this session's own files changed since it last caught up, or once in a
   // while for what they do not show (a subagent's transcript, a sync).
-  if (opts.catchUp && (!opened.ok || performance.now() - listingCaughtUpAt >= LISTING_CATCH_UP_MS || sessionChanged(opened.db, session, getMeta))) {
+  if (opts.catchUp && (!opened.ok || performance.now() - listingCaughtUpAt >= LISTING_CATCH_UP_MS || !change || change.changed)) {
     if (opened.ok) opened.close();
     opened = (require('./index/api') as typeof import('./index/api')).useIndex({ budgetMs: opts.budgetMs, kick: true });
-    if (opened.ok && (opened as { catchUp?: { caughtUp: boolean } }).catchUp?.caughtUp) listingCaughtUpAt = performance.now();
+    if (opened.ok && (opened as { catchUp?: { caughtUp: boolean } }).catchUp?.caughtUp) {
+      listingCaughtUpAt = performance.now();
+      if (change) {
+        listingSources.delete(change.key);
+        if (listingSources.size >= 256) listingSources.delete(listingSources.keys().next().value!);
+        // Remember the pre-read stamp: a write during catch-up must still trigger the next poll.
+        listingSources.set(change.key, change.stamp);
+      }
+    }
   }
   if (!opened.ok) return { ok: false, reason: opened.reason };
   try {
@@ -232,12 +246,12 @@ export function listSessionDocs(session: string, opts: { catchUp?: boolean; budg
       { agent: string; title: string | null; cwd: string | null; transcript_path: string | null; rollout_path: string | null } | undefined;
     const caughtUp = (opened as { catchUp?: { caughtUp: boolean } }).catchUp?.caughtUp;
     const sources = [meta?.transcript_path, meta?.rollout_path, logPath(session)].filter((file): file is string => !!file);
-    let indexBehind = caughtUp !== undefined ? !caughtUp : newestChange(sources) > Number(getMeta(opened.db, 'caught_up_ms') ?? 0);
+    let indexBehind = caughtUp !== undefined ? !caughtUp : change?.changed ?? true;
     let behind = indexBehind;
     if (meta?.cwd && sources.length > 1) {
       const stamp = stampsOf(sources);
       if (opts.markdownOnly) {
-        const cache = readDocsDiscovery(session, stamp);
+        const cache = readDocsDiscovery(session);
         if (cache) {
           const seen = new Set(files.map((doc) => doc.file));
           const deadline = performance.now() + 15;
@@ -253,7 +267,9 @@ export function listSessionDocs(session: string, opts: { catchUp?: boolean; budg
             }
           }
           sortDocs(files);
-          behind ||= cache.behind;
+          // A transcript append does not revoke a discovered write. Stale positives still need the file and exclusion
+          // checks above, and cannot establish that the session has no markdown.
+          behind ||= cache.behind || cache.stamp !== stamp;
         } else behind = true;
       } else {
         const discovered = addConversationFiles(files, opened.db, session, meta.cwd, meta.agent, sources);
@@ -293,10 +309,10 @@ interface DocsDiscoveryCache {
 const docsDiscoveryFile = (dir: string, session: string): string =>
   path.join(dir, 'docs', 'discovery-v2', safeId(session, 'session'));
 
-function readDocsDiscovery(session: string, stamp: string): DocsDiscoveryCache | null {
+function readDocsDiscovery(session: string): DocsDiscoveryCache | null {
   try {
     const cached = JSON.parse(fs.readFileSync(docsDiscoveryFile(docsStateDir(), session), 'utf8')) as DocsDiscoveryCache;
-    return cached.stamp === stamp && Array.isArray(cached.inferred) ? cached : null;
+    return Array.isArray(cached.inferred) ? cached : null;
   } catch { return null; }
 }
 

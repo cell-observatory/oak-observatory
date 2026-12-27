@@ -67,9 +67,10 @@ test('PTY output: hidden panes, drawn text and periodic frames', { skip, timeout
     child.write('\x1bOR'); await until(/\[ F3 review \]/);
     phase('F3'); await wait(Number(process.env.OAK_FLASH_DWELL || 900)); await untilBells(); screens.F3 = screen();
     phase('palette'); child.write(':'); await until(/a command, or type to find/); await wait(350); screens.palette = screen();
-    child.write('\x1b'); await wait(150);
+    child.write('\x1b'); await until(() => !/a command, or type to find/.test(screen()), 'palette closed');
     phase('command'); child.write(':doctor\r'); await until(/COMMAND/); await wait(350); screens.command = screen();
-    child.write('\x1b'); await wait(150);
+    // Escape is decoded after its own timer. Wait for its effect before sending ?, even when the app is busy.
+    child.write('\x1b'); await until(() => !/COMMAND TEXT/.test(screen()), 'command closed');
     child.write('?'); await until(/keys.*esc/); child.write('\x1b1'); await until(/\[ F1 herdr \]/);
     phase('F1-covered'); await untilBells(); screens.covered = screen();
     phase('F1-return'); child.write('\x1b'); await until(/HERDR PANE READY/); await untilBells(1, true);
