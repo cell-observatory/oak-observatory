@@ -75,7 +75,8 @@ function plantCaches(root, id) {
   fs.mkdirSync(dir, { recursive: true });
   // This build's own versions, read off the product: an older one's `oak clean` already takes as superseded.
   const names = ['search-index-v5.json', '0123456789abcdef.json', `transcript-facts-v${FACTS_V}-${'a'.repeat(64)}.json`, `asks-v${ASKS_V}.json`,
-    `prompts-v${core.PROMPTS_CACHE_VERSION}-0123456789abcdef.json`, 'conversation.json', 'placements.json', 'deltas.json', 'units-pending.json'];
+    `prompts-v${core.PROMPTS_CACHE_VERSION}-0123456789abcdef-v${core.DERIVED_VERSION}.json`, 'conversation.json', 'placements.json',
+    `deltas-v${core.STORE_VERSION.deltas}.json`, `units-pending-v${core.DERIVED_VERSION}.json`];
   for (const n of names) fs.writeFileSync(path.join(dir, n), JSON.stringify({ stamp: `${core.MAP_CACHE_VERSION}|live`, synthetic: id }));
   fs.mkdirSync(path.dirname(sidecar(root, id)), { recursive: true });
   fs.writeFileSync(sidecar(root, id), JSON.stringify({ stamp: 'x', parts: { prompt: 'synthetic' } }));

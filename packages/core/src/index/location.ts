@@ -46,6 +46,14 @@ export const KICK_BACKOFF_MS = 60 * 60_000;
  *  its pass, never with this clock (claimChangedFrom): the claim that started it may be dated after it began. */
 const CLAIM_AHEAD_MS = 1000;
 
+/** How far ahead a lifted backoff is dated (liftOlderBackoff). An older OAK's kicks hold off for it as for a backoff, a
+ *  hook's for a moved hand included, which went ahead of a claim dated now and started a build that could not open the
+ *  index after every lift. This OAK's kicks count from the lift itself (kickIndexBuild). */
+const LIFT_AHEAD_MS = 30_000;
+
+/** A lifted backoff's claim: who lifted it, and when (liftOlderBackoff). */
+const LIFTED = /^\d+ lifted (\d+)$/;
+
 /** The claim every kick shares, beside the index: when one was last started, or how long builds are held off. */
 function kickClaim(): string {
   return path.join(indexDir(), 'build.kick');
@@ -78,9 +86,10 @@ export function takeIndexBuildLock(): (() => void) | null {
  *  shares: a reader whose catch-up was left undone, the usage readout, a machine asked to publish, and the capture
  *  hooks), never under OAK_NO_BACKGROUND or OAK_INDEX=off, nor from a Node that cannot run the index, nor while a build
  *  that could not open the index holds the next off (KICK_BACKOFF_MS). While a live build holds the build lock, the
- *  claim is all a kick writes: that build takes another pass for it. One stat when none is due, and nothing else
- *  loaded. `hook`: the capture hooks' kick, which publishes what they recorded to this machine's record log for the
- *  other machines, so it starts nothing until oak sync has run here (`sync/status.json`), as their background sync. */
+ *  claim is all a kick writes: that build takes another pass for it. One stat when none is due (and a read of the claim
+ *  where a lifted backoff may decide), and nothing else loaded. `hook`: the capture hooks' kick, which publishes what
+ *  they recorded to this machine's record log for the other machines, so it starts nothing until oak sync has run here
+ *  (`sync/status.json`), as their background sync. */
 export function kickIndexBuild(cli: string | undefined = oakCliEntry(), opts: { hook?: boolean; now?: boolean } = {}): boolean {
   try {
     if (!cli || noBackgroundChildren() || process.env.OAK_INDEX === 'off' || !nodeRunsIndex(process.version)) return false;
@@ -90,8 +99,13 @@ export function kickIndexBuild(cli: string | undefined = oakCliEntry(), opts: { 
       // further ahead than that is a clock that was stepped back). `now` (a hook that moved a hand) is held off by a
       // backoff alone: the build a minute's claim stands for may have read the hand before it moved, and one running
       // then takes the new claim for another pass (`claimChangedFrom`). A claim up to a second ahead is no backoff, as
-      // there: a kick just written, on a file server whose clock runs ahead.
-      const age = Date.now() - fs.statSync(claim).mtimeMs;
+      // there: a kick just written, on a file server whose clock runs ahead. A backoff this OAK lifted, dated ahead for an
+      // older OAK's kicks (liftOlderBackoff), counts from the lift it names, read only where that decides.
+      let age = Date.now() - fs.statSync(claim).mtimeMs;
+      if (opts.now ? age < -CLAIM_AHEAD_MS : age >= KICK_MS - LIFT_AHEAD_MS && age < KICK_MS) {
+        const lifted = LIFTED.exec(fs.readFileSync(claim, 'utf8').trim());
+        if (lifted) age = Date.now() - Number(lifted[1]);
+      }
       if (age < KICK_MS && age > -KICK_BACKOFF_MS - KICK_MS && (!opts.now || age < -CLAIM_AHEAD_MS)) return false;
     } catch {
       /* never kicked */
@@ -161,14 +175,18 @@ export function liftOlderBackoff(schema: number): void {
     const claim = kickClaim();
     if (fs.statSync(claim).mtimeMs <= Date.now() + CLAIM_AHEAD_MS) return;
     // A backoff only: an older OAK's names its pid alone, this one's its schema version. A kick's claim (pid, time,
-    // token) dated ahead by a file server's clock is no backoff, and stays.
+    // token) dated ahead by a file server's clock is no backoff, and stays, as does a backoff already lifted.
     const text = fs.readFileSync(claim, 'utf8').trim();
     const named = /^\d+ backoff schema (\d+)$/.exec(text);
     if (named ? Number(named[1]) >= schema : !/^\d+$/.test(text)) return;
-    // Dated now, not removed: a kick of either version then waits a minute, as after any build started. Removed, an older
-    // OAK's hook started another build at once, which failed and backed off again, for each lift.
-    const now = new Date();
-    fs.utimesSync(claim, now, now);
+    // Not removed: removed, an older OAK's hook started another build at once, which failed and backed off again, for each
+    // lift. Dated LIFT_AHEAD_MS ahead, so that an older OAK's kicks wait as for a backoff, a hook's for a moved hand too
+    // (dated now, one went ahead at once, for each lift), and then their minute; and it names when it was lifted, so that
+    // this OAK's wait their minute from the lift, and one for a moved hand goes ahead, as after any build started.
+    const now = Date.now();
+    fs.writeFileSync(claim, `${process.pid} lifted ${now}`, { mode: 0o600 });
+    const at = new Date(now + LIFT_AHEAD_MS);
+    fs.utimesSync(claim, at, at);
   } catch {
     /* no claim, or none to lift */
   }

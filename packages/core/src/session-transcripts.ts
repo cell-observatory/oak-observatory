@@ -206,9 +206,18 @@ interface ThreadFacts {
   prompt: string;
 }
 
-interface ThreadScan extends ThreadFacts { ino: number; size: number; mtimeMs: number; offset: number; key: string; stamp: string }
+interface ThreadScan extends ThreadFacts { ino: number; size: number; mtimeMs: number; offset: number; key: string; stamp: string; tail: Buffer }
 
 const threadStamp = (st: fs.Stats): string => `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+
+/** The bytes just before where a scan stopped (at most TAIL_BYTES): a rollout that grew is read on from there only while
+ *  they are as the scan left them. Codex only appends; another tool can rewrite a rollout in place, on the same inode,
+ *  longer than it was, and the scan read on from inside that new text, with the facts of the old. */
+const TAIL_BYTES = 256;
+function tailBefore(r: ReturnType<typeof openRollout>, offset: number): Buffer {
+  const b = Buffer.alloc(Math.min(TAIL_BYTES, offset));
+  return b.subarray(0, b.length ? r.read(b, offset - b.length) : 0);
+}
 
 /** Rollouts scanned, each with where its scan stopped: a growing rollout is read on from there. Entries are small
  *  (offsets, a status and a prompt of at most PROMPT_CHARS UTF-16 units), so a count bounds the bytes. */
@@ -242,8 +251,9 @@ function codexThreadFacts(file: string, own: OwnStart): ThreadFacts {
   try { r = openRollout(file); } catch { return { start: -1, status: null, prompt: '' }; }
   try {
     const st = r.stat;
-    if (!scan || scan.key !== key || isCompressedRollout(file) || scan.ino !== st.ino || r.size < scan.size || (r.size === scan.size && scan.stamp !== threadStamp(st))) {
-      scan = { key, ino: st.ino, size: 0, mtimeMs: 0, stamp: '', offset: 0, start: own ? -1 : 0, status: null, prompt: '' };
+    if (!scan || scan.key !== key || isCompressedRollout(file) || scan.ino !== st.ino || r.size < scan.size || (r.size === scan.size && scan.stamp !== threadStamp(st))
+      || !tailBefore(r, scan.offset).equals(scan.tail)) {
+      scan = { key, ino: st.ino, size: 0, mtimeMs: 0, stamp: '', offset: 0, start: own ? -1 : 0, status: null, prompt: '', tail: Buffer.alloc(0) };
     }
     const chunk = Buffer.alloc(1 << 20);
     let carry = Buffer.alloc(0);
@@ -298,6 +308,7 @@ function codexThreadFacts(file: string, own: OwnStart): ThreadFacts {
       carry = carry.subarray(from);
     }
     scan.offset = lineAt;
+    scan.tail = tailBefore(r, lineAt);
     scan.size = r.size;
     scan.mtimeMs = st.mtimeMs;
     scan.stamp = threadStamp(st);

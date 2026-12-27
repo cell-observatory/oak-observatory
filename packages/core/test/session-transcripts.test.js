@@ -386,6 +386,52 @@ test('session transcripts: a compressed rollout changed during its scan restarts
   assert.deepEqual(starts, [0, 0], 'the unchanged third listing reuses the new facts');
 });
 
+// Codex only appends to a rollout, but another tool can rewrite one in place, on the same inode, longer than it was: the
+// scan read on from where it stopped, inside the new text, and kept the old facts (0.13.0 release review, round 2 #8).
+// An append is still read on: of the rollout's old bytes, a listing reads the bytes just before the append, and the head
+// and end other readers take, never the whole.
+test('session transcripts: a rollout rewritten in place longer is read again; an append reads only its new bytes', (t) => {
+  const f = indexFixture(t, core);
+  const files = codexSession(f);
+  const euclid = () => core.listSessionTranscripts(ROOT, { agent: 'codex', cwd: f.work }).subagents.find((s) => s.id === EUCLID);
+  const status = () => euclid().status;
+  const asked = () => updates(core.sessionTranscriptEvents(euclid())).filter((u) => u.sessionUpdate === 'user_prompt').map((u) => u.content.text);
+  const said = (i) => ({ timestamp: at(30), ordinal: 100 + i, type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: `step ${i} `.repeat(40) }] } });
+  fs.appendFileSync(files.euclid, lines(Array.from({ length: 4000 }, (_, i) => said(i))));
+  assert.equal(status(), 'running');
+  assert.deepEqual(asked(), ['Map the modules'], 'control: its prompt');
+  // Each read of the rollout, by where in it, while a listing runs.
+  const reads = (fn) => {
+    const fds = new Set(), got = [];
+    const { openSync, readSync, closeSync } = fs;
+    fs.openSync = (p, ...a) => { const fd = openSync(p, ...a); if (path.resolve(String(p)) === files.euclid) fds.add(fd); return fd; };
+    fs.readSync = (fd, buf, off, len, pos, ...a) => { const n = readSync(fd, buf, off, len, pos, ...a); if (fds.has(fd)) got.push([pos, n]); return n; };
+    fs.closeSync = (fd) => { fds.delete(fd); return closeSync(fd); };
+    try { fn(); } finally { Object.assign(fs, { openSync, readSync, closeSync }); }
+    return got;
+  };
+  const was = fs.statSync(files.euclid).size;
+  const done = lines([{ timestamp: at(31), ordinal: 9, type: 'event_msg', payload: { type: 'task_complete', turn_id: 'turn-3' } }]);
+  fs.appendFileSync(files.euclid, done);
+  let st;
+  const got = reads(() => { st = status(); });
+  assert.equal(st, 'done', 'the append is read');
+  const sum = (xs) => xs.reduce((n, [, len]) => n + len, 0);
+  assert.equal(sum(got.filter(([pos]) => pos >= was)), Buffer.byteLength(done), 'its new bytes, once');
+  const old = sum(got.filter(([pos]) => pos < was));
+  // The heads and the end other readers take (at most 64 KiB each), and the bytes just before the append: never the rest.
+  assert.ok(got.every(([pos, len]) => pos >= was || len <= 65536) && old < was / 10, `of the ${was} old bytes, ${old} read: ${JSON.stringify(got)}`);
+  // Rewritten in place, longer: its last turn was stopped, and what follows is no turn's.
+  const [head] = fs.readFileSync(files.euclid, 'utf8').split('\n');
+  const ino = fs.statSync(files.euclid).ino;
+  fs.writeFileSync(files.euclid, `${head}\n${lines([{ timestamp: at(32), ordinal: 1, type: 'event_msg', payload: { type: 'task_started', turn_id: 'y' } },
+    { timestamp: at(32), ordinal: 2, type: 'event_msg', payload: { type: 'turn_aborted', turn_id: 'y', reason: 'interrupted' } }, ...Array.from({ length: 4100 }, (_, i) => said(i))])}`);
+  assert.ok(fs.statSync(files.euclid).ino === ino && fs.statSync(files.euclid).size > was + done.length, 'control: the same inode, longer');
+  assert.equal(status(), 'stopped', 'read again from its top');
+  // Its conversation too (codex-events.ts checks the bytes before where it stopped as well): the old prompt is gone.
+  assert.deepEqual(asked(), []);
+});
+
 test('session transcripts: a side chat whose boundary is not written yet has nothing of its own to show', (t) => {
   const f = indexFixture(t, core);
   codexRollout(f, ROOT, { source: 'cli' }, (h) => [h.user('Main', 1)], 0);

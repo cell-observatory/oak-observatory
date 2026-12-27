@@ -82,3 +82,43 @@ test('synced edits: an index a pre-release migrated to 14, with those edits mark
   b.catchUp();
   assert.deepEqual(edits(b, 's4'), live, 'and they stay');
 });
+// A pulled session resumed here numbers this machine's edits from 1 under its machine's id, as that machine numbers its
+// own. Whichever this index reads first, once the store here is gone every edit is there once: that machine's as its log
+// says, at their ids, and this machine's cleared, below them; and a read of that machine's log from its start (its base,
+// or V15) never puts one over another (0.13.0 release review, round 3).
+// Review units by id, file and whose: once the store here is gone, that machine's units hold their ids, as its edits do.
+const units = (m, id) => m.db((db) => db.prepare('SELECT rep_id, file, synced_ms IS NOT NULL AS s FROM units WHERE session_id = ? ORDER BY rep_id').all(id).map((r) => `${r.rep_id}:${path.basename(r.file)}:${r.s ? 'synced' : 'here'}`));
+const once = (m, id, want) => {
+  const got = edits(m, id);
+  assert.deepEqual(got.map((x) => x.split(':')[1]).sort(), [...want].sort(), `each edit once: ${got}`);
+  return got;
+};
+test('synced edits: resumed here before its machine\'s records arrive, then the store here cleaned: every edit once, through a base and V15', { skip }, (t) => {
+  const { a, b, carry } = machines(t, ['a', 'b']);
+  a.transcript('s5', a.work, true); store(a, 's5', [['one.ts', 1000], ['two.ts', 2000]]); a.catchUp();
+  pull(b, a, 's5'); store(b, 's5', [['here.ts', 5000]]); b.catchUp(); carry(a, b); b.catchUp();
+  assert.deepEqual(edits(b, 's5'), ['1:here.ts:pending:live:here'], 'control: its machine\'s records wait while the store is here');
+  b.use(); fs.rmSync(core.storeDir('s5'), { recursive: true }); b.catchUp(); b.catchUp();
+  const want = ['-1:here.ts:pending:CLEARED:here', '1:one.ts:pending:live:synced', '2:two.ts:pending:live:synced'];
+  assert.deepEqual(once(b, 's5', ['here.ts', 'one.ts', 'two.ts']), want, 'the records that waited are read, and this machine\'s edit stays');
+  assert.deepEqual(units(b, 's5'), ['1:one.ts:synced', '2:two.ts:synced'], 'and its review units take their ids from this store\'s');
+  a.db((db) => db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('records_compact', '1')").run()); a.catchUp();
+  carry(a, b); b.catchUp();
+  assert.deepEqual(edits(b, 's5'), want, 'its machine\'s log read again from a base');
+  b.db((db) => db.exec('PRAGMA user_version = 14')); b.catchUp();
+  assert.deepEqual(edits(b, 's5'), want, 'and again by V15');
+});
+test('synced edits: its machine\'s records read before it is resumed here, then the store here cleaned: every edit once, through V15', { skip }, (t) => {
+  const { a, b, carry } = machines(t, ['a', 'b']);
+  a.transcript('s6', a.work, true); store(a, 's6', [['one.ts', 1000], ['two.ts', 2000], ['three.ts', 2500]]); a.catchUp();
+  pull(b, a, 's6'); carry(a, b); b.catchUp();
+  store(b, 's6', [['here.ts', 5000]]); b.catchUp();
+  assert.deepEqual(edits(b, 's6'), ['1:here.ts:pending:live:here', '2:two.ts:pending:live:synced', '3:three.ts:pending:live:synced'],
+    'the store here takes id 1, and its machine\'s other edits stay pending');
+  b.use(); fs.rmSync(core.storeDir('s6'), { recursive: true }); b.catchUp(); b.catchUp();
+  const want = ['-1:here.ts:pending:CLEARED:here', '1:one.ts:pending:live:synced', '2:two.ts:pending:live:synced', '3:three.ts:pending:live:synced'];
+  assert.deepEqual(once(b, 's6', ['here.ts', 'one.ts', 'two.ts', 'three.ts']), want);
+  assert.deepEqual(units(b, 's6'), ['1:one.ts:synced', '2:two.ts:synced', '3:three.ts:synced'], 'and its review units take their ids from this store\'s');
+  b.db((db) => db.exec('PRAGMA user_version = 14')); b.catchUp();
+  assert.deepEqual(edits(b, 's6'), want, 'V15');
+});

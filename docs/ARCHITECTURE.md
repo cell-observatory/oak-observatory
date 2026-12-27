@@ -66,7 +66,8 @@ enumerator from mistaking one for a session):
 ```
 <root>/changemap-cache/<session_id>/<key>.json   the session's change map / fleet payload
 <root>/changemap-cache/<session_id>/placements.json  where each edit lands in the CURRENT file text
-<root>/changemap-cache/<session_id>/deltas.json      per-blob-pair line deltas (+/- for each edit)
+<root>/changemap-cache/<session_id>/deltas-v<N>.json  per-blob-pair line deltas (+/- for each edit); flags-v<N>.json and hops-v<N>.json beside it
+<root>/changemap-cache/<session_id>/units-<status>-v<N>.json  the review units at one status (`derived.ts`)
 <root>/changemap-cache/<session_id>/transcript-facts-v<N>-<key>.json  the shared fold of one transcript
 <root>/changemap-cache/<session_id>/conversation.json  resume state behind `conversation --since`
 <root>/changemap-cache/<session_id>/search-index-v5.json  conversation search's index, also of a session OAK only read
@@ -102,15 +103,17 @@ Two rules keep these honest, both learned the hard way in 0.9.0:
   project. The stamp is now `projectSessionIds(cwd)`, the very call the map derives the value from.
 - **The cache version belongs in the file NAME.** Two builds that disagree about a stamp's shape used the
   same path, so each one's write was a permanent miss for the other, with no symptom but slowness. The
-  usage cursors and the Stats caches kept it inside the file until 0.11.0. The session sidecar
+  usage cursors and the Stats caches kept it inside the file until 0.11.0, and `derived.ts`'s files (the review units,
+  the content stores and the prompts projection) through 0.13.0. The session sidecar
   (`session-meta/<id>.json`) still does, one stamp per field, so two builds whose stamps differ rebuild
   those fields after each other's writes. A bump leaves the files of the version before addressed by
   nothing, and `oak clean` removes them: transcript facts and map payloads of any other version (a write of
   the facts sweeps those too, so two builds whose facts versions differ also rebuild each other's), and the
-  asks scan, the prompts projection, the usage cursors and the Stats caches of an older version only, and
-  only there, never as they are read: an editor still running an older build reads and writes its own.
+  asks scan, the prompts projection, the usage cursors and the Stats caches of an older version only, with
+  `derived.ts`'s files by the names they had before their version was in them, and only there, never as they are
+  read: an editor still running an older build reads and writes its own.
 
-`placements.json` and `deltas.json` are safe to persist only because their keys are fully
+`placements.json` and `deltas-v<N>.json` are safe to persist only because their keys are fully
 content-identified — the current file text is hashed, and blobs are immutable and content-addressed — so
 there is no staleness window, and changed content is simply a different key rather than a stale hit. No key names the
 diff itself: a change to what `line-diff.ts` answers bumps the version of every cache that holds its results
@@ -767,9 +770,11 @@ pulled session's edits cleared after it cleaned that session's store here, and t
   (the build the claim stands for may have read the hand before it moved): it starts one, or the build running then
   takes another pass. None starts under `OAK_INDEX=off`, and a build that cannot open the database
   (this Node cannot run it, a newer OAK wrote it, its file is damaged) dates the claim an hour ahead, which holds the next
-  ones off. An OAK that opens the database itself dates now a backoff an older OAK wrote (one that names an older schema
-  version, or none): that build could not open a file this one had migrated, and the next kick waits a minute, not an
-  hour. A permission prompt still inside its wait is published by a later pass (the build waits it out, 95 seconds
+  ones off. An OAK that opens the database itself lifts a backoff an older OAK wrote (one that names an older schema
+  version, or none): that build could not open a file this one had migrated. It dates the claim 30 seconds ahead and
+  writes in it when it lifted it, once: the older OAK, if it still runs, holds its kicks until then, a moved hand's too,
+  and a plain one its minute after, rather than start another build that cannot open the file, and this OAK's next kick waits a minute from the lift, not
+  an hour, while a moved hand's goes at once. A permission prompt still inside its wait is published by a later pass (the build waits it out, 95 seconds
   at most, and ends once the prompt is down: the hook that lowered it asked for a pass, which this build or a new one
   takes; any catch-up after it publishes it too): `ingestAttention` marks its unit deferred until then.
 - A catch-up that finds nothing to do (every file's stamp the one it recorded, no record log to read, nothing to
