@@ -200,6 +200,18 @@ test('heads-up: a completion report suppresses a peer before delegated state ref
   assert.equal(run(['capture'], main, payload), '');
 });
 
+test('heads-up: a report written before a tell reopened the agent no longer suppresses it; one written since does', { skip }, (t) => {
+  const f = indexFixture(t, core), { main, other, payload } = editing(f);
+  const report = path.join(f.work, 'synthetic-report.txt'), now = Date.now(), at = now - 10_000;
+  core.writeDelegated({ v: 1, id: 'reopened', title: 'reopened', brief: '', cwd: other, out: other, report, kind: 'claude', agentType: null, model: null, effort: null, sandbox: null, machine: null, workspace: null, tab: null, pane: null, herdrName: null, pid: null, session: 'peer', parent: null, startedMs: now - 60_000, endedMs: null, closedMs: null, state: 'working', since: at, reopens: [{ at, endedMs: now - 20_000 }] });
+  fs.writeFileSync(report, 'Synthetic report, written again since the reopen.');
+  core.buildIndex();
+  assert.equal(run(['capture'], main, payload), '', 'control: a report written since the reopen ends the work');
+  fs.utimesSync(report, (now - 20_000) / 1000, (now - 20_000) / 1000);
+  core.buildIndex();
+  assert.match(run(['capture'], main, payload), /reopened.*this machine.*1 pending edit/, 'the report from before the reopen ended the work before it');
+});
+
 test('heads-up: a completed Codex turn without a Stop hook is not active', { skip }, (t) => {
   const f = indexFixture(t, core), { main, other, payload } = editing(f);
   core.writeAttention('peer', { kind: 'idle-done', message: '', ts: Date.now() });

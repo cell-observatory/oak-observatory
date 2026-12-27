@@ -12,8 +12,14 @@ the release notes.
 - `oak doctor` reports whether the shared Codex server carries a herdr pane identity (`HERDR_PANE_ID`). A server
   started from a herdr pane keeps that pane's identity for every remote session it runs; OAK has started its own
   servers without it since 0.13.0, and the row finds one started some other way. It names no environment values.
+- `oak agent tell` reaches a done agent whose CLI still runs in its herdr tab, and the message reopens it: `oak agent
+  list`, `oak agent wait`, the Observatory and the editors' Workers show it working again from the message, and only a
+  report written after it makes the agent done again. A done agent whose pane has closed, or whose CLI no longer runs in
+  it, is refused with that reason; gone, closed and queued agents, and done agents on a saved machine, are refused as
+  before. The oak-delegate guidance OAK installs says how to give a done agent more work (`oak update` refreshes it).
 
 ### Fixed
+- The edit-time heads-up no longer treats a reopened agent's earlier report as the end of its work.
 - A session pulled from another machine with `oak sync` and resumed here shows each edit once. That machine's records
   replaced the edits this machine recorded under the same numbers, and the ones that arrived while this machine held
   the session's store never showed; once that store is cleaned, every edit of both machines is listed once.

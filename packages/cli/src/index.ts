@@ -2842,7 +2842,8 @@ async function cmdAgentTell(args: string[]): Promise<void> {
   for (const id of ids) {
     const rec = core.readDelegated(id);
     if (!rec) return fail(`no delegated agent "${id}" (oak agent list shows them)`);
-    if (rec.closedMs != null || core.isTerminalDelegated(rec.state) || rec.state === 'queued') return fail(`${id} is ${rec.closedMs != null ? 'closed' : rec.state}; cannot tell it`);
+    // A done agent here is checked with the rest: its chatbox may still run, and a tell reopens it.
+    if (rec.closedMs != null || rec.state === 'gone' || (rec.state === 'done' && rec.machine) || rec.state === 'queued') return fail(`${id} is ${rec.closedMs != null ? 'closed' : rec.state}; cannot tell it`);
     const key = rec.machine ?? '';
     groups.set(key, [...(groups.get(key) ?? []), rec]);
   }
@@ -2873,7 +2874,13 @@ async function cmdAgentTell(args: string[]): Promise<void> {
     return fail(`${String((e as Error).message || e)}${sent.length ? `; already sent to ${sent.map(r => r.id).join(', ')}` : ''}`);
   }
   if (json) emitJson({ sent });
-  else process.stdout.write(`Sent to ${sent.map(r => r.id).join(', ')}.\n`);
+  else {
+    process.stdout.write(`Sent to ${sent.map(r => r.id).join(', ')}.\n`);
+    // A done agent this message reopened: its last reopen is the message.
+    for (const r of sent) if (r.reopens?.length && r.reopens[r.reopens.length - 1].at === r.lastMessageMs) {
+      process.stdout.write(`${r.id} was done: it works again, and only a report it writes from now on makes it done.\n`);
+    }
+  }
 }
 
 async function cmdAgentTellPayload(): Promise<void> {
@@ -9656,7 +9663,9 @@ function usage(): void {
       `                       (dontAsk where auto mode is unavailable), Codex with approval never; a prompt that still shows\n` +
       `                       ends the start with exit 1\n` +
       `  agent start … --after <id…> [--after-any]  record as queued; start after every dependency is done (after-any accepts gone)\n` +
-      `  agent tell <id…> <text> [--file <path>] [--json]  send follow-up scope to each running agent, on its machine\n` +
+      `  agent tell <id…> <text> [--file <path>] [--json]  send follow-up scope to each running agent, on its machine; a done\n` +
+      `                       agent on this machine whose CLI still runs in its tab takes it too, and is working again until it\n` +
+      `                       writes its report again (gone, closed and queued agents are refused)\n` +
       `  agent list [--all] [--json]  every agent started from a brief: OAK's own state (queued, starting, working, waiting, blocked,\n` +
       `                       errored, done, gone) and since when, kind, model and effort, machine, tab, tokens and cost, workers\n` +
       `  agent wait <id…> [--until done|blocked|any] [--timeout <s>] [--json]  return once reached (done: every agent done or\n` +

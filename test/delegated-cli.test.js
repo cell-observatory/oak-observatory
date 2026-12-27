@@ -434,15 +434,19 @@ test('agent tell: both local kinds receive exact hostile text, Enter, and an att
   assert.equal(JSON.parse(r.stdout).sent.length, 2);
 });
 
-test('agent tell: preflight rejects gone, done, closed, missing and control input without sending to anyone', { skip: posix }, async t => {
+test('agent tell: preflight rejects gone, closed, queued, missing, a done agent whose pane has closed or that runs on a saved machine, and control input without sending to anyone', { skip: posix }, async t => {
   const f = fixture(t), h = await commHerdr(t, f);
   if (!h) return;
   record(f, { id: 'live', pane: 'p0', pid: h.live[0].pid });
-  for (const state of ['gone', 'done']) record(f, { id: state, state });
+  record(f, { id: 'gone', state: 'gone' });
+  record(f, { id: 'done', state: 'done', pane: 'p-closed' });
   record(f, { id: 'closed', closedMs: Date.now() });
-  for (const id of ['gone', 'done', 'closed', 'missing']) {
+  record(f, { id: 'queued', state: 'queued', pane: null });
+  record(f, { id: 'remote-done', state: 'done', machine: 'build-box' });
+  for (const [id, why] of [['gone', 'gone is gone; cannot tell it'], ['done', 'done is done, and its pane no longer exists; cannot tell it'], ['closed', 'closed is closed; cannot tell it'],
+    ['queued', 'queued is queued; cannot tell it'], ['remote-done', 'remote-done is done; cannot tell it'], ['missing', 'no delegated agent "missing"']]) {
     const r = await runAsync(f, ['agent', 'tell', 'live', id, 'new scope']);
-    assert.equal(r.status, 1, r.stdout); assert.match(r.stderr, new RegExp(id));
+    assert.equal(r.status, 1, r.stdout); assert.ok(r.stderr.includes(why), `${id}: ${r.stderr}`);
   }
   for (const control of ['\0', '\r', '\x03', '\x1b[201~', '\x7f', '\x9b']) {
     const file = path.join(f.home, 'control.txt'); fs.writeFileSync(file, `scope${control}bad`);
@@ -450,6 +454,40 @@ test('agent tell: preflight rejects gone, done, closed, missing and control inpu
     assert.equal(r.status, 1, r.stdout); assert.match(r.stderr, /control/i);
   }
   assert.deepEqual(h.fake.calls('agent.prompt'), []);
+});
+
+test('agent tell: a done agent whose CLI still runs in its tab takes more scope and works again; list and wait follow it, its old report does not end it, a new one does', { skip: posix }, async t => {
+  const f = fixture(t), h = await commHerdr(t, f, ['claude']);
+  if (!h) return;
+  const rec = record(f, { id: 'rd', pane: 'p0', pid: h.live[0].pid, session: 's-rd' });
+  const head = [{ type: 'user', message: { role: 'user', content: 'brief' } }, pendingCall, ...endedTurn];
+  transcript(f, 's-rd', head);
+  fs.writeFileSync(rec.report, '# Report\nDONE\n');
+  const written = (Date.now() - 30_000) / 1000;
+  fs.utimesSync(rec.report, written, written);
+  const list = async () => JSON.parse((await runAsync(f, ['agent', 'list', '--json'])).stdout).agents.find(a => a.id === 'rd');
+  assert.equal((await list()).state, 'done', 'control: its report made it done');
+  const r = await runAsync(f, ['agent', 'tell', 'rd', 'More scope.']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, 'Sent to rd.\nrd was done: it works again, and only a report it writes from now on makes it done.\n');
+  assert.deepEqual(h.fake.calls('agent.prompt').map(p => [p.target, p.text]), [['oak-rd', 'More scope.']]);
+  // It takes the message up: a turn at work, with its old report still there.
+  const more = [{ type: 'user', message: { role: 'user', content: 'More scope.' } },
+    { type: 'assistant', message: { id: 'm3', role: 'assistant', content: [{ type: 'tool_use', id: 'tu3', name: 'Bash', input: {} }] } }];
+  transcript(f, 's-rd', [...head, ...more]);
+  const row = await list();
+  assert.deepEqual([row.state, row.since, row.endedMs, row.reopens.length], ['working', row.lastMessageMs, null, 1], 'working since the tell');
+  assert.equal(row.reopens[0].endedMs, Math.round(written * 1000), 'when it was first done is kept');
+  // Its turn ends with no new report: `wait --until done` does not take the old report for the end.
+  transcript(f, 's-rd', [...head, ...more, { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu3', content: 'ok' }] } },
+    { type: 'assistant', message: { id: 'm4', role: 'assistant', content: [{ type: 'text', text: 'DONE' }] } }]);
+  const w = await runAsync(f, ['agent', 'wait', 'rd', '--until', 'done', '--timeout', '2', '--json']);
+  assert.equal(w.status, 124, w.stderr);
+  assert.deepEqual(JSON.parse(w.stdout).agents.map(a => a.state), ['waiting']);
+  fs.writeFileSync(rec.report, '# Report\nDONE, with the extra scope\n');
+  const d = await runAsync(f, ['agent', 'wait', 'rd', '--until', 'done', '--timeout', '30', '--json']);
+  assert.equal(d.status, 0, d.stderr);
+  assert.deepEqual(JSON.parse(d.stdout).agents.map(a => [a.state, a.reopens.length]), [['done', 1]]);
 });
 
 test('agent tell: remote Claude and Codex use SSH, preserve hostile text and teller, preflight before local sends', { skip: posix }, async t => {
