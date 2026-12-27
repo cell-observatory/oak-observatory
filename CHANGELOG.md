@@ -46,6 +46,10 @@ the release notes.
 - Exit Demo, in VS Code and JetBrains, also closes editors open on the demo's scratch folder outside the workspace (the
   scenario's report and the trace the guided tour saves). A tab saved after Exit Demo wrote its file back into a folder
   nothing cleans up. The guided tour's Export Trace in JetBrains no longer offers to open the saved file in an editor.
+- `npm test` in a checkout no longer replaces the OAK installed beside Node with the latest stable release. A VS Code
+  test pointed the extension at a CLI path that did not exist, the extension then ran the `oak` on `PATH`, and that
+  `oak update` installed into npm's default global folder. The test now runs a fake CLI, and the suite gives npm a
+  temporary global folder of its own.
 
 ## [0.13.0] — 2026-12-24
 
