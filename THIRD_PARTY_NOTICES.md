@@ -166,7 +166,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## markdown-it
 
 - Source: <https://github.com/markdown-it/markdown-it>
-- Version: 15.0.3; license: MIT.
+- Version: 15.2.0; license: MIT.
 - Bundled into the CLI's terminal app (`packages/cli/dist/tui.js`) for the session docs pane; also an
   installed runtime dependency of the terminal app (`packages/tui`).
 
@@ -215,7 +215,7 @@ EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## markdown-it-footnote
 
 - Source: <https://github.com/markdown-it/markdown-it-footnote>
-- Version: 4.0.0; license: MIT.
+- Version: 4.1.0; license: MIT.
 - Bundled into the CLI's terminal app (`packages/cli/dist/tui.js`) for the session docs pane; also an
   installed runtime dependency of the terminal app (`packages/tui`).
 
@@ -249,7 +249,7 @@ OTHER DEALINGS IN THE SOFTWARE.
 ## linkify-it
 
 - Source: <https://github.com/markdown-it/linkify-it>
-- Version: 6.1.0; license: MIT.
+- Version: 6.1.2; license: MIT.
 - Bundled into the CLI's terminal app (`packages/cli/dist/tui.js`) for the session docs pane; also an
   installed runtime dependency of the terminal app (`packages/tui`).
 
