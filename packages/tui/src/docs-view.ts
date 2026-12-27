@@ -8,7 +8,7 @@ import type { DocsRail, SummaryRow, SummaryAction } from './docs-observatory';
 import { caretAt, docGutter, liveSelection, moveCaret, selectedCells, type DocsSelection } from './docs-select';
 import type { KeyEvent, MouseEvent } from './input';
 import { hueParams, surfaceParams } from './glyphs';
-import { displayWidth, fuzzyMatch, reverseVisibleSpan, sanitizeCell, sliceVisible, stripSgr, wrapVisible } from './textwidth';
+import { displayWidth, fuzzyMatch, reverseVisibleSpan, sanitizeCell, stripSgr, underlineVisibleSpan, wrapVisible } from './textwidth';
 
 export interface DocsEntry extends Pick<SessionDoc, 'file' | 'ts'> {
   access?: SessionDoc['access'];
@@ -530,7 +530,6 @@ const dim = (s: string, depth: string): string => depth === 'none' ? s : `\x1b[2
 const bold = (s: string, depth: string): string => depth === 'none' ? s : `\x1b[1m${s}\x1b[22m`;
 const inverse = (s: string, depth: string): string => depth === 'none' ? s.replace(/^ /, '›') : `\x1b[7m${s}\x1b[27m`;
 const hover = (s: string): string => `\x1b[4m${s}\x1b[24m`;
-const clip = (s: string, cols: number): string => displayWidth(s) <= cols ? s : sliceVisible(s, 0, cols - 1) + '…';
 /** The theme's selection ground (OAK's, glyphs.ts), bright black with 16 colours: the active tab, a cited range. */
 const ground = (depth: string): string => `\x1b[${depth === '16' ? '100' : surfaceParams('selection', depth)}m`;
 const shade = (s: string, depth: string): string => depth === 'none' ? s.replace(/^ (.*) $/, '[$1]') : `${ground(depth)}${s}\x1b[49m`;
@@ -597,8 +596,8 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
   const plusAt = Math.max(0, cols - (hide ? 6 : 4));
   const width = Math.max(0, plusAt - 1);
   let strip = '', col = 0;
-  const addTab = (index: number, space: number): void => {
-    const label = clip(sanitizeCell(v.tabs[index].view.title), Math.max(1, space - 4));
+  const addTab = (index: number): void => {
+    const label = sanitizeCell(v.tabs[index].view.title);
     const hit: DocsHit = { row: 0, from: col, to: col + displayWidth(label) + 2, kind: 'tab', index };
     const close: DocsHit = { row: 0, from: hit.to, to: hit.to + 2, kind: 'close', index };
     hits.push(hit, close);
@@ -611,9 +610,12 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
   let start = 1;
   let need = widths.slice(1, v.active + 1).reduce((sum, w) => sum + w, 0);
   while (start < v.active && need > width) need -= widths[start++];
-  for (let i = start; i < v.tabs.length && width - col >= 5; i++) {
-    if (i > start && col + widths[i] > width) break;
-    addTab(i, Math.min(width - col, widths[i]));
+  // A name too wide for the strip wraps below its controls. Keep the usual window of whole tabs
+  // when they fit; a long active name must not lose the part that distinguishes it from another file.
+  const wrappedTab = v.active > 0 && widths[start] > width ? start : -1;
+  for (let i = start; wrappedTab < 0 && i < v.tabs.length && width - col >= 5; i++) {
+    if (col + widths[i] > width) break;
+    addTab(i);
   }
   if (cols >= 4) {
     const plus: DocsHit = { row: 0, from: plusAt, to: plusAt + 3, kind: 'tab', index: 0 };
@@ -637,6 +639,26 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
   const transcript = v.transcripts.find((t) => t.id === id);
   const total = v.entries.length + v.transcripts.length + (v.store ? 1 : 0) + (v.git?.rows.length ?? 0);
   const out = [strip];
+  if (wrappedTab >= 0) {
+    const padded = cols >= 6;
+    const parts = fit(sanitizeCell(v.tabs[wrappedTab].view.title), Math.max(1, cols - (padded ? 5 : 1)));
+    parts.forEach((label, i) => {
+      const hit: DocsHit = { row: out.length, from: 0, to: displayWidth(label) + (padded ? 2 : 0), kind: 'tab', index: wrappedTab };
+      hits.push(hit);
+      let piece = padded ? ` ${paintHit(label, v, hit)} ` : paintHit(label, v, hit);
+      if (padded && i === parts.length - 1) {
+        const close: DocsHit = { row: out.length, from: hit.to, to: hit.to + 2, kind: 'close', index: wrappedTab };
+        hits.push(close);
+        piece += paintHit('×', v, close) + ' ';
+      }
+      out.push(wrappedTab === v.active ? shade(piece, depth) : piece);
+    });
+    if (!padded) {
+      const close: DocsHit = { row: out.length, from: 0, to: 1, kind: 'close', index: wrappedTab };
+      hits.push(close);
+      out.push(paintHit('×', v, close));
+    }
+  }
   if (!v.save && (v.picker || tab.view.kind === 'chooser')) {
     // The list's heading, as Codex's "Open in sidebar", with the session the pane follows on its right when it fits.
     const heading = v.picker ? 'Open a path' : 'Open in sidebar';
@@ -662,16 +684,18 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
   }
   if (!v.picker && !v.save && !tab.search && (tab.view.kind === 'summary' || tab.view.kind === 'pending')) {
     const review = tab.view.kind === 'pending' || tab.view.id === 'pending';
-    const hit: DocsHit = { row: out.length, from: 0, to: cols, kind: 'jump', index: 0 };
-    hits.push(hit);
-    out.push(paintHit(clip(`↗ ${review ? 'Review' : 'Observatory'} · alt+o`, cols), v, hit));
+    for (const line of fit(`↗ ${review ? 'Review' : 'Observatory'} · alt+o`, cols)) {
+      const hit: DocsHit = { row: out.length, from: 0, to: cols, kind: 'jump', index: 0 };
+      hits.push(hit);
+      out.push(paintHit(line, v, hit));
+    }
   }
   if (v.save) out.push(...fit(sanitizeCell(`Save to ${v.save.file}▏${v.save.overwrites ? ' · overwrites existing file' : ''}`), cols).slice(0, 2));
   const search = tab.search && !v.picker ? docMatches(doc, tab.search.query) : undefined;
   const count = search?.matches.length ?? 0;
   const selected = count ? clamp(tab.search!.match, 0, count - 1) : -1;
   if (tab.search && !v.picker) {
-    out.push(clip(`Find: ${sanitizeCell(tab.search.query)}▏  ${count ? `${selected + 1}/${count}` : '0 matches'}`, cols));
+    out.push(...fit(`Find: ${sanitizeCell(tab.search.query)}▏  ${count ? `${selected + 1}/${count}` : '0 matches'}`, cols));
   }
   const selecting = !v.picker && !v.save && tab.view.kind !== 'chooser' && liveSelection(tab.select, doc);
   const keys = v.picker || v.save ? '' : selecting ? 'ctrl+c copy · shift+arrows extend · esc clear' : tab.search ? '↑/↓ next/prev · esc close find'
@@ -708,7 +732,7 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
       const plain = stripSgr(doc.rows[i]);
       // The selection in reverse video, as OAK draws its own drag selection (app.ts), under find's marks.
       const cells = selecting ? selectedCells(tab.select!, i, displayWidth(plain)) : null;
-      if (cells) s = reverseVisibleSpan(s, cells[0], cells[1] - 1);
+      if (cells) s = depth === 'none' ? underlineVisibleSpan(s, cells[0], cells[1] - 1) : reverseVisibleSpan(s, cells[0], cells[1] - 1);
       for (const { from, to, match } of search?.byRow.get(i) ?? []) {
         const left = displayWidth(plain.slice(0, from));
         if (match === selected) {
@@ -880,7 +904,7 @@ export function docsMouse(v0: DocsView, m: MouseEvent, layout: DocsLayout, doc: 
     }
   } else if (m.kind === 'wheel-up' || m.kind === 'wheel-down') {
     const d = m.kind === 'wheel-up' ? -3 : 3;
-    if (m.row === 0) return { v: selectTab(v, (v.active + Math.sign(d) + v.tabs.length) % v.tabs.length), effect: null };
+    if (m.row === 0 || hit?.kind === 'tab' || hit?.kind === 'close') return { v: selectTab(v, (v.active + Math.sign(d) + v.tabs.length) % v.tabs.length), effect: null };
     const tab = activeDocsTab(v);
     const list = v.picker ? pickerChoices(v) : chooserItems(v);
     const top = clamp(layout.top + d, 0, list.length - 1);

@@ -552,22 +552,37 @@ const ROWS_TABLE = [
       } };
   })(),
   // A move whose new location prefs.json cannot record, and that cannot be undone, says so: said as "moved", it hid that
-  // OAK looks for the folder where it was. Here the default folder cannot come back, nor the tracelets go back to it.
-  (() => {
-    let dest = '';
-    const row = { id: 'the tracelets folder row says when the move could not be recorded', mentions: 'options (editor, display, tracelets, sync, keys)', wait: 800, cols: 320, prefs: { billDay: 3 },
+  // OAK looks for the folder where it was. Refuse both ways of recording it, including when a writer recreates the
+  // default folder during the move and the preferences would go into that folder instead. The rollback also fails.
+  ...[false, true].map(writer => {
+    let dest = '', prefs = '', fallback = '', log = '';
+    const row = { id: `the tracelets folder row says when the move could not be recorded${writer ? ' with a racing writer' : ''}`, mentions: 'options (editor, display, tracelets, sync, keys)', wait: 800, cols: 320, prefs: { billDay: 3 },
       prep: (fx) => {
         dest = path.join(fx.dir, 'moved-unrecorded');
         const home = path.join(fx.home, '.claude/oak');
+        prefs = path.join(home, 'prefs.json');
+        fallback = path.join(fx.dir, 'fallback-refused');
+        log = path.join(dest, fx.session, 'log.jsonl');
         const preload = path.join(fx.dir, 'refuse-back.js');
         fs.writeFileSync(preload, `const fs = require('fs'); const rename = fs.renameSync;
-fs.renameSync = function (a, b, ...r) { if (String(b) === ${JSON.stringify(home)} || String(a) === ${JSON.stringify(dest)}) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' }); return rename.call(this, a, b, ...r); };\n`);
+fs.renameSync = function (a, b, ...r) {
+  if (${writer} && String(b) === ${JSON.stringify(home)}) fs.mkdirSync(b, { recursive: true });
+  const recording = String(b) === ${JSON.stringify(prefs)} && String(a).startsWith(${JSON.stringify(home + '.moving-')});
+  if (recording) fs.writeFileSync(${JSON.stringify(fallback)}, 'refused');
+  if (String(b) === ${JSON.stringify(home)} || recording || String(a) === ${JSON.stringify(dest)}) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+  return rename.call(this, a, b, ...r);
+};\n`);
         row.env = { NODE_OPTIONS: `--require ${preload}` };
       },
       keys: ['o', K.down, K.enter, (child) => child.write(dest), K.enter],
-      check: (r) => assert.match(r.bottom.replace(/\s+/g, ' '), new RegExp(`tracelets folder moved to ${dest.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}, but its location was not saved, so OAK looks for it where it was — EBUSY`)) };
+      check: (r) => {
+        assert.match(r.bottom.replace(/\s+/g, ' '), new RegExp(`tracelets folder moved to ${dest.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}, but its location was not saved, so OAK looks for it where it was — EBUSY`));
+        assert.ok(fs.existsSync(log), 'the tracelets moved and the rollback failed');
+        assert.notEqual(fs.existsSync(prefs) ? JSON.parse(fs.readFileSync(prefs, 'utf8')).storeDir : undefined, dest, 'the new location was not recorded');
+        if (writer) assert.equal(fs.readFileSync(fallback, 'utf8'), 'refused', 'the injected writer exercised the fallback save');
+      } };
     return row;
-  })(),
+  }),
   // A prefs.json that does not parse (a hand edit half done) is left as it is, and the status row says so: read as no
   // preferences, it would be replaced by the layout alone. Once it parses, the next tab switch saves over it.
   (() => {

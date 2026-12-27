@@ -466,6 +466,23 @@ export function reverseVisibleSpan(s: string, from: number, to: number, sgr?: st
   return out;
 }
 
+/** At no colour depth, a combining low line marks each selected character without taking a cell.
+ *  Decorate only the output: the clipboard still reads the original row. The range is inclusive,
+ *  as in reverseVisibleSpan, and a wide character is marked when either of its cells is selected. */
+export function underlineVisibleSpan(s: string, from: number, to: number): string {
+  const plain = stripSgr(s);
+  let out = '', col = 0;
+  for (let i = 0; i < plain.length;) {
+    const end = graphemeEnd(plain, i);
+    const w = spanWidth(plain, i, end);
+    out += plain.slice(i, end);
+    if (to >= from && col <= to && col + w - 1 >= from) out += '\u0332';
+    col += w;
+    i = end;
+  }
+  return out;
+}
+
 /** A span's two ends in reading order, whichever way the drag went: ONE rule for the band, the kept selection and the
  *  copy, which had three copies of it. */
 export function spanEnds<P extends { row: number; col: number }>(p: P, q: P): { a: P; b: P } {

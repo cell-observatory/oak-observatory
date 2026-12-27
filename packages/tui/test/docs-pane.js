@@ -581,7 +581,8 @@ test('docs pane: tabs are reused, switch with keys, keep their scroll and close 
   assert.deepEqual(v.tabs.map((tab) => tab.view.title), ['Files', 'second.md']);
   v = fileView(v, '/w/a-very-long-file-name.md');
   const narrow = tui.docsLayout(v, 18, 14, doc, 'none');
-  assert.match(stripSgr(narrow.lines[0]), /^\[a-very… ×\] {2}\+ {2}›$/, 'the active tab, cut to fit before + and ›');
+  assert.match(stripSgr(narrow.lines[0]), /^ +\+ {2}›$/, 'the controls keep their row');
+  assert.deepEqual(narrow.lines.slice(1, 3).map(stripSgr), ['[a-very-long-f]', '[ile-name.md ×]'], 'the active name wraps whole below them');
   assert.ok(narrow.hits.some((h) => h.kind === 'close' && h.index === v.active));
 });
 
@@ -680,9 +681,9 @@ test('docs pane: the header and Codex’s copy key carry the exact absolute path
 const PLAN = ['# Plan', '', 'Ship the **parser** today, then the formatter once the parser is reviewed.', '', '- first step', '- second `step`'].join('\n');
 const sel = require('../dist/docs-select');
 /** A file tab on `doc` at 30×20 and a mouse at the document's row and cell (below the tab bar and its path). */
-function selecting(doc, cols = 30) {
+function selecting(doc, cols = 30, depth = '256') {
   const s = { v: fileView(view([]), '/w/plan.md') };
-  s.layout = () => tui.docsLayout(s.v, cols, 20, doc, '256');
+  s.layout = () => tui.docsLayout(s.v, cols, 20, doc, depth);
   s.mouse = (kind, row, col, button = 0) => {
     const r = tui.docsMouse(s.v, { t: 'mouse', kind, row: s.layout().body + row, col, button, ctrl: false, alt: false, shift: false }, s.layout(), doc);
     s.v = r.v;
@@ -692,6 +693,81 @@ function selecting(doc, cols = 30) {
   s.text = () => sel.selectionText(doc, tui.activeDocsTab(s.v).select);
   return s;
 }
+
+test('docs pane: no-color selection marks the exact cells without moving them or changing the copy', async t => {
+  const { Terminal } = require('@xterm/headless');
+  for (const cols of [30, 60]) {
+    const doc = tui.renderDoc('prefix 界é👩‍💻 suffix\nnext line', cols, { markdown: false, depth: 'none', file: 'example.txt' });
+    const s = selecting(doc, cols, 'none'), gutter = doc.gutter ?? 0;
+    const before = s.layout();
+    s.mouse('down', 0, gutter + 7); s.mouse('move', 0, gutter + 11);
+    const marked = s.layout();
+    assert.equal(marked.body, before.body);
+    assert.match(marked.lines[marked.body], /界\u0332é\u0332👩‍💻\u0332/, 'each selected character has a plain-text underline');
+    assert.doesNotMatch(marked.lines.join('\n'), /\x1b/, 'the selection adds no escape sequence');
+    assert.equal(marked.lines[marked.body].replace(/\u0332/g, ''), before.lines[before.body]);
+    assert.equal(displayWidth(marked.lines[marked.body]), displayWidth(before.lines[before.body]));
+    const terminal = new Terminal({ cols, rows: 20, allowProposedApi: true });
+    t.after(() => terminal.dispose());
+    await new Promise(resolve => terminal.write(marked.lines.join('\r\n'), resolve));
+    const line = terminal.buffer.active.getLine(marked.body);
+    assert.equal(line.getCell(gutter + 7).getChars(), '界\u0332');
+    assert.equal(line.getCell(gutter + 9).getChars(), 'é\u0332');
+    assert.equal(line.getCell(gutter + 12).getChars(), ' ', 'the next cell has not shifted');
+    assert.deepEqual(s.mouse('up', 0, gutter + 11), { t: 'copy-select' });
+    assert.equal(s.text(), '界é👩‍💻');
+    s.mouse('down', 0, gutter + 7); s.mouse('up', 1, gutter + 3);
+    assert.match(s.layout().lines[s.layout().body + 1], /n\u0332e\u0332x\u0332t\u0332 line/);
+    assert.equal(s.text(), '界é👩‍💻 suffix\nnext');
+    s.press('escape');
+    assert.ok(s.layout().lines.every(line => !line.includes('\u0332')), 'clearing removes the decoration');
+  }
+});
+
+test('docs pane: narrow Find and jump rows wrap completely and keep the body and every hit in place', () => {
+  for (const cols of [8, 12, 20]) {
+    const doc = tui.renderDoc('body sentinel', cols, { markdown: false, depth: 'none' });
+    let v = tui.showDocsTab(view([]), { kind: 'summary', title: 'Usage', id: 'usage', cursor: 0 });
+    const layout = tui.docsLayout(v, cols, 80, doc, 'none');
+    const hits = layout.hits.filter(h => h.kind === 'jump');
+    assert.ok(hits.length > 1);
+    assert.equal(hits.map(h => layout.lines[h.row]).join('').replace(/\s/g, ''), '↗Observatory·alt+o');
+    for (const h of hits) {
+      assert.ok(displayWidth(layout.lines[h.row]) <= cols);
+      for (const col of [h.from, h.to - 1]) assert.deepEqual(tui.docsMouse(v,
+        { t: 'mouse', kind: 'down', button: 0, row: h.row, col, ctrl: false, alt: false, shift: false }, layout, doc).effect, { t: 'jump' });
+    }
+    const query = 'a-long-界-query-with-its-ending';
+    v = tui.setDocsTab(v, { ...tui.activeDocsTab(v), search: { query, match: 0 } });
+    const found = tui.docsLayout(v, cols, 80, doc, 'none');
+    const start = found.lines.findIndex(l => l.startsWith('Find:'));
+    assert.ok(start >= 0);
+    assert.equal(found.lines.slice(start, found.body).join('').replace(/\s/g, ''), `Find:${query}▏0matches`);
+    assert.equal(found.lines[found.body], doc.rows[0]);
+    assert.ok(found.lines.slice(start, found.body).every(l => displayWidth(l) <= cols));
+    const press = tui.docsMouse(v, { t: 'mouse', kind: 'down', button: 0, row: found.body, col: 0, ctrl: false, alt: false, shift: false }, found, doc);
+    assert.deepEqual(tui.activeDocsTab(press.v).select.anchor, { row: 0, col: 0 });
+  }
+});
+
+test('docs pane: a long active tab wraps its complete name with working tab and close targets', () => {
+  const { sliceVisible } = require('../dist/textwidth');
+  const title = 'a-long-界-document-plan.md';
+  const v = fileView(view([]), '/w/' + title);
+  for (const cols of [8, 11, 18, 26]) for (const depth of ['none', '256']) {
+    const layout = tui.docsLayout(v, cols, 80, null, depth);
+    const hits = layout.hits.filter(h => h.kind === 'tab' && h.index === 1);
+    assert.ok(hits.length > 1, `${cols}: the label needs more than one row`);
+    const label = hits.map(h => sliceVisible(stripSgr(layout.lines[h.row]), h.from, h.to - h.from).replace(/[\[\] ]/g, '')).join('');
+    assert.equal(label, title);
+    const click = (view, h) => tui.docsMouse(view, { t: 'mouse', kind: 'down', button: 0, row: h.row, col: h.from, ctrl: false, alt: false, shift: false }, layout, null);
+    for (const hit of hits) assert.equal(click({ ...v, active: 0 }, hit).v.active, 1);
+    const close = layout.hits.find(h => h.kind === 'close' && h.index === 1);
+    assert.ok(close);
+    assert.equal(click(v, close).v.tabs.length, 1);
+    assert.ok(layout.lines.every(l => displayWidth(stripSgr(l)) <= cols), `${cols}: every row fits`);
+  }
+});
 
 test('docs pane: a drag selects text and copies the markdown behind it on release; a click selects nothing', () => {
   const doc = tui.renderDoc(PLAN, 30, { markdown: true, depth: '256' });
