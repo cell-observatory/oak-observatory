@@ -122,6 +122,32 @@ esac
         assertEquals("oak: no session missing on lab-a", ObservatoryCli.failureMessage(failed.stdout, failed.stderr, "fallback"))
     }
 
+    /** The tour's trace is in the demo's scratch folder: an editor opened on it, kept through Exit Demo and saved, would write
+     *  it there again. A trace saved where the reader chose still offers Open. */
+    fun testOnlyAnExportTheReaderPlacedOffersOpen() {
+        if (SystemInfo.isWindows) return
+        val saved = mutableListOf<com.intellij.notification.Notification>()
+        project.messageBus.connect(testRootDisposable).subscribe(com.intellij.notification.Notifications.TOPIC, object : com.intellij.notification.Notifications {
+            override fun notify(n: com.intellij.notification.Notification) { if (n.content.startsWith("Saved the session trace")) saved += n }
+        })
+        fun waitForSaved(count: Int) {
+            val until = System.currentTimeMillis() + 30_000
+            while (saved.size < count && System.currentTimeMillis() < until) { UIUtil.dispatchAllInvocationEvents(); Thread.sleep(50) }
+            assertEquals(count, saved.size)
+        }
+        var done: Boolean? = null
+        ReviewOps.exportDemoTrace(project, "demo-0123abcd", File(dir, "demo.json")) { done = it }
+        waitForSaved(1)
+        assertEquals(true, done)
+        assertTrue("it says where the trace is", saved[0].content.contains(File(dir, "demo.json").path))
+        assertEquals("the tour's export opens nothing", emptyList<String>(), saved[0].actions.map { it.templateText })
+        val preview = com.cellobservatory.observatory.model.TraceParser.preview("""{"counts":{"edits":1},"sizeBytes":10,"dropped":[],"secrets":[],"errors":[]}""")!!
+        ReviewOps::class.java.declaredMethods.single { it.name == "saveTrace" }.apply { isAccessible = true }
+            .invoke(ReviewOps, project, "own-session-0003", null, File(dir, "own.json"), preview, null)
+        waitForSaved(2)
+        assertEquals("control: the reader's own export does", listOf("Open"), saved[1].actions.map { it.templateText })
+    }
+
     fun testCancelStopsTheRun() {
         if (SystemInfo.isWindows) return
         val indicator = EmptyProgressIndicator()

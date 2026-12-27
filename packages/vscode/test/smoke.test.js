@@ -2705,6 +2705,18 @@ esac\nexit 0\n`, { mode: 0o755 });
       allSessions.post({ type: 'sessions', sessions: workspacePayload });
       assert.match(allSessions.elFor('ov-sessions').innerHTML, /data-sess-switch="quiet-local"/);
       assert.doesNotMatch(allSessions.elFor('ov-sessions').innerHTML, /hidden by Active only/);
+      // A row's mark and its title are one item of the wrapping row. As two, a title longer than the panel took the next
+      // line for itself, and the ● stood alone on the line above it.
+      const marksBesideTitles = (html, n, what) => {
+        const rows = html.split('<div class="mt-trow').slice(1);
+        assert.equal(rows.length, n, `${what}: every row is read`);
+        for (const row of rows) assert.match(row, /^[^>]*><span class="mt-tl"><span class="mt-tg">.+?<\/span>(<span class="mt-tid">[^<]*<\/span>)?<span class="mt-ts">[^<]+<\/span><\/span>/, `${what}: the mark is with its title`);
+      };
+      const rowCss = (sel) => [...cmView.webview.html.matchAll(new RegExp(`\\.mt-trow \\.${sel} \\{([^}]*)\\}`, 'g'))].map((m) => m[1]).join(';');
+      assert.match(rowCss('mt-tl'), /display:flex/);
+      assert.match(rowCss('mt-tl'), /flex:1 1 auto/, 'it takes the row\'s slack, as the title did');
+      assert.doesNotMatch(rowCss('mt-tl'), /flex-wrap/, 'and never breaks between the mark and the title');
+      assert.match(rowCss('mt-ts'), /overflow-wrap:anywhere/, 'the title wraps beside the mark');
       // Every saved machine's sessions after this machine's, each under its label with when it was read, or why it could
       // not be; the list asks for them as it draws, and a row reviews (or resolves) that session there.
       {
@@ -2726,10 +2738,12 @@ esac\nexit 0\n`, { mode: 0o755 });
         assert.ok(h.includes(`lab-b · could not list sessions — ssh: connect to host lab-b port 22: Connection refused · last read ${hms(now - 1000)}`), 'why, and when it last was');
         assert.match(h, /lab-c · has not answered yet/);
         assert.ok(h.includes(`lab-d · from its records, synced ${hms(now - 2000)} (0)`) && h.includes('no sessions'));
+        marksBesideTitles(h, 1 + workspacePayload.sessions.length + 1, 'Auto, this machine\'s sessions and a saved machine\'s');
         // Under review there: its row says so, and the label names the machine.
         ov.post({ ...ovPayload(shells), session: 'ra-1', sessionTitle: 'Tidy the remote lexer', pinned: '', machine: 'lab-a', sessions: workspacePayload });
         assert.match(ov.elFor('ov-sessions').innerHTML, /class="mt-trow sel" data-rsid="ra-1"[^>]*· the session you are reviewing/);
         assert.equal(ov.elFor('ov-sess-label').textContent, '🔬 Tidy the remote lexer · on lab-a');
+        marksBesideTitles(ov.elFor('ov-tasks').innerHTML, 1, 'a task');
         ov.post({ type: 'saved', error: 'herdr could not read its machines', machines: [] });
         assert.match(ov.elFor('ov-sessions').innerHTML, /could not read the saved machines — herdr could not read its machines/);
       }
@@ -2873,11 +2887,12 @@ esac\nexit 0\n`, { mode: 0o755 });
         assert.ok(at('blocked</span> (1)') > 0 && at('blocked</span> (1)') < at('Review brain code') && at('Review brain code') < at('working</span> (2)')
           && at('working</span> (2)') < at('Review spine code') && at('Review spine code') < at('Assess rendering'), 'those waiting on a person first, then those working');
         assert.doesNotMatch(html, /Done already/, 'a finished worker is never drawn');
-        assert.match(html, /data-agent-row="a1"[^>]*><span class="mt-tg"><span class="mt-badge sm"[^>]* title="inferred[^"]*">~blocked<\/span>/, 'an inferred wait wears the Workers tab\'s ~');
-        assert.match(html, /data-agent-row="a2"[^>]*><span class="mt-tg"><span class="mt-badge sm" style="[^"]*">working<\/span>/, 'control: a stated phase does not');
+        assert.match(html, /data-agent-row="a1"[^>]*><span class="mt-tl"><span class="mt-tg"><span class="mt-badge sm"[^>]* title="inferred[^"]*">~blocked<\/span>/, 'an inferred wait wears the Workers tab\'s ~');
+        assert.match(html, /data-agent-row="a2"[^>]*><span class="mt-tl"><span class="mt-tg"><span class="mt-badge sm" style="[^"]*">working<\/span>/, 'control: a stated phase does not');
         assert.match(html, /data-sess-switch="wkSess01" data-agent-row="a2"[^>]*>.*?Review spine code.*?Opus 5\.5.*?\+120.*?−4.*?1 pending<\/span> · 3 edits · 1\.2M tok/, 'a worker row: its title, model, lines and counts');
         const rows = sessHost.querySelectorAll('[data-agent-row]');
         assert.deepEqual(rows.map((n) => n.getAttribute('data-agent-row')), ['a1', 'a2', 'a3']);
+        marksBesideTitles(html, 1 + 1 + 3, 'Auto, the session and its workers');
         solo.posts.length = 0;
         const reviews = sessHost.querySelectorAll('[data-sess-switch]').filter((n) => n.getAttribute('data-sess-switch') === W);
         solo.fire(reviews[reviews.length - 1], 'click');
@@ -4388,10 +4403,13 @@ esac\nexit 0\n`, { mode: 0o755 });
     // authorizes deletion went with the tree. The tour deliberately opens one, so Exit closes them.
     const demoTab = { input: { uri: Uri.file(path.join(ws, 'observatory-demo', 'src', 'features.py')) } };
     const otherTab = { input: { uri: Uri.file(path.join(ws, 'app.txt')) } };
-    openTabs.push(demoTab, otherTab);
+    // The scratch folder outside the workspace is removed too, so a tab on the scenario's report there is closed as well.
+    const scratchTab = { input: { uri: Uri.file(path.join(path.dirname(tracePath), 'profile-report.md')) } };
+    openTabs.push(demoTab, otherTab, scratchTab);
     const cfgBeforeExit = configWrites.length;
     await commands['claudeObservatory.exitDemo']();
     assert.ok(!openTabs.includes(demoTab), 'exitDemo closes editors on demo files before deleting them');
+    assert.ok(!openTabs.includes(scratchTab), 'and editors on files in the demo’s scratch folder');
     assert.ok(openTabs.includes(otherTab), 'and leaves the user’s own files open');
     assert.equal(core.listSessions().filter((s) => core.isDemoSession(s.id)).length, 0, 'exitDemo removed the demo session(s)');
     assert.ok(!fs.existsSync(path.join(ws, 'observatory-demo')), 'and the demo workspace folder');
@@ -4995,6 +5013,11 @@ esac\nexit 0\n`, { mode: 0o755 });
     assert.match(rqView.webview.html, /type:'allSessions'/, 'and the last row posts allSessions');
     assert.ok(/\.rq-sname \{[^}]*overflow-wrap:anywhere/.test(rqView.webview.html) && !/\.rq-sname \{[^}]*text-overflow/.test(rqView.webview.html),
       'session names WRAP — core already capped the title at 64 characters, so clipping it here would lose the only copy');
+    // …beside their mark, as in the Overview's list: a mark and its name are one item of a row that wraps, in every row there is.
+    assert.match(rqView.webview.html, /\.rq-stl \{ display:flex; [^}]*flex:1 1 auto; \}/, 'one item, which never breaks between the two');
+    const marks = [...rqView.webview.html.matchAll(/(.{0,21})<span class="rq-sdot(?!" id=)/g)].map((m) => m[1]);
+    assert.equal(marks.length, 6, 'a session, another machine\'s hand, a sync conflict, the search, its hits and All sessions');
+    assert.ok(marks.every((before) => before === '<span class="rq-stl">'), `each mark is with its name: ${JSON.stringify(marks)}`);
     // Three sessions with known recency: one still being written, one quiet for an hour, one quiet for two
     // that we PIN. The selector's rule is "active, plus whatever I am reviewing" — all three cases at once.
     const LIVE = 'liveSess001', STALE = 'staleSess01', OLDPIN = 'oldPinned01';

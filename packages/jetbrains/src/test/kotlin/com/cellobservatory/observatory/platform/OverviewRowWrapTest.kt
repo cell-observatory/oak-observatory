@@ -119,6 +119,17 @@ class OverviewRowWrapTest : ObservatoryPlatformTestCase() {
                     val c = sessions.cellRenderer.getListCellRendererComponent(sessions, sessions.model.getElementAt(i), i, false, false)
                     if (!text(c).contains((sessions.model.getElementAt(i) as SessionRow).displayName)) failures += "$width/Sessions/$i lost title text"
                     measure(width, "Sessions", i, c, bounds, viewport(sessions).extentSize.width, failures)
+                    // The ○ and its title: a title too long for one line starts on the mark's line and wraps beside it.
+                    val parts = (c as Container).components.filterIsInstance<JLabel>()
+                    val mark = parts[0]
+                    val first = parts[1]
+                    if (first.y >= mark.y + mark.height) failures += "$width/Sessions/$i leaves its mark alone above the title"
+                    var title = first.text
+                    for (part in parts.drop(2)) {
+                        if (title.length >= (sessions.model.getElementAt(i) as SessionRow).displayName.length) break
+                        title += part.text
+                        if (part.x + part.insets.left != first.x) failures += "$width/Sessions/$i wraps its title under the mark"
+                    }
                 }
                 for (i in 0 until tree.rowCount) {
                     val node = tree.getPathForRow(i).lastPathComponent as DefaultMutableTreeNode

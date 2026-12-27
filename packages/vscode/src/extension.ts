@@ -3736,6 +3736,9 @@ function changeMapShell(): string {
      one line, they wrap to the next line instead of being clipped or shed — the name keeps the row's
      slack and every badge stays legible. */
   .mt-trow { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 7px; font-size:11px; padding:2px 2px; border-radius:3px; }
+  /* A row's mark and its name are ONE item of the row: apart, a name longer than the panel took the next
+     line for itself and left the mark alone above it. Together the name wraps beside its mark. */
+  .mt-trow .mt-tl { display:flex; align-items:baseline; gap:7px; flex:1 1 auto; }
   .mt-trow .mt-tg { flex:none; }
   .mt-trow[data-feed] { cursor:pointer; }
   .mt-trow[data-feed]:hover { background: var(--vscode-list-hoverBackground, rgba(127,127,127,0.10)); }
@@ -4919,6 +4922,8 @@ function timelineShell(): string {
      character per line — overflow-wrap:anywhere then stacked the title vertically): the chips
      flow to the next line instead, and the name never drops below a readable width. */
   .rq-srow { display:flex; flex-wrap:wrap; align-items:center; gap:3px 6px; width:100%; text-align:left; background:transparent; border:0; border-bottom:1px solid var(--cm-border); color: var(--vscode-foreground); font:inherit; font-size:11px; padding:4px 8px; cursor:pointer; }
+  /* The mark and the name are one item of the row, as in the Overview's Sessions list: the name wraps beside its mark. */
+  .rq-stl { display:flex; align-items:baseline; gap:6px; flex:1 1 auto; }
   .rq-srow:last-child { border-bottom:0; }
   .rq-srow:hover { background: var(--vscode-list-hoverBackground, rgba(127,127,127,0.12)); }
   .rq-srow.on { background: var(--vscode-list-activeSelectionBackground, rgba(80,120,200,0.16)); }
@@ -5921,7 +5926,7 @@ const TIMELINE_SCRIPT = `
       '</div>'+
       '<div id="rq-srows">'+sessRowsHtml()+'</div>'+
       '<button class="rq-srow" data-sall="1" title="Every session, from every machine and workspace — the Overview’s Sessions tab is the full browser">'+
-        '<span class="rq-sdot">☰</span><span class="rq-sname">All sessions…</span></button>';
+        '<span class="rq-stl"><span class="rq-sdot">☰</span><span class="rq-sname">All sessions…</span></span></button>';
     list.hidden=false;
     if(!list.addEventListener) return; // a stubbed DOM (tests) renders the string and stops here
     if(!list.__wired){
@@ -6025,8 +6030,8 @@ const TIMELINE_SCRIPT = `
       var attrs=s._synced?'data-msid="'+esc(s.id)+'" data-mhost="'+esc(s._host)+'"':s._machine?'data-rsid="'+esc(s.id)+'" data-rmach="'+esc(s._machine)+'"':'data-sid="'+esc(s.id)+'"';
       return '<button class="rq-srow'+(on?' on':'')+(wa?' hand':'')+'" '+attrs+' title="'+
         esc(sessName(s)+' — session '+s.id+' · '+sessWhere(s)+' · '+(s.active?'active · ':'')+ago(s.lastActiveMs))+'">'+
-        '<span class="rq-sdot'+(wa?' wait':(s.active?' live':''))+'">'+(wa?'⚠':(s.active?'●':'○'))+'</span>'+
-        '<span class="rq-sname">'+esc(sessName(s))+'</span>'+
+        '<span class="rq-stl"><span class="rq-sdot'+(wa?' wait':(s.active?' live':''))+'">'+(wa?'⚠':(s.active?'●':'○'))+'</span>'+
+        '<span class="rq-sname">'+esc(sessName(s))+'</span></span>'+
         (s._machine?'<span class="rq-agentbadge">'+esc(s._machine)+'</span>':'')+
         // The raised hand said in full (2026-09-15): what kind of wait, on what, for how long.
         (wa?'<span class="rq-shand" title="What this session is waiting on, and for how long">'+esc(wa.kind+(wa.message?' · '+wa.message:'')+(wa.ts?' · '+fmtDur(Date.now()-wa.ts):''))+'</span>':'')+
@@ -6060,8 +6065,8 @@ const TIMELINE_SCRIPT = `
     function synrow(s){ var wa=s.attention;
       return '<button class="rq-srow hand" data-msid="'+esc(s.id)+'" data-mhost="'+esc(s.host)+'" data-mhand="1" title="'+
         esc(sessName(s)+' — '+s.machine+'’s session '+s.id+' · '+sessWhere(s)+' · as its records said'+(s.syncedAt?' when oak sync brought them at '+ago(s.syncedAt):'')+': a click says what is known of it and offers to fetch it here')+'">'+
-        '<span class="rq-sdot wait">⚠</span>'+
-        '<span class="rq-sname">'+esc(sessName(s))+'</span>'+
+        '<span class="rq-stl"><span class="rq-sdot wait">⚠</span>'+
+        '<span class="rq-sname">'+esc(sessName(s))+'</span></span>'+
         '<span class="rq-shand" title="What this session is waiting on, and for how long">'+esc(wa.kind+(wa.message?' · '+wa.message:'')+(wa.ts?' · '+fmtDur(Date.now()-wa.ts):''))+'</span>'+
         '<span class="rq-agentbadge" title="The machine this session waits on">'+esc(s.machine)+'</span>'+
         ((s.agent&&s.agent!=='claude')?'<span class="rq-agentbadge" title="The agent that ran this session">'+esc(s.agent)+'</span>':'')+
@@ -6072,7 +6077,7 @@ const TIMELINE_SCRIPT = `
     if(SYNCROWS.length){ h+='<div class="rq-sgrp">sync conflicts ('+SYNCROWS.length+')</div>';
       for(var ci=0;ci<SYNCROWS.length;ci++){ var cf=SYNCROWS[ci];
         h+='<div class="rq-srow rq-sync" title="'+esc(cf.family+' '+cf.name+' from '+cf.from+' — yours: '+(cf.file||'not where sync reaches it here')+' · '+cf.from+'\u2019s copy: '+cf.copy)+'">'+
-          '<span class="rq-sdot wait">\u21c4</span><span class="rq-sname">'+esc(cf.family+' '+cf.name)+'</span>'+
+          '<span class="rq-stl"><span class="rq-sdot wait">\u21c4</span><span class="rq-sname">'+esc(cf.family+' '+cf.name)+'</span></span>'+
           '<span class="rq-shand">from '+esc(cf.from)+' — '+esc(cf.resolution)+'</span>'+
           '<span class="rq-sact" data-sync="'+esc(cf.id)+'" data-act="open" title="Open both copies side by side: '+esc(cf.from)+'\u2019s on the left, yours on the right, to edit into the merge">open both</span>'+
           '<span class="rq-sact" data-sync="'+esc(cf.id)+'" data-act="delete" title="Delete '+esc(cf.from)+'\u2019s copy (it goes to sync\u2019s trash), so yours stands">delete the copy</span></div>'; } }
@@ -6083,7 +6088,7 @@ const TIMELINE_SCRIPT = `
     // SEARCH THE CONVERSATIONS: with words typed, one more row asks the host to search
     // every session's asks and answers; the hits land beneath as rows that pick the session.
     if(q.length>=2){
-      h+='<button class="rq-srow rq-ssearch" data-ssearch="'+esc(SESSQ)+'" title="Search the asks you typed and the answers you got, in sessions on this machine and saved machines"><span class="rq-sdot">⌕</span><span class="rq-sname">search conversations for “'+esc(SESSQ)+'”</span><span class="rq-sago">asks and answers, every session</span></button>';
+      h+='<button class="rq-srow rq-ssearch" data-ssearch="'+esc(SESSQ)+'" title="Search the asks you typed and the answers you got, in sessions on this machine and saved machines"><span class="rq-stl"><span class="rq-sdot">⌕</span><span class="rq-sname">search conversations for “'+esc(SESSQ)+'”</span></span><span class="rq-sago">asks and answers, every session</span></button>';
       if(SEARCHRES&&SEARCHRES.q===SESSQ){
         var hits=SEARCHRES.hits;
         if(hits===null) h+='<div class="rq-snone">searching… (the first search prepares the search cache)</div>';
@@ -6093,8 +6098,8 @@ const TIMELINE_SCRIPT = `
           h+='<div class="rq-sgrp">in conversations ('+hits.length+')</div>';
           for(var si=0;si<hits.length;si++){ var ht=hits[si];
             h+='<button class="rq-srow" data-search-id="'+esc(ht.session)+'" data-search-machine="'+esc(ht.machine||'')+'" title="'+esc((ht.title||ht.session)+' — '+ago(ht.ts)+' · click to review this session')+'">'+
-              '<span class="rq-sdot">'+(ht.where==='prompt'?'?':'≡')+'</span>'+
-              '<span class="rq-sname">'+esc(ht.title||('session '+String(ht.session).slice(0,8)))+' · '+esc(ht.machine||'This machine')+'</span>'+
+              '<span class="rq-stl"><span class="rq-sdot">'+(ht.where==='prompt'?'?':'≡')+'</span>'+
+              '<span class="rq-sname">'+esc(ht.title||('session '+String(ht.session).slice(0,8)))+' · '+esc(ht.machine||'This machine')+'</span></span>'+
               ((ht.agent&&ht.agent!=='claude')?'<span class="rq-agentbadge">'+esc(ht.agent)+'</span>':'')+
               '<span class="rq-sago">'+esc(ago(ht.ts))+' · '+(ht.where==='prompt'?'ask':'answer')+'</span>'+
               '<span class="rq-shit">'+esc(ht.snippet)+'</span></button>';
@@ -6904,8 +6909,8 @@ function runOak(args: string[], opts: { timeoutMs: number; input?: string; cance
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// A session's trace: exported with a preview first, and a trace file someone exported, opened read-only. A saved
-// machine's session is exported there (`--machine`); this machine's is built in-process as the CLI builds it.
+// A session's trace: exported with a preview first, and a trace file someone exported, opened read-only. The CLI builds
+// it, so a large one never holds up the extension host; a saved machine's session is exported there (`--machine`).
 // ---------------------------------------------------------------------------------------------------------------
 
 /** How long an export may take. The CLI gives a forwarded `export` 600 s, and this outlasts it, so the answer that ends a
@@ -6930,7 +6935,7 @@ function oakFailure(r: { stdout: string; stderr: string }, fallback: string): st
   return core.cliFailureMessage(r.stdout, r.stderr, fallback).replace(/^oak: /, '');
 }
 
-/** `oak export --preview --json`, or core.tracePreview of a trace built here: what a trace holds before it is saved. */
+/** `oak export --preview --json`: what a trace holds before it is saved, and whose copy it is when oak sync fetched it. */
 type TracePreviewView = core.TracePreview & { source?: { kind: string; machine?: string } };
 
 /** The review summary (markdown) in a new tab: a saved machine's from that machine, with a Cancel; this machine's here. */
@@ -6957,35 +6962,31 @@ async function exportSummary(): Promise<void> {
 
 /**
  * The full session trace, saved to a file the reader picks, after a preview of what it holds: the counts, the size, what
- * the 64 MiB limit left out, and each likely secret (kind, where, masked). A saved machine's session is built and written
- * by the CLI on that machine (`export --preview`, then `export --out`, each with a Cancel); this machine's is built once,
- * here, and the previewed trace is the one written. Nothing opens as an untitled document any more: that skipped the
- * preview, and Save on it was the one step the preview exists to come before.
+ * the 64 MiB limit left out, and each likely secret (kind, where, masked). The CLI builds and writes it (`export
+ * --preview`, then `export --out`, each with a Cancel), on the session's machine when that is a saved one: a large trace
+ * takes seconds to build, which in this process would hold up every extension. Nothing opens as an untitled document any
+ * more: that skipped the preview, and Save on it was the one step the preview exists to come before.
  */
-async function exportTrace(version: string, localSession?: string): Promise<void> {
+async function exportTrace(localSession?: string): Promise<void> {
   const s = localSession ?? currentSession();
   if (!s) {
     vscode.window.showWarningMessage('OAK: no active Claude Code session to export.');
     return;
   }
   const machine = localSession ? undefined : currentMachine();
-  let preview: TracePreviewView;
-  let trace: core.SessionTrace | undefined;
-  if (machine) {
-    const r = await oakWithProgress(`OAK: building the session trace on ${machine}…`, ['export', '--preview', '--json', '--session', s, '--machine', machine], TRACE_EXPORT_DEADLINE_MS);
-    if (!r) return;
-    let parsed: TracePreviewView | null = null;
-    try { parsed = r.code === 0 ? JSON.parse(r.stdout) : null; } catch { parsed = null; }
-    if (!parsed || typeof parsed.counts !== 'object' || !Array.isArray(parsed.secrets)) {
-      void vscode.window.showErrorMessage(`OAK: could not build the session trace on ${machine} — ${oakFailure(r, r.code === null ? `no answer within ${TRACE_EXPORT_DEADLINE_MS / 1000} s` : 'it gave no trace')}`);
-      return;
-    }
-    preview = parsed;
-  } else {
-    // No `root`: the CLI's export shows the session's own workspace, and this is the same trace.
-    trace = core.buildSessionTrace(workspaceRoot() ?? process.cwd(), s, { toolVersion: version });
-    preview = { ...core.tracePreview(trace), ...(trace.source ? { source: trace.source } : {}) };
+  const on = machine ? ` on ${machine}` : '';
+  const from = machine ? ` from ${machine}` : '';
+  const session = ['--session', s, ...(machine ? ['--machine', machine] : [])];
+  const built = await oakWithProgress(`OAK: building the session trace${on}…`, ['export', '--preview', '--json', ...session], TRACE_EXPORT_DEADLINE_MS);
+  if (!built) return;
+  let preview: TracePreviewView | null = null;
+  try { preview = built.code === 0 ? JSON.parse(built.stdout) : null; } catch { preview = null; }
+  if (!preview || typeof preview.counts !== 'object' || !Array.isArray(preview.secrets)) {
+    void vscode.window.showErrorMessage(`OAK: could not build the session trace${on} — ${oakFailure(built, built.code === null ? `no answer within ${TRACE_EXPORT_DEADLINE_MS / 1000} s` : 'it gave no trace')}`);
+    return;
   }
+  const copy = machine ? null : core.sessionReplica(s);
+  if (copy) preview.source = { kind: 'replica', machine: copy.machine };
   if (!(await confirmTracePreview(preview, machine))) return;
   const dir = workspaceRoot();
   const dest = await vscode.window.showSaveDialog({
@@ -6996,37 +6997,41 @@ async function exportTrace(version: string, localSession?: string): Promise<void
   });
   if (!dest) return;
   const file = dest.fsPath;
-  if (machine) {
-    const r = await oakWithProgress(`OAK: saving the session trace from ${machine}…`, ['export', '--out', file, '--session', s, '--machine', machine], TRACE_EXPORT_DEADLINE_MS);
+  // Whole or not at all, a Cancel included. From a saved machine the CLI does this itself; here it writes straight to the
+  // file it is given, so it gets one beside [file], renamed over it once every byte is down.
+  const partial = machine ? null : partialTraceFile(file);
+  try {
+    const r = await oakWithProgress(`OAK: saving the session trace${from}…`, ['export', '--out', partial ?? file, ...session], TRACE_EXPORT_DEADLINE_MS);
     if (!r) {
       void vscode.window.showInformationMessage(`OAK: stopped — no trace was saved to ${file}`);
       return;
     }
-    if (r.code !== 0) {
-      void vscode.window.showErrorMessage(`OAK: the session trace from ${machine} was not saved — ${oakFailure(r, r.code === null ? `no answer within ${TRACE_EXPORT_DEADLINE_MS / 1000} s` : 'it gave no trace')}`);
-      return;
-    }
+    if (r.code !== 0) throw new Error(oakFailure(r, r.code === null ? `no answer within ${TRACE_EXPORT_DEADLINE_MS / 1000} s` : 'it gave no trace'));
+    if (partial) fs.renameSync(partial, file);
     // The session may have run on between the preview and the save: say so when the saved trace has more flags.
     const flagged = (r.stderr.match(/likely secret:/g) ?? []).length;
     if (flagged > preview.secrets.length)
       void vscode.window.showWarningMessage(`OAK: the saved trace has ${flagged} likely secrets — ${flagged - preview.secrets.length} more than the preview showed, as the session ran on meanwhile. ${oakFailure({ stdout: '', stderr: r.stderr }, '')}`);
-  } else {
-    try {
-      writeTraceFile(trace!, file);
-    } catch (e) {
-      void vscode.window.showErrorMessage(`OAK: the session trace was not saved to ${file} — ${e instanceof Error ? e.message : String(e)}`);
-      return;
-    }
+  } catch (e) {
+    void vscode.window.showErrorMessage(`OAK: the session trace${from} was not saved to ${file} — ${e instanceof Error ? e.message : String(e)}`);
+    return;
+  } finally {
+    if (partial) try { fs.rmSync(partial, { force: true }); } catch { /* the message above says what failed */ }
   }
   const OPEN = 'Open';
-  if (await vscode.window.showInformationMessage(`OAK: saved the session trace${machine ? ` from ${machine}` : ''} to ${file}`, OPEN) === OPEN)
+  if (await vscode.window.showInformationMessage(`OAK: saved the session trace${from} to ${file}`, OPEN) === OPEN)
     await vscode.window.showTextDocument(vscode.Uri.file(file));
 }
 
-/** Write a trace built here as `oak export --out` writes it, whole or not at all: into a file beside [file], renamed over it
- *  once every byte is down. */
+/** The file a trace is written to before it takes [file]'s place: hidden, beside it, and one save's own. */
+function partialTraceFile(file: string): string {
+  return path.join(path.dirname(file), `.${path.basename(file)}.oak-${process.pid}-${crypto.randomBytes(4).toString('hex')}.partial`);
+}
+
+/** Write a trace built here, whole or not at all, as exportTrace saves one: the guided tour's, of the demo session, which is
+ *  small enough to build in this process. */
 function writeTraceFile(trace: core.SessionTrace, file: string): void {
-  const partial = path.join(path.dirname(file), `.${path.basename(file)}.oak-${process.pid}.partial`);
+  const partial = partialTraceFile(file);
   const fd = fs.openSync(partial, 'wx');
   try {
     try {
@@ -7122,7 +7127,7 @@ const TRACELET_SCRIPT = `(function(){
 
 /** Bind every action to this local session, even when another review becomes current. [column] places it without taking
  *  focus (the guided tour); it opens in the active column otherwise. */
-function showTracelet(id: string, version: string, column?: vscode.ViewColumn): vscode.WebviewPanel | undefined {
+function showTracelet(id: string, column?: vscode.ViewColumn): vscode.WebviewPanel | undefined {
   if (!core.isSafeSessionId(id) || id.startsWith('-') || core.isReservedStoreDir(id)) return undefined;
   const panel = vscode.window.createWebviewPanel('claudeObservatory.tracelet', `Tracelet · ${id.slice(0, 8)}`,
     column === undefined ? vscode.ViewColumn.Active : { viewColumn: column, preserveFocus: true },
@@ -7150,7 +7155,7 @@ function showTracelet(id: string, version: string, column?: vscode.ViewColumn): 
   panel.webview.onDidReceiveMessage(async m => {
     if (m?.type === 'ready' && !timer) await read();
     if (m?.type === 'folder') revealStoreFolder(id);
-    if (m?.type === 'export') await exportTrace(version, id);
+    if (m?.type === 'export') await exportTrace(id);
     if (m?.type === 'trace') {
       const r = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: 'OAK: building the trace…' },
         () => runOak(['open', '--session', id, '--json'], { timeoutMs: 120_000 }));
@@ -11539,8 +11544,8 @@ const OVERVIEW_SCRIPT = `
         ((ch.kept||ch.undone)?'<button class="mt-top" data-tclear="'+esc(fid)+'" title="Clear — drop the resolved edits of this task from the log (files on disk are unchanged)">🧹</button>':'')+
         '</span>'):'';
       return '<div class="mt-trow '+st+(fsel?' sel':'')+'"'+(fid?' data-feed="'+esc(fid)+'"':'')+' title="'+esc(t.description||t.subject)+'">'+
-        '<span class="mt-tg">'+glyph+'</span><span class="mt-tid">#'+esc(t.id)+'</span>'+
-        '<span class="mt-ts">'+esc(t.subject)+'</span>'+counts+dep+
+        '<span class="mt-tl"><span class="mt-tg">'+glyph+'</span><span class="mt-tid">#'+esc(t.id)+'</span>'+
+        '<span class="mt-ts">'+esc(t.subject)+'</span></span>'+counts+dep+
         (st==='wip'&&t.activeForm?'<span class="mt-taf">'+esc(t.activeForm)+'…</span>':'')+ops+
         '</div>';
     }
@@ -11697,7 +11702,7 @@ const OVERVIEW_SCRIPT = `
   function savedSessionHtml(r,under){
     var L=r._machine, name=r.title||('session '+String(r.id).slice(0,8)), mine=OVMACH===L&&String(r.id)===String(under);
     return '<div class="mt-trow'+(mine?' sel':'')+'" '+(r._synced?'data-msid="'+esc(r.id)+'" data-mhost="'+esc(r._host)+'"':'data-rsid="'+esc(r.id)+'" data-rmach="'+esc(L)+'"')+' title="'+esc(name+' — session '+r.id+' on '+L+(mine?' · the session you are reviewing':''))+'">'+
-      '<span class="mt-tg">'+(sessionWaiting(r)?'⚠':r.active?'●':'○')+'</span><span class="mt-ts">'+esc(name)+'</span>'+
+      '<span class="mt-tl"><span class="mt-tg">'+(sessionWaiting(r)?'⚠':r.active?'●':'○')+'</span><span class="mt-ts">'+esc(name)+'</span></span>'+
       '<span class="mt-agentbadge">on '+esc(L)+'</span><span class="mt-agentbadge">'+esc(r.model||'model unknown')+'</span>'+
       '<span class="mt-tct">'+esc(r.workspace||'')+' · '+esc(ago(r.lastActiveMs))+(mine?' · reviewing':'')+'</span>'+
       (r.pending?'<span class="mt-pend">'+r.pending+' pending</span>':'')+
@@ -11723,7 +11728,7 @@ const OVERVIEW_SCRIPT = `
     // than any particular one. Without it, pinning would be a one-way door.
     var pinned=PINNED||OVMACH;
     var auto='<div class="mt-trow'+(pinned?'':' sel')+'" data-sess-auto="1" title="Follow this workspace’s newest session automatically, instead of staying on one you picked">'+
-      '<span class="mt-tg">'+(pinned?'○':'●')+'</span><span class="mt-ts">Auto — newest session in this workspace</span>'+
+      '<span class="mt-tl"><span class="mt-tg">'+(pinned?'○':'●')+'</span><span class="mt-ts">Auto — newest session in this workspace</span></span>'+
       '<span class="mt-tct">'+(pinned?'':'following')+'</span></div>';
     // Pinned to a session the listing has no row for. The listing spans every workspace on this
     // machine, so that means deleted, empty, or a mirrored copy. Said BEFORE the early return: an empty
@@ -11783,8 +11788,8 @@ const OVERVIEW_SCRIPT = `
       // The model chip, beside the agent — the one selector that lacked it.
       var modelTag='<span class="mt-agentbadge">'+esc(r.model||'model unknown')+'</span>';
       h+='<div class="mt-trow'+(mine?' sel':'')+'" data-sess-switch="'+esc(r.id)+'" title="'+esc((r.title||r.id)+' — session '+r.id+' · '+(r.workspace||'Unknown workspace')+(r.current?' · live':'')+(mine?' · the session you are reviewing':' · click to review it'))+'">'+
-        '<span class="mt-tg">'+(r.attention&&r.attention.kind!=='idle-done'?'⚠':r.current?'●':'○')+'</span>'+
-        '<span class="mt-ts">'+esc(name)+'</span>'+agentTag+modelTag+
+        '<span class="mt-tl"><span class="mt-tg">'+(r.attention&&r.attention.kind!=='idle-done'?'⚠':r.current?'●':'○')+'</span>'+
+        '<span class="mt-ts">'+esc(name)+'</span></span>'+agentTag+modelTag+
         (r.attention&&r.attention.kind!=='idle-done'?'<span class="mt-pend">'+esc(r.attention.kind+(r.attention.message?' · '+r.attention.message:''))+'</span>':'')+
         diff+meta+chip+
         '<span class="mt-tct">'+esc(ago(r.lastActiveMs))+(mine?' · reviewing':'')+'</span>'+
@@ -11862,8 +11867,8 @@ const OVERVIEW_SCRIPT = `
         bits.push((w.edits||0)+(w.edits===1?' edit':' edits'));
         bits.push(fmtTok(w.tokens||0)+' tok');
         h+='<div class="mt-trow mt-wkrow" data-sess-switch="'+esc(id)+'" data-agent-row="'+esc(w.agentId)+'" data-worker-title="'+esc(w.title||w.agentId)+'" data-machine="'+esc(r.machine||'')+'" title="'+esc((w.title||w.agentId)+' — a worker of '+(r.title||r.id)+' · click to open its live log')+'">'+
-          '<span class="mt-tg">'+wkBadge(WK_STATES[s][1], WK_STATES[s][0], w.phaseConfidence==='heuristic')+'</span>'+
-          '<span class="mt-ts">'+esc(w.title||w.agentId)+'</span>'+
+          '<span class="mt-tl"><span class="mt-tg">'+wkBadge(WK_STATES[s][1], WK_STATES[s][0], w.phaseConfidence==='heuristic')+'</span>'+
+          '<span class="mt-ts">'+esc(w.title||w.agentId)+'</span></span>'+
           '<span class="mt-agentbadge">'+esc(w.model||'model unknown')+'</span>'+
           ((w.added||w.removed)?'<span class="mt-diff"><span class="mt-add">+'+(w.added||0)+'</span> <span class="mt-rem">−'+(w.removed||0)+'</span></span>':'')+
           '<span class="mt-meta">'+bits.join(' · ')+'</span>'+
@@ -13247,7 +13252,7 @@ export function activate(context: vscode.ExtensionContext): void {
       tourViews.push(p);
       return true;
     };
-    if (kind === 'show-tracelet') return keep(showTracelet(s, version, tourSideColumn()));
+    if (kind === 'show-tracelet') return keep(showTracelet(s, tourSideColumn()));
     if (kind === 'export-trace') {
       const file = core.demoTracePath(s);
       if (!file) return false; // no scratch folder Exit Demo would remove, so nothing is written
@@ -14731,9 +14736,9 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!id) return void vscode.window.showWarningMessage('OAK: no session is selected.');
       if (!row && currentMachine() && !core.sessionReplica(id))
         return void vscode.window.showWarningMessage('OAK: fetch a copy with oak sync to view this tracelet here.');
-      showTracelet(id, String(context.extension?.packageJSON?.version ?? ''));
+      showTracelet(id);
     }),
-    vscode.commands.registerCommand('claudeObservatory.exportTrace', () => exportTrace(String(context.extension?.packageJSON?.version ?? ''))),
+    vscode.commands.registerCommand('claudeObservatory.exportTrace', () => exportTrace()),
     // A trace someone exported, read-only (`oak open --json`).
     vscode.commands.registerCommand('claudeObservatory.openTraceFile', openTraceFile),
     // The Overview's Export button: one button, both exports (the expansion issue asked for).
@@ -15019,12 +15024,13 @@ export function activate(context: vscode.ExtensionContext): void {
       // folder is deleted recreates a file inside it — taking the `.observatory-demo` sentinel's tree
       // with it, so nothing may ever delete that folder again. Closing beats warning here: there is
       // nothing in a demo file worth keeping.
-      const ws = root ? path.join(root, 'observatory-demo') : null;
-      if (ws) {
+      // The demo's scratch folder too: the scenario's report and the tour's saved trace live there, outside the workspace.
+      const dirs = [...(root ? [path.join(root, 'observatory-demo')] : []), core.canonPath(core.demoScratchRoot())];
+      {
         for (const group of vscode.window.tabGroups.all) {
           for (const tab of group.tabs) {
             const uri = (tab.input as { uri?: vscode.Uri } | undefined)?.uri;
-            if (uri && canonFsPath(uri).startsWith(ws + path.sep)) {
+            if (uri && dirs.some((dir) => canonFsPath(uri).startsWith(dir + path.sep))) {
               try {
                 await vscode.window.tabGroups.close(tab, false);
               } catch {

@@ -91,6 +91,29 @@ class DemoTourDriveTest : ObservatoryPlatformTestCase() {
         fail("timed out waiting for $what")
     }
 
+    /** Replay a demo and put it under review, as the tour does. */
+    private fun replayDemo(): String {
+        val replay = ProcessBuilder("oak", "demo", "--fast", "--no-fleet").directory(work).redirectErrorStream(true).start()
+        val said = replay.inputStream.bufferedReader().readText()
+        assertEquals("the replay ran: $said", 0, replay.waitFor())
+        val demo = ObservatoryCli.demoSessionFrom(said)
+        assertNotNull("the replay named its session: $said", demo)
+        ObservatoryService.getInstance(project).demoSessionOverride = demo
+        return demo!!
+    }
+
+    /** Every dialog shown from here on, held open until something closes it. A headless IDE's own show() closes a dialog at
+     *  once, so without this each one reads as closed whether or not the tour closed it. */
+    private fun holdWindowsOpen(): MutableList<com.intellij.openapi.ui.DialogWrapper> {
+        val windows = mutableListOf<com.intellij.openapi.ui.DialogWrapper>()
+        com.intellij.ui.UiInterceptors.registerPersistent(testRootDisposable,
+            object : com.intellij.ui.UiInterceptors.PersistentUiInterceptor<com.intellij.openapi.ui.DialogWrapper>(com.intellij.openapi.ui.DialogWrapper::class.java) {
+                override fun shouldIntercept(dialog: com.intellij.openapi.ui.DialogWrapper) = true
+                override fun doIntercept(dialog: com.intellij.openapi.ui.DialogWrapper, at: com.intellij.ui.awt.RelativePoint?) { windows += dialog }
+            })
+        return windows
+    }
+
     /** The 0.13.0 trace stops against a real demo: the tracelet and the saved trace open and close with their steps, and
      *  the export writes only into the demo's scratch folder, which `demo --clean` (Exit Demo) removes. */
     fun testTheTraceStopsActOnTheDemoAndCleanUp() {
@@ -98,12 +121,8 @@ class DemoTourDriveTest : ObservatoryPlatformTestCase() {
             println("SKIPPED DemoTourDriveTest: `oak` is not on PATH in this environment")
             return
         }
-        val replay = ProcessBuilder("oak", "demo", "--fast", "--no-fleet").directory(work).redirectErrorStream(true).start()
-        val said = replay.inputStream.bufferedReader().readText()
-        assertEquals("the replay ran: $said", 0, replay.waitFor())
-        val demo = ObservatoryCli.demoSessionFrom(said)
-        assertNotNull("the replay named its session: $said", demo)
-        ObservatoryService.getInstance(project).demoSessionOverride = demo
+        val demo = replayDemo()
+        holdWindowsOpen()
         val steps = ObservatoryCli.demoTour(work.absolutePath, essentials = false)
         val ids = steps.map { it.id }
         val tour = TourController.getInstance(project)
@@ -117,10 +136,11 @@ class DemoTourDriveTest : ObservatoryPlatformTestCase() {
         app.invokeAndWait { assertEquals("satisfied", tour.autoStateForTest()) }
         val traceletWindow = tour.dialogsForTest().single()
         assertTrue("it shows the tracelet window", traceletWindow is com.cellobservatory.observatory.ui.TraceletDialog)
+        assertFalse("open while its step is shown", traceletWindow.isDisposed)
         app.invokeAndWait { tour.next() }
         assertTrue("moving on closes it", traceletWindow.isDisposed)
 
-        val file = com.cellobservatory.observatory.core.ClaudePaths.demoTracePath(demo!!)!!.toFile()
+        val file = com.cellobservatory.observatory.core.ClaudePaths.demoTracePath(demo)!!.toFile()
         assertFalse(file.exists())
         goTo("export-trace")
         waitFor("the export stop") { tour.autoStateForTest() != "waiting" }
@@ -131,12 +151,69 @@ class DemoTourDriveTest : ObservatoryPlatformTestCase() {
         app.invokeAndWait { assertEquals("satisfied", tour.autoStateForTest()) }
         val traceWindow = tour.dialogsForTest().single()
         assertTrue("it shows the trace file read-only", traceWindow is com.cellobservatory.observatory.ui.TraceFileDialog)
+        assertFalse(traceWindow.isDisposed)
         app.invokeAndWait { tour.stop() }
         assertTrue("ending the tour closes it", traceWindow.isDisposed)
 
         val clean = ProcessBuilder("oak", "demo", "--clean").directory(work).start()
         clean.waitFor()
         assertFalse("Exit Demo removes the saved trace", file.exists())
+    }
+
+    /** A reader who moves on, or ends the tour, while a trace stop still waits on its CLI: the window that opens late closes at
+     *  once, and its verdict is not the new step's. */
+    fun testMovingOnWhileATraceStopRunsClosesItsLateWindow() {
+        if (!cliOnPath()) {
+            println("SKIPPED DemoTourDriveTest: `oak` is not on PATH in this environment")
+            return
+        }
+        val demo = replayDemo()
+        val steps = ObservatoryCli.demoTour(work.absolutePath, essentials = false)
+        val ids = steps.map { it.id }
+        val tour = TourController.getInstance(project)
+        val app = ApplicationManager.getApplication()
+        val windows = holdWindowsOpen()
+        var saves = 0
+        project.messageBus.connect(testRootDisposable).subscribe(com.intellij.notification.Notifications.TOPIC, object : com.intellij.notification.Notifications {
+            override fun notify(n: com.intellij.notification.Notification) { if (n.content.startsWith("Saved the session trace")) saves++ }
+        })
+        /** Show [stop], and [leave] it before its CLI run lands. The click is queued first: a headless IDE runs a background
+         *  task inside the call that starts it, dispatching events meanwhile, so a click made after the call would be late. */
+        fun leaveWhileItRuns(stop: String, leave: () -> Unit) {
+            var state: String? = null
+            app.invokeAndWait {
+                tour.driveForTest(steps)
+                repeat(ids.indexOf(stop) - 1) { tour.next() }
+                windows.clear()
+                saves = 0
+                app.invokeLater({ state = tour.autoStateForTest(); leave() }, com.intellij.openapi.application.ModalityState.any())
+                tour.next()
+            }
+            waitFor("the click on $stop") { state != null }
+            assertEquals("$stop was still running its CLI", "waiting", state)
+        }
+        // For the next step, which has no action and so no verdict of its own.
+        leaveWhileItRuns("tracelet") { tour.next() }
+        waitFor("the late tracelet window") { windows.isNotEmpty() }
+        app.invokeAndWait {
+            assertTrue(windows.single() is com.cellobservatory.observatory.ui.TraceletDialog)
+            assertTrue("the late window is closed at once", windows.single().isDisposed)
+            assertTrue("and not held for the step shown", tour.dialogsForTest().isEmpty())
+            assertNull("nor is its verdict that step's", tour.autoStateForTest())
+        }
+        // For the step before it, which has none either.
+        leaveWhileItRuns("export-trace") { tour.back() }
+        waitFor("the late export") { saves == 1 }
+        app.invokeAndWait { assertNull("a late save is not the shown step's", tour.autoStateForTest()) }
+        assertTrue(com.cellobservatory.observatory.core.ClaudePaths.demoTracePath(demo)!!.toFile().isFile)
+        // By ending the tour.
+        leaveWhileItRuns("open-trace") { tour.stop() }
+        fun traces() = windows.filterIsInstance<com.cellobservatory.observatory.ui.TraceFileDialog>()
+        waitFor("the late trace window") { traces().isNotEmpty() }
+        app.invokeAndWait {
+            assertTrue("ending the tour closes it too", traces().single().isDisposed)
+            assertTrue(tour.dialogsForTest().isEmpty())
+        }
     }
 
     /** The demo's own contract: a replay leaves a demo session, and `--clean` removes every trace. */

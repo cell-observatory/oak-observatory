@@ -2969,10 +2969,17 @@ class ChangeMapPanel(private val project: Project) : SimpleToolWindowPanel(true,
             // FlowLayout can move a label but cannot break a label wider than the whole column.
             // Split only those labels, keeping their colour, font and click target on every part.
             val labels = panel.components.filterIsInstance<JBLabel>()
+            // A row that leads with a mark keeps it on its title's first line: each part of a long title leaves the mark
+            // its room, where a full-width one moved to the next line and left the mark alone above it.
+            val markRoom = when (value) {
+                AutoSessionRow, is SessionRow, is WorkerRow, is SyncedHandRow, is SyncConflictRow -> labels[0].preferredSize.width + JBUI.scale(3)
+                else -> 0
+            }
             panel.removeAll()
-            for (label in labels) {
+            for ((n, label) in labels.withIndex()) {
                 val iconWidth = label.icon?.let { it.iconWidth + label.iconTextGap } ?: 0
-                val parts = wrapTextParts(label.text, (room - iconWidth).coerceAtLeast(1)) {
+                val beside = if (n == 1) markRoom else 0
+                val parts = wrapTextParts(label.text, (room - iconWidth - beside).coerceAtLeast(1)) {
                     label.getFontMetrics(label.font).stringWidth(it)
                 }
                 if (parts.size == 1) panel.add(label)
@@ -2980,6 +2987,7 @@ class ChangeMapPanel(private val project: Project) : SimpleToolWindowPanel(true,
                     font = label.font
                     foreground = label.foreground
                     if (i == 0) icon = label.icon
+                    else if (beside > 0) border = javax.swing.BorderFactory.createEmptyBorder(0, beside, 0, 0)
                     iconTextGap = label.iconTextGap
                     putClientProperty(SESSIONS_FRAGMENT_TAG, label.getClientProperty(SESSIONS_FRAGMENT_TAG))
                 })

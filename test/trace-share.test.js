@@ -70,7 +70,7 @@ function fixture(t) {
     process.env.CLAUDE_CONFIG_DIR = env.CLAUDE_CONFIG_DIR;
     try { return read(); } finally { process.env.CLAUDE_CONFIG_DIR = old; }
   }
-  return { home, work, run, seed, transcript, inStore, file: path.join(home, 'trace.json') };
+  return { home, work, env, run, seed, transcript, inStore, file: path.join(home, 'trace.json') };
 }
 
 function success(result) {
@@ -99,6 +99,24 @@ test('trace reports a missing transcript', (t) => {
   const trace = JSON.parse(success(b.run(['export', '--session', session])));
   assert.equal(trace.edits.length, 1);
   assert.ok(trace.errors.includes('transcript unavailable'));
+});
+
+test('export --out leaves the file it was given as it was when the write stops part-way', { skip: process.platform === 'win32' && 'POSIX file size limit' }, (t) => {
+  // An editor's Cancel kills the run, and a full disk fails it. Either used to leave a half-written trace where the file
+  // was. A file size limit stops this one's write part-way, the same way each time.
+  const b = fixture(t);
+  b.seed(40, 'a line of the file\n'.repeat(400));
+  fs.writeFileSync(b.file, 'the earlier trace\n');
+  const r = spawnSync('/bin/sh', ['-c', 'ulimit -f 64; exec "$0" "$@"', process.execPath, cli, 'export', '--session', session, '--out', b.file],
+    { cwd: b.home, env: b.env, encoding: 'utf8', timeout: 30000 });
+  assert.ifError(r.error);
+  assert.notEqual(r.status, 0, r.stdout);
+  assert.match(r.stderr, /EFBIG|file too large/i, 'the write itself failed');
+  assert.equal(fs.readFileSync(b.file, 'utf8'), 'the earlier trace\n', 'the earlier file is as it was');
+  assert.deepEqual(fs.readdirSync(b.home).filter((f) => f.endsWith('.partial')), [], 'and no partial file is left beside it');
+  // The control: without the limit the same export replaces it.
+  success(b.run(['export', '--session', session, '--out', b.file]));
+  assert.equal(JSON.parse(fs.readFileSync(b.file, 'utf8')).edits.length, 40);
 });
 
 test('export preview masks flags, writes no file, and round-trips into the read-only view', (t) => {

@@ -25,6 +25,16 @@ the release notes.
 - `oak update` goes on when OAK's agent-setup record names a file this release does not own, as a record written by
   a newer OAK can. It used to stop there with an error before installing the release that reads the record. The
   **Agent delegation guidance** row now names the record and `oak agent setup --check`.
+- Export Trace in VS Code no longer holds up the editor's extensions while it builds a large session's trace: the `oak`
+  CLI builds and writes it, with progress and a Cancel, as in JetBrains and the terminal app. A 49 MB trace held the
+  extension host for about 2.3 s; it now holds it for about 10 ms.
+- `oak export --out` writes the trace whole or not at all. A run stopped part-way, as an editor's Cancel stops it, or
+  one that fails used to leave a half-written trace in place of the file it was given; that file is now left as it was.
+- A session's status mark stays on the first line of a long title in VS Code's Sessions, Tasks and Timeline lists and
+  in JetBrains' Sessions list, with the title wrapping beside it. The mark used to stand alone on the line above.
+- Exit Demo, in VS Code and JetBrains, also closes editors open on the demo's scratch folder outside the workspace (the
+  scenario's report and the trace the guided tour saves). A tab saved after Exit Demo wrote its file back into a folder
+  nothing cleans up. The guided tour's Export Trace in JetBrains no longer offers to open the saved file in an editor.
 
 ## [0.13.0] — 2026-12-24
 
