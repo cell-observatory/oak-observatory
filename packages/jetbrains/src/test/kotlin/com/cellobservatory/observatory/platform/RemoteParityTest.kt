@@ -21,7 +21,7 @@ class RemoteParityTest : ObservatoryPlatformTestCase() {
         dir = Files.createTempDirectory("oak-remote-parity").toFile()
         ClaudePaths.configDirOverride = dir.toPath()
         oldBin = ObservatorySettings.instance.state.observatoryBin
-        ObservatorySettings.instance.state.observatoryBin = File(dir, "oak").apply {
+        ObservatorySettings.instance.state.observatoryBin = File(dir, "oak-stub").apply {
             writeText("""#!/bin/sh
 printf '%s | deadline=%s\n' "${'$'}*" "${'$'}OAK_MACHINE_TIMEOUT_MS" >> '${dir.path}/calls'
 case "${'$'}1" in

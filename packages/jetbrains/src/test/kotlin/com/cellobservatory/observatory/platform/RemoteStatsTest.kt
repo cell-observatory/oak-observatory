@@ -19,7 +19,7 @@ class RemoteStatsTest : ObservatoryPlatformTestCase() {
         val oldBin = ObservatorySettings.instance.state.observatoryBin
         ClaudePaths.configDirOverride = dir.toPath()
         val calls = File(dir, "calls")
-        ObservatorySettings.instance.state.observatoryBin = File(dir, "oak").apply {
+        ObservatorySettings.instance.state.observatoryBin = File(dir, "oak-stub").apply {
             writeText("""#!/bin/sh
 printf '%s\n' "${'$'}*" >> '${calls.path}'
 case "${'$'}1" in

@@ -20,7 +20,7 @@ class DelegatedWorkerLogTest : ObservatoryPlatformTestCase() {
         val oldBin = ObservatorySettings.instance.state.observatoryBin
         ClaudePaths.configDirOverride = cfg
         val calls = cfg.resolve("calls").toFile()
-        ObservatorySettings.instance.state.observatoryBin = cfg.resolve("oak").toFile().apply {
+        ObservatorySettings.instance.state.observatoryBin = cfg.resolve("oak-stub").toFile().apply {
             writeText("""#!/bin/sh
 printf '%s\n' "${'$'}*" >> '${calls.path}'
 case "${'$'}1" in
