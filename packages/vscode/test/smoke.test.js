@@ -2594,10 +2594,20 @@ esac\nexit 0\n`, { mode: 0o755 });
           return [...warnMessages.slice(before[0]), ...infoMessages.slice(before[1])].join('\n');
         };
         const realBin = process.env.CLAUDE_OBSERVATORY_BIN;
-        process.env.CLAUDE_OBSERVATORY_BIN = path.join(os.tmpdir(), 'oak-no-such-cli');
+        // A fake CLI that fails every call, never a path that does not exist: core.resolveBin falls back to the `oak` on
+        // PATH for one, the developer's own, whose `oak update` (this HOME follows the stable channel, and npm's global
+        // folder is the one beside node) installed the latest release over their OAK on every `npm test`.
+        const feedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-feed-cli-'));
+        const feedLog = path.join(feedDir, 'calls.log');
+        fs.writeFileSync(path.join(feedDir, 'oak.js'), `require('fs').appendFileSync(${JSON.stringify(feedLog)}, process.argv.slice(2).join(' ') + '\\n'); process.exit(1);\n`);
+        const feedCli = path.join(feedDir, process.platform === 'win32' ? 'oak.cmd' : 'oak');
+        fs.writeFileSync(feedCli, process.platform === 'win32' ? `@"${process.execPath}" "${path.join(feedDir, 'oak.js')}" %*\r\n`
+          : `#!/bin/sh\nexec "${process.execPath}" "${path.join(feedDir, 'oak.js')}" "$@"\n`, { mode: 0o755 });
+        process.env.CLAUDE_OBSERVATORY_BIN = feedCli;
         try {
           delete process.env.GH_TOKEN; delete process.env.GITHUB_TOKEN;
           let said = await check();
+          assert.deepEqual(fs.readFileSync(feedLog, 'utf8').trim().split('\n'), ['update --json --here', 'version --json'], 'the CLI legs ran the fake CLI, which stops the update before it runs');
           assert.equal(seen.at(-1)?.host, 'api.github.com', `the check read the feed: ${JSON.stringify(seen)}`);
           assert.equal(seen.at(-1).auth, null, 'no token, no header');
           assert.match(said, /github api 403 \(GitHub allows 60 calls an hour per IP address without a token; set GH_TOKEN or GITHUB_TOKEN/, said);
@@ -2612,6 +2622,7 @@ esac\nexit 0\n`, { mode: 0o755 });
         } finally {
           https.get = realGet;
           process.env.CLAUDE_OBSERVATORY_BIN = realBin;
+          fs.rmSync(feedDir, { recursive: true, force: true });
           for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
         }
       }

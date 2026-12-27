@@ -76,6 +76,12 @@ fs.mkdirSync(home, { recursive: true });
 process.env.HOME = home;
 process.env.USERPROFILE = home;
 
+// npm's global folder too. With the HOME replaced no ~/.npmrc names the developer's prefix, and npm falls back to the
+// folder beside node, which is where OAK is installed on many machines: the VS Code smoke test reached the developer's
+// own `oak update` through a CLI path that did not exist, and its `npm i -g` put the latest release over their OAK on
+// every `npm test`. A test that installs names its own prefix.
+if (!process.env.npm_config_prefix) process.env.npm_config_prefix = path.join(temporaryRoot, 'npm-global');
+
 // THE STORE GUARD: a test whose store resolves under the real home fails, before it runs and after. The real home is
 // the account's own (os.userInfo), which no variable moves; the store is the config folder (CLAUDE_CONFIG_DIR, else
 // ~/.claude) and the location its prefs.json names, resolved as core resolves them (claudeConfigDir, readPrefs,
