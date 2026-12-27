@@ -19,7 +19,7 @@ import { colorDepth as detectColorDepth, setTheme } from './glyphs';
 import { activeDocsTab, docsLayout, setDocsTab, showDocsTab, type DocsTabView } from './docs-view';
 import { createDocsController } from './docs-controller';
 import { createKittyImages } from './doc-images';
-import { createClipboard, remoteClipboard } from './clipboard';
+import { createClipboard, remoteClipboard, readClipboard, PASTE_MAX } from './clipboard';
 import { traceText } from './shared-trace';
 import { jumpFromDocs } from './docs-focus';
 import { pastePlan } from './frame';
@@ -62,7 +62,6 @@ export function takeSavedTabs(stateDir: string, session: string): SavedTabs | nu
 }
 
 /** The most of the clipboard a Ctrl+V pastes, as in the Observatory. */
-const PASTE_MAX = 512 * 1024;
 /** How often a pane looks whether OAK's files changed under it (`oak update`, a rebuild). */
 const UPDATE_CHECK_MS = 2000;
 const TARGET_CHECK_MS = 2000;
@@ -465,42 +464,20 @@ export async function runDocsPane(o: DocsPaneOptions = {}): Promise<void> {
     if (plan.via !== 'tools') return say('Clipboard is on the other machine; paste with the terminal\'s paste command.');
     const owner = agent;
     pasting = true;
-    const read = (i: number): void => {
-      if (ended || owner !== agent) { pasting = false; return; }
-      if (i >= plan.tools.length) { pasting = false; return say('Nothing to paste; use the terminal\'s paste command.'); }
-      const [file, args] = plan.tools[i];
-      let child;
-      try { child = core.spawnTool(file, [...args], { stdio: ['ignore', 'pipe', 'ignore'] }); }
-      catch { return read(i + 1); }
-      let text = '', bytes = 0, settled = false;
-      const finish = (code: number | null): void => {
-        if (settled) return;
-        settled = true;
-        cancelPaste = null;
-        clearTimeout(timer);
-        if (code !== 0) return read(i + 1);
-        pasting = false;
-        if (!ended && owner === agent) docs.paste(text);
-      };
-      const timer = setTimeout(() => { finish(null); child.kill(); }, 2000);
-      // Stopped from outside (the pane ends or restarts): no next tool, and nothing pasted.
-      cancelPaste = () => { settled = true; cancelPaste = null; pasting = false; clearTimeout(timer); child.kill(); };
-      child.stdout!.setEncoding('utf8');
-      child.stdout!.on('data', (part: string) => {
-        if (settled) return;
-        text += part;
-        bytes += Buffer.byteLength(part); // whole characters: the stream decodes UTF-8
-        // As the Observatory does: the first 512 KB, cut where a character ends, and said.
-        if (bytes > PASTE_MAX) {
-          settled = true; cancelPaste = null; pasting = false; clearTimeout(timer); child.kill();
-          if (!ended && owner === agent) docs.paste(core.graphemeHeadBytes(text, PASTE_MAX));
-          say(`Pasted the first ${PASTE_MAX / 1024} KB; the clipboard held more.`);
+    const cancelRead = readClipboard(plan.tools, {
+      spawn: (file, args, options) => core.spawnTool(file, [...args], options),
+      timeoutMs: 2000, stopAtLimit: true, alive: () => !ended && owner === agent,
+      done(result) {
+        cancelPaste = null; pasting = false;
+        if (!result) {
+          if (!ended && owner === agent) say('Nothing to paste; use the terminal\'s paste command.');
+          return;
         }
-      });
-      child.on('error', () => finish(null));
-      child.on('close', finish);
-    };
-    read(0);
+        if (!ended && owner === agent) docs.paste(result.text);
+        if (result.cut) say(`Pasted the first ${PASTE_MAX / 1024} KB; the clipboard held more.`);
+      },
+    });
+    cancelPaste = pasting ? () => { cancelPaste = null; pasting = false; cancelRead(); } : null;
   };
   const handle = (events: ReturnType<typeof decoder.push>): void => {
     if (docs.editing) return;

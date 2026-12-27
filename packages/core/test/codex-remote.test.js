@@ -767,3 +767,93 @@ test('codex remote: a thread made through the server (session_meta source "vscod
     assert.deepEqual({ ...row }, { parent_session: '', review: 0 }, 'indexed as a root session');
   } finally { ix.close(); }
 });
+
+// Only the daemon listening on the configured socket is ours. Never print the values from its environment.
+test('codex doctor: Linux warns about a shared server pane identity, and says when its environment is unreadable', () => {
+  let environ = 'PATH=/fixture/bin\0HERDR_PANE_ID=private-pane-value\0SECRET=private-secret\0';
+  const read = [];
+  const options = { platform: 'linux', socket: '/fixture/control.sock', listPids: () => [11, 22, 33],
+    readCmdline: pid => pid === 11 ? '/bin/codex\0app-server\0--listen\0unix:///other/control.sock\0'
+      : pid === 22 ? '/bin/sh\0-c\0codex app-server --listen unix:///fixture/control.sock\0'
+      : '/bin/codex\0app-server\0--listen\0unix:///fixture/control.sock\0',
+    readEnviron: pid => { read.push(pid); return environ; } };
+  const warning = core.diagnoseCodexServer(options);
+  assert.equal(warning.id, 'codex-server-env'); assert.equal(warning.level, 'warn');
+  assert.match(warning.detail, /HERDR_PANE_ID.*remote sessions/);
+  assert.match(warning.fix, /active sessions.*outside herdr/);
+  assert.doesNotMatch(JSON.stringify(warning), /private-pane-value|private-secret/);
+  assert.deepEqual(read, [33]);
+  environ = 'PATH=/fixture/bin\0';
+  assert.equal(core.diagnoseCodexServer(options).level, 'ok');
+  for (const missing of [null, '']) {
+    environ = missing;
+    const unknown = core.diagnoseCodexServer(options);
+    assert.equal(unknown.level, 'warn'); assert.match(unknown.detail, /not inspected.*could not be read/);
+  }
+  assert.match(core.diagnoseCodexServer({ ...options, listPids: () => [] }).detail, /could not be identified/);
+  assert.match(core.diagnoseCodexServer({ ...options, listPids: () => { throw Error('denied'); } }).detail, /not inspected/);
+  assert.equal(core.diagnoseCodexServer({ socket: null, listPids: () => assert.fail('no server to inspect') }).level, 'ok');
+});
+
+test('codex doctor: finds the server Codex\'s daemon starts on its default socket with a bare unix:// listen', () => {
+  // As `codex app-server daemon` starts it: `--listen unix://` names the default socket under CODEX_HOME.
+  const socket = '/fixture/codex/app-server-control/app-server-control.sock';
+  const daemon = '/fixture/codex/packages/app-server-daemon/current/bin/codex\0app-server\0daemon\0pid-update-loop\0';
+  const server = '/fixture/codex/packages/app-server-daemon/current/bin/codex\0app-server\0--remote-control\0--listen\0unix://\0--managed-daemon\0';
+  const linux = { platform: 'linux', socket, defaultSocket: socket, listPids: () => [4, 5],
+    readCmdline: pid => pid === 4 ? daemon : server, readEnviron: () => 'PATH=/fixture/bin\0HERDR_PANE_ID=private-pane\0' };
+  const found = core.diagnoseCodexServer(linux);
+  assert.equal(found.level, 'warn'); assert.match(found.detail, /pid 5\) carries HERDR_PANE_ID/);
+  assert.equal(core.diagnoseCodexServer({ ...linux, readEnviron: () => 'PATH=/fixture/bin\0' }).level, 'ok');
+  // A bare listen is some other home's default socket when ours is not the default.
+  assert.match(core.diagnoseCodexServer({ ...linux, defaultSocket: '/elsewhere/app-server-control.sock' }).detail, /could not be identified/);
+  const mac = { platform: 'darwin', socket, defaultSocket: socket, run: (file, args) => args[0] === '-axo'
+    ? { status: 0, stdout: '  4 /fixture/codex/bin/codex app-server daemon pid-update-loop\n  5 /fixture/codex/bin/codex app-server --remote-control --listen unix:// --managed-daemon\n' }
+    : { status: 0, stdout: '/fixture/codex/bin/codex app-server PATH=/fixture/bin' } };
+  assert.match(core.diagnoseCodexServer(mac).detail, /pid 5\) carries no HERDR_PANE_ID/);
+});
+
+test('codex doctor: macOS reads the matching server with ps and reports hidden or unavailable environments', () => {
+  const calls = [];
+  let environ = { status: 0, stdout: '/opt/bin/codex app-server PATH=/fixture/bin HERDR_PANE_ID=private-pane' };
+  const options = { platform: 'darwin', socket: '/fixture home/control.sock', run: (file, args) => {
+    calls.push([file, ...args]);
+    return args[0] === '-axo' ? { status: 0, stdout: '  11 /bin/codex app-server --listen unix:///other/control.sock\n  22 /opt/bin/codex app-server --listen=unix:///fixture home/control.sock\n' } : environ;
+  } };
+  const warning = core.diagnoseCodexServer(options);
+  assert.equal(warning.level, 'warn'); assert.match(warning.detail, /HERDR_PANE_ID/);
+  assert.doesNotMatch(JSON.stringify(warning), /private-pane/);
+  assert.deepEqual(calls, [['ps', '-axo', 'pid=,command='], ['ps', '-Eo', 'command=', '-p', '22']]);
+  environ = { status: 0, stdout: '/opt/bin/codex app-server PATH=/fixture/bin' };
+  assert.equal(core.diagnoseCodexServer(options).level, 'ok');
+  for (const hidden of [{ status: 0, stdout: '/opt/bin/codex app-server' }, { status: 1, stdout: '' }]) {
+    environ = hidden;
+    assert.match(core.diagnoseCodexServer(options).detail, /not inspected.*could not be read/);
+  }
+  assert.match(core.diagnoseCodexServer({ ...options, run: () => ({ status: 1, stdout: '' }) }).detail, /not inspected.*ps/);
+  assert.match(core.diagnoseCodexServer({ platform: 'freebsd', socket: '/fixture/sock' }).detail, /not supported/);
+  assert.match(core.diagnoseCodexServer({ platform: 'win32' }).detail, /not applicable.*not inspected/);
+});
+
+test('codex doctor: reads the real Linux environment of a synthetic shared-server process', { skip: process.platform !== 'linux', timeout: 10000 }, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oak-codex-env-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'app-server'), "process.stdout.write('ready'); setInterval(() => {}, 1000);\n");
+  for (const leaked of [true, false]) {
+    const env = { ...process.env };
+    delete env.HERDR_PANE_ID;
+    if (leaked) env.HERDR_PANE_ID = 'synthetic-pane';
+    const child = cp.spawn(process.execPath, ['app-server', '--listen', 'unix:///fixture/control.sock'], {
+      argv0: '/fixture/codex', cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const closed = require('node:events').once(child, 'close');
+    t.after(() => { if (child.exitCode === null) child.kill(); });
+    await require('node:events').once(child.stdout, 'data');
+    try {
+      const row = core.diagnoseCodexServer({ socket: '/fixture/control.sock', listPids: () => [child.pid] });
+      assert.equal(row.level, leaked ? 'warn' : 'ok', row.detail);
+      assert.match(row.detail, /HERDR_PANE_ID/);
+      assert.doesNotMatch(JSON.stringify(row), /synthetic-pane/);
+    } finally { child.kill(); await closed; }
+  }
+});

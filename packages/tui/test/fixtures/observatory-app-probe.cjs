@@ -338,6 +338,12 @@ const at = (text, where = () => true) => {
   return { row: row + 1, col: textwidth.displayWidth(lines[row].slice(0, lines[row].indexOf(text))) + 1 };
 };
 const masterCols = Math.floor(140 * 0.3); // the Observatory master's width at 140 columns; the conversation starts past it
+// A Docs jump can finish without terminal input: the pin/review paths must cancel an older pane lookup themselves.
+let docsJump;
+if (check?.startsWith('tab-keys-newer-docs-')) {
+  const docs = require(repo + '/packages/tui/dist/observatory-docs'), create = docs.createObservatoryDocs;
+  docs.createObservatoryDocs = (core, state, opts) => { docsJump = opts.jump; return create(core, state, opts); };
+}
 const serveWorker = backend.createServeWorker;
 backend.createServeWorker = (...args) => {
   const worker = serveWorker(...args);
@@ -1094,9 +1100,17 @@ backend.createServeWorker = (...args) => {
       await key(F1);
       currentPane = data.observatory.machines[1].snapshot.panes[0];
       let release; paneGate = new Promise(resolve => { release = resolve; });
-      await key(check === 'tab-keys-newer-review' ? F3 : F2);
-      assert.equal(active(), check === 'tab-keys-newer-review' ? 'review' : 'observatory');
-      if (check === 'tab-keys-newer-pin') await key('d');
+      const reviewLookup = check.endsWith('review');
+      await key(reviewLookup ? F3 : F2);
+      assert.equal(active(), reviewLookup ? 'review' : 'observatory');
+      if (check.startsWith('tab-keys-newer-docs-')) {
+        assert.equal(typeof docsJump, 'function');
+        assert.match(docsJump({ session: 'working', tab: reviewLookup ? 'review' : 'observatory' }), /^Opened/);
+        await wait();
+        assert.equal(pinned(), 'working');
+        assert.equal(review(), 'working');
+        assert.equal(active(), reviewLookup ? 'review' : 'observatory', 'the same tab stays active while its session changes');
+      } else if (check === 'tab-keys-newer-pin') await key('d');
       else if (check === 'tab-keys-newer-mouse') {
         const title = at('Fix the demo', c => c < masterCols);
         await mouse(0, title); await mouse(0, title, true);

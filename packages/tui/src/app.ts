@@ -15,7 +15,7 @@
 import { createObservatoryDocs, docsFrameKey, DOCS_REFRESH_MS } from './observatory-docs';
 import { serveDocsFocus } from './docs-focus';
 import type { DocsJump } from './docs-observatory';
-import { createClipboard, remoteClipboard } from './clipboard';
+import { createClipboard, remoteClipboard, readClipboard, clipboardPaste, PASTE_MAX, type ClipboardPaste } from './clipboard';
 import { docsKeyIsText } from './docs-view';
 import { createKittyImages } from './doc-images';
 import { addDocsPane } from './tree';
@@ -27,7 +27,6 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { isatty, ReadStream } from 'tty';
-import { StringDecoder } from 'string_decoder';
 import { createNativeInput, translateNativeMouse, type NativeInputPart, type NativeKeyEvent } from './native-input';
 import { routeNativeHostReply } from './native';
 import { selectAndPin, observatoryReply, observatorySelection, observatorySessions, hasActiveWorker, replicaMachine, sessionMachine, listedMachine, newestAnywhere, pickerSessionRows, syncConflictResolution, syncInUse, type ObservatorySelection, type SyncView } from './observatory';
@@ -4725,10 +4724,6 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
   const takesPaste = (): boolean => !!traceSave || !!focusedReplyPane() || filterOpen || !!(state.overlay && pickerFilter !== null && !state.confirm)
     || paletteOpen || !!(state.overlay && helpFilter !== null) || diffFindOpen || !!sessionDocs?.takesPaste(focusedDocs() ?? '');
 
-  /** How much of a clipboard ^V will take. A runaway buffer pasted into the prompt would wrap
-   *  megabytes per paint; half a MB is far past any real prompt and still instant. */
-  const PASTE_MAX = 512 * 1024;
-
   /** The OS-paste chord (^V), read through the SAME ladder the copy writes: the tmux buffer inside
    *  tmux, the platform's own tools on a local terminal — and an honest pointer at the terminal's
    *  own paste where neither can reach the right clipboard (remote, no tmux: the machine's tools
@@ -4764,19 +4759,15 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
       state.status = `nothing here takes a paste — ^V pastes into the filter (${keyForAction('filter')}), a search box or a reply box`;
       return schedulePaint();
     }
-    const deliver = (text: string): void => {
-      if (!text) {
+    const deliver = ({ text, cut }: ClipboardPaste): void => {
+      if (!text && !cut) {
         state.status = 'nothing to paste';
         return schedulePaint();
       }
-      // 512 KB of UTF-8, cut where a character ends: cut at a UTF-16 index, the paste could end in half of an emoji's
-      // surrogate pair. The reader keeps reading past PASTE_MAX UTF-16 units, so a longer clipboard is longer here too.
-      const cut = Buffer.byteLength(text) > PASTE_MAX;
-      const head = cut ? core.graphemeHeadBytes(text, PASTE_MAX) : text;
       if (into) {
-        into.paste?.(head);
+        into.paste?.(text);
         if (!cut) return;
-      } else routePaste(head);
+      } else routePaste(text);
       state.status = cut ? `pasted the first ${Math.round(PASTE_MAX / 1024)}KB — the clipboard held more` : `pasted ${charCount(text)}`;
       schedulePaint();
     };
@@ -4789,39 +4780,21 @@ export function runTui(core: Core, args: string[], resolveSession: (a: string[])
         };
         // The terminal's paste key reached this app over ssh as a key: the terminal holds the clipboard meant, so it is asked.
         // Not inside tmux, which answers the question itself: with its own buffer (`set-clipboard on`) or not at all.
-        if (pasteKey && !process.env.TMUX) return askTerminalClipboard((text) => (text === null ? hint() : deliver(text)));
+        if (pasteKey && !process.env.TMUX) return askTerminalClipboard((text) => (text === null ? hint() : deliver(clipboardPaste(text))));
         return hint();
       }
       const ladder = plan.via === 'tmux' ? ([['tmux', ['save-buffer', '-']]] as const) : plan.tools;
-      const tryTool = (i: number): void => {
-        if (i >= ladder.length) {
-          // The tmux rung exhausted (an empty buffer errors) falls to the non-tmux plan; the tools
-          // rung exhausted is the end of the road.
+      readClipboard(ladder, {
+        spawn: (file, args, options) => core.spawnTool(file, [...args], options), finishOn: 'exit',
+        done(result) {
+          if (result) return deliver(result);
+          // An empty tmux buffer falls through to the system's tools.
           if (plan.via === 'tmux') return run(pastePlan({ tmux: false, remote: REMOTE_CLIPBOARD, platform: process.platform }));
           state.status = pasteKey ? `${sentAsKey}, and ${ladder.map(([cmd]) => cmd).join(', ')} read nothing — paste from the terminal's menu`
             : "nothing to paste — use cmd+V / ctrl+shift+V";
-          return schedulePaint();
-        }
-        const [cmd, args] = ladder[i];
-        let child;
-        try {
-          child = core.spawnTool(cmd, [...args], { stdio: ['ignore', 'pipe', 'ignore'] });
-        } catch {
-          return tryTool(i + 1);
-        }
-        let out = '';
-        // Decoded as one stream: decoded read by read, a character whose bytes two reads split came out as U+FFFDs.
-        const utf8 = new StringDecoder('utf8');
-        child.stdout!.on('data', (d: Buffer) => {
-          if (out.length <= PASTE_MAX) out += utf8.write(d);
-        });
-        child.on('error', () => tryTool(i + 1));
-        child.on('exit', (code: number | null) => {
-          if (code === 0) deliver(out + utf8.end());
-          else tryTool(i + 1);
-        });
-      };
-      tryTool(0);
+          schedulePaint();
+        },
+      });
     };
     // The paste key skips tmux's buffer: it holds what was last copied in tmux, not what the terminal's paste key means.
     run(pastePlan({ tmux: !pasteKey && !!process.env.TMUX, remote: REMOTE_CLIPBOARD, platform: process.platform }));

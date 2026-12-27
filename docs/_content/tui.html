@@ -70,3 +70,5 @@ oak attach          # hand this terminal to herdr’s own client, with OAK in a 
 <p>Run <code>oak doctor --fix</code> to repair the required herdr setup. Use <code>oak machine add build-box user@host</code> to register a remote host.</p>
 
 <p>In the palette, <code>export</code> previews the selected or reviewed session’s trace and <code>summary</code> prepares its Markdown review summary. Edit the destination and press Enter to save in the launch folder. Use <code>open &lt;file&gt;</code> in the palette or <code>oak tui --open &lt;file&gt;</code> from a shell to browse a shared trace. Select an edit and press Enter to see its read-only Diff.</p>
+
+<p><code>oak tui --no-color</code> disables SGR styling in OAK’s panes. Brackets mark the active tab or Docs button, and a cursor marker identifies the selected list item. <code>oak tui --once --no-color</code> prints one frame without SGR escapes.</p>

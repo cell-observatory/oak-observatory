@@ -17,6 +17,7 @@ import { randomBytes } from 'crypto';
 import { spawnToolSync } from './spawn';
 import { codexHome } from './codex';
 import type { HerdrOptions } from './herdr';
+import type { Check } from './diagnose';
 
 /** The running shared server's control socket, or null: none runs, there is no codex, or this is Windows. */
 export function codexSharedServer(platform: NodeJS.Platform = process.platform): string | null {
@@ -42,6 +43,70 @@ export function codexServerEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.Pro
   for (const key of ['HERDR_PANE_ID', 'HERDR_TAB_ID', 'HERDR_WORKSPACE_ID', 'HERDR_ENV', 'HERDR_PLUGIN_CONTEXT_JSON', 'OAK_DELEGATED', 'OAK_TAB',
     'CODEX_THREAD_ID', 'CLAUDE_OBSERVATORY_SESSION']) delete out[key];
   return out;
+}
+
+/** Inspect only the app-server listening on our shared socket. A server already running keeps the environment it
+ *  started with; cleaning a later client's environment cannot remove its pane identity. No values are reported. */
+export function diagnoseCodexServer(opts: {
+  platform?: NodeJS.Platform;
+  socket?: string | null;
+  listPids?: () => number[];
+  readCmdline?: (pid: number) => string | null;
+  readEnviron?: (pid: number) => string | null;
+  run?: (file: string, args: string[]) => { status: number | null; stdout: string };
+  defaultSocket?: string;
+} = {}): Check {
+  const row = { id: 'codex-server-env', label: 'shared Codex server environment' };
+  const unknown = (why: string): Check => ({ ...row, level: 'warn', detail: `not inspected — ${why}` });
+  const platform = opts.platform ?? process.platform;
+  if (platform === 'win32') return { ...row, level: 'ok', detail: 'not applicable: OAK uses embedded Codex on Windows; shared-server environments are not inspected' };
+  const socket = opts.socket === undefined ? codexSharedServer(platform) : opts.socket;
+  if (!socket) return { ...row, level: 'ok', detail: 'no shared Codex server found' };
+  // Codex's daemon starts its server with a bare `--listen unix://`, its default socket under CODEX_HOME: the socket
+  // `codex app-server daemon version` reports for it.
+  const defaultSocket = opts.defaultSocket ?? path.join(codexHome(), 'app-server-control', 'app-server-control.sock');
+  const listens = [`unix://${socket}`, ...(socket === defaultSocket ? ['unix://'] : [])];
+  const verdict = (pid: number, env: string | null, separator: RegExp): Check => {
+    if (!env || !env.split(separator).some(token => /^[A-Za-z_][A-Za-z0-9_]*=/.test(token)))
+      return unknown(`the environment of the shared Codex server (pid ${pid}) could not be read`);
+    if (env.split(separator).some(token => token.startsWith('HERDR_PANE_ID='))) return {
+      ...row, level: 'warn',
+      detail: `the shared Codex server (pid ${pid}) carries HERDR_PANE_ID; hooks for its remote sessions inherit the starting pane's identity`,
+      fix: 'After finishing its active sessions, stop the shared Codex server and start it from a terminal outside herdr, with HERDR_PANE_ID unset. OAK removes pane identity when it starts a server.',
+    };
+    return { ...row, level: 'ok', detail: `the shared Codex server (pid ${pid}) carries no HERDR_PANE_ID` };
+  };
+  const read = (file: string): string | null => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } };
+  try {
+    if (platform === 'linux') {
+      const pids = opts.listPids ? opts.listPids() : fs.readdirSync('/proc').filter(name => /^\d+$/.test(name)).map(Number);
+      for (const pid of pids) {
+        const argv = (opts.readCmdline ? opts.readCmdline(pid) : read(`/proc/${pid}/cmdline`))?.split('\0') ?? [];
+        if (argv[1] !== 'app-server' || !/(?:^|\/)codex$/.test(argv[0] ?? '')) continue;
+        if (!argv.some((arg, i) => listens.some(listen => arg === `--listen=${listen}` || arg === '--listen' && argv[i + 1] === listen))) continue;
+        return verdict(pid, opts.readEnviron ? opts.readEnviron(pid) : read(`/proc/${pid}/environ`), /\0/);
+      }
+    } else if (platform === 'darwin') {
+      const run = opts.run ?? ((file: string, args: string[]) => {
+        const r = spawnToolSync(file, args, { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+        return { status: r.status, stdout: String(r.stdout ?? '') };
+      });
+      const listing = run('ps', ['-axo', 'pid=,command=']);
+      if (listing.status !== 0) return unknown('ps could not list the shared Codex server');
+      for (const line of listing.stdout.split('\n')) {
+        const match = /^\s*(\d+)\s+(.*)$/.exec(line);
+        if (!match || !/^(?:.*\/)codex app-server\s|^codex app-server\s/.test(match[2])) continue;
+        // BSD ps does not quote arguments; match the known socket as a whole, including spaces in its path.
+        if (!listens.some(listen => ['--listen ', '--listen='].some(flag => (match[2] + ' ').includes(`${flag}${listen} `)))) continue;
+        const pid = Number(match[1]);
+        const env = run('ps', ['-Eo', 'command=', '-p', String(pid)]);
+        return verdict(pid, env.status === 0 ? env.stdout : null, /\s+/);
+      }
+    } else return unknown(`reading process environments is not supported on ${platform}`);
+  } catch {
+    return unknown('the shared Codex server process or its environment could not be read');
+  }
+  return unknown('the shared socket is running, but its server process could not be identified');
 }
 
 /**

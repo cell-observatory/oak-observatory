@@ -244,6 +244,13 @@ test('one frame: a pinned conversation shows its workers and tasks', () => {
     assert.equal(r.status, 0, `exit ${r.status}; stderr: ${r.stderr}`);
     assert.match(r.stdout, /Workers · \d\/1 active/, 'the frame counts the worker');
     assert.match(r.stdout, /Tasks · \d+\/[1-9]\d* open/, 'and the plan');
+    assert.doesNotMatch(r.stdout, /\x1b\[[0-9;:]*m/, '--once --no-color emits no SGR, including Docs');
+    assert.match(r.stdout, /\[\+\]/, 'the Docs chooser has a plain active button');
+    for (const tab of ['review', 'herdr']) {
+      const other = runCli(home, ['tui', '--once', '--no-color', '--tab', tab, '--session', session, '--root', ws, '--cols', '120', '--rows', '50'], { cwd: ws, env });
+      assert.equal(other.status, 0, other.stderr);
+      assert.doesNotMatch(other.stdout, /\x1b\[[0-9;:]*m/, `${tab}: no SGR`);
+    }
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

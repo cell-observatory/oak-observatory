@@ -325,6 +325,67 @@ test('session transcripts: a growing rollout is read on from where its scan stop
   assert.equal(core.listSessionTranscripts(ROOT, { agent: 'codex', cwd: f.work }).sideChats.find((s) => s.id === SIDE1).status, 'running', 'the appended record is read');
 });
 
+test('session transcripts: an unchanged saved side chat rechecks its recorded folder when it appears or disappears', t => {
+  const f = indexFixture(t, core);
+  // A foreign home can be mounted later. Model only that folder's availability; no real home is read or written.
+  const cwd = process.platform === 'darwin' ? '/home/synthetic-session/work' : '/Users/synthetic-session/work';
+  const exists = fs.existsSync;
+  let mounted = false;
+  t.mock.method(fs, 'existsSync', file => file === cwd ? mounted : exists(file));
+  const file = codexRollout(f, SIDE1, { ...sideChat(ROOT), cwd }, h => [h.user(BOUNDARY, 1), h.user('Saved question', 2)], 1);
+  const before = fs.statSync(file);
+  const list = () => core.listSessionTranscripts(ROOT, { agent: 'codex', cwd: f.work }).sideChats;
+  assert.deepEqual(list(), [], 'the absent foreign workspace leaves the saved chat out');
+  mounted = true;
+  const shown = list();
+  assert.deepEqual(shown.map(s => [s.id, s.title]), [[SIDE1, 'Saved question']], 'the unchanged saved chat appears once its folder is available');
+  mounted = false;
+  assert.deepEqual(list(), [], 'the unchanged saved chat leaves the listing when its folder disappears');
+  mounted = true;
+  assert.deepEqual(list(), shown, 'it can return again without rewriting its rollout');
+  assert.equal(fs.statSync(file).mtimeMs, before.mtimeMs);
+  assert.equal(fs.statSync(file).size, before.size);
+});
+
+test('session transcripts: a compressed rollout changed during its scan restarts from the top on the next listing', t => {
+  const f = indexFixture(t, core), zlib = require('node:zlib');
+  const plain = codexRollout(f, SIDE1, sideChat(ROOT), h => [h.user(BOUNDARY, 1), h.user('First question', 2), h.event('task_complete', {}, 3)], 1);
+  const before = fs.readFileSync(plain, 'utf8');
+  const after = before.replace('First question', 'Replacement question') + lines([
+    { type: 'response_item', payload: { type: 'function_call_output', output: 'Synthetic padding. '.repeat(100) } },
+    { type: 'event_msg', payload: { type: 'task_started' } },
+  ]);
+  const file = plain + '.zst';
+  fs.writeFileSync(file, zlib.zstdCompressSync(Buffer.from(before))); fs.unlinkSync(plain);
+  const rollout = require('../dist/rollout-file'), open = rollout.openRollout;
+  let changed = false;
+  const starts = [];
+  t.mock.method(rollout, 'openRollout', (...args) => {
+    const r = open(...args);
+    if (args[0] !== file) return r;
+    let first = true;
+    return { ...r, read(buf, pos) {
+      if (first) { starts.push(pos); first = false; }
+      const n = r.read(buf, pos);
+      if (!changed) {
+        changed = true;
+        fs.writeFileSync(file, zlib.zstdCompressSync(Buffer.from(after)));
+        const stamp = new Date(r.stat.mtimeMs + 2000); fs.utimesSync(file, stamp, stamp);
+        assert.equal(fs.statSync(file).ino, r.stat.ino, 'the rewrite keeps its inode');
+        assert.ok(Buffer.byteLength(after) > r.size, 'the decoded rollout grew: size and inode cannot force a reset');
+      }
+      return n;
+    } };
+  });
+  const list = () => core.listSessionTranscripts(ROOT, { agent: 'codex', cwd: f.work }).sideChats.map(s => [s.title, s.status]);
+  assert.deepEqual(list(), [['First question', 'done']], 'the first scan finishes the snapshot it opened');
+  assert.equal(changed, true, 'the file changed while the reader was scanning it');
+  assert.deepEqual(list(), [['Replacement question', 'running']], 'the next scan replaces the old prompt and status');
+  assert.deepEqual(starts, [0, 0], 'compressed byte offsets are never continued after a change');
+  assert.deepEqual(list(), [['Replacement question', 'running']]);
+  assert.deepEqual(starts, [0, 0], 'the unchanged third listing reuses the new facts');
+});
+
 test('session transcripts: a side chat whose boundary is not written yet has nothing of its own to show', (t) => {
   const f = indexFixture(t, core);
   codexRollout(f, ROOT, { source: 'cli' }, (h) => [h.user('Main', 1)], 0);

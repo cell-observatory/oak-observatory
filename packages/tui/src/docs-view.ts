@@ -528,17 +528,17 @@ const traceKeys = (t: Extract<DocsTabView, { kind: 'trace' }>): string => t.mode
   : `${t.mode === 'view' ? 'j/k move · enter edit diff · v raw JSON' : 'j/k scroll · v rendered'} · ${t.file ? 'n/p next/prev · r reload' : 'x export · o tracelet folder · r rebuild'} · ctrl+f find · q list`;
 const dim = (s: string, depth: string): string => depth === 'none' ? s : `\x1b[2m${s}\x1b[22m`;
 const bold = (s: string, depth: string): string => depth === 'none' ? s : `\x1b[1m${s}\x1b[22m`;
-const inverse = (s: string): string => `\x1b[7m${s}\x1b[27m`;
+const inverse = (s: string, depth: string): string => depth === 'none' ? s.replace(/^ /, '›') : `\x1b[7m${s}\x1b[27m`;
 const hover = (s: string): string => `\x1b[4m${s}\x1b[24m`;
 const clip = (s: string, cols: number): string => displayWidth(s) <= cols ? s : sliceVisible(s, 0, cols - 1) + '…';
 /** The theme's selection ground (OAK's, glyphs.ts), bright black with 16 colours: the active tab, a cited range. */
 const ground = (depth: string): string => `\x1b[${depth === '16' ? '100' : surfaceParams('selection', depth)}m`;
-const shade = (s: string, depth: string): string => depth === 'none' ? inverse(s) : `${ground(depth)}${s}\x1b[49m`;
+const shade = (s: string, depth: string): string => depth === 'none' ? s.replace(/^ (.*) $/, '[$1]') : `${ground(depth)}${s}\x1b[49m`;
 /** OAK's accent, as its own active tab: the panel's ink on the coral (black on yellow with 16 colours). The `+` while the
  *  list is shown, and the list's selected row. A reset inside `s` (a wrapped row closes its styles) turns the colours
  *  back on, so the bar runs to its end. */
 const accent = (s: string, depth: string): string => {
-  if (depth === 'none') return inverse(s);
+  if (depth === 'none') return s;
   const on = depth === '16' ? '\x1b[30;43m' : `\x1b[${hueParams('accent', depth, true)};${surfaceParams('panel', depth, true)}m`;
   return on + s.replace(/\x1b\[0m/g, `\x1b[0m${on}`) + '\x1b[39;49m';
 };
@@ -577,11 +577,11 @@ function railLayout(v: DocsView, cols: number, rows: number, depth: string): Doc
       if (lines.length >= rows - footer.length) break;
       hits.push({ ...hit, row: lines.length });
       const cell = ' ' + line + ' '.repeat(Math.max(0, width - 1 - displayWidth(line)));
-      lines.push(i === v.active ? shade(paintHit(cell, v, hit), depth) : paintHit(cell, v, hit));
+      lines.push(i === v.active ? (depth === 'none' ? cell.replace(/^ /, '›') : shade(paintHit(cell, v, hit), depth)) : paintHit(cell, v, hit));
     }
   }
   while (lines.length < rows - footer.length) lines.push('');
-  return { lines: [...lines, ...footer].slice(0, rows), hits, page: 0, top: 0, body: 0 };
+  return { lines: [...lines, ...footer].slice(0, rows).map(line => depth === 'none' ? stripSgr(line) : line), hits, page: 0, top: 0, body: 0 };
 }
 
 /** Layout and hit boxes are built together, using display cells for wrapped paths and wide tab titles. */
@@ -618,7 +618,7 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
   if (cols >= 4) {
     const plus: DocsHit = { row: 0, from: plusAt, to: plusAt + 3, kind: 'tab', index: 0 };
     hits.push(plus);
-    const button = ` ${paintHit('+', v, plus)} `;
+    const button = depth === 'none' && v.active === 0 ? '[+]' : ` ${paintHit('+', v, plus)} `;
     strip += ' '.repeat(Math.max(0, plusAt - col)) + (v.active === 0 ? accent(button, depth) : button);
     if (hide) {
       const away: DocsHit = { row: 0, from: cols - 3, to: cols, kind: 'hide', index: 0 };
@@ -719,13 +719,13 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
       if (first !== undefined && last !== undefined && i >= first && i < last) {
         s = depth === 'none' ? hover(s) : `${ground(depth)}${s.replace(/\x1b\[0m/g, `\x1b[0m${ground(depth)}`)}${' '.repeat(Math.max(0, textCols - displayWidth(plain)))}\x1b[49m`;
       }
-      if (picked && i >= picked[0] && i < picked[1]) s = inverse(s + ' '.repeat(Math.max(0, textCols - displayWidth(plain))));
+      if (picked && i >= picked[0] && i < picked[1]) s = inverse(s + ' '.repeat(Math.max(0, textCols - displayWidth(plain))), depth);
       if (tab.view.kind === 'summary' && doc.actions) {
         const actions = [...doc.actions.keys()];
         const index = actions.findIndex(line => i >= doc.src[line] && i < (doc.src[line + 1] ?? doc.rows.length));
         if (index >= 0) {
           hits.push({ row: out.length + body.length, from: 0, to: cols, kind: 'summary-action', index: actions[index] });
-          if (index === clamp(tab.view.cursor, 0, actions.length - 1)) s = inverse(s);
+          if (index === clamp(tab.view.cursor, 0, actions.length - 1)) s = inverse(s, depth);
         }
       }
       const links = doc.links?.get(i);
@@ -803,7 +803,7 @@ export function docsLayout(v: DocsView, cols: number, rows: number, doc: Rendere
     if (v.notice) body.push(...fit(dim(sanitizeCell(v.notice), depth), cols).slice(0, page - body.length));
   }
   while (body.length < page) body.push('');
-  return { lines: [...out, ...body, ...footer].slice(0, rows), hits, page, top, body: out.length };
+  return { lines: [...out, ...body, ...footer].slice(0, rows).map(line => depth === 'none' ? stripSgr(line) : line), hits, page, top, body: out.length };
 }
 
 /**

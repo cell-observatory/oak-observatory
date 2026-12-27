@@ -17,8 +17,16 @@ const trace = data => {
   log('write', { offset, length: bytes.length, base64: bytes.toString('base64'), stack: new Error().stack.split('\n').slice(2, 10) });
   offset += bytes.length;
 };
-process.stdout.write = (data, ...args) => { trace(data); return stdout(data, ...args); };
-fs.writeSync = (fd, data, ...args) => { if (fd === 1) trace(data); return sync(fd, data, ...args); };
+// Let the test see the command, then hold the event loop while its next keys arrive. A loaded runner can leave
+// Escape queued past a fixed sleep, so the following ? arrives in the same read and is decoded as Alt+?.
+let delayedCommand = false;
+const delayCommand = data => {
+  if (delayedCommand || !String(data).includes('COMMAND TEXT')) return;
+  delayedCommand = true;
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 900);
+};
+process.stdout.write = (data, ...args) => { trace(data); const result = stdout(data, ...args); delayCommand(data); return result; };
+fs.writeSync = (fd, data, ...args) => { if (fd === 1) trace(data); const result = sync(fd, data, ...args); if (fd === 1) delayCommand(data); return result; };
 
 const coreReal = require('../../../core/dist');
 const backend = require('../../dist/backend');

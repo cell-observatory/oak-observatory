@@ -2456,7 +2456,8 @@ for (const check of ['views', 'fallback', 'launch-failed', 'launch-refused', 'ti
 // session, read on the machine that runs it (2026-10-23); from the herdr tab F2 and F3 open the focused pane's session
 // the same way (2026-12-18).
 for (const check of ['tab-keys', 'tab-keys-overlays', 'tab-keys-herdr-config', 'tab-keys-nested', 'review-key', 'tab-keys-follow',
-  'tab-keys-newer-pin', 'tab-keys-newer-mouse', 'tab-keys-newer-navigation', 'tab-keys-newer-review']) test(`terminal app tab keys: ${check}`, () => {
+  'tab-keys-newer-pin', 'tab-keys-newer-mouse', 'tab-keys-newer-navigation', 'tab-keys-newer-review',
+  'tab-keys-newer-docs-pin', 'tab-keys-newer-docs-review']) test(`terminal app tab keys: ${check}`, () => {
   const result = require('child_process').spawnSync(process.execPath, [path.join(__dirname, 'fixtures/observatory-app-probe.cjs')], {
     encoding: 'utf8', timeout: 30000, env: { ...process.env, NODE_TEST_CONTEXT: '', OAK_APP_FIX_CHECK: check },
   });
@@ -4469,9 +4470,11 @@ test('session docs: a drag in Docs copies the markdown behind it through the hos
   const mouse = (kind, row, col) => d.host.handle('obs-docs', { t: 'mouse', kind, row: body + row, col, button: 0, ctrl: false, alt: false, shift: false });
   mouse('down', 0, 0); mouse('move', 2, 5); mouse('up', 2, 5);
   assert.deepEqual(d.copies, [['# Synthetic document\n\nA sear', 'copied 3 lines']]);
-  // The snapshot the frame paints carries the band (reverse video without colour).
-  // (Its active tab is in reverse video too, without colour: the band is on the rows under it.)
-  const band = () => tui.docsPaneLines(snap(), 48, 37, 'none').slice(body).flatMap(l => [...l.matchAll(/\x1b\[7m(.*?)\x1b\[27m/g)].map(m => tui.stripSgr(m[1])));
+  // The selection's band uses reverse video with colour. Without colour the selection still copies, and its keys show.
+  const plain = tui.docsPaneLines(snap(), 48, 37, 'none').join('\n');
+  assert.doesNotMatch(plain, /\x1b\[[0-9;:]*m/);
+  assert.match(plain, /ctrl\+c copy/);
+  const band = () => tui.docsPaneLines(snap(), 48, 37, '256').slice(body).flatMap(l => [...l.matchAll(/\x1b\[7m(.*?)\x1b\[27m/g)].map(m => tui.stripSgr(m[1])));
   assert.deepEqual(band(), ['Synthetic document', 'A sear'], 'the blank row between has no cell to mark');
   assert.equal(d.host.copySelection('obs-docs'), true);
   assert.deepEqual(d.copies.at(-1), ['# Synthetic document\n\nA sear', 'copied 3 lines']);
