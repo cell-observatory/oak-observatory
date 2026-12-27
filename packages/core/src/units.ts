@@ -279,6 +279,20 @@ function blockText(session: string, sha: string | null, lines: Set<number>, side
   return text;
 }
 
+/** The length of every block text this process holds for `session`, with its hops or in the block memo. The
+ *  tests read it to pin BLOCK_KEEP_MAX: a bigger block is read again when a move needs it, never held. */
+export function heldBlockLengths(session: string): number[] {
+  const mine = `${session}|`;
+  const out: number[] = [];
+  for (const [key, hop] of hopMemo) {
+    if (!key.startsWith(mine)) continue;
+    if (hop.blockS !== undefined) out.push(hop.blockS.length);
+    if (hop.blockE !== undefined) out.push(hop.blockE.length);
+  }
+  for (const [key, text] of blockMemo) if (key.startsWith(mine)) out.push(text.length);
+  return out;
+}
+
 function scopeNameOf(session: string, file: string, afterSha: string | null, afterAdded: Set<number>): string | null {
   if (!afterAdded.size) return null;
   const spans = scopesForBlob(session, afterSha, file);
@@ -342,6 +356,10 @@ function runsOf(all: EditRecord[], mine: EditRecord[], boundaries: number[]): Ed
 
 /** Same-code components inside one run, as sets of record ids. */
 function componentsOf(session: string, run: EditRecord[]): number[][] {
+  // One record is one component, so it needs no hop and no block. Most runs are this one: a file written once
+  // in an ask. Deriving them anyway re-read and split every big create on each recompute (measured: after
+  // 256 creates of 512 KB, each unrelated append cost 455 ms and 128 MB of blob reads).
+  if (run.length === 1) return [[run[0].id]];
   const parent = new Map<number, number>();
   for (const r of run) parent.set(r.id, r.id);
   const find = (x: number): number => {
@@ -379,8 +397,18 @@ function componentsOf(session: string, run: EditRecord[]): number[][] {
   // classic rotation test; a rotation that is not literally a move still merges two hops into one
   // honest decision, the failure direction this walk already prefers. Bounded to this run, which is
   // already chained, same-file, same-ask; pure hops are rare, so the lists stay tiny.
-  const pureDeletes: { text: string; id: number }[] = [];
-  const pureInserts: { text: string; id: number }[] = [];
+  //
+  // A block is read only when the other side holds one with as many lines. A block too big to keep with its
+  // hop comes from its blob, and reading each one on every pass cost a full read and split of every big
+  // create in the session, though most have nothing to match. The line count loses no match: once
+  // terminated, a block holds one `\n` per line, and an equal block or a rotation holds the same characters.
+  interface Pure { id: number; lines: number; text: () => string }
+  const pure = (id: number, lines: Set<number>, read: () => string): Pure => {
+    let text: string | undefined;
+    return { id, lines: lines.size, text: () => (text ??= read()) };
+  };
+  const pureDeletes: Pure[] = [];
+  const pureInserts: Pure[] = [];
   // Both sides are TERMINATED before comparing (an unterminated final line gains its `\n`): the
   // rotation identity is cyclic, so the junction between "end" and "start" needs its separator — with
   // it stripped, every real rotation fails at exactly that junction — and terminating also makes a
@@ -391,6 +419,10 @@ function componentsOf(session: string, run: EditRecord[]): number[][] {
     const b = term(y);
     return a === b || (a.length === b.length && (b + b).includes(a));
   };
+  // A blank block moves nothing. Checking the deletion is enough: a block equal to it, or a rotation of it,
+  // holds the same characters.
+  const moved = (del: Pure, ins: Pure): boolean =>
+    del.lines === ins.lines && del.text().trim() !== '' && sameBlock(del.text(), ins.text());
   // A binary record has no lines, so it changes the WHOLE file: it is the same code as every member whose
   // output is still in the file, and as the record that changes its bytes next. Its blobs are never read
   // here — read as text, a run of image writes cost a full read and diff of every image on each pass.
@@ -410,20 +442,16 @@ function componentsOf(session: string, run: EditRecord[]): number[][] {
 
     if (afterAdded.size === 0 && beforeChanged.size > 0) {
       // Pure deletion. tokenizeLines keeps terminators, so the join IS the block's exact bytes.
-      const text = hop.blockS ?? blockText(session, rec.beforeBlob, beforeChanged, 's');
-      if (text.trim()) {
-        for (const p of pureInserts) if (sameBlock(text, p.text)) union(p.id, rec.id);
-        pureDeletes.push({ text, id: rec.id });
-      }
+      const del = pure(rec.id, beforeChanged, () => hop.blockS ?? blockText(session, rec.beforeBlob, beforeChanged, 's'));
+      for (const p of pureInserts) if (moved(del, p)) union(p.id, rec.id);
+      pureDeletes.push(del);
     } else if (afterAdded.size > 0 && beforeChanged.size === 1) {
       // Pure single-block insertion, proven by shape alone: every added part contributes one anchor
       // to beforeChanged and every removed part contributes its lines, so ONE entry beside added
       // lines means one insertion point and zero removals — no second tokenize needed to know it.
-      const text = hop.blockE ?? blockText(session, rec.afterBlob, afterAdded, 'e');
-      if (text.trim()) {
-        for (const p of pureDeletes) if (sameBlock(p.text, text)) union(p.id, rec.id);
-        pureInserts.push({ text, id: rec.id });
-      }
+      const ins = pure(rec.id, afterAdded, () => hop.blockE ?? blockText(session, rec.afterBlob, afterAdded, 'e'));
+      for (const p of pureDeletes) if (moved(p, ins)) union(p.id, rec.id);
+      pureInserts.push(ins);
     }
 
     // The scope this record changed, read from its OWN after-text so no coordinate mapping is needed —

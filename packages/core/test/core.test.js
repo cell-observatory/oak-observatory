@@ -281,6 +281,14 @@ test('merge: a final newline dropped or added on any side never joins two lines,
   assert.equal(threeWayMerge('a\r\nb\r\n', 'a\r\nB', 'a\r\nb\r\nc\r\n'), 'a\r\nB\r\nc');
 });
 
+test('merge: hundreds of thousands of appended lines beside an edit to the first line merge without overflowing the stack', () => {
+  // Pushing a change's lines as spread arguments puts one on the stack apiece: from about 150,000 lines on Node 24,
+  // `push(...lines)` threw `RangeError: Maximum call stack size exceeded`. Twice that here, for stacks smaller than Linux's.
+  const { threeWayMerge } = require('../dist/merge.js');
+  const added = Array.from({ length: 400_000 }, (_, i) => `added ${i}\n`).join('');
+  assert.equal(threeWayMerge('head\ntail\n', 'mine\ntail\n', 'head\ntail\n' + added), 'mine\ntail\n' + added);
+});
+
 test('undo/redo: a file saved without its final newline keeps every line whole (2026-09-27)', () => {
   freshHome();
   const S = 'final-newline';
@@ -1042,7 +1050,8 @@ test('groups: a binary record is a whole-file change — its blobs are never rea
   const a2 = core.writeBlob(S, png(2));
   core.appendLog(S, { id: core.nextId(S), ts: 1000, tool: 'Bash', file: F, beforeBlob: null, afterBlob: a1, status: 'pending', binary: true });
   core.appendLog(S, { id: core.nextId(S), ts: 2000, tool: 'Bash', file: F, beforeBlob: a1, afterBlob: a2, status: 'pending', binary: true });
-  seedEdit(S, path.join(dir, 'notes.txt'), null, 'hello\n'); // #3, text: its blob IS read
+  seedEdit(S, path.join(dir, 'notes.txt'), null, 'hello\n'); // #3 and #4, text: a run of two, so its blobs ARE read
+  seedEdit(S, path.join(dir, 'notes.txt'), 'hello\n', 'hello world\n');
   const read = new Set();
   const readFileSync = fs.readFileSync;
   fs.readFileSync = function (p, ...rest) {
@@ -1057,7 +1066,70 @@ test('groups: a binary record is a whole-file change — its blobs are never rea
   }
   assert.ok(read.size > 0, 'the probe sees blob reads (the text record\'s)');
   assert.ok(!read.has(a1) && !read.has(a2), `no binary blob was read (read: ${[...read].join(', ')})`);
-  assert.deepEqual(units.map((u) => u.recordIds.join('.')).sort(), ['1.2', '3'], 'the image written twice in one ask is one decision');
+  assert.deepEqual(units.map((u) => u.recordIds.join('.')).sort(), ['1.2', '3.4'], 'the image written twice in one ask is one decision');
+});
+
+test('groups: a lone record is never diffed, and a big block with nothing to match is not read again on the next append', () => {
+  // A block too big to keep with its hop comes from its blob. Every recompute read and split each big create
+  // again (128 MB per unrelated append after 256 creates of 512 KB), though a lone record is its own unit, and
+  // a create followed by a plain edit, or by the deletion of a block of another size, has nothing a move can match.
+  freshHome();
+  const S = 'bigblocks';
+  const dir = tmpWork();
+  const big = (tag) => Array.from({ length: 800 }, (_, i) => `${tag} ${i} ${'x'.repeat(40)}\n`).join('');
+  assert.ok(big('a').length > 32 * 1024, 'bigger than the block a hop keeps');
+  seedEdit(S, path.join(dir, 'alone.txt'), null, big('a')); // #1, a run of one
+  seedEdit(S, path.join(dir, 'grown.txt'), null, big('b')); // #2, a big create…
+  seedEdit(S, path.join(dir, 'grown.txt'), big('b'), big('b').replace('b 0 ', 'b zero ')); // #3 …then a one-line edit
+  seedEdit(S, path.join(dir, 'trimmed.txt'), null, big('c')); // #4, a big create…
+  seedEdit(S, path.join(dir, 'trimmed.txt'), big('c'), big('c').replace(/^.*\n/, '')); // #5 …then its first line deleted
+  seedEdit(S, path.join(dir, 'notes.txt'), null, 'one\n'); // #6
+  const blob = (id) => core.readLog(S).find((r) => r.id === id).afterBlob;
+  const derive = () => {
+    core.clearFsCache(); // no raw-text cache between derivations, so every blob read reaches the probe
+    const read = new Set();
+    const readFileSync = fs.readFileSync;
+    fs.readFileSync = function (p, ...rest) {
+      if (typeof p === 'string' && path.basename(path.dirname(p)) === 'blobs') read.add(path.basename(p));
+      return readFileSync.call(this, p, ...rest);
+    };
+    try {
+      return { units: core.reviewUnits(S, 'pending').map((u) => u.recordIds.join('.')).sort(), read };
+    } finally {
+      fs.readFileSync = readFileSync;
+    }
+  };
+  const first = derive();
+  assert.deepEqual(first.units, ['1', '2.3', '4.5', '6']);
+  assert.ok(first.read.has(blob(2)) && first.read.has(blob(4)), 'the probe sees the reads of a two-record run');
+  assert.ok(!first.read.has(blob(1)), 'a run of one record is never read');
+  seedEdit(S, path.join(dir, 'notes.txt'), 'one\n', 'one\ntwo\n'); // #7, an edit elsewhere
+  const second = derive();
+  assert.deepEqual(second.units, ['1', '2.3', '4.5', '6', '7']);
+  assert.ok(second.read.has(blob(7)), 'the new hop is read');
+  assert.deepEqual([1, 2, 4].filter((id) => second.read.has(blob(id))), [], 'no big block is read again for a move nothing can match');
+});
+
+test('groups: a moved block bigger than 32 KB is still matched, but never held in memory; a small one is', () => {
+  // The block memo is capped by entry count, not bytes, so holding every big block grew without bound: a run of
+  // 12 MB creates took `oak fleet` past 4 GB in 16 s.
+  freshHome();
+  const S = 'heldblocks';
+  const dir = tmpWork();
+  const block = (tag, n, width) => Array.from({ length: n }, (_, i) => `${tag} ${i} ${'x'.repeat(width)}\n`).join('');
+  const move = (file, b) => {
+    seedEdit(S, file, `top\n${b}bottom\n`, 'top\nbottom\n'); // delete the block…
+    seedEdit(S, file, 'top\nbottom\n', `top\nbottom\n${b}`); // …and insert it lower
+  };
+  const small = block('small', 3, 10);
+  const large = block('large', 800, 40);
+  assert.ok(small.length < 32 * 1024 && large.length > 32 * 1024);
+  move(path.join(dir, 'small.txt'), small); // #1, #2
+  move(path.join(dir, 'large.txt'), large); // #3, #4
+  assert.deepEqual(core.reviewUnits(S, 'pending').map((u) => u.recordIds.join('.')).sort(), ['1.2', '3.4'], 'each move is one decision');
+  const held = core.heldBlockLengths(S);
+  assert.equal(held.filter((n) => n === small.length).length, 2, 'the small block is held, from both sides of its move');
+  assert.deepEqual(held.filter((n) => n > 32 * 1024), [], 'no block over the limit is held');
 });
 
 test('groups: a moved block whose boundary line repeats — the diff attributes a ROTATED window — still collapses', () => {
@@ -6169,6 +6241,48 @@ test('observe: flagsFor detects debug/secret/large-deletion; summarize handles c
   seedEdit(S, F, 'gone\n', null);
   assert.match(core.summarize(S, core.findRecord(S, 3)), /deleted svc\.js/);
   assert.ok(core.flagsFor(S, core.findRecord(S, 3)).some((x) => /file deleted/.test(x.message)));
+});
+
+test('observe: flagsFor never reads a binary record\'s blobs — no flags, and a deleted image is still deleted', () => {
+  // Read as text, a session's images were split and scanned for TODOs and secrets: 7.1 s of a 7.6 s first
+  // Overview at 30 images.
+  freshHome();
+  const S = 'binflags';
+  const dir = tmpWork();
+  const words = Array.from({ length: 40 }, (_, i) => `TODO ${i} password = "x${i}"\n`).join('');
+  const png = (n) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, n]), Buffer.from(n === 1 ? words : 'row\n')]);
+  core.ensureStore(S);
+  const a1 = core.writeBlob(S, png(1));
+  const a2 = core.writeBlob(S, png(2));
+  const add = (file, before, after, binary) => {
+    const id = core.nextId(S);
+    core.appendLog(S, { id, ts: id * 1000, tool: 'Bash', file: path.join(dir, file), beforeBlob: before, afterBlob: after, status: 'pending', ...(binary ? { binary } : {}) });
+    return core.findRecord(S, id);
+  };
+  const created = add('frame.png', null, a1, true);
+  const rewritten = add('frame.png', a1, a2, true);
+  const deleted = add('frame.png', a2, null, true);
+  const asText = add('copy.png', null, a1, false); // the same bytes without the flag are read and scanned
+  const probe = (fn) => {
+    core.clearFsCache(); // no raw-text cache, so every blob read reaches the probe
+    const read = new Set();
+    const readFileSync = fs.readFileSync;
+    fs.readFileSync = function (p, ...rest) {
+      if (typeof p === 'string' && path.basename(path.dirname(p)) === 'blobs') read.add(path.basename(p));
+      return readFileSync.call(this, p, ...rest);
+    };
+    try {
+      return { value: fn(), read: [...read] };
+    } finally {
+      fs.readFileSync = readFileSync;
+    }
+  };
+  const binary = probe(() => [created, rewritten, deleted].map((r) => core.flagsFor(S, r).map((f) => f.message)));
+  assert.deepEqual(binary.value, [[], [], ['file deleted']]);
+  assert.deepEqual(binary.read, [], 'no binary blob was read');
+  const text = probe(() => core.flagsFor(S, asText).map((f) => f.message));
+  assert.deepEqual(text.read, [a1], 'the probe sees the text record\'s read');
+  assert.ok(text.value.includes('adds a TODO/FIXME') && text.value.includes('possible hard-coded secret'), text.value.join(' | '));
 });
 
 test('install: a malformed (non-array) hooks shape is tolerated, not crashed (regression)', () => {
@@ -15120,6 +15234,7 @@ test('changemap: the GC reclaims cache payloads from a superseded version, and s
   fs.writeFileSync(path.join(proj, S + '.jsonl'),
     JSON.stringify({ timestamp: new Date(1000).toISOString(), type: 'user', cwd, message: { role: 'user', content: 'go' } }) + '\n');
   seedEdit(S, path.join(cwd, 'a.ts'), 'x\n', 'y\n');
+  seedEdit(S, path.join(cwd, 'a.ts'), 'y\n', 'z\n'); // a run of two: a lone record derives no hop, and writes no hops store
   // Write the live entry with the REAL writer, and read the current version back out of it. Hand-writing
   // a fixture and hard-coding "2" is what this test did, which tied it to nothing: the GC's version rule
   // and the writer's version could drift apart and only the fixture would notice, and a version bump

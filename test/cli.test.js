@@ -5718,6 +5718,43 @@ test('CLI __index-build: one build at a time: a second exits at once, a kick whi
   assert.deepEqual(f.starts(), [{ pid: child.pid, detached: true }], 'no kick started a build; the build started one successor');
 });
 
+// A build that ran its five passes with a permission prompt still inside its wait leaves the prompt unpublished. As it
+// ends, it starts one successor to publish it, though no kick claimed a build during its last pass.
+test('CLI __index-build: a prompt still inside its wait after the last pass gets one successor, with no claim since', { skip: indexSkip }, async t => {
+  const f = buildFixture(t);
+  const work = path.join(f.b.home, 'work');
+  fs.mkdirSync(work);
+  const id = 'fixture-due';
+  const project = path.join(f.b.env.CLAUDE_CONFIG_DIR, 'projects', work.replace(/[^a-zA-Z0-9]/g, '-'));
+  fs.mkdirSync(project, { recursive: true });
+  const at = new Date().toISOString();
+  fs.writeFileSync(path.join(project, `${id}.jsonl`), [
+    { type: 'user', cwd: work, sessionId: id, timestamp: at, message: { role: 'user', content: 'Run the fixture migration.' } },
+    { type: 'assistant', cwd: work, sessionId: id, timestamp: at, message: { role: 'assistant', content: [{ type: 'text', text: 'Asking first.' }] } },
+  ].map((r) => JSON.stringify(r)).join('\n') + '\n');
+  // Stamped a minute ahead of this clock, as a file server's can be, so every pass finds it inside its wait (5 s)
+  // however long the passes take.
+  const store = path.join(f.b.env.CLAUDE_CONFIG_DIR, 'oak', id);
+  fs.mkdirSync(store, { recursive: true });
+  fs.writeFileSync(path.join(store, 'attention.json'), JSON.stringify({ kind: 'permission', message: 'Bash', ts: Date.now() + 60_000 }));
+  const gates = path.join(f.io, 'gates');
+  fs.mkdirSync(gates);
+  const child = cp.spawn(process.execPath, ['--require', spawnRecorder, cli, '__index-build'], { env: { ...f.env, INDEX_GATE_DIR: gates }, stdio: 'ignore' });
+  t.after(() => child.kill('SIGKILL'));
+  const ended = new Promise((resolve) => child.on('exit', (status) => resolve(status)));
+  // A kick in each of the first four passes takes the build to its fifth at once, rather than after the prompt's wait.
+  // None comes in the fifth.
+  for (let pass = 1; pass <= 5; pass++) {
+    await until(`pass ${pass}`, () => f.passes(child.pid) === pass);
+    if (pass < 5) assert.equal(f.kick(pass > 1), 'false', `kick ${pass}: no build started`);
+    fs.writeFileSync(path.join(gates, `go.${pass}`), '');
+  }
+  assert.equal(await ended, 0);
+  assert.equal(f.passes(child.pid), 5);
+  assert.equal(fs.existsSync(f.lock), false, 'the lock is let go as the build ends');
+  assert.deepEqual(f.starts(), [{ pid: child.pid, detached: true }], 'the build started one successor for the prompt');
+});
+
 // A file server whose clock runs ahead dates the claim that starts a build after the build began. The build compares the
 // claim with what it read before its pass, so it takes one pass and starts no successor; one that compared the claim with
 // its own clock took every pass and started a successor, which did the same, without end.
