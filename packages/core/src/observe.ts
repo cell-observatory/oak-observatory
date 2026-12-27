@@ -2270,6 +2270,10 @@ const flagBlobMemo = new Map<string, FlagInputs | null>();
 const FLAG_MEMO_CAP = 20000;
 
 function flagInputs(sessionId: string, rec: EditRecord): FlagInputs | null {
+  // A binary file has no lines to scan, so it earns no flag and removes nothing, as `lineDelta` counts it; a
+  // deleted one is still deleted. Its blobs are never read: as text, 30 images cost 7.1 s of a 7.6 s first
+  // Overview. Checked before both memos, so an answer an older process filed for these bytes is not used.
+  if (rec.binary) return rec.afterBlob === null ? null : { todoFlag: false, todoStep: false, debug: false, secret: false, removed: 0 };
   const key = `${rec.beforeBlob ?? ''}\u0000${rec.afterBlob ?? ''}`;
   const hit = flagBlobMemo.get(key);
   if (hit !== undefined) return hit;

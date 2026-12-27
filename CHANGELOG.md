@@ -25,6 +25,11 @@ the release notes.
 - An older OAK running beside this version no longer makes every read recompute the review units, line counts, risk
   flags and prompt list (about 0.4 s for a 1,200-edit session, at each switch): each version keeps its own cache
   files, and `oak clean` removes the ones earlier versions left.
+- Review units no longer re-read every large new file after each edit. A file written once in an ask is not diffed,
+  and a large added or removed block is read only when another change in the same ask could be the same block moved.
+  Measured after 256 new files of 512 KB: each later edit cost 455 ms and 128 MB of reads, and now costs about 3 ms.
+- The Overview and `oak export` no longer read image and other binary edits as text to look for TODOs and secrets.
+  Binary edits carry no such flags, and a deleted binary file is still flagged as deleted.
 - The Docs pane honors `oak tui --no-color`: the active tab, the `+` button and the cursor show as text markers instead
   of reverse video, and the pane writes no styling escapes.
 - An idle Docs pane no longer catches up the whole index on every poll after the system clock steps back. Measured on
